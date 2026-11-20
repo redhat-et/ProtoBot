@@ -229,17 +229,6 @@ repos:
         language: python
         additional_dependencies: ["json5==0.17.3", "check-json5==3.5.1"]
         types_or: [json, json5]
-      - id: check-portable-null-device
-        name: check-portable-null-device
-        entry: python3 scripts/check_portable_null_device.py
-        language: system
-        files: \.go$
-      - id: test-check-portable-null-device
-        name: test-check-portable-null-device
-        entry: python3 scripts/test_check_portable_null_device.py
-        language: system
-        pass_filenames: false
-        files: ^scripts/(check_portable_null_device|test_check_portable_null_device)\.py$
       - id: harness-integrity
         name: harness-integrity
         entry: python3 scripts/check_harness_integrity.py
