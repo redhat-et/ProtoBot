@@ -5263,16 +5263,17 @@ class CheckScriptCliCompatibilityTests(unittest.TestCase):
     Developers, CI workflows, and subagents also invoke these
     scripts directly with filenames
     (``python3 scripts/check_<name>.py <files>...``), so every check
-    script must accept and ignore positional file arguments rather
-    than fail argparse with exit code 2.
+    script must accept positional file arguments without an argparse
+    error rather than fail with exit code 2.
 
-    Not every scripts/check_*.py script discovered here runs inside
-    the .pre-commit-config.yaml gate: check_adr_amendments.py,
-    check_baseline_ratchet.py, and check_spec_validator.py are
+    Six of the ten scripts/check_*.py scripts discovered here do
+    not run inside the .pre-commit-config.yaml gate:
+    check_adr_amendments.py, check_baseline_ratchet.py,
+    check_gofmt.py, check_govet.py, and check_spec_validator.py are
     CI-only, configured in .github/pre-commit-ci.yaml, and
-    check_gate_invariant.py runs directly at merge time in
-    .github/workflows/ci-workflow.yaml rather than through either
-    pre-commit configuration. All four remain subject to direct
+    check_gate_invariant.py runs directly in the gate-rehearsal job
+    in .github/workflows/ci-workflow.yaml rather than through either
+    pre-commit configuration. All six remain subject to direct
     invocation and so are covered here regardless of gate
     membership.
     """
@@ -5305,11 +5306,12 @@ class CheckScriptCliCompatibilityTests(unittest.TestCase):
         # Only the exit code is asserted: a script may still exit 1
         # for its own reasons (e.g. a dummy file fails a real check).
         # Exit code 2 is argparse's "unrecognized arguments" failure,
-        # which is what this test guards against.
+        # which is what this test guards against. A non-Go dummy name
+        # is used so checkers that process Go source do not fail on it.
         for script in self._check_scripts():
             with self.subTest(script=script.name):
                 result = subprocess.run(
-                    [sys.executable, str(script), "dummy_file.go"],
+                    [sys.executable, str(script), "dummy_file.txt"],
                     check=False,
                     capture_output=True,
                     text=True,
@@ -5319,6 +5321,34 @@ class CheckScriptCliCompatibilityTests(unittest.TestCase):
                     2,
                     f"{script.name} rejected a positional file argument "
                     f"with exit code 2:\n{result.stderr}",
+                )
+                self.assertNotIn(
+                    "unrecognized arguments",
+                    result.stderr.lower(),
+                    f"{script.name} reported unrecognized arguments "
+                    f"in stderr:\n{result.stderr}",
+                )
+
+    def test_check_scripts_reject_unknown_flags(self) -> None:
+        for script in self._check_scripts():
+            with self.subTest(script=script.name):
+                result = subprocess.run(
+                    [sys.executable, str(script), "--bogus-flag"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    result.returncode,
+                    2,
+                    f"{script.name} unexpectedly tolerated --bogus-flag "
+                    f"with code {result.returncode}:\n{result.stderr}",
+                )
+                self.assertIn(
+                    "unrecognized arguments",
+                    result.stderr.lower(),
+                    f"{script.name} did not report unrecognized arguments "
+                    f"in stderr:\n{result.stderr}",
                 )
 
 
