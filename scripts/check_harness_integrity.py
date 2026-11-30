@@ -303,6 +303,11 @@ def _ci_is_enabled() -> bool:
 def main(argv: list[str] | None = None) -> int:
     """Validate all configured harness files using the selected mode."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "files",
+        nargs="*",
+        help="positional file arguments are accepted and ignored for CLI compatibility with sibling check scripts",
+    )
     online_group = parser.add_mutually_exclusive_group()
     online_group.add_argument(
         "--online",
