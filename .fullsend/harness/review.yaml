@@ -1,5 +1,5 @@
 ---
-base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.56.1/harness/review.yaml#sha256=3ec465a6cf4ecbb033bd3cae842934deb16546b325ef031512c009b17da68fed"
+base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.57.1/harness/review.yaml#sha256=c31ab2ff59b288ad1b8e3755751549c00c1606649cdb239bbbe5df58ba6f3112"
 
 # Lock the review budget at the upstream default so spec-document PRs
 # are not killed mid-synthesis. TIMEOUT_SECONDS must equal
