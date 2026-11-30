@@ -62,10 +62,11 @@ func TestValidateBasenames(t *testing.T) {
 					),
 				},
 			},
-			wantCode:  CodeRequirementIDBasenameMismatch,
-			wantPath:  "spec/requirements/REQ-CORE-00001.yaml",
-			wantField: "id",
-			wantInMsg: []string{"REQ-CORE-00001", "REQ-CORE-00002"},
+			wantCode:    CodeRequirementIDBasenameMismatch,
+			wantPath:    "spec/requirements/REQ-CORE-00001.yaml",
+			wantField:   "id",
+			wantInMsg:   []string{"REQ-CORE-00001", "REQ-CORE-00002"},
+			wantMessage: `Requirement ID "REQ-CORE-00002" does not match file basename "REQ-CORE-00001".`,
 		},
 		{
 			name: "interface name differs from basename",
@@ -77,10 +78,11 @@ func TestValidateBasenames(t *testing.T) {
 					),
 				},
 			},
-			wantCode:  CodeInterfaceNameBasenameMismatch,
-			wantPath:  "spec/interfaces/service.yaml",
-			wantField: "name",
-			wantInMsg: []string{"service", "billing-api"},
+			wantCode:    CodeInterfaceNameBasenameMismatch,
+			wantPath:    "spec/interfaces/service.yaml",
+			wantField:   "name",
+			wantInMsg:   []string{"service", "billing-api"},
+			wantMessage: `Interface name "billing-api" does not match file basename "service".`,
 		},
 		{
 			name: "interface name cannot be one path segment",
@@ -92,10 +94,11 @@ func TestValidateBasenames(t *testing.T) {
 					),
 				},
 			},
-			wantCode:  CodeInterfaceNameBasenameMismatch,
-			wantPath:  "spec/interfaces/service.yaml",
-			wantField: "name",
-			wantInMsg: []string{"service", "billing/api", "path separator"},
+			wantCode:    CodeInterfaceNameBasenameMismatch,
+			wantPath:    "spec/interfaces/service.yaml",
+			wantField:   "name",
+			wantInMsg:   []string{"service", "billing/api", "path separator"},
+			wantMessage: `Interface name "billing/api" does not match file basename "service"; interface name cannot contain path separators and must be a single path segment.`,
 		},
 		{
 			name: "degenerate basename matching a degenerate name is still rejected",
@@ -107,9 +110,10 @@ func TestValidateBasenames(t *testing.T) {
 					),
 				},
 			},
-			wantCode:  CodeInterfaceInvalidBasename,
-			wantPath:  "spec/interfaces/...yaml",
-			wantInMsg: []string{".."},
+			wantCode:    CodeInterfaceInvalidBasename,
+			wantPath:    "spec/interfaces/...yaml",
+			wantInMsg:   []string{".."},
+			wantMessage: `Interface file basename ".." is invalid. Use a single path segment without leading or trailing dots or path separators.`,
 		},
 		{
 			name: "trailing dot basename matching a trailing dot name is still rejected",
@@ -121,9 +125,10 @@ func TestValidateBasenames(t *testing.T) {
 					),
 				},
 			},
-			wantCode:  CodeInterfaceInvalidBasename,
-			wantPath:  "spec/interfaces/service..yaml",
-			wantInMsg: []string{"service."},
+			wantCode:    CodeInterfaceInvalidBasename,
+			wantPath:    "spec/interfaces/service..yaml",
+			wantInMsg:   []string{"service."},
+			wantMessage: `Interface file basename "service." is invalid. Use a single path segment without leading or trailing dots or path separators.`,
 		},
 		{
 			name: "invalid interface basename does not emit spurious name mismatch when name differs",
@@ -135,9 +140,10 @@ func TestValidateBasenames(t *testing.T) {
 					),
 				},
 			},
-			wantCode:  CodeInterfaceInvalidBasename,
-			wantPath:  "spec/interfaces/...yaml",
-			wantInMsg: []string{".."},
+			wantCode:    CodeInterfaceInvalidBasename,
+			wantPath:    "spec/interfaces/...yaml",
+			wantInMsg:   []string{".."},
+			wantMessage: `Interface file basename ".." is invalid. Use a single path segment without leading or trailing dots or path separators.`,
 		},
 		{
 			name: "invalid interface name paired with valid differing basename emits name mismatch",
@@ -149,10 +155,11 @@ func TestValidateBasenames(t *testing.T) {
 					),
 				},
 			},
-			wantCode:  CodeInterfaceNameBasenameMismatch,
-			wantPath:  "spec/interfaces/service.yaml",
-			wantField: "name",
-			wantInMsg: []string{"service", ".hidden"},
+			wantCode:    CodeInterfaceNameBasenameMismatch,
+			wantPath:    "spec/interfaces/service.yaml",
+			wantField:   "name",
+			wantInMsg:   []string{"service", ".hidden"},
+			wantMessage: `Interface name ".hidden" does not match file basename "service".`,
 		},
 	}
 
@@ -164,6 +171,9 @@ func TestValidateBasenames(t *testing.T) {
 					t.Fatalf("diagnostics=%v, want none", got)
 				}
 				return
+			}
+			if tc.wantMessage == "" {
+				t.Fatalf("test case %q: wantCode %q set without wantMessage", tc.name, tc.wantCode)
 			}
 			if len(got) != 1 {
 				t.Fatalf("diagnostics=%v, want 1", got)
@@ -182,7 +192,7 @@ func TestValidateBasenames(t *testing.T) {
 					t.Errorf("message %q does not contain %q", got[0].Message, fragment)
 				}
 			}
-			if tc.wantMessage != "" && got[0].Message != tc.wantMessage {
+			if got[0].Message != tc.wantMessage {
 				t.Errorf("message=%q, want %q", got[0].Message, tc.wantMessage)
 			}
 		})
