@@ -989,9 +989,12 @@ repository fails with status `4` and `revision.not_found`. Supplying
 head. On `pull_request` events, CI checks out the pull request head, fetches
 the default branch, computes their merge base, and passes it to
 `check --base-ref`. This makes the comparison baseline the fork point, not
-the default tip. Every full or scoped `check` requires a resolvable
-default-branch head, with or without `--base-ref`, even when the project has
-zero change sets.
+the default tip. The Drafting Table's agent-facing shell guard does not expose
+`--base-ref` for `check`: an agent session must not choose this comparison
+base. Only CI and a reviewer or maintainer invoking `ears-manager check
+--base-ref` directly, outside the guard, may compute and supply it. Every full
+or scoped `check` requires a resolvable default-branch head, with or without
+`--base-ref`, even when the project has zero change sets.
 
 For each artifact registered in the comparison base project configuration
 (the default-branch tree by default, or the commit named by `--base-ref`),

@@ -184,10 +184,13 @@ content, its registry digest, and the manifest can pass. Manual edits to
 remote-tracking fallback is used, can retarget the default-branch baseline. A
 caller-supplied `--base-ref` can also select an artifact comparison base
 commit that hides an artifact delta; CI computes the value itself from
-`git merge-base` to prevent this retargeting. These escape paths are outside
-the operation-record guarantee. Those hand-edit prohibitions and the reviewer
-check that enforced them were retired with `ears-manager` and `.protobot/` in
-removal PR R1 (issue #406).
+`git merge-base` to prevent this retargeting. The Drafting Table shell guard
+refuses `--base-ref` on `check` outright, so an agent session cannot choose
+this comparison base; only CI and a reviewer or maintainer invoking
+`ears-manager check --base-ref` directly, outside the guard, compute it. These
+escape paths are outside the operation-record guarantee. Those hand-edit
+prohibitions and the reviewer check that enforced them were retired with
+`ears-manager` and `.protobot/` in removal PR R1 (issue #406).
 File-source provenance remains a separate fail-open gap
 ([File-source arguments][fail-open]).
 The registry cannot record a digest for `project.yaml` itself, so
@@ -835,9 +838,13 @@ content, its registry digest, and the manifest, or hand edits to
 remote-tracking fallback is used, can retarget the default-branch baseline. A
 caller-supplied `--base-ref` can also select an artifact comparison base
 commit that hides an artifact delta; CI computes the value itself from
-`git merge-base` to prevent this retargeting. These escape paths are outside
-the operation-record guarantee. By default, the baseline uses the existing
-default-branch resolver and settings in the working-tree
+`git merge-base` to prevent this retargeting. The Drafting Table shell guard
+refuses `--base-ref` on `check` outright, so an agent session cannot choose
+this comparison base; only CI and a reviewer or maintainer invoking
+`ears-manager check --base-ref` directly, outside the guard, compute it. These
+escape paths are outside the operation-record guarantee. By default, the
+baseline uses the existing default-branch resolver and settings in the
+working-tree
 `.protobot/project.yaml`: it uses the local `repository.default_branch` ref
 when that resolves, otherwise a resolved remote-tracking ref for
 `repository.canonical_remote`; `ears-manager` never fetches. Callers may pass

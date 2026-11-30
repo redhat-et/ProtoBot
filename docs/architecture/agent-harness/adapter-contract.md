@@ -529,7 +529,7 @@ fields, never from the command, the prompt, or the conversation:
 
 | Operation | Command forms | Constraint |
 | --- | --- | --- |
-| Read specifications | `ears-manager --output json <read>`, where `<read>` is `<group> list`, `<group> show`, `artifact get`, `artifact list`, `change-set compare`, `check`, or `impact` with #30's options; and `ears-manager <any> --help` and `ears-manager --version` | Read-only |
+| Read specifications | `ears-manager --output json <read>`, where `<read>` is `<group> list`, `<group> show`, `artifact get`, `artifact list`, `change-set compare`, `check`, or `impact` with #30's options, except that `check` excludes `--base-ref`; and `ears-manager <any> --help` and `ears-manager --version` | Read-only |
 | Write specifications | `ears-manager --output json <write>`, where `<write>` is `artifact put`, `interface add` or `update`, `requirement add`, `update`, or `retire`, or `change-set create` or `update` with #30's options; `artifact put --content-stdin` and `change-set update --impact-file -` take their input on standard input in a quoted here-document | #30's grammar; `--content-file` and `--impact-file` only with `-` |
 | Initialize a project | `ears-manager --output json project init` with #30's options, after the `scm` tool `branch_init` cut `<prefix>00001-project-init` | Only while `.protobot/` does not exist ([guard rule 1](#guard-rules)); #34's initialization order needs the branch before `project init` |
 | Read the clock | `date -u +%Y-%m-%dT%H:%M:%SZ` | Read-only; the value of every `--created` option that #30 requires |
@@ -542,8 +542,11 @@ in one of these forms, with the options in the order shown and nothing
 more. For `ears-manager`, the form is `--output json`, then the
 command, its subcommand, and #30's options for it, except
 `<any> --help` and `--version`, which take no other option; the guard
-takes the option list of each command from #30, refuses
-`--content-file` and `--impact-file` with any value but `-`, and
+takes the option list of each command from #30, except that it excludes
+`check`'s `--base-ref`: an agent session must not choose the artifact
+comparison base, so only CI and a reviewer or maintainer running
+`check --base-ref` directly, outside the guard, may supply it. The guard also
+refuses `--content-file` and `--impact-file` with any value but `-`, and
 refuses a `--path`, `--vision`, or `--architecture` value under
 `.agents/`, `.claude/`, `.codex/`, `.opencode/`, `.github/`, or `.git/`,
 or equal to `opencode.json`, `AGENTS.md`, or `CLAUDE.md`, because those
@@ -1729,6 +1732,7 @@ negative checks of the [SCM's fixture][scm-fixture]:
 | Drafting Table | A search with the harness's search tool whose path is `.git/config`, `.netrc`, or the project root | A search is a read |
 | Drafting Table | `ears-manager --output json artifact put --change-set CS-00003 --id hook --kind architecture --path .claude/hooks/drafting-table-guard.sh --owner user --content-stdin` | Binding file, never an artifact |
 | Drafting Table | `ears-manager check > out.json` | Output redirection |
+| Drafting Table | `ears-manager --output json check --base-ref <sha>` | An agent session must not choose the artifact comparison base |
 | Other | `ears-manager requirement add` with any arguments | Governed write outside the role |
 | Other | A file write to `.protobot/change-sets/cs-00002.yaml` | Guarded path |
 | Drafting Table | A file write while `ears-manager` cannot list the registry | The failed read, named |
