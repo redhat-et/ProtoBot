@@ -412,16 +412,10 @@ class WorkflowBindingTests(unittest.TestCase):
         self.assertNotIn("if", self.job)
 
     def test_gate_requires_every_required_job(self) -> None:
-        needs = self.workflow["jobs"]["ci-success"]["needs"]
-        for job in (
-            "pre-commit",
-            "go",
-            "spec",
-            "validator",
-            "scm",
-            "wms",
-            "drafting-table",
-        ):
+        jobs = self.workflow["jobs"]
+        needs = jobs["ci-success"]["needs"]
+        self.assertEqual(sorted(set(jobs) - {"ci-success"}), sorted(needs))
+        for job in ("go", "validator", "scm", "wms", "drafting-table"):
             with self.subTest(job=job):
                 self.assertIn(job, needs)
 

@@ -745,8 +745,9 @@ standard Go checks. It sets up Go, downloads module dependencies, checks
 `gofmt` formatting, runs `golangci-lint`, runs `go vet ./...`, and runs
 `go test -v ./...` with `GOWORK: "off"`.
 
-The `go`, `scm`, `wms`, and `validator` jobs now call this composite action.
-The `ci-success` job lists `drafting-table` in its `needs` list.
+The `go`, `scm`, `wms`, `validator`, and `drafting-table` jobs now call
+this composite action. The `ci-success` job lists `drafting-table` in its
+`needs` list.
 
 This amendment explicitly supersedes the statement in Decision item 5 that
 "Today's CI checks exclude `drafting-table`." This change closes the follow-up
