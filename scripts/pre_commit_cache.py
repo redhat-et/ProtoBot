@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Seed the offline ``pre-commit`` hook cache for Fullsend agent sandboxes.
 
-Fullsend agent sandboxes have no network egress, so ``scripts/lint.py``
-(the validation entrypoint ``AGENTS.md`` prescribes) needs a pre-seeded
-``PRE_COMMIT_HOME``. This script runs on the trusted runner, which has
-network access, in two steps:
+Fullsend agent sandboxes deny VCS access and reach PyPI. They do not
+lack all network egress. ``AGENTS.md`` prescribes the direct gate
+command, ``pre-commit run --files``, which needs no pre-seeded
+``PRE_COMMIT_HOME``. ``scripts/lint.py`` is the CI and developer
+entrypoint and runs both configurations. The bootstrap archive covers
+the gate configuration's hooks only, so it is an optimisation for
+explicit ``scripts/lint.py`` runs in the sandbox. This script runs on
+the trusted runner, which has network access, in two steps:
 
 1. Run the pinned upstream Fullsend pre-script unchanged, so its input
    validation and exit-78 skip semantics survive. A local harness
@@ -73,6 +77,11 @@ UPSTREAM_SCRIPT_SHA256 = {
 }
 
 # Must equal PRECOMMIT_VERSION in fullsend's images/sandbox/Containerfile.
+# scripts/lint.py pins a newer pre-commit version for CI and developers;
+# this constant must stay equal to the version in Fullsend's sandbox
+# image because gate-rehearsal proves the gate configuration on the
+# exact version Fullsend runs. Change one pin only with the other in
+# mind.
 PRECOMMIT_VERSION = "4.5.1"
 
 # The Ubuntu Noble interpreter in the Fullsend sandbox image. Python
@@ -644,8 +653,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--upstream",
-        required=True,
         choices=("code", "fix"),
+        required=True,
         help="pinned upstream pre-script to delegate to",
     )
     parser.add_argument(
@@ -672,7 +681,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
             f"Python X.Y version the sandbox uses (default: {SANDBOX_PYTHON_VERSION})"
         ),
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
