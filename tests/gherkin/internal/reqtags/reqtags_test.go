@@ -1,6 +1,7 @@
 package reqtags
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -59,20 +60,27 @@ func TestExtractFeatureTagsIgnoresScenarioLevelTag(t *testing.T) {
 	}
 }
 
-func TestExtractFeatureTagsDeduplicatesAndSorts(t *testing.T) {
+func TestExtractFeatureTagsRejectsMultipleReqTags(t *testing.T) {
 	dir := t.TempDir()
-	writeFile(t, dir, "multi.feature", `@req:REQ-API-00002 @req:REQ-API-00001 @req:REQ-API-00002
+	writeFile(t, dir, "multi.feature", `@req:REQ-API-00002 @req:REQ-API-00001
 Feature: Multiple associations
 `)
 
-	tags, err := ExtractFeatureTags(dir)
-	if err != nil {
-		t.Fatalf("ExtractFeatureTags: %s", err)
+	_, err := ExtractFeatureTags(dir)
+	if err == nil {
+		t.Fatalf("ExtractFeatureTags: expected error for multiple @req tags, got nil")
 	}
-	want := []string{"REQ-API-00001", "REQ-API-00002"}
-	got := tags[0].RequirementIDs
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("RequirementIDs=%v, want %v", got, want)
+}
+
+func TestExtractFeatureTagsRejectsDuplicateReqTags(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "dup.feature", `@req:REQ-API-00001 @req:REQ-API-00001
+Feature: Duplicate associations
+`)
+
+	_, err := ExtractFeatureTags(dir)
+	if err == nil {
+		t.Fatalf("ExtractFeatureTags: expected error for duplicate @req tags, got nil")
 	}
 }
 
@@ -190,19 +198,118 @@ func TestBuildJoinsTagsWithStatusByURI(t *testing.T) {
 	}
 }
 
-func TestBuildEmitsOneAssociationPerRequirementPerScenario(t *testing.T) {
+func TestBuildEmitsOneAssociationPerScenario(t *testing.T) {
 	features := []FeatureTags{
-		{URI: "features/multi.feature", Name: "Multiple associations", RequirementIDs: []string{"REQ-API-00001", "REQ-API-00002"}},
+		{URI: "features/single.feature", Name: "Single association", RequirementIDs: []string{"REQ-API-00001"}},
 	}
 	statuses := []ScenarioStatus{
-		{URI: "features/multi.feature", Scenario: "Demonstrates both", Status: "passed"},
+		{URI: "features/single.feature", Scenario: "First scenario", Status: "passed"},
+		{URI: "features/single.feature", Scenario: "Second scenario", Status: "passed"},
 	}
 
 	associations := Build(features, statuses)
 	if len(associations) != 2 {
-		t.Fatalf("associations=%v, want one per requirement ID", associations)
+		t.Fatalf("associations=%v, want 2 entries", associations)
 	}
-	if associations[0].RequirementID != "REQ-API-00001" || associations[1].RequirementID != "REQ-API-00002" {
-		t.Fatalf("associations=%v, want sorted by requirement ID", associations)
+	if associations[0].RequirementID != "REQ-API-00001" || associations[1].RequirementID != "REQ-API-00001" {
+		t.Fatalf("associations=%v, want both associated with REQ-API-00001", associations)
+	}
+}
+
+func TestParseCucumberReportNormalizesURI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.json")
+	if err := os.WriteFile(path, []byte(`[
+		{
+			"uri": "./features/health.feature",
+			"name": "Health endpoint",
+			"elements": [
+				{
+					"name": "Passing",
+					"type": "scenario",
+					"steps": [{"result": {"status": "passed"}}]
+				}
+			]
+		}
+	]`), 0o644); err != nil {
+		t.Fatalf("write report: %s", err)
+	}
+
+	statuses, err := ParseCucumberReport(path)
+	if err != nil {
+		t.Fatalf("ParseCucumberReport: %s", err)
+	}
+	if len(statuses) != 1 {
+		t.Fatalf("statuses=%v, want 1", statuses)
+	}
+	if statuses[0].URI != "features/health.feature" {
+		t.Fatalf("statuses[0].URI=%q, want 'features/health.feature'", statuses[0].URI)
+	}
+}
+
+func TestEndToEndSingleFeatureNonCleanPathMatchesStatus(t *testing.T) {
+	dir := t.TempDir()
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %s", err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("chdir: %s", err)
+	}
+	defer func() { _ = os.Chdir(origWd) }()
+
+	writeFile(t, dir, "features/sample.feature", `@req:REQ-TEST-00001
+Feature: Sample feature
+  Scenario: Passing scenario
+    Given something
+`)
+	reportPath := filepath.Join(dir, "report.json")
+	reportContent := `[
+		{
+			"uri": "./features/sample.feature",
+			"name": "Sample feature",
+			"elements": [
+				{
+					"name": "Passing scenario",
+					"type": "scenario",
+					"steps": [{"result": {"status": "passed"}}]
+				}
+			]
+		}
+	]`
+	if err := os.WriteFile(reportPath, []byte(reportContent), 0o644); err != nil {
+		t.Fatalf("write report: %s", err)
+	}
+
+	features, err := ExtractFeatureTags("./features/sample.feature")
+	if err != nil {
+		t.Fatalf("ExtractFeatureTags: %s", err)
+	}
+	statuses, err := ParseCucumberReport(reportPath)
+	if err != nil {
+		t.Fatalf("ParseCucumberReport: %s", err)
+	}
+	associations := Build(features, statuses)
+	if len(associations) != 1 {
+		t.Fatalf("associations=%v, want 1 entry", associations)
+	}
+	if associations[0].Status != "passed" {
+		t.Fatalf("associations[0].Status=%q, want 'passed' (not 'missing')", associations[0].Status)
+	}
+}
+
+func TestBuildEmptyFeaturesReturnsEmptySliceNotNil(t *testing.T) {
+	associations := Build(nil, nil)
+	if associations == nil {
+		t.Fatal("Build returned nil slice, want non-nil empty slice")
+	}
+	if len(associations) != 0 {
+		t.Fatalf("associations=%v, want empty", associations)
+	}
+	data, err := json.Marshal(associations)
+	if err != nil {
+		t.Fatalf("json.Marshal: %s", err)
+	}
+	if string(data) != "[]" {
+		t.Fatalf("json=%q, want '[]'", string(data))
 	}
 }

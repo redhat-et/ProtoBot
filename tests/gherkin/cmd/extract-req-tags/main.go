@@ -30,7 +30,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	features, err := reqtags.ExtractFeatureTags(*featuresPath)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
 
@@ -38,7 +38,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *reportPath != "" {
 		statuses, err = reqtags.ParseCucumberReport(*reportPath)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			_, _ = fmt.Fprintln(stderr, err)
 			return 1
 		}
 	}
@@ -47,7 +47,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(associations); err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
 	return 0

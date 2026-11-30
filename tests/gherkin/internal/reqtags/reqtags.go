@@ -25,6 +25,11 @@ import (
 // StatusMissing marks an association with no recorded test execution: no
 // report was supplied, or the report has no entry for the feature's URI.
 // ProtoBotV2.md treats a missing test as an untested implementation gap.
+//
+// Note: StatusMissing currently conflates a feature with no test execution
+// report with a feature that has an execution report but no matching scenarios.
+// The evidence-report contract in ProtoBotV2.md separates these concepts;
+// distinguishing them in the report is tracked in issue #379.
 const StatusMissing = "missing"
 
 // FeatureTags is one feature file's Feature-level @req:<ID> association,
@@ -124,6 +129,7 @@ func scanFeatureFile(path, uri string) (FeatureTags, error) {
 			continue
 		case strings.HasPrefix(trimmed, "Feature:"):
 			name = strings.TrimSpace(strings.TrimPrefix(trimmed, "Feature:"))
+			var rawReqTags []string
 			for _, line := range pendingTagLines {
 				for _, field := range strings.Fields(line) {
 					id, ok := strings.CutPrefix(field, "@req:")
@@ -133,6 +139,7 @@ func scanFeatureFile(path, uri string) (FeatureTags, error) {
 					if !ok || id == "" {
 						continue
 					}
+					rawReqTags = append(rawReqTags, field)
 					if _, dup := seen[id]; dup {
 						continue
 					}
@@ -140,10 +147,16 @@ func scanFeatureFile(path, uri string) (FeatureTags, error) {
 					ids = append(ids, id)
 				}
 			}
+			if len(rawReqTags) > 1 {
+				return FeatureTags{}, fmt.Errorf("reqtags: %s: feature carries multiple @req tags (%s); under the Gherkin MVP a Feature carries exactly one @req:<ID> tag", uri, strings.Join(rawReqTags, ", "))
+			}
 			// The Feature-level tag block ends at the Feature line; stop
 			// scanning so Scenario-level tags are never mistaken for it.
 			sort.Strings(ids)
-			return FeatureTags{URI: uri, Name: name, RequirementIDs: ids}, scanner.Err()
+			if err := scanner.Err(); err != nil {
+				return FeatureTags{}, fmt.Errorf("reqtags: cannot scan %s: %w", uri, err)
+			}
+			return FeatureTags{URI: uri, Name: name, RequirementIDs: ids}, nil
 		default:
 			// A non-tag, non-blank, non-comment line before any "Feature:"
 			// keyword means the pending tags (if any) are not at Feature
@@ -194,13 +207,13 @@ func ParseCucumberReport(path string) ([]ScenarioStatus, error) {
 				continue
 			}
 			statuses = append(statuses, ScenarioStatus{
-				URI:      feature.URI,
+				URI:      filepath.ToSlash(filepath.Clean(feature.URI)),
 				Scenario: element.Name,
 				Status:   scenarioStatus(element.Steps),
 			})
 		}
 	}
-	sort.Slice(statuses, func(i, j int) bool {
+	sort.SliceStable(statuses, func(i, j int) bool {
 		if statuses[i].URI != statuses[j].URI {
 			return statuses[i].URI < statuses[j].URI
 		}
@@ -246,13 +259,18 @@ func scenarioStatus(steps []struct {
 // report entries (no report supplied, or the report has no scenarios for
 // its URI) produces one Association per requirement ID with
 // StatusMissing, so an untested association is still visible.
+//
+// Note: Build joins at feature-URI granularity. Scenarios filtered out by
+// runner tag filters (e.g. --tags) do not appear in the execution report and
+// therefore do not produce individual "missing" scenario entries; handling
+// per-scenario filtering is deferred to issue #379.
 func Build(features []FeatureTags, statuses []ScenarioStatus) []Association {
 	byURI := map[string][]ScenarioStatus{}
 	for _, status := range statuses {
 		byURI[status.URI] = append(byURI[status.URI], status)
 	}
 
-	var associations []Association
+	associations := make([]Association, 0)
 	for _, feature := range features {
 		for _, id := range feature.RequirementIDs {
 			matches := byURI[feature.URI]
@@ -277,7 +295,7 @@ func Build(features []FeatureTags, statuses []ScenarioStatus) []Association {
 		}
 	}
 
-	sort.Slice(associations, func(i, j int) bool {
+	sort.SliceStable(associations, func(i, j int) bool {
 		a, b := associations[i], associations[j]
 		if a.RequirementID != b.RequirementID {
 			return a.RequirementID < b.RequirementID

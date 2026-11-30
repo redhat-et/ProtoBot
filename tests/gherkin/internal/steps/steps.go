@@ -31,7 +31,21 @@ var (
 	validatorOnce     sync.Once
 	validatorBinary   string
 	validatorBuildErr error
+	validatorTempDir  string
 )
+
+// InitializeTestSuite registers suite-level hooks with godog.
+func InitializeTestSuite(ctx *godog.TestSuiteContext) {
+	ctx.AfterSuite(Cleanup)
+}
+
+// Cleanup removes any temporary build artifacts created by validatorPath.
+func Cleanup() {
+	if validatorTempDir != "" {
+		_ = os.RemoveAll(validatorTempDir)
+		validatorTempDir = ""
+	}
+}
 
 // InitializeScenario registers every step definition used by the feature
 // files in this module with godog.
@@ -59,12 +73,14 @@ func aContributorRequestsASpecificationCheck() error {
 	cmd.Dir = current.repoRoot
 	out, runErr := cmd.CombinedOutput()
 	current.output = string(out)
-	current.exitCode = cmd.ProcessState.ExitCode()
 	if runErr != nil {
-		if _, ok := runErr.(*exec.ExitError); !ok {
-			return fmt.Errorf("running validator: %w", runErr)
+		if exitErr, ok := runErr.(*exec.ExitError); ok {
+			current.exitCode = exitErr.ExitCode()
+			return nil
 		}
+		return fmt.Errorf("running validator: %w", runErr)
 	}
+	current.exitCode = 0
 	return nil
 }
 
@@ -109,6 +125,7 @@ func validatorPath() (string, error) {
 			validatorBuildErr = fmt.Errorf("steps: cannot create build dir: %w", err)
 			return
 		}
+		validatorTempDir = dir
 		output := filepath.Join(dir, "validator")
 		cmd := exec.Command("go", "build", "-o", output, "./cmd/validator")
 		cmd.Dir = module

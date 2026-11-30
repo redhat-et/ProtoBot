@@ -4,21 +4,20 @@ This module runs the Gherkin feature files that demonstrate ProtoBot
 requirements and extracts their `@req:<ID>` associations and recorded
 execution status, as described in
 [`docs/architecture/ProtoBotV2.md`][protobotv2] ("Tests and requirement
-evidence report", Appendix B) and [ADR-0004][adr-0004]. It is local tooling:
-no `.github/workflows/` file invokes it yet (see issues #379 and #380).
+evidence report", Appendix B). (ADR-0004 records V2 adoption and Open
+Question 1.) It is local tooling: no `.github/workflows/` file invokes
+it yet (see issues #379 and #380).
 
 [protobotv2]: ../../docs/architecture/ProtoBotV2.md
-[adr-0004]: ../../docs/decisions/0004-adopt-protobot-v2.md
 
 ## Feature tagging conventions
 
-- One requirement per `.feature` file. The `@req:<ID>` tag sits on the line
-  (or lines) immediately above the `Feature:` keyword — the **Feature-level**
-  tag block. A tag on a `Scenario:`, `Scenario Outline:`, or `Examples:` line
-  is not a Feature-level association and extraction ignores it.
-- A feature file may carry more than one `@req:<ID>` tag at Feature level
-  when a test demonstrates several requirements; extraction associates the
-  feature (and each of its scenarios, once run) with every tagged ID.
+- Exactly one requirement per `.feature` file. Under the Gherkin MVP, a
+  Feature carries exactly one `@req:<ID>` tag on the line (or lines)
+  immediately above the `Feature:` keyword — the **Feature-level** tag block.
+  A feature file carrying more than one `@req` tag is rejected as an error.
+  A tag on a `Scenario:`, `Scenario Outline:`, or `Examples:` line is not a
+  Feature-level association and extraction ignores it.
 - Non-Gherkin internal unit tests may remain untagged; they run as ordinary
   derived implementation code and this module does not scan them. The
   structural reference check that `@req:<ID>` tags resolve to known
@@ -36,6 +35,13 @@ no `.github/workflows/` file invokes it yet (see issues #379 and #380).
 
 See [`features/cli_validate.feature`](features/cli_validate.feature) for a
 worked example tagged `@req:REQ-CLI-00001`.
+
+Note on REQ-CLI-00001 scope: `REQ-CLI-00001` specifies validating both
+registered artifacts and structured records. The scenario in
+`features/cli_validate.feature` exercises the `validator` binary against
+structured records on a clean checkout; it does not exercise
+registered-artifact validation (which is checked separately by
+`ears-manager`).
 
 ## Runner commands
 
@@ -57,10 +63,10 @@ GOWORK=off go run ./cmd/run-features --report /tmp/gherkin-report.json
 
 `--features <dir-or-file>` selects which feature file(s) to run (default
 `features`) and `--tags <expression>` filters scenarios by godog's Cucumber
-tag-expression syntax (for example `--tags "@req:REQ-CLI-00001"`). `go test
-./...` also runs the unit tests for the tag extraction and association package
-(`internal/reqtags/reqtags_test.go`), but does not execute the `.feature` files
-themselves — that is `cmd/run-features`'s job.
+tag-expression syntax (for example `--tags "@req:REQ-CLI-00001"`).
+`GOWORK=off go test ./...` also runs the unit tests for the tag extraction
+and association package (`internal/reqtags/reqtags_test.go`), but does not
+execute the `.feature` files themselves — that is `cmd/run-features`'s job.
 
 `GOWORK=off` keeps this module's dependency resolution scoped to its own
 `go.mod`, matching the other local Go tool invocations in
@@ -104,15 +110,42 @@ collected scenario)` pair:
 `status` is one of godog's step statuses (`passed`, `failed`, `ambiguous`,
 `undefined`, `pending`, `skipped`) taken from the scenario's least favorable
 step, or `missing` when no report entry exists for the feature's URI — the
-"untested implementation gap" case from `ProtoBotV2.md`. Both commands walk
-feature files and parse Cucumber JSON deterministically: sorted file
-traversal, de-duplicated and sorted tag IDs, and a stable sort on the
-combined output, so re-running against the same inputs reproduces the same
-JSON byte-for-byte.
+"untested implementation gap" case from `ProtoBotV2.md`.
+
+`cmd/run-features` executes feature files and writes the Cucumber JSON
+report, while `cmd/extract-req-tags` walks feature files, parses Cucumber
+JSON, and joins associations deterministically: sorted file traversal,
+de-duplicated tag IDs, and a stable sort (`sort.SliceStable`) on the combined
+output, so re-running against the same inputs reproduces the same JSON
+byte-for-byte. Note that Scenario Outline example rows share the outline's
+scenario name and are indistinguishable until the evidence report work in
+issue #379.
 
 This report is the extraction half described in `ProtoBotV2.md`; building
 the per-ID evidence report at an exact commit SHA from it is tracked in
 issue #379.
+
+### Known limitations (deferred to #379)
+
+- `status: "missing"` currently conflates a feature with no test execution
+  report with one that ran but produced no scenarios for its URI.
+  Distinguishing untested gaps from missing reports is tracked in issue #379.
+- Requirement joins operate at feature-URI granularity. Scenarios filtered
+  out by `--tags` do not appear in the execution report and are omitted from
+  the associations rather than reported as missing; per-scenario coverage
+  tracking is deferred to issue #379.
+
+## Python wrapper script
+
+`scripts/run_gherkin_tests.py` wraps both Go commands for convenience:
+
+```sh
+python3 scripts/run_gherkin_tests.py [--features <path>] [--out <path>]
+```
+
+It runs the suite, writes a temporary execution report, runs tag extraction
+against that report, writes the deterministic requirement-association JSON
+to stdout (or `--out`), and propagates the test runner's exit code.
 
 ## Module layout
 
