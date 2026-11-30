@@ -17,7 +17,9 @@
   files, and list the failing command, why, and each skipped
   gate check in the pull request body. If
   [scripts/lint.py](scripts/lint.py) cannot run, do not claim the CI
-  configuration passed, even if the gate configuration did.
+  configuration passed, even if the gate configuration did, and list
+  the failing command, why, and each skipped CI-configuration check
+  in the pull request body.
 
 ## Workflow files and CI boundaries
 
@@ -26,23 +28,23 @@ Rules:
 1. **Workflow file restrictions.** Fullsend agents running via
    GitHub workflows must not create or modify files under
    `.github/workflows/`. Local coding agents may create or modify
-   them, except as restricted by Rule 2, when the change requires
-   it and the user authorizes it.
+   them, except as restricted by Rule 2, when required and
+   user-authorized.
 
 2. **Defer CI integration for new modules.** When introducing a new
    Go module, package, or tool, implement code, local test suites,
    and module-local configs (`go.mod`, `.golangci.yml`), but do not
    create or modify [`.github/workflows/ci-workflow.yaml`][ci-workflow]
-   — that is reserved for manual human pull requests.
+   — reserved for manual human pull requests.
 
 [ci-workflow]: .github/workflows/ci-workflow.yaml
 
 ## Context budget and prompt efficiency
 
 `AGENTS.md` enters every dispatched agent's prompt. The `context-budget`
-rule's `agents-md` warn limit in `.skillsaw.yaml` triggers the finding;
+`agents-md` warn limit in `.skillsaw.yaml` triggers the finding;
 [`scripts/check_baseline_ratchet.py`](scripts/check_baseline_ratchet.py)
-rejects a `.skillsaw-baseline.json` ceiling increase.
+rejects `.skillsaw-baseline.json` ceiling increases.
 
 1. **Respect the prompt context budget.** Never raise or delete a
    `.skillsaw-baseline.json` ceiling row for an existing file. After a
@@ -98,10 +100,9 @@ create, modify, or consolidate entries within `AGENTS.md` itself.
 ### Examples of sibling entries
 
 A rule's siblings are other rules in `AGENTS.md`; a `docs/`
-document's siblings are other governed Markdown files; a skill
-file's siblings are other `.agents/skills/` files; a module README's
-siblings are other module READMEs and `docs/` documents
-describing it.
+document's are other governed Markdown files; a skill
+file's are other `.agents/skills/` files; a module README's
+are other module READMEs and `docs/` documents describing it.
 
 ## Specification document hierarchy
 
@@ -116,7 +117,7 @@ not the list, defines membership.
 - `docs/architecture/components.md` — component architecture,
   interfaces, and cross-cutting concerns.
 - [`docs/architecture/git-integration.md`][git-integration-doc] — Git
-  and project-repository integration.
+  and project integration.
 - [`docs/architecture/validation-rules.md`][validation-rules-doc] — lifecycle
   validation contract.
 - [`docs/architecture/drafting-table-wms.md`][drafting-table-wms-doc] —
@@ -127,12 +128,12 @@ not the list, defines membership.
   sequence diagrams, testing strategy.
 - `docs/architecture/drafting-table-ux.md` — stable interaction
   contract for the first Drafting Table.
-- [`docs/architecture/agent-harness/`][agent-harness-doc] — Agent
-  Harness Adapter Contract and per-harness bindings.
+- [`docs/architecture/agent-harness/`][agent-harness-doc] —
+  Adapter Contract and per-harness bindings.
 - [`docs/architecture/related-work.md`][related-work-doc] —
-  projects informing the design.
+  related projects.
 - [`docs/architecture/evaluation-corpus.md`][evaluation-corpus-doc] —
-  evaluation corpus schema and contract.
+  evaluation corpus contract.
 - `docs/architecture/open-questions.md` — unresolved design questions
   across all areas.
 - `docs/decisions/` — architecture decision records.
