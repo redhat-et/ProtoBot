@@ -1318,13 +1318,12 @@ verified closure. No human closure gate is required.
 
 ## Adoption path
 
-This document is a proposal; nothing here authorizes implementation. If V2
-is adopted, rollout proceeds in independently gated stages, each separately
-reviewed. Issue #346 tracks the discussion and adoption scope.
+[ADR-0004](../decisions/0004-adopt-protobot-v2.md) adopts V2. Rollout proceeds in
+independently gated stages, each separately reviewed. Issue #346 tracks the
+discussion and adoption scope.
 
-1. **Proceed decision.** Record the decision to build and evaluate V2 within
-   a stated scope. V1 specifications and accepted ADRs remain the current
-   contracts until V2 is adopted and supersedes them.
+1. **Proceed decision.** ADR-0004 records the decision to build and evaluate
+   V2 in four milestones.
 2. **Validator.** Rework `ears-manager` into the V2 validator, retaining
    useful validation code and replacing its V1 contract
    ([Validator](#validator)). It is deterministic and network-free, so it is
