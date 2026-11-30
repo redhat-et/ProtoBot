@@ -98,7 +98,12 @@ def _write_local_environment(repo_dir: Path, entries: tuple[str, ...] = ()) -> N
     bin_dir.mkdir(parents=True, exist_ok=True)
     (environment / "pyvenv.cfg").write_text(
         f"version_info = {sys.version_info.major}.{sys.version_info.minor}."
-        f"{sys.version_info.micro}.final.0\n",
+        f"{sys.version_info.micro}.final.0\n"
+        # Entries such as ``python scripts/check_baseline_ratchet.py``
+        # run the real script through ``bin/python``. Without system
+        # site-packages the fake environment cannot import its declared
+        # dependencies (for example PyYAML).
+        "include-system-site-packages = true\n",
         encoding="utf-8",
     )
     python_link = bin_dir / "python"
