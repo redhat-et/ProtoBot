@@ -12,19 +12,12 @@
 # -a` against the genuine hook repositories. This suite instead
 # verifies the wrapper's own contract:
 #
-#   * the offline cache pre-flight fails closed with an actionable
-#     message when a hook repository/revision or local hook dependency
-#     environment is missing, and is skipped entirely with --online;
-#   * --check-parity validates both configurations
-#     (.pre-commit-config.yaml and .github/pre-commit-ci.yaml; a
-#     missing CI configuration is merge skew and is skipped) and the
-#     cache without running any hooks;
 #   * --all-files / --files / bare invocation translate to one
 #     `pre-commit run --config <path> <scope>` invocation per existing
 #     configuration, including the changed-vs-HEAD (not staged-only)
 #     default scope;
-#   * ZIZMOR_NO_ONLINE_AUDITS and PRE_COMMIT_HOME are exported
-#     correctly for offline and --online runs;
+#   * ZIZMOR_NO_ONLINE_AUDITS is exported correctly for offline and
+#     --online runs;
 #   * this repository's own `repo: local` `language: system` hooks
 #     still run correctly through the full wrapper -> pre-commit ->
 #     local-hook chain once the cache is warm. gofmt and go-vet moved
@@ -70,7 +63,6 @@ fi
 LAST_CONFIG_PATH="${REPO_ROOT}/${LAST_CONFIG}"
 
 WORKDIR="$(mktemp -d)"
-EMPTY_CACHE="${WORKDIR}/empty-cache"
 WARM_CACHE="${WORKDIR}/warm-cache"
 STUB_BIN="${WORKDIR}/stub-bin"
 STUB_CAPTURE="${WORKDIR}/stub-capture"
@@ -142,7 +134,6 @@ with open(os.path.join(capture_dir, "argv"), "w") as fh:
     fh.write("\n".join(sys.argv) + "\n")
 with open(os.path.join(capture_dir, "env"), "w") as fh:
     fh.write("ZIZMOR_NO_ONLINE_AUDITS=" + os.environ.get("ZIZMOR_NO_ONLINE_AUDITS", "<unset>") + "\n")
-    fh.write("PRE_COMMIT_HOME=" + os.environ.get("PRE_COMMIT_HOME", "<unset>") + "\n")
 sys.exit(int(os.environ.get("STUB_EXIT_CODE", "0")))
 STUB
 chmod +x "${STUB_BIN}/pre-commit"
@@ -159,20 +150,13 @@ fail_test() {
     FAIL=$((FAIL + 1))
 }
 
-# Run lint.py against the *real* configurations with an empty cache
-# directory (no db.db at all), network assumed unavailable.
-run_with_empty_cache() {
-    PRE_COMMIT_HOME="${EMPTY_CACHE}" env -u CI "${PYTHON}" "${LINT}" "$@" 2>&1
-}
-
 # Run lint.py against the real configurations through the stub
-# `pre-commit`, with the fake warm cache so the pre-flight passes.
+# `pre-commit`.
 run_with_stub() {
     rm -rf "${STUB_CAPTURE}"
     mkdir -p "${STUB_CAPTURE}"
     local rc=0
     PATH="${STUB_BIN}:${PATH}" \
-        PRE_COMMIT_HOME="${WARM_CACHE}" \
         STUB_CAPTURE_DIR="${STUB_CAPTURE}" \
         env -u CI "${PYTHON}" "${LINT}" "$@" >/dev/null 2>&1 || rc=$?
     return "${rc}"
@@ -185,70 +169,6 @@ captured_argv() {
 captured_env() {
     cat "${STUB_CAPTURE}/env" 2>/dev/null
 }
-
-# ── Cache pre-flight ─────────────────────────────────────────────
-
-echo "── Cache pre-flight (offline) ────────────────────────────"
-
-preflight_rc=0
-preflight_output="$(run_with_empty_cache --check-parity)" || preflight_rc=$?
-missing_repos_ok=true
-while IFS= read -r repo_url; do
-    [[ -z "${repo_url}" ]] && continue
-    if ! echo "${preflight_output}" | grep -qF "${repo_url}"; then
-        missing_repos_ok=false
-    fi
-# The missing-revision report must name every non-local repository
-# from BOTH configuration files; a file that does not exist is merge
-# skew and is skipped.
-done < <("${PYTHON}" - "${REPO_ROOT}" <<'PY'
-import sys
-from pathlib import Path
-
-import yaml
-
-root = Path(sys.argv[1])
-for name in (".pre-commit-config.yaml", ".github/pre-commit-ci.yaml"):
-    config_path = root / name
-    if not config_path.exists():
-        continue
-    with open(config_path) as fh:
-        config = yaml.safe_load(fh)
-    for entry in config.get("repos", []):
-        repo = entry.get("repo", "")
-        if repo not in ("local", "meta"):
-            print(repo)
-PY
-)
-
-if [[ "${preflight_rc}" -ne 0 ]] \
-    && echo "${preflight_output}" | grep -qF "pre-commit install-hooks" \
-    && ${missing_repos_ok}; then
-    pass_test "cache-miss: --check-parity fails closed and names every missing repo + bootstrap command"
-else
-    fail_test "cache-miss" "expected non-zero exit naming all missing repos and the bootstrap command (exit ${preflight_rc})"
-    echo "${preflight_output}" | tail -10 | sed 's/^/    /'
-fi
-
-online_parity_rc=0
-online_parity_output="$(run_with_empty_cache --check-parity --online)" || online_parity_rc=$?
-if [[ "${online_parity_rc}" -eq 0 ]] \
-    && echo "${online_parity_output}" | grep -qF "PARITY CHECK PASSED"; then
-    pass_test "--check-parity --online skips the cache gate and validates the config"
-else
-    fail_test "check-parity-online" "expected exit 0 with PARITY CHECK PASSED (exit ${online_parity_rc})"
-    echo "${online_parity_output}" | tail -10 | sed 's/^/    /'
-fi
-
-warm_parity_rc=0
-warm_parity_output="$(PRE_COMMIT_HOME="${WARM_CACHE}" env -u CI "${PYTHON}" "${LINT}" --check-parity)" || warm_parity_rc=$?
-if [[ "${warm_parity_rc}" -eq 0 ]] \
-    && echo "${warm_parity_output}" | grep -qF "PARITY CHECK PASSED"; then
-    pass_test "--check-parity passes offline once every configured repo/revision is cached"
-else
-    fail_test "check-parity-warm" "expected exit 0 with PARITY CHECK PASSED (exit ${warm_parity_rc})"
-    echo "${warm_parity_output}" | tail -10 | sed 's/^/    /'
-fi
 
 # ── CLI argument mapping ─────────────────────────────────────────
 
@@ -305,9 +225,8 @@ echo ""
 echo "── Environment propagation ───────────────────────────────"
 
 run_with_stub --all-files
-if captured_env | grep -qF "ZIZMOR_NO_ONLINE_AUDITS=true" \
-    && captured_env | grep -qF "PRE_COMMIT_HOME=${WARM_CACHE}"; then
-    pass_test "offline runs export ZIZMOR_NO_ONLINE_AUDITS=true and PRE_COMMIT_HOME"
+if captured_env | grep -qF "ZIZMOR_NO_ONLINE_AUDITS=true"; then
+    pass_test "offline runs export ZIZMOR_NO_ONLINE_AUDITS=true"
 else
     fail_test "env-offline" "unexpected env: $(captured_env | tr '\n' ' ')"
 fi

@@ -221,10 +221,6 @@ all requested pins before writing, so validation or resolution failures leave
 files unchanged. It then atomically replaces each changed file separately,
 not as a multi-file filesystem transaction.
 
-On ProtoBot, `scripts/pre_commit_cache.py` also pins the release: update
-`AGENTS_REF`, `UPSTREAM_SCRIPT_SHA256`, and `PRECOMMIT_VERSION` there with
-the harness pins (`.fullsend/README.md#updating-the-pins`).
-
 For reusable-workflow pins, the target matches when both the 40-character
 commit SHA and release tag match. Single- and double-quoted references retain
 their quotes, with the release comment outside the YAML scalar. Updating a stale
