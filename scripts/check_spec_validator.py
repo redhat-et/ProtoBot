@@ -9,9 +9,13 @@ hold the dependencies. The working tree is compared against the default
 base: the merge base of ``HEAD`` with the first of ``GITHUB_BASE_SHA``,
 ``origin/$GITHUB_BASE_REF``, ``$GITHUB_BASE_REF``, ``upstream/main``,
 ``origin/main``, or ``main`` that resolves (see
-``scripts/git_base.py``). When none resolves the tree is compared with
-``HEAD`` itself, the base-relative checks (text immutability, deletion,
-replacement) cannot fire, and a note says so on stderr.
+``scripts/git_base.py``). When none resolves and ``CI`` is not
+``true``, the tree is compared with ``HEAD`` itself, the base-relative
+checks (text immutability, deletion, replacement) cannot fire, and a
+note says so on stderr. Under ``CI=true`` that same fallback instead
+fails closed with a diagnostic naming the missing inputs, so a pull
+request cannot delete a specification record and get a green check
+simply because no base resolved.
 Set ``PROTOBOT_VALIDATOR_BASE`` to compare against another revision; a
 value starting with ``-`` (option injection) or containing ``:`` (path
 smuggling) is rejected.
@@ -54,6 +58,25 @@ FALLBACK_NOTE = (
     "note: no default-branch ref resolved; comparing the working tree with "
     "HEAD, so base-relative checks are skipped"
 )
+CI_MISSING_BASE_MESSAGE = (
+    "no comparison base resolved: GITHUB_BASE_SHA, GITHUB_BASE_REF, and the "
+    f"default branch candidates ({', '.join(DEFAULT_BASE_CANDIDATES)}) are "
+    "all missing or unresolvable; refusing to compare the working tree "
+    "with HEAD in CI"
+)
+
+
+def _ci_is_enabled(environ: dict[str, str]) -> bool:
+    """Return whether *environ* explicitly enables CI's fail-closed mode.
+
+    Mirrors ``scripts/lint.py``'s and
+    ``scripts/check_harness_integrity.py``'s identically named helper,
+    which establishes this repository's ``CI=true`` convention. Takes
+    the already-resolved environment mapping (rather than reading
+    ``os.environ`` directly) so callers and tests can pass an
+    isolated environment the same way ``resolve_base`` and ``check`` do.
+    """
+    return environ.get("CI", "").strip().casefold() == "true"
 
 
 def resolve_base(
@@ -140,6 +163,9 @@ def check(repo_root: Path = REPO_ROOT, env: dict[str, str] | None = None) -> int
         return 1
     base, base_is_head = resolve_base(repo_root, env)
     if base == "HEAD" and base_is_head and not override:
+        if _ci_is_enabled(environ):
+            print(CI_MISSING_BASE_MESSAGE, file=sys.stderr)
+            return 1
         print(FALLBACK_NOTE, file=sys.stderr)
     with tempfile.TemporaryDirectory(prefix="protobot-validator-") as tmp:
         binary = Path(tmp) / "validator"
