@@ -10,6 +10,13 @@ import (
 	"github.com/redhat-et/protobot/validator/internal/testutil"
 )
 
+// invalidIDGuidanceSuffix is the remediation guidance that the validator
+// appends to every "invalid requirement ID" diagnostic message. Table rows
+// below reuse this constant instead of repeating the literal so that a
+// wording change only requires updating the message in identifiers.go and
+// this constant, not every table row.
+const invalidIDGuidanceSuffix = "with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence."
+
 func TestValidateRequirementIDs(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -33,7 +40,7 @@ func TestValidateRequirementIDs(t *testing.T) {
 			wantCodes: []string{CodeInvalidID},
 			wantIDs:   []string{"REQ-api-00001"},
 			wantMessages: []string{
-				`Requirement ID "REQ-api-00001" is invalid. Use REQ-<SCOPE>-<NNNNN> with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
+				`Requirement ID "REQ-api-00001" is invalid. Use REQ-<SCOPE>-<NNNNN> ` + invalidIDGuidanceSuffix,
 			},
 		},
 		{
@@ -44,7 +51,7 @@ func TestValidateRequirementIDs(t *testing.T) {
 			wantCodes: []string{CodeInvalidID},
 			wantIDs:   []string{"API-00001"},
 			wantMessages: []string{
-				`Requirement ID "API-00001" is invalid. Use REQ-<SCOPE>-<NNNNN> with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
+				`Requirement ID "API-00001" is invalid. Use REQ-<SCOPE>-<NNNNN> ` + invalidIDGuidanceSuffix,
 			},
 		},
 		{
@@ -55,7 +62,7 @@ func TestValidateRequirementIDs(t *testing.T) {
 			wantCodes: []string{CodeInvalidID},
 			wantIDs:   []string{"REQ-API-42"},
 			wantMessages: []string{
-				`Requirement ID "REQ-API-42" is invalid. Use REQ-<SCOPE>-<NNNNN> with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
+				`Requirement ID "REQ-API-42" is invalid. Use REQ-<SCOPE>-<NNNNN> ` + invalidIDGuidanceSuffix,
 			},
 		},
 		{
@@ -66,7 +73,7 @@ func TestValidateRequirementIDs(t *testing.T) {
 			wantCodes: []string{CodeInvalidID},
 			wantIDs:   []string{""},
 			wantMessages: []string{
-				`Requirement ID "" is invalid. Use REQ-<SCOPE>-<NNNNN> with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
+				`Requirement ID "" is invalid. Use REQ-<SCOPE>-<NNNNN> ` + invalidIDGuidanceSuffix,
 			},
 		},
 		{
@@ -77,6 +84,10 @@ func TestValidateRequirementIDs(t *testing.T) {
 			},
 			wantCodes: []string{CodeDuplicateID, CodeDuplicateID},
 			wantIDs:   []string{"REQ-API-00001", "REQ-API-00001"},
+			wantMessages: []string{
+				`Requirement ID "REQ-API-00001" is declared more than once (spec/requirements/REQ-API-00001.yaml, spec/requirements/copy.yaml).`,
+				`Requirement ID "REQ-API-00001" is declared more than once (spec/requirements/REQ-API-00001.yaml, spec/requirements/copy.yaml).`,
+			},
 		},
 		{
 			name: "invalid id is not indexed as a duplicate",
@@ -87,14 +98,17 @@ func TestValidateRequirementIDs(t *testing.T) {
 			wantCodes: []string{CodeInvalidID, CodeInvalidID},
 			wantIDs:   []string{"bad", "bad"},
 			wantMessages: []string{
-				`Requirement ID "bad" is invalid. Use REQ-<SCOPE>-<NNNNN> with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
-				`Requirement ID "bad" is invalid. Use REQ-<SCOPE>-<NNNNN> with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
+				`Requirement ID "bad" is invalid. Use REQ-<SCOPE>-<NNNNN> ` + invalidIDGuidanceSuffix,
+				`Requirement ID "bad" is invalid. Use REQ-<SCOPE>-<NNNNN> ` + invalidIDGuidanceSuffix,
 			},
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.wantMessages) != len(tc.wantCodes) {
+				t.Fatalf("test case %q: slice length mismatch: wantCodes=%d, wantMessages=%d", tc.name, len(tc.wantCodes), len(tc.wantMessages))
+			}
 			diagnostics := Validate(snapshotFromIDs(tc.ids))
 			got := identifierDiagnostics(diagnostics)
 			if len(got) != len(tc.wantCodes) {
@@ -110,10 +124,8 @@ func TestValidateRequirementIDs(t *testing.T) {
 				if got[i].Field != "id" {
 					t.Errorf("field=%q, want id", got[i].Field)
 				}
-				if i < len(tc.wantMessages) {
-					if got[i].Message != tc.wantMessages[i] {
-						t.Errorf("message=%q, want %q", got[i].Message, tc.wantMessages[i])
-					}
+				if got[i].Message != tc.wantMessages[i] {
+					t.Errorf("message=%q, want %q", got[i].Message, tc.wantMessages[i])
 				}
 			}
 			if len(tc.wantCodes) == 2 && tc.wantCodes[0] == CodeDuplicateID {
