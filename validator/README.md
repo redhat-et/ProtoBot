@@ -26,6 +26,20 @@ immutability against comparison base, and shared path taxonomy classifier
 (issues #376, #381, #383, #385, #387, #388, #390, #392, #395, #397, #399,
 \#402, #459, #462, #463, #468, #471, #479, #497, and #475). The command line
 accepts the checkout path and comparison base.
+
+`internal/splitgate` implements the always-running split gate and
+deterministic check-profile selector from the Check profiles and Appendix
+B: Reference checks sections of ProtoBotV2.md (#377). It reads the paths
+that changed between a comparison base and `HEAD` with rename detection
+disabled, covering both sides of the comparison, classifies them with
+`taxonomy.Evaluate`, and fails the gate immediately on a diff containing
+both Specification-class and Implementation-class paths. Otherwise it
+deterministically selects the specification profile for a diff with any
+Specification-class paths, or the implementation profile for a diff with
+none, including a diff that is process-only (such as docs-only) or
+process plus implementation. It has no CLI wiring yet; downstream
+workflow integration is tracked separately (#380, #382).
+
 It reads requirement and interface YAML records from `spec/requirements/` and
 `spec/interfaces/` in the target checkout. Missing directories are treated as
 empty. Unreadable files, non-YAML entries, `.yaml` records larger than 1 MiB,
