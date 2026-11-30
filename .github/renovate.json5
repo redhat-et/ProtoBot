@@ -31,6 +31,16 @@
       "versioningTemplate": "pep440",
     },
   ],
+  // The built-in pre-commit manager only matches .pre-commit-config.yaml
+  // by default. ADR-0005 adds .github/pre-commit-ci.yaml as a second
+  // pre-commit configuration, so extend the manager's file patterns to
+  // cover it too; otherwise Renovate cannot update its hook revs.
+  "pre-commit": {
+    "managerFilePatterns": [
+      "/(^|/)\\.pre-commit-config\\.ya?ml$/",
+      "/(^|/)\\.github/pre-commit-ci\\.yaml$/",
+    ],
+  },
   // Give newly released dependencies time to receive initial security review.
   "minimumReleaseAge": "10 days",
   "lockFileMaintenance": {
