@@ -94,25 +94,26 @@ func TestClassifyNormalizationAndTraversal(t *testing.T) {
 		path string
 		want Class
 	}{
-		// Path traversal resolving outside or to another class
+		// Path traversal: unnormalized paths with traversal segments or
+		// escaping the root are rejected as Implementation-class
 		{"spec/../src/app.go", ClassImplementation},
-		{"docs/../Vision.md", ClassSpecification},
-		{"spec/../AGENTS.md", ClassProcess},
+		{"docs/../Vision.md", ClassImplementation},
+		{"spec/../AGENTS.md", ClassImplementation},
 		{"../spec/requirements/req-001.yaml", ClassImplementation},
 		{"..", ClassImplementation},
 		{".", ClassImplementation},
 		{"", ClassImplementation},
-		{"sub/../spec/requirements/req-001.yaml", ClassSpecification},
+		{"sub/../spec/requirements/req-001.yaml", ClassImplementation},
 		{"sub/../../spec/requirements/req-001.yaml", ClassImplementation},
 
-		// Leading slash / absolute paths
+		// Leading slash / absolute paths are rejected as Implementation-class
 		{"/spec/requirements/req-001.yaml", ClassImplementation},
 		{"/Vision.md", ClassImplementation},
 		{"/AGENTS.md", ClassImplementation},
 
-		// Duplicate slashes
-		{"spec//requirements/req-001.yaml", ClassSpecification},
-		{"ci//tasks/classify.sh", ClassProcess},
+		// Duplicate slashes differ from cleaned form and are rejected as Implementation-class
+		{"spec//requirements/req-001.yaml", ClassImplementation},
+		{"ci//tasks/classify.sh", ClassImplementation},
 		{"src//main.go", ClassImplementation},
 
 		// Mixed-case variants of exact-match entries

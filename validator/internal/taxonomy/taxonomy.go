@@ -53,14 +53,15 @@ var processPrefixes = []string{
 }
 
 // Classify returns the taxonomy class of a checkout-relative path. Paths
-// use forward-slash separators, as produced by Git. Paths are normalized
-// with path.Clean; absolute paths, directory traversal escaping the root,
-// and paths matching neither the Specification nor the Process rules are
-// Implementation-class, which includes everything else such as src/** and
-// tests/**.
+// use forward-slash separators, as produced by Git. Paths must be in clean,
+// normalized form; any path that is empty, absolute, contains a traversal
+// segment (".."), or differs from its path.Clean form is rejected as
+// Implementation-class. Paths matching neither the Specification nor the
+// Process rules are Implementation-class, which includes everything else
+// such as src/** and tests/**.
 func Classify(rawPath string) Class {
 	p := path.Clean(rawPath)
-	if p == "." || p == ".." || strings.HasPrefix(p, "../") || path.IsAbs(p) {
+	if rawPath == "" || rawPath != p || p == "." || strings.Contains(p, "..") || path.IsAbs(p) {
 		return ClassImplementation
 	}
 	if specificationExact[p] || hasAnyPrefix(p, specificationPrefixes) {
