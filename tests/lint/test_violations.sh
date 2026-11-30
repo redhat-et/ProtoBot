@@ -12,6 +12,10 @@
 # -a` against the genuine hook repositories. This suite instead
 # verifies the wrapper's own contract:
 #
+#   * --check-parity validates both configurations
+#     (.pre-commit-config.yaml and .github/pre-commit-ci.yaml; a
+#     missing CI configuration is merge skew and is skipped) with the
+#     real `pre-commit`, without running any hooks;
 #   * --all-files / --files / bare invocation translate to one
 #     `pre-commit run --config <path> <scope>` invocation per existing
 #     configuration, including the changed-vs-HEAD (not staged-only)
@@ -20,8 +24,8 @@
 #     --online runs;
 #   * this repository's own `repo: local` `language: system` hooks
 #     still run correctly through the full wrapper -> pre-commit ->
-#     local-hook chain once the cache is warm. gofmt and go-vet moved
-#     to .github/pre-commit-ci.yaml in the ADR-0005 cutover, so their
+#     local-hook chain. gofmt and go-vet moved to
+#     .github/pre-commit-ci.yaml in the ADR-0005 cutover, so their
 #     wiring is asserted through the CI configuration invocation;
 #     check-portable-null-device stays in the gate.
 #
@@ -169,6 +173,23 @@ captured_argv() {
 captured_env() {
     cat "${STUB_CAPTURE}/env" 2>/dev/null
 }
+
+# ── Configuration parity ─────────────────────────────────────────
+
+echo ""
+echo "── Configuration parity ──────────────────────────────────"
+
+# The real wrapper, real configurations, and real `pre-commit`: no
+# stub on PATH and no PRE_COMMIT_HOME, because
+# `pre-commit validate-config` needs no hook cache.
+parity_rc=0
+parity_output="$(env -u CI "${PYTHON}" "${LINT}" --check-parity 2>&1)" || parity_rc=$?
+if [[ "${parity_rc}" -eq 0 ]] && echo "${parity_output}" | grep -qF "PARITY CHECK PASSED"; then
+    pass_test "--check-parity validates the real configurations with the real pre-commit"
+else
+    fail_test "check-parity" "expected exit 0 with PARITY CHECK PASSED (exit ${parity_rc})"
+    echo "${parity_output}" | tail -10 | sed 's/^/    /'
+fi
 
 # ── CLI argument mapping ─────────────────────────────────────────
 

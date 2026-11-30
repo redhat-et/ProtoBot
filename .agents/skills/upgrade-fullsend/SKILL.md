@@ -227,6 +227,10 @@ their quotes, with the release comment outside the YAML scalar. Updating a stale
 pin preserves its existing comment separator; if absent, the updater adds one
 space before and after the hash.
 
+On ProtoBot, also compare `FULLSEND_PRE_COMMIT_VERSION` in
+`scripts/lint.py` with the `PRECOMMIT_VERSION` in the target release's
+`images/sandbox/Containerfile`, and update the constant when they differ.
+
 ## Step 6: Verify and document the upgrade
 
 Read [the verification reference](references/verification.md) and run its

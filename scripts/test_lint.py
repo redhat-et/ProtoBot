@@ -37,13 +37,16 @@ def _init_repo(repo: Path) -> None:
 
 
 class HarnessOverlayTests(unittest.TestCase):
-    """The Fullsend harness overlays carry no pre-commit cache bootstrap.
+    """The Fullsend harness overlays carry no retired cache bootstrap.
 
     Issue #581 retires the bootstrap (ADR-0005 item 6): the overlays
-    must not run a warm-up pre-script, copy host files into the
-    sandbox, or pin ``PRE_COMMIT_HOME`` there. Like the workflow
-    contract tests below, the check parses file text so it needs no
-    PyYAML (the gate runs this file as a ``language: system`` hook).
+    must not copy host files into the sandbox or pin
+    ``PRE_COMMIT_HOME`` there. The ``pre_script`` slot itself stays
+    free for the branch-sync pre-script (#549), so the guard rejects
+    only the retired bootstrap artifacts, not any local pre-script.
+    Like the workflow contract tests below, the check parses file
+    text so it needs no PyYAML (the gate runs this file as a
+    ``language: system`` hook).
     """
 
     _OVERLAYS = (
@@ -51,11 +54,23 @@ class HarnessOverlayTests(unittest.TestCase):
         ".fullsend/harness/fix.yaml",
     )
 
-    def test_overlays_set_no_bootstrap_keys(self) -> None:
+    # Retired bootstrap artifacts: the two pre-script wrappers, the
+    # cache builder they invoked, and the overlay keys that seeded
+    # the sandbox with host files or a pinned PRE_COMMIT_HOME.
+    _RETIRED_BOOTSTRAP_KEYS = (
+        "pre-code-cache",
+        "pre-fix-cache",
+        "pre_commit_cache",
+        "pre-commit-cache",
+        "host_files",
+        "PRE_COMMIT_HOME",
+    )
+
+    def test_overlays_carry_no_retired_cache_bootstrap(self) -> None:
         for name in self._OVERLAYS:
             with self.subTest(overlay=name):
                 text = (checker.REPO_ROOT / name).read_text(encoding="utf-8")
-                for key in ("pre_script", "host_files", "PRE_COMMIT_HOME"):
+                for key in self._RETIRED_BOOTSTRAP_KEYS:
                     with self.subTest(key=key):
                         self.assertNotIn(key, text)
 

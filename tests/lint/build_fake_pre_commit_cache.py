@@ -83,7 +83,7 @@ def _hook_executable(entry: str) -> str | None:
 
 
 def _write_local_environment(repo_dir: Path, entries: tuple[str, ...] = ()) -> None:
-    """Write a Python environment that passes the pre-flight health check.
+    """Write a Python environment that passes pre-commit's install-state and health check.
 
     ``_hook_installed`` in pre-commit's repository module requires a
     ``pyvenv.cfg`` whose ``version_info`` matches what ``bin/python``

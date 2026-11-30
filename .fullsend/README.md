@@ -7,23 +7,37 @@ in the Fullsend repository.
 
 ## Offline lint runs
 
-Agent sandboxes deny VCS access. The sandbox gate command is the direct
-`pre-commit run --files <changed files>` invocation against the gate
+Agent sandboxes deny VCS access and reach PyPI. The sandbox gate command is the
+direct `pre-commit run --files <changed files>` invocation against the gate
 configuration, `.pre-commit-config.yaml`. The gate holds only `repo: local`
 hooks, so it needs no VCS clone.
 
 The wrapper script `scripts/lint.py` runs every existing configuration. The CI
 configuration, `.github/pre-commit-ci.yaml`, holds hooks that need a VCS clone.
-Therefore a `scripts/lint.py` run needs network access (`--online`) or a warm
-hook cache. When the cache is cold and network access is unavailable, run the
-direct gate command instead of `scripts/lint.py`.
+Therefore a `scripts/lint.py` run needs network access or a warm hook cache.
+The `--online` flag allows zizmor's online audits only. When the cache is cold
+and network access is unavailable, run the direct gate command instead of
+`scripts/lint.py`.
 
-The harness overlays seed no hook cache. A developer who wants a warm cache
-runs `pre-commit install-hooks` for each configuration with network access. The
-`--check-parity` flag validates both configurations and needs no cache.
+A developer who wants a warm cache runs `pre-commit install-hooks` for the
+gate configuration and
+`pre-commit install-hooks --config .github/pre-commit-ci.yaml` for the CI
+configuration with network access. The `--check-parity` flag validates both
+configurations and needs no cache.
 
 ## Pre-script slot
 
 The local harness overlays set no `pre_script`, so the pinned base harness
 `pre_script` applies. The `pre_script` slot in `harness/fix.yaml` is available
 for the branch-sync pre-script in issue #549.
+
+A local `pre_script` replaces the base value instead of chaining, so a new
+pre-script must run the base script itself. Fullsend fetches the base
+`pre_script` from the pinned tag. The `#sha256=` fragment covers the harness
+YAML only, not the script.
+
+## Version pin
+
+`FULLSEND_PRE_COMMIT_VERSION` in `scripts/lint.py` must equal the
+`PRECOMMIT_VERSION` in Fullsend's `images/sandbox/Containerfile`. Update the
+constant when Fullsend changes the sandbox pre-commit version.

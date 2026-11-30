@@ -29,7 +29,7 @@ Usage::
     python scripts/lint.py --files a.py b.yaml         # specific files
     python scripts/lint.py                             # changed files vs HEAD
     python scripts/lint.py --check-parity              # validate configurations
-    python scripts/lint.py --online                    # allow network access
+    python scripts/lint.py --online                    # allow zizmor's online audits
     python scripts/lint.py --online-if-ci              # --online when CI=true
     python scripts/lint.py --print-pre-commit-version  # pinned version
     python scripts/lint.py --print-fullsend-pre-commit-version  # Fullsend pin
@@ -68,7 +68,9 @@ PRE_COMMIT_VERSION = "4.6.2"
 # The pre-commit version the Fullsend sandbox image ships and the
 # Fullsend runner post-script installs when no executable resolves.
 # gate-rehearsal installs this version, reading it through
-# --print-fullsend-pre-commit-version.
+# --print-fullsend-pre-commit-version. Its source of truth is
+# PRECOMMIT_VERSION in Fullsend's images/sandbox/Containerfile; a
+# Fullsend sandbox pre-commit change requires updating this constant.
 FULLSEND_PRE_COMMIT_VERSION = "4.5.1"
 
 
@@ -344,8 +346,8 @@ def main(argv: list[str] | None = None) -> int:
         "--online",
         action="store_true",
         help=(
-            "allow network access: let pre-commit fetch missing hook "
-            "repositories itself and allow zizmor's online audits"
+            "allow zizmor's online audits (offline runs set "
+            "ZIZMOR_NO_ONLINE_AUDITS=true)"
         ),
     )
     online_group.add_argument(
