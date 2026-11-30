@@ -127,6 +127,9 @@ func scanFeatureFile(path, uri string) (FeatureTags, error) {
 			for _, line := range pendingTagLines {
 				for _, field := range strings.Fields(line) {
 					id, ok := strings.CutPrefix(field, "@req:")
+					// Malformed or empty tags (e.g. "@req:" with no ID) are
+					// intentionally ignored here as a scoping decision; structural
+					// validation of requirement tags lives in validator/internal/testtags.
 					if !ok || id == "" {
 						continue
 					}
