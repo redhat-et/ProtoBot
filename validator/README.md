@@ -21,11 +21,11 @@ The design is the [ProtoBot V2 validator][design]. This module implements the
 command line, spec directory reader, record schema checks, relationship-type
 allowlist, relationship acyclicity, replacement and retirement rules,
 reference resolution, EARS shape checks, requirement identifier checks,
-basename-to-id and basename-to-name matching, and parsed-text
-immutability against comparison base
-(issues #381, #383, #385, #387, #388, #390, #392, #395, #397, #399, #402,
-\#459, #462, #463, #468, #471, #479, #497, and #475). The command line accepts
-the checkout path and comparison base.
+basename-to-id and basename-to-name matching, parsed-text
+immutability against comparison base, and shared path taxonomy classifier
+(issues #376, #381, #383, #385, #387, #388, #390, #392, #395, #397, #399,
+\#402, #459, #462, #463, #468, #471, #479, #497, and #475). The command line
+accepts the checkout path and comparison base.
 It reads requirement and interface YAML records from `spec/requirements/` and
 `spec/interfaces/` in the target checkout. Missing directories are treated as
 empty. Unreadable files, non-YAML entries, `.yaml` records larger than 1 MiB,
