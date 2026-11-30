@@ -14,8 +14,10 @@
   there. Do not add them under `.claude/` directly.
 - If `pre-commit run --files FILE [FILE ...]` cannot run, do not
   claim gate or merge-time CI checks passed, do not hand-format
-  files instead, and list the failing command, why, and each skipped
-  gate check in the pull request body.
+  files, and list the failing command, why, and each skipped
+  gate check in the pull request body. If
+  [scripts/lint.py](scripts/lint.py) cannot run, do not claim the CI
+  configuration passed, even if the gate configuration did.
 
 ## Workflow files and CI boundaries
 
@@ -95,11 +97,11 @@ create, modify, or consolidate entries within `AGENTS.md` itself.
 
 ### Examples of sibling entries
 
-A rule's siblings are the other rules in `AGENTS.md`; a `docs/`
+A rule's siblings are other rules in `AGENTS.md`; a `docs/`
 document's siblings are other governed Markdown files; a skill
 file's siblings are other `.agents/skills/` files; a module README's
-siblings are other module READMEs and the `docs/` documents
-describing the module.
+siblings are other module READMEs and `docs/` documents
+describing it.
 
 ## Specification document hierarchy
 
@@ -116,11 +118,11 @@ not the list, defines membership.
 - [`docs/architecture/git-integration.md`][git-integration-doc] — Git
   and project-repository integration.
 - [`docs/architecture/validation-rules.md`][validation-rules-doc] — lifecycle
-  validation, authorization, transition, and rejection contract.
+  validation contract.
 - [`docs/architecture/drafting-table-wms.md`][drafting-table-wms-doc] —
-  backend-neutral Drafting Table WMS operations and fixture.
+  Drafting Table WMS contract.
 - [`docs/architecture/jobsite-sandbox.md`][jobsite-sandbox-doc] —
-  Job Site sandbox contract and local conformance suite.
+  Job Site sandbox contract.
 - `docs/architecture/user-interaction-flow.md` — phase details,
   sequence diagrams, testing strategy.
 - `docs/architecture/drafting-table-ux.md` — stable interaction
@@ -130,7 +132,7 @@ not the list, defines membership.
 - [`docs/architecture/related-work.md`][related-work-doc] —
   projects informing the design.
 - [`docs/architecture/evaluation-corpus.md`][evaluation-corpus-doc] —
-  versioned evaluation fixture schema and result contract.
+  evaluation corpus schema and contract.
 - `docs/architecture/open-questions.md` — unresolved design questions
   across all areas.
 - `docs/decisions/` — architecture decision records.
@@ -162,7 +164,7 @@ rules:
    deployment topology (single-player, multi-player, web),
    security posture (credential isolation, sandbox
    constraints), and persistent state (all stores in the
-   Architecture).
+   Architecture) where relevant.
 
 3. **Review agents must check cross-document coverage.** When
    reviewing a PR that creates or modifies a specification
@@ -263,7 +265,7 @@ must:
    fields (`Affected interfaces`, `Observable at the named boundary alone`)
    onto ADR-0002 persistence fields (`applies_to`, `verification.mode`).
    Do not demand persistence fields from host-independent skills;
-   emit required properties as fields, not only as prose.
+   emit required properties as fields, not as prose.
 
 5. **Review agents must check skill-to-spec alignment.** When
    reviewing a PR that creates or modifies a skill file, verify
