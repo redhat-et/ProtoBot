@@ -10,7 +10,8 @@ in the Fullsend repository.
 Agent sandboxes deny VCS access and reach PyPI. The sandbox gate command is the
 direct `pre-commit run --files <changed files>` invocation against the gate
 configuration, `.pre-commit-config.yaml`. The gate holds only `repo: local`
-hooks, so it needs no VCS clone.
+hooks, so it needs no VCS clone. A cold gate run also installs the gate's
+pinned Python hook dependencies from PyPI.
 
 The wrapper script `scripts/lint.py` runs every existing configuration. The CI
 configuration, `.github/pre-commit-ci.yaml`, holds hooks that need a VCS clone.

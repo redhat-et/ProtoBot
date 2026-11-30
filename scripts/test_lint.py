@@ -70,9 +70,16 @@ class HarnessOverlayTests(unittest.TestCase):
         for name in self._OVERLAYS:
             with self.subTest(overlay=name):
                 text = (checker.REPO_ROOT / name).read_text(encoding="utf-8")
+                # Comments are stripped (each line is cut at its first
+                # "#") so a comment that mentions a retired name in
+                # prose, for example "# The sandbox no longer overrides
+                # PRE_COMMIT_HOME.", does not trip the guard.
+                uncommented = "\n".join(
+                    line.split("#", 1)[0] for line in text.splitlines()
+                )
                 for key in self._RETIRED_BOOTSTRAP_KEYS:
                     with self.subTest(key=key):
-                        self.assertNotIn(key, text)
+                        self.assertNotIn(key, uncommented)
 
 
 class AnyAlwaysRunTests(unittest.TestCase):

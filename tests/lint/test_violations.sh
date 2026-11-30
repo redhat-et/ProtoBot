@@ -70,6 +70,7 @@ WORKDIR="$(mktemp -d)"
 WARM_CACHE="${WORKDIR}/warm-cache"
 STUB_BIN="${WORKDIR}/stub-bin"
 STUB_CAPTURE="${WORKDIR}/stub-capture"
+PARITY_CACHE="${WORKDIR}/parity-cache"
 
 # Track fixture files created in the repo so they are cleaned up even
 # if the script is interrupted.
@@ -180,10 +181,12 @@ echo ""
 echo "── Configuration parity ──────────────────────────────────"
 
 # The real wrapper, real configurations, and real `pre-commit`: no
-# stub on PATH and no PRE_COMMIT_HOME, because
-# `pre-commit validate-config` needs no hook cache.
+# stub on PATH. PRE_COMMIT_HOME is a dedicated empty directory, so the
+# case exercises a cold cache; `pre-commit validate-config` needs no
+# hook cache.
+mkdir -p "${PARITY_CACHE}"
 parity_rc=0
-parity_output="$(env -u CI "${PYTHON}" "${LINT}" --check-parity 2>&1)" || parity_rc=$?
+parity_output="$(PRE_COMMIT_HOME="${PARITY_CACHE}" env -u CI "${PYTHON}" "${LINT}" --check-parity 2>&1)" || parity_rc=$?
 if [[ "${parity_rc}" -eq 0 ]] && echo "${parity_output}" | grep -qF "PARITY CHECK PASSED"; then
     pass_test "--check-parity validates the real configurations with the real pre-commit"
 else
