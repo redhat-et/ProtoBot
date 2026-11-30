@@ -114,7 +114,9 @@ class RunTest(unittest.TestCase):
             rc = wrapper.run("features", out=Path("/tmp/report.json"))
 
         self.assertEqual(1, rc)
-        self.assertTrue(any("failed writing" in str(c) for c in stderr.write.call_args_list))
+        self.assertTrue(
+            any("failed writing" in str(c) for c in stderr.write.call_args_list)
+        )
         stdout.write.assert_not_called()
 
 
