@@ -681,6 +681,11 @@ def main(argv: list[str] | None = None) -> int:
     """Compare the working-tree baseline against the resolved base ref."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "files",
+        nargs="*",
+        help="positional file arguments are accepted and ignored for CLI compatibility with sibling check scripts",
+    )
+    parser.add_argument(
         "--base-ref",
         default=None,
         help="Git ref of the base branch (default: auto-detect)",

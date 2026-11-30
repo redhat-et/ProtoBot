@@ -5254,5 +5254,73 @@ class CiWorkflowContractTests(unittest.TestCase):
         self.assertIn("pre-commit gc", self.commands)
 
 
+class CheckScriptCliCompatibilityTests(unittest.TestCase):
+    """Verify scripts/check_*.py scripts tolerate direct CLI invocation.
+
+    scripts/lint.py wraps ``pre-commit run``, which honors each
+    hook's ``pass_filenames: false`` setting in
+    .pre-commit-config.yaml and .github/pre-commit-ci.yaml.
+    Developers, CI workflows, and subagents also invoke these
+    scripts directly with filenames
+    (``python3 scripts/check_<name>.py <files>...``), so every check
+    script must accept and ignore positional file arguments rather
+    than fail argparse with exit code 2.
+
+    Not every scripts/check_*.py script discovered here runs inside
+    the .pre-commit-config.yaml gate: check_adr_amendments.py,
+    check_baseline_ratchet.py, and check_spec_validator.py are
+    CI-only, configured in .github/pre-commit-ci.yaml, and
+    check_gate_invariant.py runs directly at merge time in
+    .github/workflows/ci-workflow.yaml rather than through either
+    pre-commit configuration. All four remain subject to direct
+    invocation and so are covered here regardless of gate
+    membership.
+    """
+
+    def _check_scripts(self) -> list[Path]:
+        scripts_dir = Path(__file__).resolve().parent
+        check_scripts = sorted(scripts_dir.glob("check_*.py"))
+        self.assertTrue(
+            check_scripts, "expected to find check_*.py scripts in scripts/"
+        )
+        return check_scripts
+
+    def test_check_scripts_support_help(self) -> None:
+        for script in self._check_scripts():
+            with self.subTest(script=script.name):
+                result = subprocess.run(
+                    [sys.executable, str(script), "--help"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    result.returncode,
+                    0,
+                    f"{script.name} failed on --help with code "
+                    f"{result.returncode}:\n{result.stderr}",
+                )
+
+    def test_check_scripts_accept_positional_file_arguments(self) -> None:
+        # Only the exit code is asserted: a script may still exit 1
+        # for its own reasons (e.g. a dummy file fails a real check).
+        # Exit code 2 is argparse's "unrecognized arguments" failure,
+        # which is what this test guards against.
+        for script in self._check_scripts():
+            with self.subTest(script=script.name):
+                result = subprocess.run(
+                    [sys.executable, str(script), "dummy_file.go"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(
+                    result.returncode,
+                    2,
+                    f"{script.name} rejected a positional file argument "
+                    f"with exit code 2:\n{result.stderr}",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
