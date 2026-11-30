@@ -4786,6 +4786,15 @@ class CiWorkflowContractTests(unittest.TestCase):
 
     def _sanitize_workflow_value(self, value: str) -> str:
         """Run the workflow's sanitize_workflow_value on *value* in bash."""
+        # The gate rehearsal runs the hooks under a minimal PATH that
+        # holds no bash, although the host has /bin/bash, so resolve
+        # the interpreter from PATH first, then from fixed locations.
+        candidates = (shutil.which("bash"), "/bin/bash", "/usr/bin/bash")
+        bash = next(
+            (path for path in candidates if path and os.path.isfile(path)), None
+        )
+        if bash is None:
+            self.skipTest("bash is not available")
         commands = self._rehearsal_direct_run_commands()
         start = commands.index("sanitize_workflow_value() {")
         end = next(
@@ -4794,7 +4803,7 @@ class CiWorkflowContractTests(unittest.TestCase):
         script = "\n".join(commands[start : end + 1])
         script += '\nsanitize_workflow_value "$1"'
         result = subprocess.run(
-            ["bash", "-c", script, "sanitize_workflow_value", value],
+            [bash, "-c", script, "sanitize_workflow_value", value],
             capture_output=True,
             text=True,
             check=True,
