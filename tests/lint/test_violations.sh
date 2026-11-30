@@ -115,6 +115,19 @@ fi
 
 "${PYTHON}" "${FAKE_CACHE_BUILDER}" "${REPO_ROOT}" "${WARM_CACHE}"
 
+# Each fake python environment must expose the base interpreter's
+# site-packages. The baseline-ratchet hook runs a real script through
+# the environment's `bin/python` link, and that script imports PyYAML
+# from the base interpreter. A missing
+# `include-system-site-packages = true` line makes the hook fail, so
+# gate on it here instead of waiting for the wiring tests below.
+while IFS= read -r pyvenv_cfg; do
+    if ! grep -qx 'include-system-site-packages = true' "${pyvenv_cfg}"; then
+        echo "ERROR: ${pyvenv_cfg} must contain include-system-site-packages = true"
+        exit 1
+    fi
+done < <(find "${WARM_CACHE}" -name pyvenv.cfg -type f)
+
 # A stub `pre-commit` placed ahead of the real one on PATH. Records the
 # argv it was called with (one per line) and the environment variables
 # the wrapper is responsible for, then exits with $STUB_EXIT_CODE.
