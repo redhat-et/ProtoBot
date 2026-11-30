@@ -140,21 +140,102 @@ func TestChangedPathsDisablesRenameDetection(t *testing.T) {
 
 func TestChangedPathsUnknownBase(t *testing.T) {
 	root := gitRepo(t)
-	if _, err := ChangedPaths(root, "not-a-ref"); err == nil {
+	_, err := ChangedPaths(root, "not-a-ref")
+	if err == nil {
 		t.Fatal("expected error for unknown base ref")
+	}
+	if !strings.Contains(err.Error(), "is not a commit") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "is not a commit")
 	}
 }
 
 func TestChangedPathsEmptyBase(t *testing.T) {
 	root := gitRepo(t)
-	if _, err := ChangedPaths(root, "   "); err == nil {
+	_, err := ChangedPaths(root, "   ")
+	if err == nil {
 		t.Fatal("expected error for blank base ref")
+	}
+	if !strings.Contains(err.Error(), "base revision is required") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "base revision is required")
 	}
 }
 
 func TestChangedPathsNonGitTarget(t *testing.T) {
-	if _, err := ChangedPaths(t.TempDir(), "HEAD"); err == nil {
+	_, err := ChangedPaths(t.TempDir(), "HEAD")
+	if err == nil {
 		t.Fatal("expected error for non-git target")
+	}
+	if !strings.Contains(err.Error(), "not a git checkout") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "not a git checkout")
+	}
+}
+
+func TestChangedPathsSubdirectoryTarget(t *testing.T) {
+	root := gitRepo(t)
+	sub := filepath.Join(root, "subdir")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ChangedPaths(sub, "HEAD")
+	if err == nil {
+		t.Fatal("expected error for subdirectory target")
+	}
+	if !strings.Contains(err.Error(), "not the root of a git checkout") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "not the root of a git checkout")
+	}
+}
+
+func TestChangedPathsReportsDeletedFiles(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	writeFile(t, root, "Vision.md", "# Vision\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitOutputSHA(t, root, "HEAD")
+
+	git(t, root, "rm", "Vision.md")
+	git(t, root, "commit", "-m", "delete vision doc")
+
+	paths, err := ChangedPaths(root, base)
+	if err != nil {
+		t.Fatalf("ChangedPaths: %v", err)
+	}
+	if !containsAll(paths, "Vision.md") {
+		t.Fatalf("ChangedPaths = %v, want Vision.md in deleted paths", paths)
+	}
+	if containsAny(paths, "README.md") {
+		t.Fatalf("ChangedPaths = %v, should not include unchanged README.md", paths)
+	}
+}
+
+func TestChangedPathsWithMergeCommitHEAD(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitOutputSHA(t, root, "HEAD")
+
+	git(t, root, "checkout", "-b", "feature")
+	writeFile(t, root, "src/feature.go", "package src\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "feature commit")
+
+	git(t, root, "checkout", "main")
+	writeFile(t, root, "docs/notes.md", "notes\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "main commit")
+
+	git(t, root, "merge", "--no-edit", "feature")
+
+	paths, err := ChangedPaths(root, base)
+	if err != nil {
+		t.Fatalf("ChangedPaths: %v", err)
+	}
+	if !containsAll(paths, "src/feature.go", "docs/notes.md") {
+		t.Fatalf("ChangedPaths = %v, want src/feature.go and docs/notes.md from merge commit HEAD", paths)
+	}
+	if containsAny(paths, "README.md") {
+		t.Fatalf("ChangedPaths = %v, should not include unchanged README.md", paths)
 	}
 }
 

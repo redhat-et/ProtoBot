@@ -240,14 +240,14 @@ func TestSafeRepoPath(t *testing.T) {
 
 func TestGitOutputRejectsUnknownRef(t *testing.T) {
 	root := gitRepo(t)
-	if _, err := resolveCommit(root, strings.Repeat("a", 40)); err == nil {
+	if _, err := gitcmd.ResolveCommit(root, strings.Repeat("a", 40)); err == nil {
 		t.Fatal("expected unknown SHA to fail")
 	}
 }
 
 func TestGitOutputCapturesStderrOnFailure(t *testing.T) {
 	root := gitRepo(t)
-	_, err := gitOutput(root, "ls-tree", strings.Repeat("a", 40), "spec")
+	_, err := gitcmd.Output(root, "ls-tree", strings.Repeat("a", 40), "spec")
 	if err == nil {
 		t.Fatal("expected error from gitOutput on invalid commit")
 	}
@@ -258,7 +258,7 @@ func TestGitOutputCapturesStderrOnFailure(t *testing.T) {
 
 func TestResolveCommitUnknownRefIncludesGitStderr(t *testing.T) {
 	root := gitRepo(t)
-	_, err := resolveCommit(root, "not-a-ref")
+	_, err := gitcmd.ResolveCommit(root, "not-a-ref")
 	if err == nil {
 		t.Fatal("expected error for unknown ref")
 	}

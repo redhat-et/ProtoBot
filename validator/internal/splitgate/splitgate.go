@@ -1,5 +1,5 @@
 // Package splitgate implements the always-running split gate and
-// deterministic check-profile selector described in the "Check profiles"
+// deterministic profile selection described in the "Check profiles"
 // and "Appendix B: Reference checks" sections of ProtoBotV2.md. It reads
 // the paths that changed against a comparison base, classifies them with
 // the shared path taxonomy (internal/taxonomy), and either fails the gate
@@ -89,15 +89,25 @@ func Decide(paths []string) Decision {
 // tip: comparing against a branch tip would also report paths changed
 // upstream of the fork point, which is not the "changed paths" the split
 // gate evaluates.
+//
+// Unlike the validator revision reader (which rejects a base equal to HEAD
+// as a self-comparison because record immutability checks against HEAD
+// would be vacuous), ChangedPaths does not reject a base resolving to
+// HEAD: a comparison against HEAD produces zero changed paths, which
+// Decide classifies as having no Specification-class paths and therefore
+// deterministically selects the implementation profile.
 func ChangedPaths(dir, base string) ([]string, error) {
 	if strings.TrimSpace(base) == "" {
 		return nil, fmt.Errorf("splitgate: base revision is required")
 	}
-	commit, err := resolveCommit(dir, base)
+	if err := gitcmd.RequireCheckoutRoot(dir); err != nil {
+		return nil, fmt.Errorf("splitgate: %w", err)
+	}
+	commit, err := gitcmd.ResolveCommit(dir, base)
 	if err != nil {
 		return nil, fmt.Errorf("splitgate: comparison base %q is not a commit in %q: %w", base, dir, err)
 	}
-	out, err := gitOutput(dir, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", "-z", commit, "HEAD")
+	out, err := gitcmd.Output(dir, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", "-z", commit, "HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("splitgate: cannot diff against %q: %w", base, err)
 	}
@@ -115,18 +125,6 @@ func Evaluate(dir, base string) (Decision, error) {
 	return Decide(paths), nil
 }
 
-func resolveCommit(dir, ref string) (string, error) {
-	out, err := gitOutput(dir, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
-	if err != nil {
-		return "", err
-	}
-	commit := strings.TrimSpace(string(out))
-	if commit == "" {
-		return "", fmt.Errorf("not a commit")
-	}
-	return commit, nil
-}
-
 func splitNULTerminated(out []byte) []string {
 	trimmed := bytes.TrimRight(out, "\x00")
 	if len(trimmed) == 0 {
@@ -138,18 +136,4 @@ func splitNULTerminated(out []byte) []string {
 		paths = append(paths, string(part))
 	}
 	return paths
-}
-
-func gitOutput(dir string, args ...string) ([]byte, error) {
-	cmd := gitcmd.Command(append([]string{"-C", dir}, args...)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return nil, fmt.Errorf("%w: %s", err, msg)
-		}
-		return nil, err
-	}
-	return out, nil
 }
