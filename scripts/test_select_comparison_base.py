@@ -416,7 +416,7 @@ class WorkflowBindingTests(unittest.TestCase):
         jobs = self.workflow["jobs"]
         needs = jobs["ci-success"]["needs"]
         self.assertEqual(sorted(set(jobs) - {"ci-success"}), sorted(needs))
-        for job in ("go", "validator", "scm", "wms", "drafting-table"):
+        for job in ("validator", "scm", "wms", "drafting-table"):
             with self.subTest(job=job):
                 self.assertIn(job, needs)
 

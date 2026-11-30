@@ -747,9 +747,11 @@ steps run with `GOWORK: "off"`. This setting isolates each module from the
 root `go.work` workspace, so a module cannot use a workspace sibling that
 its `go.mod` does not require.
 
-The `go`, `scm`, `wms`, `validator`, and `drafting-table` jobs now call
+The `scm`, `wms`, `validator`, and `drafting-table` jobs now call
 this composite action. The `ci-success` job lists `drafting-table` in its
-`needs` list.
+`needs` list. Pull request #599 removed the `ears-manager` module and its
+`go` and `spec` jobs before this change merged, so those jobs no longer
+call the action.
 
 This amendment explicitly supersedes the statement in Decision item 5 that
 "Today's CI checks exclude `drafting-table`." This change closes the follow-up
