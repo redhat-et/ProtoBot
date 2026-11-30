@@ -413,6 +413,11 @@ def main(argv: list[str] | None = None) -> int:
     """Parse CLI arguments and check diagnostic-code documentation parity."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "files",
+        nargs="*",
+        help="positional file arguments are accepted and ignored for CLI compatibility with sibling check scripts",
+    )
+    parser.add_argument(
         "--repo-root",
         type=Path,
         default=REPO_ROOT,

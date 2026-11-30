@@ -197,6 +197,11 @@ def check(repo_root: Path = REPO_ROOT, env: dict[str, str] | None = None) -> int
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "files",
+        nargs="*",
+        help="positional file arguments are accepted and ignored for CLI compatibility with sibling check scripts",
+    )
     parser.parse_args(argv)
     return check()
 

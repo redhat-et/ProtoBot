@@ -994,6 +994,11 @@ def main(argv: list[str] | None = None) -> int:
     """Check the gate configuration and print one diagnostic per violation."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "files",
+        nargs="*",
+        help="positional file arguments are accepted and ignored for CLI compatibility with sibling check scripts",
+    )
+    parser.add_argument(
         "--config",
         type=Path,
         default=REPO_ROOT / DEFAULT_CONFIG_NAME,
