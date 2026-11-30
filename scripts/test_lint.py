@@ -4784,6 +4784,23 @@ class CiWorkflowContractTests(unittest.TestCase):
         self.assertEqual(1, len(direct_groups))
         return direct_groups[0]
 
+    def _sanitize_workflow_value(self, value: str) -> str:
+        """Run the workflow's sanitize_workflow_value on *value* in bash."""
+        commands = self._rehearsal_direct_run_commands()
+        start = commands.index("sanitize_workflow_value() {")
+        end = next(
+            index for index in range(start, len(commands)) if commands[index] == "}"
+        )
+        script = "\n".join(commands[start : end + 1])
+        script += '\nsanitize_workflow_value "$1"'
+        result = subprocess.run(
+            ["bash", "-c", script, "sanitize_workflow_value", value],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout
+
     def test_no_direct_pre_commit_run_invocation(self) -> None:
         self.assertEqual(
             [], _direct_runs_outside_job(self.text, self._GATE_REHEARSAL_JOB)
@@ -5015,6 +5032,62 @@ class CiWorkflowContractTests(unittest.TestCase):
             with self.subTest(token=token):
                 self.assertIn(token, step_text)
 
+    def test_gate_rehearsal_sanitizes_repository_data_in_echoes(self) -> None:
+        # Hook ids, skip reasons, and raw log lines are repository
+        # data. An echo must pass each value through
+        # sanitize_workflow_value before it produces a workflow command
+        # or a log line: a raw %0A, %0D, or newline in the value could
+        # forge runner output.
+        commands = self._rehearsal_direct_run_commands()
+        self.assertIn(
+            "sanitize_workflow_value() {",
+            commands,
+            "the rehearsal must define sanitize_workflow_value()",
+        )
+        for variable in ("hook", "reason", "line"):
+            with self.subTest(variable=variable):
+                self.assertTrue(
+                    any(
+                        command.startswith("echo ")
+                        and f'$(sanitize_workflow_value "${variable}")' in command
+                        for command in commands
+                    ),
+                    f'no echo passes "${variable}" through sanitize_workflow_value',
+                )
+        unsafe = []
+        for command in commands:
+            if not command.startswith("echo "):
+                continue
+            # Strip each sanitized wrapper first; a hook, reason, or
+            # line reference that remains reaches the echo raw, even
+            # on a line that also sanitizes another value.
+            remainder = re.sub(r'\$\(sanitize_workflow_value "[^"]*"\)', "", command)
+            if re.search(r"\$\{?(hook|reason|line)\}?", remainder):
+                unsafe.append(command)
+        self.assertEqual(
+            [],
+            unsafe,
+            "an echo interpolates hook, reason, or line without "
+            "sanitize_workflow_value",
+        )
+
+    def test_sanitize_workflow_value_escapes_and_strips_in_bash(self) -> None:
+        # The function text comes from the workflow and bash runs it,
+        # so the test proves the sanitizer the rehearsal ships, not a
+        # copy. The percent case must escape %, so the runner cannot
+        # decode %0A or %0D. The newline case must leave no raw line
+        # break. The long value must be capped.
+        percent = self._sanitize_workflow_value("evil%0A::error::x")
+        self.assertIn("%25", percent)
+        self.assertEqual("evil%250A::error::x", percent)
+        self.assertNotIn("\n", percent)
+        self.assertNotIn("\r", percent)
+        newline = self._sanitize_workflow_value("first\nsecond\rthird\t::error::y")
+        self.assertEqual("firstsecondthird::error::y", newline)
+        self.assertNotIn("\n", newline)
+        self.assertNotIn("\r", newline)
+        self.assertEqual(200, len(self._sanitize_workflow_value("a" * 250)))
+
     def test_pre_commit_job_sets_up_go_before_installing_pre_commit(self) -> None:
         # ADR-0005 Decision item 5: scripts/lint.py runs the Go hooks
         # through the CI configuration, so the pre-commit job needs
@@ -5103,6 +5176,28 @@ class CiWorkflowContractTests(unittest.TestCase):
         for pattern in self._BASE_EXPORT_PATTERNS:
             with self.subTest(pattern=pattern):
                 self.assertRegex(job_text, pattern)
+
+    def test_pre_commit_job_cache_key_hashes_both_configurations(self) -> None:
+        # The job runs scripts/lint.py over both configurations, so the
+        # hook cache key must hash each configuration file: a change to
+        # either one must miss the cache instead of restoring hook
+        # environments built for the earlier revision.
+        job_text = _without_yaml_comments(
+            _split_job(self.text, self._PRE_COMMIT_JOB)[0]
+        )
+        key_lines = [
+            line for line in job_text.splitlines() if line.lstrip().startswith("key:")
+        ]
+        self.assertEqual(1, len(key_lines), "the job must hold exactly one cache key")
+        key = key_lines[0]
+        self.assertIn("pre-commit|", key)
+        self.assertIn("hashFiles(", key)
+        for configuration in (
+            ".pre-commit-config.yaml",
+            ".github/pre-commit-ci.yaml",
+        ):
+            with self.subTest(configuration=configuration):
+                self.assertIn(configuration, key)
 
     def test_ci_success_needs_gate_rehearsal(self) -> None:
         job_text = _split_job(self.text, self._CI_SUCCESS_JOB)[0]

@@ -168,7 +168,7 @@ repos:
         description: "Run 'ruff check' for extremely fast Python linting"
         entry: ruff check --force-exclude
         language: python
-        additional_dependencies: ["ruff==0.17.5"]
+        additional_dependencies: ["ruff==0.17.6"]
         types_or: [python, pyi, jupyter]
         require_serial: true
         exclude: ^validator/vendor/
@@ -178,7 +178,7 @@ repos:
         description: "Run 'ruff format' for extremely fast Python formatting"
         entry: ruff format --force-exclude
         language: python
-        additional_dependencies: ["ruff==0.17.5"]
+        additional_dependencies: ["ruff==0.17.6"]
         types_or: [python, pyi, jupyter, markdown]
         require_serial: true
         exclude: ^validator/vendor/
@@ -235,7 +235,7 @@ repos:
         description: checks json files for syntax parsable as json5 (with comments).
         entry: check-json5
         language: python
-        additional_dependencies: ["json5==0.17.3", "check-json5==3.4.0"]
+        additional_dependencies: ["json5==0.17.3", "check-json5==3.5.1"]
         types_or: [json, json5]
       - id: check-portable-null-device
         name: check-portable-null-device
@@ -301,3 +301,9 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(check_validator_fixtures|test_check_validator_fixtures)\.py$
+      - id: test-git-base
+        name: test-git-base
+        entry: python3 scripts/test_git_base.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(git_base|test_git_base|check_adr_amendments|test_check_adr_amendments|check_spec_validator|test_check_spec_validator|check_baseline_ratchet|test_check_baseline_ratchet)\.py$

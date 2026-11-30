@@ -770,9 +770,9 @@ def _binds_name(tree: ast.Module, name: str) -> bool:
 def _statement_binds(statement: ast.stmt, name: str) -> bool:
     """Return True when one top-level statement binds *name*.
 
-    Assignments, annotations, function and class definitions, and
-    import aliases bind names. Statements inside conditional blocks do
-    not count: they are not unconditional.
+    Assignments, annotated assignments with a value, function and class
+    definitions, and import aliases bind names. Statements inside
+    conditional blocks do not count: they are not unconditional.
     """
     if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return statement.name == name
@@ -796,7 +796,14 @@ def _assign_binds(statement: ast.Assign, name: str) -> bool:
 
 
 def _annotation_binds(statement: ast.AnnAssign, name: str) -> bool:
-    """Return True when one annotated assignment binds *name*."""
+    """Return True when one annotated assignment binds *name*.
+
+    An annotation without a value ("child: int") binds no name: Python
+    records it in ``__annotations__`` only, so ``from pkg import
+    child`` still loads the ``pkg.child`` submodule.
+    """
+    if statement.value is None:
+        return False
     return isinstance(statement.target, ast.Name) and statement.target.id == name
 
 

@@ -39,12 +39,6 @@ the sandbox image's interpreter; the bootstrap refuses to publish an
 archive whose python hook environments were built for another
 interpreter.
 
-``--print-pre-commit-version`` prints ``PRECOMMIT_VERSION`` and exits
-with 0. It does no upstream run, no cache warm, and no filesystem
-change. The CI ``gate-rehearsal`` job uses it to install the exact
-pre-commit version the sandbox image runs. Every other invocation
-requires ``--upstream``.
-
 Step 2 is fail-soft: a bootstrap failure prints a GitHub Actions warning
 and exits 0, so it never blocks the agent run. ``scripts/lint.py``
 still reports its actionable cache-miss error.
@@ -660,18 +654,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--upstream",
         choices=("code", "fix"),
-        help=(
-            "pinned upstream pre-script to delegate to (required unless "
-            "--print-pre-commit-version is given)"
-        ),
-    )
-    parser.add_argument(
-        "--print-pre-commit-version",
-        action="store_true",
-        help=(
-            "print the pinned pre-commit version and exit (no upstream run "
-            "or cache warm)"
-        ),
+        required=True,
+        help="pinned upstream pre-script to delegate to",
     )
     parser.add_argument(
         "--skip-upstream",
@@ -698,22 +682,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         ),
     )
     args = parser.parse_args(argv)
-    if args.print_pre_commit_version and args.upstream is not None:
-        parser.error("--print-pre-commit-version cannot be combined with --upstream")
-    if args.upstream is None and not args.print_pre_commit_version:
-        parser.error(
-            "--upstream is required unless --print-pre-commit-version is given"
-        )
     return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    if args.print_pre_commit_version:
-        # Read-only query for the CI gate-rehearsal job: no upstream
-        # run, no cache warm, no filesystem change.
-        print(PRECOMMIT_VERSION)
-        return 0
     if not args.skip_upstream:
         upstream_rc = _run_upstream_script(args.upstream)
         if upstream_rc != 0:

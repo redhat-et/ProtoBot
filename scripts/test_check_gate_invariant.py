@@ -621,6 +621,7 @@ class CheckConfigTests(unittest.TestCase):
         """Treat a name the package initializer binds as an attribute."""
         initializers = {
             "assignment": "child = None\n",
+            "annotated assignment": "child: int = None\n",
             "function": "def child():\n    return 1\n",
             "class": "class child:\n    pass\n",
             "import alias": "import os as child\n",
@@ -641,6 +642,42 @@ class CheckConfigTests(unittest.TestCase):
         self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
         self.write_widget_scripts("from pkg import child\n")
         self.write_script("scripts/pkg/__init__.py", "other = None\n")
+        self.write_script("scripts/pkg/child.py", "import yaml\n")
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("yaml", diagnostics[0])
+        self.assertIn("scripts/pkg/child.py", diagnostics[0])
+
+    def test_from_import_of_bare_annotation_loads_submodule(self) -> None:
+        """Scan the submodule that a bare annotation leaves unbound.
+
+        ``child: int`` records an annotation without binding the name,
+        so ``from pkg import child`` still loads ``pkg.child``.
+        """
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts("from pkg import child\n")
+        self.write_script("scripts/pkg/__init__.py", "child: int\n")
+        self.write_script("scripts/pkg/child.py", "import yaml\n")
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("yaml", diagnostics[0])
+        self.assertIn("scripts/pkg/child.py", diagnostics[0])
+
+    def test_from_import_of_class_body_annotation_loads_submodule(self) -> None:
+        """Scan the submodule that a class-body annotation leaves unbound.
+
+        An annotated assignment with a value in a class body binds a
+        class attribute, not a module name, so ``from pkg import
+        child`` still loads ``pkg.child``.
+        """
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts("from pkg import child\n")
+        initializer = "class Settings:\n    child: int = None\n"
+        self.write_script("scripts/pkg/__init__.py", initializer)
         self.write_script("scripts/pkg/child.py", "import yaml\n")
 
         diagnostics = self.run_checker().diagnostics

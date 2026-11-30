@@ -748,9 +748,11 @@ does not name:
   module outside the Python standard library, without declaring it. It tests
   `scripts/check_gate_invariant.py`, which enforces this decision.
 
-The gate configuration keeps 30 local hooks: 20 `language: python`, 1
-`language: pygrep`, and 9 `language: system`. This supersedes the 31-hook count
-in the #585 placement rule, because `test-adr-amendments` moves to CI.
+The gate keeps 31 local hooks: 20 `language: python`, 1 `language: pygrep`,
+and 10 `language: system`. `test-git-base` was added on the default branch
+after #585. It has no placement cause and stays in the gate.
+`test-adr-amendments` moves to CI under this amendment, so the system
+composition differs from the #585 table even though the total is also 31.
 
 `check-toml` and `check-xml` remain in the gate configuration under the #585
 closed skip exception. The rehearsal records each skipped hook and allows only

@@ -46,7 +46,7 @@ jobs:
       - name: Install uv
         # https://github.com/astral-sh/setup-uv
         # zizmor: ignore[cache-poisoning]
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
@@ -72,7 +72,7 @@ jobs:
         with:
           path: ~/.cache/pre-commit
           # yamllint disable-line:line-length
-          key: pre-commit|${{ hashFiles('.pre-commit-config.yaml') }}
+          key: pre-commit|${{ hashFiles('.pre-commit-config.yaml', '.github/pre-commit-ci.yaml') }}
           restore-keys: |
             pre-commit|
 
@@ -127,7 +127,7 @@ jobs:
       - name: Set up Go
         # https://github.com/actions/setup-go
         # zizmor: ignore[cache-poisoning]
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ears-manager/go.mod
 
@@ -183,7 +183,7 @@ jobs:
       - name: Set up Go
         # https://github.com/actions/setup-go
         # zizmor: ignore[cache-poisoning]
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ears-manager/go.mod
 
@@ -296,7 +296,7 @@ jobs:
       - name: Set up Go
         # https://github.com/actions/setup-go
         # zizmor: ignore[cache-poisoning]
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: validator/go.mod
           cache-dependency-path: validator/go.sum
@@ -371,7 +371,7 @@ jobs:
       - name: Set up Go
         # https://github.com/actions/setup-go
         # zizmor: ignore[cache-poisoning]
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: source-control-manager/go.mod
 
@@ -430,7 +430,7 @@ jobs:
       - name: Set up Go
         # https://github.com/actions/setup-go
         # zizmor: ignore[cache-poisoning]
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: wms/go.mod
 
@@ -616,6 +616,19 @@ jobs:
             exit 1
           }
 
+          # A hook id, a skip reason, and a raw log line are repository
+          # data. Each value must pass through this sanitizer before it
+          # reaches an echo that produces a workflow command or a log
+          # line. The sanitizer escapes % as %25, so the runner cannot
+          # decode %0A or %0D into a line break. It removes control
+          # characters. It caps the value at 200 characters.
+          sanitize_workflow_value() {
+            local value="$1"
+            value="${value//\%/%25}"
+            value="${value//[[:cntrl:]]/}"
+            printf '%s' "${value:0:200}"
+          }
+
           # A skipped hook prints one line: <hook>....(<reason>)Skipped.
           # pre-commit exits 0 when hooks skip, so the exit code is not
           # evidence. The exception list is closed (ADR-0005,
@@ -642,16 +655,16 @@ jobs:
                 reason="${BASH_REMATCH[2]}"
               fi
               if [ -z "$hook" ]; then
-                echo "::error::A hook was skipped in a form the rehearsal cannot parse: $line"
+                echo "::error::A hook was skipped in a form the rehearsal cannot parse: $(sanitize_workflow_value "$line")"
                 exit 1
               fi
-              echo "Skipped hook: ${hook} (${reason})"
+              echo "Skipped hook: $(sanitize_workflow_value "$hook") ($(sanitize_workflow_value "$reason"))"
               if [ "$hook" != "check-toml" ] && [ "$hook" != "check-xml" ]; then
-                echo "::error::Hook ${hook} was skipped; only check-toml and check-xml may skip; see $log"
+                echo "::error::Hook $(sanitize_workflow_value "$hook") was skipped; only check-toml and check-xml may skip; see $log"
                 exit 1
               fi
               if [ "$reason" != "no files to check" ]; then
-                echo "::error::Hook ${hook} was skipped for another reason: ${reason}; see $log"
+                echo "::error::Hook $(sanitize_workflow_value "$hook") was skipped for another reason: $(sanitize_workflow_value "$reason"); see $log"
                 exit 1
               fi
             done < <(grep 'Skipped$' "$log" || true)
