@@ -76,6 +76,36 @@ Feature: Multiple associations
 	}
 }
 
+func TestExtractFeatureTagsIgnoresMalformedAndEmptyReqTag(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "empty.feature", `@req:
+Feature: Empty tag
+
+  Scenario: Returns ok
+    Given a request
+`)
+	writeFile(t, dir, "mixed.feature", `@req: @req:REQ-API-00001
+Feature: Mixed empty and valid tag
+
+  Scenario: Returns ok
+    Given a request
+`)
+
+	tags, err := ExtractFeatureTags(dir)
+	if err != nil {
+		t.Fatalf("ExtractFeatureTags: %s", err)
+	}
+	if len(tags) != 2 {
+		t.Fatalf("tags=%v, want 2 feature files", tags)
+	}
+	if len(tags[0].RequirementIDs) != 0 {
+		t.Fatalf("empty.feature RequirementIDs=%v, want empty", tags[0].RequirementIDs)
+	}
+	if got := tags[1].RequirementIDs; len(got) != 1 || got[0] != "REQ-API-00001" {
+		t.Fatalf("mixed.feature RequirementIDs=%v, want [REQ-API-00001]", got)
+	}
+}
+
 func TestExtractFeatureTagsURIMatchesRunnerConvention(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "nested/health.feature", `@req:REQ-API-00001

@@ -22,7 +22,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	set := flag.NewFlagSet("extract-req-tags", flag.ContinueOnError)
 	set.SetOutput(stderr)
-	featuresPath := set.String("features", "features", "directory of .feature files to scan")
+	featuresPath := set.String("features", "features", "directory or .feature file to scan (relative paths resolve from tests/gherkin)")
 	reportPath := set.String("report", "", "optional Cucumber JSON execution report from run-features --report")
 	if err := set.Parse(args); err != nil {
 		return 2

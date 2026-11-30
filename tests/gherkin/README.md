@@ -25,6 +25,10 @@ no `.github/workflows/` file invokes it yet (see issues #379 and #380).
   requirement IDs lives in `validator/internal/testtags`, not here; this
   module's extraction is deliberately independent of that check so swapping
   the Gherkin runner later does not change how a tag is read.
+- Malformed `@req:` tags (such as `@req:` with an empty ID) are intentionally
+  ignored during extraction rather than treated as fatal errors; structural
+  validation of requirement tags is the responsibility of
+  `validator/internal/testtags`.
 - A tag referencing a retired requirement ID is valid historical evidence; it
   is still extracted and reported like any other association. Whether it
   satisfies an _active_ requirement is an evidence-report concern (issue
@@ -54,9 +58,9 @@ GOWORK=off go run ./cmd/run-features --report /tmp/gherkin-report.json
 `--features <dir-or-file>` selects which feature file(s) to run (default
 `features`) and `--tags <expression>` filters scenarios by godog's Cucumber
 tag-expression syntax (for example `--tags "@req:REQ-CLI-00001"`). `go test
-./...` also runs every step definition's unit tests
-(`internal/reqtags/reqtags_test.go`), but does not execute the `.feature`
-files themselves — that is `cmd/run-features`'s job.
+./...` also runs the unit tests for the tag extraction and association package
+(`internal/reqtags/reqtags_test.go`), but does not execute the `.feature` files
+themselves — that is `cmd/run-features`'s job.
 
 `GOWORK=off` keeps this module's dependency resolution scoped to its own
 `go.mod`, matching the other local Go tool invocations in
