@@ -12,10 +12,14 @@
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
   there. Do not add them under `.claude/` directly.
+- If `pre-commit run --files FILE [FILE ...]` cannot run, do not
+  claim gate or merge-time CI checks passed, do not hand-format
+  files instead, and list the failing command, why, and each skipped
+  gate check in the pull request body.
 
 ## Workflow files and CI boundaries
 
-Agents must follow these rules:
+Rules:
 
 1. **Workflow file restrictions.** Fullsend agents running via
    GitHub workflows must not create or modify files under
@@ -40,12 +44,11 @@ rejects a `.skillsaw-baseline.json` ceiling increase.
 
 1. **Respect the prompt context budget.** Never raise or delete a
    `.skillsaw-baseline.json` ceiling row for an existing file. After a
-   genuine prose shrink, lower the `agents-md` warn limit, then run
-   `skillsaw baseline` to ratchet the ceiling
-   down.
-2. **Consolidate or extract when adding prose.** Offset new rules or
-   explanations by consolidating prose or extracting detail into an
-   on-demand `.agents/skills/` skill.
+   genuine prose shrink, lower the `agents-md` warn limit and run
+   `skillsaw baseline`.
+2. **Consolidate or extract when adding prose.** Offset new rules by
+   consolidating prose or extracting detail into an on-demand
+   `.agents/skills/` skill.
 3. **Review agents must recognize budget consolidation.** Treat prose
    consolidation offsetting a new `AGENTS.md` addition as budget compliance,
    not scope creep, if it omits no governance requirement, defined
@@ -61,8 +64,8 @@ the top-level `README.md` of a directory with a `go.mod`.
 
 When creating or modifying a numbered rule in `AGENTS.md`, specification
 document under `docs/`, skill file under `.agents/skills/`, module
-README, or an entry in a future governed scope, agents must follow these
-rules. Review agents must enforce these rules reflexively on PRs that
+README, or an entry in a future governed scope, these rules apply.
+Review agents must enforce these rules reflexively on PRs that
 create, modify, or consolidate entries within `AGENTS.md` itself.
 
 1. **Read all sibling entries first.** Read every other entry in the
@@ -92,10 +95,11 @@ create, modify, or consolidate entries within `AGENTS.md` itself.
 
 ### Examples of sibling entries
 
-Numbered rules in `AGENTS.md` (other rules in the list); specification
-documents under `docs/` (other governed Markdown files); skill files under
-`.agents/skills/` (other skill files); module READMEs (other module READMEs
-and `docs/` specification documents describing the module).
+A rule's siblings are the other rules in `AGENTS.md`; a `docs/`
+document's siblings are other governed Markdown files; a skill
+file's siblings are other `.agents/skills/` files; a module README's
+siblings are other module READMEs and the `docs/` documents
+describing the module.
 
 ## Specification document hierarchy
 
@@ -109,7 +113,7 @@ not the list, defines membership.
   format, workflow, and platform.
 - `docs/architecture/components.md` — component architecture,
   interfaces, and cross-cutting concerns.
-- [`docs/architecture/git-integration.md`][git-integration-doc] — governed Git
+- [`docs/architecture/git-integration.md`][git-integration-doc] — Git
   and project-repository integration.
 - [`docs/architecture/validation-rules.md`][validation-rules-doc] — lifecycle
   validation, authorization, transition, and rejection contract.
@@ -120,12 +124,11 @@ not the list, defines membership.
 - `docs/architecture/user-interaction-flow.md` — phase details,
   sequence diagrams, testing strategy.
 - `docs/architecture/drafting-table-ux.md` — stable interaction
-  contract for the first local Drafting Table.
+  contract for the first Drafting Table.
 - [`docs/architecture/agent-harness/`][agent-harness-doc] — Agent
-  Harness Adapter Contract (`adapter-contract.md`) and bindings
-  (`opencode.md`, `claude-code.md`, `codex.md`).
+  Harness Adapter Contract and per-harness bindings.
 - [`docs/architecture/related-work.md`][related-work-doc] —
-  internal and external projects informing the design.
+  projects informing the design.
 - [`docs/architecture/evaluation-corpus.md`][evaluation-corpus-doc] —
   versioned evaluation fixture schema and result contract.
 - `docs/architecture/open-questions.md` — unresolved design questions
@@ -143,8 +146,8 @@ not the list, defines membership.
 
 ### Rules for creating or modifying specification documents
 
-When creating or modifying documents under `docs/`, agents
-must follow these rules:
+When creating or modifying documents under `docs/`, follow these
+rules:
 
 1. **Account for all components, interfaces, and constraints.**
    Specification documents must account for every
@@ -159,7 +162,7 @@ must follow these rules:
    deployment topology (single-player, multi-player, web),
    security posture (credential isolation, sandbox
    constraints), and persistent state (all stores in the
-   Architecture) where relevant.
+   Architecture).
 
 3. **Review agents must check cross-document coverage.** When
    reviewing a PR that creates or modifies a specification
@@ -167,14 +170,13 @@ must follow these rules:
    interfaces, and constraints from `components.md` and
    `overview.md`. Findings should include coverage gaps, not
    only formatting and cross-reference matching. Do not raise
-   hierarchy-membership findings for unlisted `docs/` files.
-   Checks must go beyond link freshness and heading alignment:
-   register new capabilities where `components.md` enumerates
-   them, avoid conflicting with principles in `overview.md`
-   or `components.md` (e.g., the harness-agnostic
-   Toolkit principle), and match defined
-   ProtoBot keywords and relationship terms; an undeclared
-   alias for a defined keyword is a defect.
+   hierarchy-membership findings for unlisted `docs/` files. Beyond
+   link freshness and heading alignment: register new capabilities
+   where `components.md` enumerates them, avoid conflicting with
+   principles in `overview.md` or `components.md` (e.g., the
+   harness-agnostic Toolkit principle), and match defined ProtoBot
+   keywords and relationship terms; an undeclared alias for a
+   defined keyword is a defect.
 
 4. **Review agents must also check for staleness introduced
    elsewhere.** When a PR changes a contract, lifecycle, or
@@ -200,7 +202,7 @@ must follow these rules:
 ### Rules for creating or modifying skill files
 
 When creating or modifying skill files under `.agents/skills/`,
-agents must follow these rules:
+follow these rules:
 
 1. **Follow the formatting conventions observed in sibling files.**
    Match sibling skills' backtick-quoting of refs, command syntax, and
