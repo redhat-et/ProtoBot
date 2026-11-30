@@ -2,9 +2,10 @@
 name: "adr-supersession"
 description: >
   Exact format for the authorized accepted-to-superseded status
-  transition on architecture decision records under `docs/decisions/`.
-  Use when superseding an accepted ADR or when the `adr-amendments`
-  pre-commit hook rejects a status change.
+  transition and ordinary amendments on architecture decision records
+  under `docs/decisions/`. Use when superseding an accepted ADR,
+  amending an accepted ADR, or when the `adr-amendments` hook
+  rejects a status change or unmarked insertion.
 ---
 
 # ADR Supersession Format
@@ -17,10 +18,10 @@ dated amendment block. The `adr-amendments` hook
 in `.github/pre-commit-ci.yaml` at merge time in CI, not as a local
 sandbox gate hook. A transition that does not match every part below
 is rejected as an unauthorized rewrite. Separately, every inserted
-range outside hidden regions anywhere in an accepted or superseded ADR —
-not only within a supersession transition — must contain a dated
-amendment marker, or the insertion is rejected; a reviewer must confirm
-the prose citation.
+range anywhere in an accepted or superseded ADR — not only within a
+supersession transition — must contain a dated amendment marker, and
+the marker must sit outside every hidden region, or the insertion is
+rejected; a reviewer must confirm the prose citation.
 
 ## Status-line transition
 
@@ -94,13 +95,13 @@ architecture documents under `docs/architecture/`.
 
 Ordinary free-text amendments to an ADR that is not being superseded
 (for example, the existing amendments in `docs/decisions/0001-*.md`)
-follow `AGENTS.md` Rule 5: every inserted range outside hidden regions
-must carry a visible dated amendment marker (`**[Amended Month
-Year]**` or `**[Amended Month Year, #NNN]**`) citing the change, its
-rationale, and updated architecture documents; an inserted range with
-no marker is rejected. Unlike the supersession marker above, this
-marker may share its line with prose and may sit before trailing
-sections rather than only at the file's end.
+follow `AGENTS.md` Rule 5: every inserted range must contain a dated
+amendment marker (`**[Amended Month Year]**` or `**[Amended Month
+Year, #NNN]**`), and the marker must sit outside every hidden region,
+citing the change, its rationale, and updated architecture documents;
+an inserted range with no marker is rejected. Unlike the supersession
+marker above, the marker must begin the line; prose may follow it, and
+it may sit before trailing sections rather than only at the file's end.
 
 A supersession transition is stricter: it accepts only the exact
 `**[Amended Month Year]**` line, with nothing else on it, as a
