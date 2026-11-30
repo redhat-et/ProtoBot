@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 import urllib.request
+from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
@@ -359,14 +360,14 @@ class NonCeilingKeysTests(unittest.TestCase):
         keys = checker.non_ceiling_keys(_baseline(_non_ceiling()), "working tree")
 
         self.assertEqual(
-            {("AGENTS.md", "content-section-length", "test message")}, keys
+            {("AGENTS.md", "content-section-length", "test message"): 1}, keys
         )
 
     def test_ceiling_entries_are_excluded(self) -> None:
         """Ceiling-mode entries are not indexed as non-ceiling suppressions."""
         keys = checker.non_ceiling_keys(_baseline(_ceiling()), "working tree")
 
-        self.assertEqual(set(), keys)
+        self.assertEqual(Counter(), keys)
 
     def test_missing_baseline_mode_is_treated_as_non_ceiling(self) -> None:
         """An entry with no baseline_mode key is a non-ceiling suppression."""
@@ -377,13 +378,15 @@ class NonCeilingKeysTests(unittest.TestCase):
 
         self.assertEqual(1, len(keys))
 
-    def test_duplicate_entries_collapse_to_one_key(self) -> None:
-        """Repeated identical non-ceiling entries produce one set member."""
+    def test_duplicate_entries_increment_count(self) -> None:
+        """Repeated identical non-ceiling entries increment the multiset count."""
         keys = checker.non_ceiling_keys(
             _baseline(_non_ceiling(), _non_ceiling()), "working tree"
         )
 
-        self.assertEqual(1, len(keys))
+        self.assertEqual(
+            2, keys[("AGENTS.md", "content-section-length", "test message")]
+        )
 
     def test_distinct_messages_are_distinct_keys(self) -> None:
         """Two findings on the same (file_path, rule_id) with different messages differ."""
@@ -397,14 +400,24 @@ class NonCeilingKeysTests(unittest.TestCase):
 
         self.assertEqual(2, len(keys))
 
-    def test_non_string_message_defaults_to_empty(self) -> None:
-        """A missing or non-string message indexes as an empty string."""
+    def test_non_string_message_is_rejected(self) -> None:
+        """Reject a non-ceiling entry with a missing or non-string message."""
         entry = _non_ceiling()
         del entry["message"]
 
-        keys = checker.non_ceiling_keys(_baseline(entry), "working tree")
+        with self.assertRaises(checker.BaselineRatchetError) as raised:
+            checker.non_ceiling_keys(_baseline(entry), "working tree")
 
-        self.assertEqual({("AGENTS.md", "content-section-length", "")}, keys)
+        self.assertIn("is missing message", str(raised.exception))
+
+    def test_non_string_type_message_is_rejected(self) -> None:
+        """Reject a non-ceiling entry whose message is not a string."""
+        entry = _non_ceiling(message=123)  # type: ignore[arg-type]
+
+        with self.assertRaises(checker.BaselineRatchetError) as raised:
+            checker.non_ceiling_keys(_baseline(entry), "working tree")
+
+        self.assertIn("is missing message", str(raised.exception))
 
     def test_missing_file_path_is_rejected(self) -> None:
         """Reject a non-ceiling entry without file_path."""
@@ -442,7 +455,7 @@ class NonCeilingKeysTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            {("docs/vision.md", "content-section-length", "test message")}, keys
+            {("docs/vision.md", "content-section-length", "test message"): 1}, keys
         )
 
 
@@ -541,14 +554,107 @@ class CompareBaselineSuppressionsTests(unittest.TestCase):
 
         self.assertEqual([], diagnostics)
 
-    def test_missing_base_git_ref_skips_check(self) -> None:
-        """Skip the suppression check when no local base git ref is resolvable."""
+    def test_duplicate_suppression_on_existing_file_is_rejected(self) -> None:
+        """Reject an added duplicate occurrence of a grandfathered suppression."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "AGENTS.md", "dummy")
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(_non_ceiling(), _non_ceiling()),
+                _baseline(_non_ceiling()),
+                root,
+                base_ref,
+            )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(
+            "contains new non-ceiling suppression for existing file AGENTS.md",
+            diagnostics[0],
+        )
+
+    def test_duplicate_suppression_grandfathered_is_accepted(self) -> None:
+        """Allow duplicate occurrences when all occurrences are grandfathered."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "AGENTS.md", "dummy")
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(_non_ceiling(), _non_ceiling()),
+                _baseline(_non_ceiling(), _non_ceiling()),
+                root,
+                base_ref,
+            )
+
+        self.assertEqual([], diagnostics)
+
+    def test_missing_base_git_ref_fails_in_ci_when_new_suppressions_exist(
+        self,
+    ) -> None:
+        """Fail closed in CI when base_git_ref is None and new suppressions exist."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
 
-            diagnostics = checker.compare_baseline_suppressions(
-                _baseline(_non_ceiling()), _baseline(), root, None
-            )
+            with patch.dict(os.environ, {"CI": "true"}):
+                diagnostics = checker.compare_baseline_suppressions(
+                    _baseline(_non_ceiling()), _baseline(), root, None
+                )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(
+            "cannot verify new non-ceiling baseline suppressions without a base git ref in CI",
+            diagnostics[0],
+        )
+
+    def test_missing_base_git_ref_warns_offline_when_new_suppressions_exist(
+        self,
+    ) -> None:
+        """Warn and skip offline when base_git_ref is None and new suppressions exist."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            warnings: list[str] = []
+
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if k
+                not in {
+                    "CI",
+                    "GITHUB_ACTIONS",
+                    "GITHUB_BASE_REF",
+                    "GITHUB_REPOSITORY",
+                }
+            }
+            with patch.dict(os.environ, env, clear=True):
+                diagnostics = checker.compare_baseline_suppressions(
+                    _baseline(_non_ceiling()),
+                    _baseline(),
+                    root,
+                    None,
+                    warnings=warnings,
+                )
+
+        self.assertEqual([], diagnostics)
+        self.assertEqual(1, len(warnings))
+        self.assertIn(
+            "cannot verify new non-ceiling baseline suppressions without a base git ref",
+            warnings[0],
+        )
+
+    def test_missing_base_git_ref_with_no_new_suppressions_passes(self) -> None:
+        """Pass when base_git_ref is None but no new suppressions were added."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+
+            with patch.dict(os.environ, {"CI": "true"}):
+                diagnostics = checker.compare_baseline_suppressions(
+                    _baseline(_non_ceiling()),
+                    _baseline(_non_ceiling()),
+                    root,
+                    None,
+                )
 
         self.assertEqual([], diagnostics)
 
@@ -1239,6 +1345,26 @@ class CheckRepoTests(unittest.TestCase):
             messages[0],
         )
 
+    def test_reject_duplicate_non_ceiling_suppression_on_existing_file(self) -> None:
+        """Reject an added duplicate non-ceiling suppression for a file tracked at base."""
+        (self.root / "AGENTS.md").write_text("dummy", encoding="utf-8")
+        self._git("add", "AGENTS.md")
+        self._write_baseline(_baseline(_ceiling(value=4000), _non_ceiling()))
+        self._git("add", checker.BASELINE_RELATIVE_PATH)
+        self._git("commit", "-m", "track AGENTS.md and its suppression")
+
+        self._write_baseline(
+            _baseline(_ceiling(value=4000), _non_ceiling(), _non_ceiling())
+        )
+        exit_code, messages = checker.check_repo(self.root, base_ref="main")
+
+        self.assertEqual(1, exit_code)
+        self.assertIn(
+            "contains new non-ceiling suppression for existing file AGENTS.md "
+            "(content-section-length): test message",
+            messages[0],
+        )
+
     def test_accept_grandfathered_non_ceiling_suppressions(self) -> None:
         """Accept a non-ceiling suppression already present in the base baseline."""
         (self.root / "AGENTS.md").write_text("dummy", encoding="utf-8")
@@ -1504,6 +1630,103 @@ class CheckRepoTests(unittest.TestCase):
 
         self.assertEqual(1, exit_code)
         self.assertIn("increased from 4000 to 4100", messages[0])
+
+    def test_ci_shallow_checkout_with_new_suppression_fails(self) -> None:
+        """Fail in CI when shallow checkout HTTP fallback cannot verify new suppressions."""
+        other = self.root / "ci_shallow_suppression"
+        other.mkdir()
+        subprocess.run(
+            ["git", "init", "-b", "feature"],
+            cwd=str(other),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        (other / checker.BASELINE_RELATIVE_PATH).write_text(
+            json.dumps(_baseline(_non_ceiling())) + "\n",
+            encoding="utf-8",
+        )
+        base_raw = json.dumps(_baseline())
+
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in {"BASELINE_RATCHET_BASE_REF", "GITHUB_BASE_REF"}
+        }
+        env["CI"] = "true"
+        env["GITHUB_REPOSITORY"] = "redhat-et/ProtoBot"
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(checker, "fetch_baseline_http", return_value=base_raw),
+        ):
+            exit_code, messages = checker.check_repo(other)
+
+        self.assertEqual(1, exit_code)
+        self.assertIn(
+            "cannot verify new non-ceiling baseline suppressions without a base git ref in CI",
+            messages[0],
+        )
+
+    def test_offline_shallow_checkout_with_new_suppression_warns_and_passes(
+        self,
+    ) -> None:
+        """Warn and pass in offline local run when HTTP fallback cannot verify new suppressions."""
+        other = self.root / "offline_shallow_suppression"
+        other.mkdir()
+        subprocess.run(
+            ["git", "init", "-b", "feature"],
+            cwd=str(other),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        subprocess.run(
+            [
+                "git",
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/redhat-et/ProtoBot.git",
+            ],
+            cwd=str(other),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        (other / checker.BASELINE_RELATIVE_PATH).write_text(
+            json.dumps(_baseline(_non_ceiling())) + "\n",
+            encoding="utf-8",
+        )
+        base_raw = json.dumps(_baseline())
+
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key
+            not in {
+                "BASELINE_RATCHET_BASE_REF",
+                "GITHUB_BASE_REF",
+                "CI",
+                "GITHUB_ACTIONS",
+                "GITHUB_REPOSITORY",
+            }
+        }
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(checker, "fetch_baseline_http", return_value=base_raw),
+        ):
+            exit_code, messages = checker.check_repo(other)
+
+        self.assertEqual(0, exit_code)
+        self.assertTrue(
+            any(
+                m.startswith("WARNING:")
+                and "cannot verify new non-ceiling baseline suppressions without a base git ref"
+                in m
+                for m in messages
+            )
+        )
+        self.assertTrue(any("none increased" in m for m in messages))
 
     def test_ci_shallow_checkout_fails_when_fetch_fails(self) -> None:
         """Fail closed in CI when git refs are missing and HTTP fetch fails."""

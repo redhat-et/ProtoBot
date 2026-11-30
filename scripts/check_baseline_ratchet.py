@@ -56,6 +56,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -444,18 +445,20 @@ def compare_ceilings(
     return diagnostics
 
 
-def non_ceiling_keys(data: dict[str, Any], source: str) -> set[tuple[str, str, str]]:
-    """Index non-ceiling baseline violations as ``(file_path, rule_id, message)``.
+def non_ceiling_keys(
+    data: dict[str, Any], source: str
+) -> Counter[tuple[str, str, str]]:
+    """Index non-ceiling baseline violations as ``(file_path, rule_id, message)`` counts.
 
     Entries with ``baseline_mode == "ceiling"`` are excluded; those are
     covered by :func:`ceiling_values`. ``file_path`` is normalized the same
-    way as for ceiling entries (see :func:`_normalize_file_path`). Unlike
-    ceiling entries, duplicate keys are permitted here and simply collapse to
-    one set member: non-ceiling entries carry no ratchet value that a
-    duplicate could make ambiguous.
+    way as for ceiling entries (see :func:`_normalize_file_path`). A
+    multiset (:class:`~collections.Counter`) tracks the count of each
+    violation key so adding duplicate violation instances to an existing
+    file is flagged as a new suppression.
     """
     clean_source = sanitize_log_string(source)
-    keys: set[tuple[str, str, str]] = set()
+    keys: Counter[tuple[str, str, str]] = Counter()
     for entry in data.get("violations", []):
         if not isinstance(entry, dict):
             raise BaselineRatchetError(
@@ -477,9 +480,12 @@ def non_ceiling_keys(data: dict[str, Any], source: str) -> set[tuple[str, str, s
             )
         message = entry.get("message")
         if not isinstance(message, str):
-            message = ""
+            raise BaselineRatchetError(
+                f"ERROR: {clean_source} non-ceiling entry for {clean_path} "
+                "is missing message"
+            )
         normalized_path = _normalize_file_path(file_path, source, "non-ceiling entry")
-        keys.add((normalized_path, rule_id, message))
+        keys[(normalized_path, rule_id, message)] += 1
     return keys
 
 
@@ -497,6 +503,7 @@ def compare_baseline_suppressions(
     base: dict[str, Any],
     repo_root: Path,
     base_git_ref: str | None,
+    warnings: list[str] | None = None,
 ) -> list[str]:
     """Return diagnostics for new non-ceiling suppressions on existing files.
 
@@ -509,25 +516,45 @@ def compare_baseline_suppressions(
 
     When *base_git_ref* is ``None`` (the base baseline was fetched over HTTP
     without a resolvable local git ref), base-branch file existence cannot be
-    checked, so this comparison is skipped.
+    checked for new suppressions. In CI environments, this fails closed by
+    returning an error diagnostic. For offline local runs, a warning is
+    appended to *warnings* (if provided) and the suppression check is skipped.
     """
-    if base_git_ref is None:
+    head_counts = non_ceiling_keys(head, "working tree")
+    base_counts = non_ceiling_keys(base, "base branch")
+    new_suppressions = head_counts - base_counts
+    if not new_suppressions:
         return []
-    head_keys = non_ceiling_keys(head, "working tree")
-    base_keys = non_ceiling_keys(base, "base branch")
+
+    if base_git_ref is None:
+        if is_ci_environment():
+            return [
+                (
+                    "ERROR: baseline ratchet failed: cannot verify new "
+                    "non-ceiling baseline suppressions without a base git ref in CI"
+                )
+            ]
+        if warnings is not None:
+            warnings.append(
+                "WARNING: baseline ratchet skipped suppression check: "
+                "cannot verify new non-ceiling baseline suppressions without a base git ref"
+            )
+        return []
+
     diagnostics: list[str] = []
-    for file_path, rule_id, message in sorted(head_keys - base_keys):
+    for (file_path, rule_id, message), count in sorted(new_suppressions.items()):
         if not git_path_exists_at_ref(repo_root, base_git_ref, file_path):
             continue
         clean_path = sanitize_log_string(file_path)
         clean_rule = sanitize_log_string(rule_id)
         clean_message = sanitize_log_string(message)
-        diagnostics.append(
-            "ERROR: .skillsaw-baseline.json contains new non-ceiling "
-            f"suppression for existing file {clean_path} ({clean_rule}): "
-            f"{clean_message}. New violations in existing files must be "
-            "resolved rather than suppressed in the baseline."
-        )
+        for _ in range(count):
+            diagnostics.append(
+                "ERROR: .skillsaw-baseline.json contains new non-ceiling "
+                f"suppression for existing file {clean_path} ({clean_rule}): "
+                f"{clean_message}. New violations in existing files must be "
+                "resolved rather than suppressed in the baseline."
+            )
     return diagnostics
 
 
@@ -770,6 +797,7 @@ def check_repo(repo_root: Path, base_ref: str | None = None) -> tuple[int, list[
     head_missing = head is None
     if head is None:
         head = {"violations": []}
+    warnings: list[str] = []
     try:
         head_index = ceiling_values(head, "working tree")
         diagnostics = compare_ceilings(
@@ -777,7 +805,7 @@ def check_repo(repo_root: Path, base_ref: str | None = None) -> tuple[int, list[
         )
         diagnostics += compare_warn_limits(head_index, load_skillsaw_config(repo_root))
         diagnostics += compare_baseline_suppressions(
-            head, base, repo_root, base_git_ref
+            head, base, repo_root, base_git_ref, warnings=warnings
         )
         n_ceilings = sum(len(values) for values in head_index.values())
     except BaselineRatchetError as error:
@@ -786,14 +814,14 @@ def check_repo(repo_root: Path, base_ref: str | None = None) -> tuple[int, list[
     if diagnostics:
         return 1, diagnostics
     if head_missing:
-        return 0, [
+        return 0, warnings + [
             (
                 f"No {BASELINE_RELATIVE_PATH} in the working tree; all base "
                 "ceilings belong to deleted files."
             )
         ]
     clean_source = sanitize_log_string(source)
-    return 0, [
+    return 0, warnings + [
         f"Validated {n_ceilings} ceiling(s) against {clean_source}; none increased."
     ]
 
