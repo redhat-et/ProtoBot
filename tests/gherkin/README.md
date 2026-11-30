@@ -39,9 +39,9 @@ worked example tagged `@req:REQ-CLI-00001`.
 Note on REQ-CLI-00001 scope: `REQ-CLI-00001` specifies validating both
 registered artifacts and structured records. The scenario in
 `features/cli_validate.feature` exercises the `validator` binary against
-structured records on a clean checkout; it does not exercise
-registered-artifact validation (which is checked separately by
-`ears-manager`).
+structured records on a clean checkout; the current V2 validator does
+not cover the registered-artifact clause (retiring the legacy V1 CLI
+requirement records is tracked in issue #417).
 
 ## Runner commands
 
