@@ -1,0 +1,178 @@
+package reqtags
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func writeFile(t *testing.T, dir, relPath, content string) {
+	t.Helper()
+	full := filepath.Join(dir, filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatalf("mkdir: %s", err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatalf("write: %s", err)
+	}
+}
+
+func TestExtractFeatureTagsReadsFeatureLevelTag(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "health.feature", `@req:REQ-API-00001
+Feature: Health endpoint
+
+  Scenario: Returns ok
+    Given a request
+`)
+
+	tags, err := ExtractFeatureTags(dir)
+	if err != nil {
+		t.Fatalf("ExtractFeatureTags: %s", err)
+	}
+	if len(tags) != 1 {
+		t.Fatalf("tags=%v", tags)
+	}
+	if got := tags[0].RequirementIDs; len(got) != 1 || got[0] != "REQ-API-00001" {
+		t.Fatalf("RequirementIDs=%v", got)
+	}
+	if tags[0].Name != "Health endpoint" {
+		t.Fatalf("Name=%q", tags[0].Name)
+	}
+}
+
+func TestExtractFeatureTagsIgnoresScenarioLevelTag(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "health.feature", `Feature: Health endpoint
+
+  @req:REQ-API-00001
+  Scenario: Returns ok
+    Given a request
+`)
+
+	tags, err := ExtractFeatureTags(dir)
+	if err != nil {
+		t.Fatalf("ExtractFeatureTags: %s", err)
+	}
+	if len(tags) != 1 || len(tags[0].RequirementIDs) != 0 {
+		t.Fatalf("Scenario-level tag must not count as Feature-level: %v", tags)
+	}
+}
+
+func TestExtractFeatureTagsDeduplicatesAndSorts(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "multi.feature", `@req:REQ-API-00002 @req:REQ-API-00001 @req:REQ-API-00002
+Feature: Multiple associations
+`)
+
+	tags, err := ExtractFeatureTags(dir)
+	if err != nil {
+		t.Fatalf("ExtractFeatureTags: %s", err)
+	}
+	want := []string{"REQ-API-00001", "REQ-API-00002"}
+	got := tags[0].RequirementIDs
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("RequirementIDs=%v, want %v", got, want)
+	}
+}
+
+func TestExtractFeatureTagsURIMatchesRunnerConvention(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "nested/health.feature", `@req:REQ-API-00001
+Feature: Health endpoint
+`)
+
+	tags, err := ExtractFeatureTags(dir)
+	if err != nil {
+		t.Fatalf("ExtractFeatureTags: %s", err)
+	}
+	wantSuffix := "nested/health.feature"
+	if len(tags) != 1 || tags[0].URI == "" || tags[0].URI[len(tags[0].URI)-len(wantSuffix):] != wantSuffix {
+		t.Fatalf("URI=%q, want suffix %q", tags[0].URI, wantSuffix)
+	}
+}
+
+func TestParseCucumberReportComputesWorstStepStatus(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.json")
+	if err := os.WriteFile(path, []byte(`[
+		{
+			"uri": "features/health.feature",
+			"name": "Health endpoint",
+			"elements": [
+				{
+					"name": "Passing",
+					"type": "scenario",
+					"steps": [{"result": {"status": "passed"}}]
+				},
+				{
+					"name": "Failing",
+					"type": "scenario",
+					"steps": [
+						{"result": {"status": "passed"}},
+						{"result": {"status": "failed"}},
+						{"result": {"status": "skipped"}}
+					]
+				},
+				{
+					"name": "A background, not a scenario",
+					"type": "background",
+					"steps": [{"result": {"status": "passed"}}]
+				}
+			]
+		}
+	]`), 0o644); err != nil {
+		t.Fatalf("write report: %s", err)
+	}
+
+	statuses, err := ParseCucumberReport(path)
+	if err != nil {
+		t.Fatalf("ParseCucumberReport: %s", err)
+	}
+	if len(statuses) != 2 {
+		t.Fatalf("statuses=%v (background elements must be excluded)", statuses)
+	}
+	if statuses[0].Scenario != "Failing" || statuses[0].Status != "failed" {
+		t.Fatalf("statuses[0]=%+v, want Failing/failed", statuses[0])
+	}
+	if statuses[1].Scenario != "Passing" || statuses[1].Status != "passed" {
+		t.Fatalf("statuses[1]=%+v, want Passing/passed", statuses[1])
+	}
+}
+
+func TestBuildJoinsTagsWithStatusByURI(t *testing.T) {
+	features := []FeatureTags{
+		{URI: "features/health.feature", Name: "Health endpoint", RequirementIDs: []string{"REQ-API-00001"}},
+		{URI: "features/untested.feature", Name: "Untested requirement", RequirementIDs: []string{"REQ-API-00002"}},
+	}
+	statuses := []ScenarioStatus{
+		{URI: "features/health.feature", Scenario: "Returns ok", Status: "passed"},
+	}
+
+	associations := Build(features, statuses)
+	if len(associations) != 2 {
+		t.Fatalf("associations=%v", associations)
+	}
+	if associations[0].RequirementID != "REQ-API-00001" || associations[0].Status != "passed" || associations[0].Scenario != "Returns ok" {
+		t.Fatalf("associations[0]=%+v", associations[0])
+	}
+	if associations[1].RequirementID != "REQ-API-00002" || associations[1].Status != StatusMissing || associations[1].Scenario != "" {
+		t.Fatalf("associations[1]=%+v, want StatusMissing with no recorded execution", associations[1])
+	}
+}
+
+func TestBuildEmitsOneAssociationPerRequirementPerScenario(t *testing.T) {
+	features := []FeatureTags{
+		{URI: "features/multi.feature", Name: "Multiple associations", RequirementIDs: []string{"REQ-API-00001", "REQ-API-00002"}},
+	}
+	statuses := []ScenarioStatus{
+		{URI: "features/multi.feature", Scenario: "Demonstrates both", Status: "passed"},
+	}
+
+	associations := Build(features, statuses)
+	if len(associations) != 2 {
+		t.Fatalf("associations=%v, want one per requirement ID", associations)
+	}
+	if associations[0].RequirementID != "REQ-API-00001" || associations[1].RequirementID != "REQ-API-00002" {
+		t.Fatalf("associations=%v, want sorted by requirement ID", associations)
+	}
+}
