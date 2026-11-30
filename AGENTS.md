@@ -2,7 +2,7 @@
 
 - All gate checks must pass before committing. Run
   `pre-commit run --files FILE [FILE ...]` against the gate
-  configuration (`.pre-commit-config.yaml`, the default); it needs no
+  configuration (`.pre-commit-config.yaml`, default); needs no
   VCS access. CI runs [scripts/lint.py](scripts/lint.py) over both
   configurations with
   `--all-files`, `--files`, or `--check-parity`; `--online-if-ci`
@@ -11,14 +11,16 @@
   time in CI.
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
-  there. Do not add them under `.claude/` directly.
-- If `pre-commit run --files FILE [FILE ...]` cannot run, do not
-  claim gate or merge-time CI checks passed, do not hand-format
-  files, and list the failing command, why, and each skipped
-  gate check in the pull request body. If
-  [scripts/lint.py](scripts/lint.py) cannot run, do not claim the CI
-  configuration passed, even if the gate configuration did, and list
-  the failing command, why, and each skipped CI-configuration check
+  there. Do not add under `.claude/` directly.
+- A gate or CI-configuration pass never implies merge-time-only
+  checks (Go checks, cloned hooks, `adr-amendments`, `baseline-ratchet`,
+  validator) passed, as those never run locally; do not claim they
+  passed. If `pre-commit run --files FILE [FILE ...]` cannot run, do
+  not claim gate checks passed, do not hand-format files, and list the
+  failing command, why, and each skipped gate check in the pull request
+  body. If [scripts/lint.py](scripts/lint.py) cannot run, do not claim
+  the CI configuration passed, even if the gate configuration did, and
+  list the failing command, why, and each skipped CI-configuration check
   in the pull request body.
 
 ## Workflow files and CI boundaries
@@ -28,12 +30,12 @@ Rules:
 1. **Workflow file restrictions.** Fullsend agents running via
    GitHub workflows must not create or modify files under
    `.github/workflows/`. Local coding agents may create or modify
-   them, except as restricted by Rule 2, when required and
+   them, except per Rule 2, when required and
    user-authorized.
 
 2. **Defer CI integration for new modules.** When introducing a new
    Go module, package, or tool, implement code, local test suites,
-   and module-local configs (`go.mod`, `.golangci.yml`), but do not
+   and module configs (`go.mod`, `.golangci.yml`), but do not
    create or modify [`.github/workflows/ci-workflow.yaml`][ci-workflow]
    — reserved for manual human pull requests.
 
@@ -42,7 +44,7 @@ Rules:
 ## Context budget and prompt efficiency
 
 `AGENTS.md` enters every dispatched agent's prompt. The `context-budget`
-`agents-md` warn limit in `.skillsaw.yaml` triggers the finding;
+`agents-md` warn limit triggers the finding;
 [`scripts/check_baseline_ratchet.py`](scripts/check_baseline_ratchet.py)
 rejects `.skillsaw-baseline.json` ceiling increases.
 
@@ -82,7 +84,7 @@ create, modify, or consolidate entries within `AGENTS.md` itself.
 3. **Review agents must check sibling-entry terminology.** When reviewing
    a PR that creates or modifies an entry in a governed scope, verify
    that the new or changed entry reuses established sibling terminology
-   rather than inventing an alias. In a module README, also check for
+   rather than inventing an alias. In a module README, check for
    drift between neighboring paragraphs and between a CLI flag and its
    description. Findings should include terminology drift within the
    same list or governed collection, not only specification-hierarchy
@@ -102,12 +104,12 @@ create, modify, or consolidate entries within `AGENTS.md` itself.
 A rule's siblings are other rules in `AGENTS.md`; a `docs/`
 document's are other governed Markdown files; a skill
 file's are other `.agents/skills/` files; a module README's
-are other module READMEs and `docs/` documents describing it.
+are other module READMEs and related `docs/` documents.
 
 ## Specification document hierarchy
 
-Every `docs/` Markdown file is a governed hierarchy member; the prefix,
-not the list, defines membership.
+Every `docs/` Markdown file is a governed hierarchy member; the prefix
+defines membership.
 
 - `docs/vision.md` — Vision artifact (purpose, users, outcomes).
 - `docs/architecture.md` — Architecture artifact (external interfaces,
@@ -118,18 +120,18 @@ not the list, defines membership.
   interfaces, and cross-cutting concerns.
 - [`docs/architecture/git-integration.md`][git-integration-doc] — Git
   and project integration.
-- [`docs/architecture/validation-rules.md`][validation-rules-doc] — lifecycle
+- [`docs/architecture/validation-rules.md`][validation-rules-doc] —
   validation contract.
 - [`docs/architecture/drafting-table-wms.md`][drafting-table-wms-doc] —
-  Drafting Table WMS contract.
+  WMS contract.
 - [`docs/architecture/jobsite-sandbox.md`][jobsite-sandbox-doc] —
-  Job Site sandbox contract.
+  sandbox contract.
 - `docs/architecture/user-interaction-flow.md` — phase details,
   sequence diagrams, testing strategy.
 - `docs/architecture/drafting-table-ux.md` — stable interaction
   contract for the first Drafting Table.
 - [`docs/architecture/agent-harness/`][agent-harness-doc] —
-  Adapter Contract and per-harness bindings.
+  Adapter Contract and harness bindings.
 - [`docs/architecture/related-work.md`][related-work-doc] —
   related projects.
 - [`docs/architecture/evaluation-corpus.md`][evaluation-corpus-doc] —
@@ -181,21 +183,20 @@ rules:
    keywords and relationship terms; an undeclared alias for a
    defined keyword is a defect.
 
-4. **Review agents must also check for staleness introduced
+4. **Review agents must check for staleness introduced
    elsewhere.** When a PR changes a contract, lifecycle, or
    behavior description in a specification document, search
-   every other governed Markdown document under `docs/` for
-   prose describing the same behavior and flag any
+   every other governed `docs/` document for
+   prose describing that behavior and flag any
    not updated to match.
 
 5. **Preserve accepted and superseded architecture decision records.**
    Accepted and superseded records under `docs/decisions/` are
-   immutable: never rewritten or replaced in place, never deleted or
-   renamed, even after supersession or component retirement. To amend a
-   record, append a dated amendment block citing the change, its
-   rationale, and updated architecture documents. The only authorized
-   transition is one dated accepted-to-superseded status-line change per
-   the [supersession
+   immutable: never rewritten in place, deleted, or renamed, even
+   after supersession or retirement. To amend a record, append a dated
+   amendment block citing the change, rationale, and updated
+   architecture documents. The only authorized transition is one dated
+   accepted-to-superseded status-line change per the [supersession
    skill](.agents/skills/adr-supersession/SKILL.md). Review agents must
    verify no in-place rewrite, deletion, or rename, and amendments and
    transitions match it.
@@ -214,7 +215,7 @@ follow these rules:
 
 2. **Match structural conventions, not behavioral fields.**
    Behavioral fields like dispatch parameters must follow the skill's own
-   requirements, not copied sibling configuration, which can cause
+   requirements, not copied sibling configuration, which risks
    incorrect dispatch or workflow behavior.
 
 3. **Link a GitHub issue or justify why none is needed.**
@@ -238,11 +239,10 @@ follow these rules:
 
 A skill implementing or describing a ProtoBot or Specification
 Toolkit capability must be consistent with every governed `docs/`
-Markdown document. When creating, modifying, or reviewing one, agents
-must:
+Markdown document. When creating, modifying, or reviewing one:
 
 1. **Register new Toolkit capabilities.** Add the capability to
-   `components.md` and distinguish it from repository process
+   `components.md` and distinguish from repository process
    skills.
 
 2. **Keep Toolkit frontmatter harness-agnostic.** Use `name`
