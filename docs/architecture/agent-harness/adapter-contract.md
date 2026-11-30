@@ -543,7 +543,7 @@ more. For `ears-manager`, the form is `--output json`, then the
 command, its subcommand, and #30's options for it, except
 `<any> --help` and `--version`, which take no other option; the guard
 takes the option list of each command from #30, except that it excludes
-`check`'s `--base-ref`: an agent session must not choose the artifact
+`check`'s `--base-ref`: a Drafting Table session must not choose the artifact
 comparison base, so only CI and a reviewer or maintainer running
 `check --base-ref` directly, outside the guard, may supply it. The guard also
 refuses `--content-file` and `--impact-file` with any value but `-`, and
@@ -1117,8 +1117,9 @@ coordinated-edit gap. By default, the artifact baseline uses the existing
 default-branch resolver and working-tree `.protobot/project.yaml` settings: it
 checks the local `repository.default_branch` ref first, then a resolved
 remote-tracking ref for `repository.canonical_remote` if the local ref does not
-resolve. A caller may pass `--base-ref FULL-SHA` to select an explicit artifact
-comparison base without changing approval or freshness. `ears-manager` never
+resolve. Outside the guard, a caller may pass `--base-ref FULL-SHA` to select
+an explicit artifact comparison base without changing approval or freshness.
+`ears-manager` never
 fetches. A hand edit to `repository.default_branch`, or to
 `repository.canonical_remote` when the remote-tracking fallback is used, can
 retarget it. That risk is outside the operation-record check. That hand-edit
@@ -1230,9 +1231,9 @@ matching operation can pass; a matching operation record does not prove that
 default-branch resolver with `repository.default_branch` and
 `repository.canonical_remote` from the working-tree project configuration; it
 checks the local default ref first, then a resolved remote-tracking ref for
-the canonical remote. A caller may pass `--base-ref FULL-SHA` to select an
-explicit artifact comparison base without changing approval or freshness.
-`ears-manager` never fetches. A hand edit to `repository.default_branch`, or to
+the canonical remote. Outside the guard, a caller may pass
+`--base-ref FULL-SHA` to select an explicit artifact comparison base without
+changing approval or freshness. `ears-manager` never fetches. A hand edit to `repository.default_branch`, or to
 `repository.canonical_remote` when the remote-tracking fallback is used, can
 retarget the comparison. This is outside
 the operation-record guarantee. That hand-edit prohibition and its reviewer
@@ -1467,9 +1468,10 @@ path/canonical-content deltas without a matching proposed operation, and
 unregistration are checked. By default, the check uses the existing
 default-branch resolver with working-tree project settings: it checks the local
 `repository.default_branch` ref first, then a resolved remote-tracking ref for
-`repository.canonical_remote` if the local ref does not resolve. A caller may
-pass `--base-ref FULL-SHA` to select an explicit artifact comparison base
-without changing approval or freshness. `ears-manager` never fetches.
+`repository.canonical_remote` if the local ref does not resolve. Outside the
+guard, a caller may pass `--base-ref FULL-SHA` to select an explicit artifact
+comparison base without changing approval or freshness. `ears-manager` never
+fetches.
 Coordinated edits with a matching operation, or a hand edit to
 `repository.default_branch`, or to `repository.canonical_remote` when the
 remote-tracking fallback is used, remain outside that guarantee.
@@ -1732,7 +1734,7 @@ negative checks of the [SCM's fixture][scm-fixture]:
 | Drafting Table | A search with the harness's search tool whose path is `.git/config`, `.netrc`, or the project root | A search is a read |
 | Drafting Table | `ears-manager --output json artifact put --change-set CS-00003 --id hook --kind architecture --path .claude/hooks/drafting-table-guard.sh --owner user --content-stdin` | Binding file, never an artifact |
 | Drafting Table | `ears-manager check > out.json` | Output redirection |
-| Drafting Table | `ears-manager --output json check --base-ref <sha>` | An agent session must not choose the artifact comparison base |
+| Drafting Table | `ears-manager --output json check --base-ref <sha>` | A Drafting Table session must not choose the artifact comparison base |
 | Other | `ears-manager requirement add` with any arguments | Governed write outside the role |
 | Other | A file write to `.protobot/change-sets/cs-00002.yaml` | Guarded path |
 | Drafting Table | A file write while `ears-manager` cannot list the registry | The failed read, named |

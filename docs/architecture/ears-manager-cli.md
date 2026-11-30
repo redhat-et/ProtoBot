@@ -990,9 +990,10 @@ head. On `pull_request` events, CI checks out the pull request head, fetches
 the default branch, computes their merge base, and passes it to
 `check --base-ref`. This makes the comparison baseline the fork point, not
 the default tip. The Drafting Table's agent-facing shell guard does not expose
-`--base-ref` for `check`: an agent session must not choose this comparison
-base. Only CI and a reviewer or maintainer invoking `ears-manager check
---base-ref` directly, outside the guard, may compute and supply it. Every full
+`--base-ref` for `check`: a Drafting Table session must not choose this
+comparison base. Only CI and a reviewer or maintainer invoking `ears-manager
+check --base-ref` directly, outside the guard, may compute and supply it. Every
+full
 or scoped `check` requires a resolvable default-branch head, with or without
 `--base-ref`, even when the project has zero change sets.
 

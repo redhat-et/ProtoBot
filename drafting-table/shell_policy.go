@@ -447,9 +447,9 @@ var commandSpecs = map[string]optionSpec{
 	"change-set show":    {allowed: []string{"change-set", "at"}, required: []string{"change-set"}},
 	"change-set update":  {allowed: []string{"change-set", "intent", "affected-interface", "affected-scope", "base-commit", "implementation-required", "implementation-rationale", "impact-file"}, required: []string{"change-set"}, repeated: map[string]bool{"affected-interface": true, "affected-scope": true}, write: true},
 	"change-set compare": {allowed: []string{"change-set", "against"}, required: []string{"change-set"}},
-	// "check" excludes "base-ref": an agent session must not choose the
-	// artifact comparison base. CI and reviewers run "check --base-ref"
-	// directly, outside this guard.
+	// "check" excludes "base-ref": a Drafting Table session must not
+	// choose the artifact comparison base. CI and reviewers run
+	// "check --base-ref" directly, outside this guard.
 	"check":  {allowed: []string{"change-set", "at"}},
 	"impact": {allowed: []string{"change-set", "at"}, required: []string{"change-set"}},
 }
