@@ -14,7 +14,8 @@
   there. Do not add under `.claude/` directly.
 - A gate or CI-configuration pass never implies merge-time-only
   checks (Go checks, cloned hooks, `adr-amendments`, `baseline-ratchet`,
-  validator) passed, as those never run locally; do not claim they
+  and the validator) passed, as those commonly cannot complete
+  locally without network/Go toolchain access; do not claim they
   passed. If `pre-commit run --files FILE [FILE ...]` cannot run, do
   not claim gate checks passed, do not hand-format files, and list the
   failing command, why, and each skipped gate check in the pull request
@@ -71,7 +72,7 @@ the top-level `README.md` of a directory with a `go.mod`.
 When creating or modifying a numbered rule in `AGENTS.md`, specification
 document under `docs/`, skill file under `.agents/skills/`, module
 README, or an entry in a future governed scope, these rules apply.
-Review agents must enforce these rules reflexively on PRs that
+Review agents enforce these rules reflexively on PRs that
 create, modify, or consolidate entries within `AGENTS.md` itself.
 
 1. **Read all sibling entries first.** Read every other entry in the
@@ -102,9 +103,9 @@ create, modify, or consolidate entries within `AGENTS.md` itself.
 ### Examples of sibling entries
 
 A rule's siblings are other rules in `AGENTS.md`; a `docs/`
-document's are other governed Markdown files; a skill
-file's are other `.agents/skills/` files; a module README's
-are other module READMEs and related `docs/` documents.
+file's are other governed Markdown files; a skill's
+are other `.agents/skills/` files; a module README's
+are other module READMEs and related `docs/` files.
 
 ## Specification document hierarchy
 
@@ -119,7 +120,7 @@ defines membership.
 - `docs/architecture/components.md` — component architecture,
   interfaces, and cross-cutting concerns.
 - [`docs/architecture/git-integration.md`][git-integration-doc] — Git
-  and project integration.
+  integration.
 - [`docs/architecture/validation-rules.md`][validation-rules-doc] —
   validation contract.
 - [`docs/architecture/drafting-table-wms.md`][drafting-table-wms-doc] —
@@ -131,9 +132,9 @@ defines membership.
 - `docs/architecture/drafting-table-ux.md` — stable interaction
   contract for the first Drafting Table.
 - [`docs/architecture/agent-harness/`][agent-harness-doc] —
-  Adapter Contract and harness bindings.
+  Adapter Contract and bindings.
 - [`docs/architecture/related-work.md`][related-work-doc] —
-  related projects.
+  related work.
 - [`docs/architecture/evaluation-corpus.md`][evaluation-corpus-doc] —
   evaluation corpus contract.
 - `docs/architecture/open-questions.md` — unresolved design questions
@@ -239,7 +240,7 @@ follow these rules:
 
 A skill implementing or describing a ProtoBot or Specification
 Toolkit capability must be consistent with every governed `docs/`
-Markdown document. When creating, modifying, or reviewing one:
+document. When creating, modifying, or reviewing one:
 
 1. **Register new Toolkit capabilities.** Add the capability to
    `components.md` and distinguish from repository process
