@@ -116,11 +116,12 @@ class CheckEndToEndTests(unittest.TestCase):
         self.assertIn("requirement.text_immutable", err)
 
     def test_deleted_record_fails(self) -> None:
-        """Fail when a requirement record is deleted."""
+        """Fail with a diagnostic naming the record when it is deleted."""
         self.req.unlink()
         rc, err = _run_check(self.repo)
         self.assertEqual(1, rc)
         self.assertIn("requirement.deleted", err)
+        self.assertIn("REQ-CLI-00001", err)
 
     def test_feature_branch_compares_against_merge_base(self) -> None:
         """Compare a feature branch against its merge base with the default branch."""
@@ -154,10 +155,20 @@ class CheckEndToEndTests(unittest.TestCase):
             self.assertEqual(1, rc, value)
             self.assertIn("must not start with", err)
 
-    def test_fallback_to_head_prints_note(self) -> None:
-        """Print a note when no default-branch ref resolves."""
+    def test_ci_missing_base_fails_closed(self) -> None:
+        """Fail closed, naming the missing inputs, when CI has no base.
+
+        Outside CI the same unresolved-base condition still falls back
+        to comparing the tree with HEAD and only prints a note, so the
+        local pre-commit hook is not blocked when a developer's clone
+        lacks a default-branch ref.
+        """
         _git(self.repo, "branch", "-m", "trunk")
-        rc, err = _run_check(self.repo)
+        rc, err = _run_check(self.repo, {"CI": "true"})
+        self.assertEqual(1, rc)
+        self.assertIn("GITHUB_BASE_SHA", err)
+        self.assertIn("GITHUB_BASE_REF", err)
+        rc, err = _run_check(self.repo, {})
         self.assertEqual(0, rc, err)
         self.assertIn(checker.FALLBACK_NOTE, err)
 
@@ -261,10 +272,6 @@ class ResolveBaseTests(unittest.TestCase):
         _git(self.repo, "commit", "-q", "-m", "one")
         self.head = _git(self.repo, "rev-parse", "HEAD")
 
-    def test_falls_back_to_head_without_default_branch(self) -> None:
-        """Use HEAD as the base when no default branch resolves."""
-        self.assertEqual(("HEAD", True), checker.resolve_base(self.repo, {}))
-
     def test_default_branch_at_head_uses_self_comparison(self) -> None:
         """Allow self-comparison when the default branch is at HEAD."""
         _git(self.repo, "branch", "main")
@@ -336,6 +343,24 @@ class ResolveBaseTests(unittest.TestCase):
             ("no-such-ref", False),
             checker.resolve_base(self.repo, {checker.BASE_ENV: "no-such-ref"}),
         )
+
+
+class CiIsEnabledTests(unittest.TestCase):
+    def test_true_when_ci_true(self) -> None:
+        """Enable CI's fail-closed mode when CI is true."""
+        self.assertTrue(checker._ci_is_enabled({"CI": "true"}))
+
+    def test_case_insensitive(self) -> None:
+        """Treat CI's value case-insensitively."""
+        self.assertTrue(checker._ci_is_enabled({"CI": "True"}))
+
+    def test_false_when_unset(self) -> None:
+        """Disable CI's fail-closed mode when CI is unset."""
+        self.assertFalse(checker._ci_is_enabled({}))
+
+    def test_false_for_other_values(self) -> None:
+        """Disable CI's fail-closed mode for a non-'true' CI value."""
+        self.assertFalse(checker._ci_is_enabled({"CI": "1"}))
 
 
 class BuildValidatorTests(unittest.TestCase):
