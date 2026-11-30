@@ -95,6 +95,28 @@ class RunTest(unittest.TestCase):
         write_text.assert_called_once_with(report_json)
         stdout.write.assert_not_called()
 
+    def test_out_write_error_returns_one_and_writes_stderr(self) -> None:
+        report_json = '[{"requirement_id": "REQ-CLI-00001"}]\n'
+
+        def fake_run(cmd, **kwargs):
+            if "./cmd/run-features" in cmd:
+                return subprocess.CompletedProcess(cmd, returncode=0)
+            return subprocess.CompletedProcess(
+                cmd, returncode=0, stdout=report_json, stderr=""
+            )
+
+        with (
+            patch("subprocess.run", side_effect=fake_run),
+            patch.object(Path, "write_text", side_effect=OSError("disk full")),
+            patch("sys.stderr") as stderr,
+            patch("sys.stdout") as stdout,
+        ):
+            rc = wrapper.run("features", out=Path("/tmp/report.json"))
+
+        self.assertEqual(1, rc)
+        self.assertTrue(any("failed writing" in str(c) for c in stderr.write.call_args_list))
+        stdout.write.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

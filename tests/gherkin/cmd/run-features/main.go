@@ -21,6 +21,8 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	defer steps.Cleanup()
+
 	set := flag.NewFlagSet("run-features", flag.ContinueOnError)
 	set.SetOutput(stderr)
 	featuresPath := set.String("features", "features", "directory or .feature file to run (relative paths resolve from tests/gherkin)")
@@ -36,18 +38,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	suite := godog.TestSuite{
-		ScenarioInitializer: steps.InitializeScenario,
+		TestSuiteInitializer: steps.InitializeTestSuite,
+		ScenarioInitializer:  steps.InitializeScenario,
 		Options: &godog.Options{
 			Format: format,
 			Paths:  []string{*featuresPath},
 			Tags:   *tags,
 			Output: stdout,
+			Strict: true,
 		},
 	}
 
 	status := suite.Run()
 	if status != 0 {
-		fmt.Fprintf(stderr, "run-features: suite reported failures (exit %d)\n", status)
+		_, _ = fmt.Fprintf(stderr, "run-features: suite reported failures (exit %d)\n", status)
 	}
 	return status
 }

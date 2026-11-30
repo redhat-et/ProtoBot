@@ -90,7 +90,11 @@ def run(
         return 1
 
     if out is not None:
-        out.write_text(extractor.stdout)
+        try:
+            out.write_text(extractor.stdout)
+        except OSError as exc:
+            sys.stderr.write(f"run_gherkin_tests: failed writing {out}: {exc}\n")
+            return 1
     else:
         sys.stdout.write(extractor.stdout)
     return runner.returncode
