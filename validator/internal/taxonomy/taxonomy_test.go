@@ -136,9 +136,26 @@ func TestClassifyNormalizationAndTraversal(t *testing.T) {
 }
 
 func TestEvaluateDetectsMixedSpecificationAndImplementation(t *testing.T) {
-	eval := Evaluate([]string{"Vision.md", "src/main.go"})
-	if !eval.Mixed {
-		t.Fatalf("Evaluate(Vision.md, src/main.go).Mixed = false, want true")
+	tests := []struct {
+		name  string
+		paths []string
+	}{
+		{
+			name:  "specification and implementation",
+			paths: []string{"Vision.md", "src/main.go"},
+		},
+		{
+			name:  "specification, implementation, and process",
+			paths: []string{"Vision.md", "src/main.go", "AGENTS.md"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			eval := Evaluate(tt.paths)
+			if !eval.Mixed {
+				t.Fatalf("Evaluate(%v).Mixed = false, want true", tt.paths)
+			}
+		})
 	}
 }
 
