@@ -27,13 +27,14 @@
 # validator/vendor/ holds go mod vendor's copy of validator's module
 # dependencies (gopkg.in/yaml.v3 as of this writing) so the always-run
 # spec-validator hook (now in .github/pre-commit-ci.yaml) can build
-# without network module lookups or a populated GOMODCACHE. CI's
-# "Check formatting" step for the validator module
-# (.github/workflows/ci-workflow.yaml) runs `gofmt -l validator`,
-# which recurses into vendor/. Run `gofmt -w validator/vendor/gopkg.in/yaml.v3`
-# after `go mod vendor` to keep vendored sources formatted. Formatting
-# fixers below exclude validator/vendor/ individually, keeping secret
-# scans and size checks unfiltered.
+# without network module lookups or a populated GOMODCACHE. The
+# composite action's "Check formatting" step
+# (.github/actions/check-go-module/action.yaml) runs `gofmt -l .`
+# from inside each module directory, which recurses into vendor/. Run
+# `gofmt -w validator/vendor/gopkg.in/yaml.v3` after `go mod vendor`
+# to keep vendored sources formatted. Formatting fixers below exclude
+# validator/vendor/ individually, keeping secret scans and size checks
+# unfiltered.
 
 # Completely exclude certain files from checks
 # exclude: |
