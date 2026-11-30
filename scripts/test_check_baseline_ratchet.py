@@ -496,6 +496,67 @@ class CompareBaselineSuppressionsTests(unittest.TestCase):
 
         self.assertEqual([], diagnostics)
 
+    def test_case_variant_path_on_existing_file_is_rejected(self) -> None:
+        """Reject a new non-ceiling suppression whose path differs only in case from an existing base file."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "AGENTS.md", "dummy")
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(_non_ceiling(file_path="agents.md")),
+                _baseline(),
+                root,
+                base_ref,
+            )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(
+            "contains new non-ceiling suppression for existing file agents.md",
+            diagnostics[0],
+        )
+
+    def test_case_variant_path_in_subdirectory_is_rejected(self) -> None:
+        """Reject a new non-ceiling suppression whose subdirectory path differs in case from base."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "docs/vision.md", "dummy")
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(_non_ceiling(file_path="DOCS/VISION.MD")),
+                _baseline(),
+                root,
+                base_ref,
+            )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(
+            "contains new non-ceiling suppression for existing file DOCS/VISION.MD",
+            diagnostics[0],
+        )
+
+    def test_git_path_exists_at_ref_exact_and_case_variant(self) -> None:
+        """Detect path presence in a git ref tree both literally and case-insensitively."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            _commit_file(root, "AGENTS.md", "dummy")
+            base_ref = _commit_file(root, "docs/vision.md", "dummy")
+
+            self.assertTrue(checker.git_path_exists_at_ref(root, base_ref, "AGENTS.md"))
+            self.assertTrue(checker.git_path_exists_at_ref(root, base_ref, "agents.md"))
+            self.assertTrue(checker.git_path_exists_at_ref(root, base_ref, "Agents.md"))
+            self.assertTrue(
+                checker.git_path_exists_at_ref(root, base_ref, "docs/vision.md")
+            )
+            self.assertTrue(
+                checker.git_path_exists_at_ref(root, base_ref, "DOCS/VISION.MD")
+            )
+            self.assertFalse(
+                checker.git_path_exists_at_ref(root, base_ref, "NEW_FILE.md")
+            )
+
     def test_grandfathered_suppression_is_accepted(self) -> None:
         """Allow a non-ceiling suppression already present in the base baseline."""
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -1341,6 +1402,26 @@ class CheckRepoTests(unittest.TestCase):
         self.assertEqual(1, exit_code)
         self.assertIn(
             "contains new non-ceiling suppression for existing file AGENTS.md "
+            "(content-section-length): test message",
+            messages[0],
+        )
+
+    def test_reject_new_non_ceiling_suppression_case_variant_on_existing_file(
+        self,
+    ) -> None:
+        """Reject a newly added non-ceiling suppression whose path differs in case from base."""
+        (self.root / "AGENTS.md").write_text("dummy", encoding="utf-8")
+        self._git("add", "AGENTS.md")
+        self._git("commit", "-m", "track AGENTS.md")
+        self._write_baseline(
+            _baseline(_ceiling(value=4000), _non_ceiling(file_path="agents.md"))
+        )
+
+        exit_code, messages = checker.check_repo(self.root, base_ref="main")
+
+        self.assertEqual(1, exit_code)
+        self.assertIn(
+            "contains new non-ceiling suppression for existing file agents.md "
             "(content-section-length): test message",
             messages[0],
         )

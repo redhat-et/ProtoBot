@@ -25,6 +25,16 @@ grandfather a style, lint, or section-length violation they introduced by
 appending a baseline entry instead of fixing it. A non-ceiling entry is
 accepted only when it is already present on the base branch (grandfathered)
 or its ``file_path`` did not exist there (a newly introduced file).
+Base file existence is checked case-insensitively with Unicode
+normalization so casing variations cannot bypass the ratchet on existing
+files.
+
+When the base baseline is resolved via HTTP fallback (such as shallow local
+checkouts without a local base ref), base file existence cannot be verified
+locally: in CI environments this fails closed with an error diagnostic, while
+local non-CI runs emit a non-blocking warning and skip suppression
+enforcement unless an explicit ``--base-ref`` pointing to a local git ref
+is provided.
 
 Used as the ``baseline-ratchet`` local pre-commit hook (and via
 ``scripts/lint.py``). Base content is loaded from the first existing git ref
@@ -54,6 +64,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -489,13 +500,35 @@ def non_ceiling_keys(
     return keys
 
 
-def git_path_exists_at_ref(repo_root: Path, ref: str, path: str) -> bool:
+def git_tree_paths(repo_root: Path, ref: str) -> set[str]:
+    """Return all tracked file paths in the tree at *ref*."""
+    result = _git(repo_root, "ls-tree", "-r", "-z", "--name-only", ref)
+    if result.returncode != 0:
+        return set()
+    return {p for p in result.stdout.split("\0") if p}
+
+
+def git_path_exists_at_ref(
+    repo_root: Path,
+    ref: str,
+    path: str,
+    tree_paths: set[str] | None = None,
+) -> bool:
     """Return True when *path* exists in the tree at *ref*.
+
+    Checks case-insensitively with Unicode normalization so baseline
+    suppressions cannot bypass the ratchet on existing files by varying
+    path casing (e.g. ``agents.md`` vs ``AGENTS.md``).
 
     *ref* must already have been validated with :func:`git_ref_exists`.
     """
     result = _git(repo_root, "cat-file", "-e", f"{ref}:{path}")
-    return result.returncode == 0
+    if result.returncode == 0:
+        return True
+    if tree_paths is None:
+        tree_paths = git_tree_paths(repo_root, ref)
+    target = unicodedata.normalize("NFC", path).casefold()
+    return any(unicodedata.normalize("NFC", p).casefold() == target for p in tree_paths)
 
 
 def compare_baseline_suppressions(
@@ -514,11 +547,17 @@ def compare_baseline_suppressions(
     base branch must be rejected: the underlying violation must be resolved,
     not grandfathered into the baseline.
 
+    Base-branch file existence is checked case-insensitively with Unicode
+    normalization so casing variations (e.g. ``agents.md`` vs ``AGENTS.md``)
+    cannot bypass the ratchet on existing files.
+
     When *base_git_ref* is ``None`` (the base baseline was fetched over HTTP
     without a resolvable local git ref), base-branch file existence cannot be
     checked for new suppressions. In CI environments, this fails closed by
     returning an error diagnostic. For offline local runs, a warning is
     appended to *warnings* (if provided) and the suppression check is skipped.
+    To enforce suppression verification locally, pass an explicit
+    ``--base-ref`` pointing to a valid local git ref.
     """
     head_counts = non_ceiling_keys(head, "working tree")
     base_counts = non_ceiling_keys(base, "base branch")
@@ -542,8 +581,19 @@ def compare_baseline_suppressions(
         return []
 
     diagnostics: list[str] = []
+    base_tree_paths: set[str] | None = None
     for (file_path, rule_id, message), count in sorted(new_suppressions.items()):
-        if not git_path_exists_at_ref(repo_root, base_git_ref, file_path):
+        if (
+            base_tree_paths is None
+            and _git(
+                repo_root, "cat-file", "-e", f"{base_git_ref}:{file_path}"
+            ).returncode
+            != 0
+        ):
+            base_tree_paths = git_tree_paths(repo_root, base_git_ref)
+        if not git_path_exists_at_ref(
+            repo_root, base_git_ref, file_path, tree_paths=base_tree_paths
+        ):
             continue
         clean_path = sanitize_log_string(file_path)
         clean_rule = sanitize_log_string(rule_id)
