@@ -12,10 +12,11 @@ import (
 
 func TestValidateRequirementIDs(t *testing.T) {
 	cases := []struct {
-		name      string
-		ids       []idPath
-		wantCodes []string
-		wantIDs   []string
+		name         string
+		ids          []idPath
+		wantCodes    []string
+		wantIDs      []string
+		wantMessages []string
 	}{
 		{
 			name: "compliant ids",
@@ -31,6 +32,9 @@ func TestValidateRequirementIDs(t *testing.T) {
 			},
 			wantCodes: []string{CodeInvalidID},
 			wantIDs:   []string{"REQ-api-00001"},
+			wantMessages: []string{
+				`Requirement ID "REQ-api-00001" is invalid. Use REQ-<SCOPE>-<NNNNN> with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
+			},
 		},
 		{
 			name: "missing prefix",
@@ -39,6 +43,9 @@ func TestValidateRequirementIDs(t *testing.T) {
 			},
 			wantCodes: []string{CodeInvalidID},
 			wantIDs:   []string{"API-00001"},
+			wantMessages: []string{
+				`Requirement ID "API-00001" is invalid. Use REQ-<SCOPE>-<NNNNN> with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
+			},
 		},
 		{
 			name: "incorrect digit count",
@@ -47,6 +54,9 @@ func TestValidateRequirementIDs(t *testing.T) {
 			},
 			wantCodes: []string{CodeInvalidID},
 			wantIDs:   []string{"REQ-API-42"},
+			wantMessages: []string{
+				`Requirement ID "REQ-API-42" is invalid. Use REQ-<SCOPE>-<NNNNN> with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
+			},
 		},
 		{
 			name: "empty id",
@@ -55,6 +65,9 @@ func TestValidateRequirementIDs(t *testing.T) {
 			},
 			wantCodes: []string{CodeInvalidID},
 			wantIDs:   []string{""},
+			wantMessages: []string{
+				`Requirement ID "" is invalid. Use REQ-<SCOPE>-<NNNNN> with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
+			},
 		},
 		{
 			name: "duplicate ids",
@@ -73,6 +86,10 @@ func TestValidateRequirementIDs(t *testing.T) {
 			},
 			wantCodes: []string{CodeInvalidID, CodeInvalidID},
 			wantIDs:   []string{"bad", "bad"},
+			wantMessages: []string{
+				`Requirement ID "bad" is invalid. Use REQ-<SCOPE>-<NNNNN> with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
+				`Requirement ID "bad" is invalid. Use REQ-<SCOPE>-<NNNNN> with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
+			},
 		},
 	}
 
@@ -92,6 +109,11 @@ func TestValidateRequirementIDs(t *testing.T) {
 				}
 				if got[i].Field != "id" {
 					t.Errorf("field=%q, want id", got[i].Field)
+				}
+				if i < len(tc.wantMessages) {
+					if got[i].Message != tc.wantMessages[i] {
+						t.Errorf("message=%q, want %q", got[i].Message, tc.wantMessages[i])
+					}
 				}
 			}
 			if len(tc.wantCodes) == 2 && tc.wantCodes[0] == CodeDuplicateID {
