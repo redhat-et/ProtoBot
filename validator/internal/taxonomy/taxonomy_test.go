@@ -8,6 +8,7 @@ func TestClassifySpecification(t *testing.T) {
 		"Architecture.md",
 		"spec/requirements/req-001.yaml",
 		"spec/interfaces/api.yaml",
+		"spec/service..api.yaml",
 		"spec",
 	}
 	for _, path := range paths {
@@ -30,6 +31,7 @@ func TestClassifyProcess(t *testing.T) {
 		".fullsend/config.yaml",
 		"docs/architecture/ProtoBotV2.md",
 		"docs/vision.md",
+		"docs/service..api.md",
 		"docs",
 	}
 	for _, path := range paths {
@@ -128,6 +130,12 @@ func TestClassifyNormalizationAndTraversal(t *testing.T) {
 		{"opencode.JSON", ClassImplementation},
 		{"OPENCODE.JSON", ClassImplementation},
 		{"SPEC/requirements/req-001.yaml", ClassImplementation},
+
+		// Consecutive dots inside a filename or path segment are not traversal
+		{"spec/service..api.yaml", ClassSpecification},
+		{"docs/service..api.md", ClassProcess},
+		{"ci/test..run.sh", ClassProcess},
+		{"src/service..impl.go", ClassImplementation},
 	}
 	for _, tt := range tests {
 		if got := Classify(tt.path); got != tt.want {

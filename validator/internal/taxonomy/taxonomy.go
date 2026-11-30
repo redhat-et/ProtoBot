@@ -61,7 +61,7 @@ var processPrefixes = []string{
 // such as src/** and tests/**.
 func Classify(rawPath string) Class {
 	p := path.Clean(rawPath)
-	if rawPath == "" || rawPath != p || p == "." || strings.Contains(p, "..") || path.IsAbs(p) {
+	if rawPath == "" || rawPath != p || p == "." || hasTraversalSegment(p) || path.IsAbs(p) {
 		return ClassImplementation
 	}
 	if specificationExact[p] || hasAnyPrefix(p, specificationPrefixes) {
@@ -71,6 +71,10 @@ func Classify(rawPath string) Class {
 		return ClassProcess
 	}
 	return ClassImplementation
+}
+
+func hasTraversalSegment(p string) bool {
+	return p == ".." || strings.HasPrefix(p, "../") || strings.Contains(p, "/../") || strings.HasSuffix(p, "/..")
 }
 
 func hasAnyPrefix(path string, prefixes []string) bool {
