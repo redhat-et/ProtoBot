@@ -326,6 +326,7 @@ class WorkflowBindingTests(unittest.TestCase):
     def test_action_lints_the_module(self) -> None:
         lint = self._action_step("Run golangci-lint")
         self.assertEqual("${{ inputs.module-path }}", lint["with"]["working-directory"])
+        self.assertEqual("off", lint["env"]["GOWORK"])
 
     def test_action_runs_go_commands_with_gowork_off(self) -> None:
         for name, command in (

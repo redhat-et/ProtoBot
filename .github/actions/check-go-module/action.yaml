@@ -68,14 +68,18 @@ runs:
 
     - name: Run golangci-lint
       # https://github.com/golangci/golangci-lint-action
-      # The linter resolves the module's own .golangci.yml, so this step
-      # keeps GOWORK unset.
+      # GOWORK=off keeps the package loader module-scoped, so lint cannot
+      # type-check against a workspace sibling the module does not require.
+      # The action's working-directory input still roots the .golangci.yml
+      # lookup in the module directory.
       uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9.3.0
       with:
         version: v2.15.0
         args: --timeout=5m
         skip-cache: true
         working-directory: ${{ inputs.module-path }}
+      env:
+        GOWORK: "off"
 
     - name: Run vet
       # GOWORK=off isolates the module from the workspace, matching the

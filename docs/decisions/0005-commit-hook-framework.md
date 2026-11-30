@@ -741,9 +741,11 @@ CI jobs with a shared composite action. The change also added the
 `drafting-table` CI job.
 
 The composite action at `.github/actions/check-go-module/action.yaml` runs
-standard Go checks. It sets up Go, downloads module dependencies, checks
-`gofmt` formatting, runs `golangci-lint`, runs `go vet ./...`, and runs
-`go test -v ./...` with `GOWORK: "off"`.
+standard Go checks. It sets up Go and checks `gofmt` formatting. The
+`go mod download`, `golangci-lint`, `go vet ./...`, and `go test -v ./...`
+steps run with `GOWORK: "off"`. This setting isolates each module from the
+root `go.work` workspace, so a module cannot use a workspace sibling that
+its `go.mod` does not require.
 
 The `go`, `scm`, `wms`, `validator`, and `drafting-table` jobs now call
 this composite action. The `ci-success` job lists `drafting-table` in its
