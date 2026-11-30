@@ -1,20 +1,23 @@
 # ProtoBot V2: A Minimal Specification-Driven Factory
 
-> **Status:** Proposal · November 2026
+> **Status:** Target design, adopted by ADR-0004 · November 2026
 >
 > V2 keeps V1's thesis — prose becomes EARS requirements, and EARS
 > requirements are the authoritative artifact from which code is derived —
 > and deletes the platform built around it. The EARS statement is the full
 > obligation; ordinary tests are derived evidence. Implementation converges
 > on the current approved specification; it is not organized into per-change
-> delivery units. This document describes the proposed system. It is not yet
-> implemented.
+> delivery units. This document describes the V2 system; implementation is
+> underway in stages (ADR-0004), and not every component described below is
+> implemented yet.
 >
-> **Publication scope:** Nonadopted clean-slate V2 discussion proposal.
-> Existing V1 specifications and accepted ADRs remain the current contracts.
-> Merging this document records the proposal; it does not adopt V2, supersede
-> V1, or authorize changes to current tooling, permissions, or workflow.
-> Prescriptive statements below describe the proposed V2 system only.
+> **Publication scope:** ADR-0004 adopted this document as the V2 target
+> design. This document is the design source for V2 until it becomes an
+> appendix in the root `Architecture.md` (ADR-0004). V1 specifications and
+> accepted ADRs remain the current contracts until the removal pull request
+> that supersedes each one merges, except for ADR-0003, which ADR-0004
+> supersedes ahead of removal PR R1 and which is not a current contract.
+> Prescriptive statements below describe the V2 system only.
 > Repository paths, including the proposed layout, are repository-root-relative,
 > not relative to this document's location under `docs/architecture/`.
 
