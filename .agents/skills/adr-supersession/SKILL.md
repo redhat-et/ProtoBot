@@ -12,11 +12,15 @@ description: >
 `AGENTS.md` Rule 5 makes accepted and superseded architecture decision
 records immutable, with one authorized exception: a dated
 accepted-to-superseded status-line transition paired with an appended
-dated amendment block. The `adr-amendments` local pre-commit hook
-(`scripts/check_adr_amendments.py`) enforces this exact format; a
-transition that does not match every part below is rejected as an
-unauthorized rewrite. The hook enforces only the status line, the marker
-line, and the marker placement; a reviewer must confirm the prose citation.
+dated amendment block. The `adr-amendments` hook
+(`scripts/check_adr_amendments.py`) enforces this exact format; it runs
+in `.github/pre-commit-ci.yaml` at merge time in CI, not as a local
+sandbox gate hook. A transition that does not match every part below
+is rejected as an unauthorized rewrite. Separately, every inserted
+range outside hidden regions anywhere in an accepted or superseded ADR —
+not only within a supersession transition — must contain a dated
+amendment marker, or the insertion is rejected; a reviewer must confirm
+the prose citation.
 
 ## Status-line transition
 
@@ -90,8 +94,17 @@ architecture documents under `docs/architecture/`.
 
 Ordinary free-text amendments to an ADR that is not being superseded
 (for example, the existing amendments in `docs/decisions/0001-*.md`)
-follow `AGENTS.md` Rule 5: append a dated amendment block that cites
-the change, its rationale, and updated architecture
-documents. The hook enforces only insertions for these amendments; the
-marker format above is required for the authorized supersession
-transition.
+follow `AGENTS.md` Rule 5: every inserted range outside hidden regions
+must carry a visible dated amendment marker (`**[Amended Month
+Year]**` or `**[Amended Month Year, #NNN]**`) citing the change, its
+rationale, and updated architecture documents; an inserted range with
+no marker is rejected. Unlike the supersession marker above, this
+marker may share its line with prose and may sit before trailing
+sections rather than only at the file's end.
+
+A supersession transition is stricter: it accepts only the exact
+`**[Amended Month Year]**` line, with nothing else on it, as a
+standalone tail block appended at or after the file's last baseline
+line, paired with the in-place status-line edit above. An ordinary
+amendment's looser, prose-sharing marker does not satisfy the
+supersession transition's standalone tail-block requirement.
