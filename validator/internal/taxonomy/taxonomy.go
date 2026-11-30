@@ -6,7 +6,10 @@
 // protections.
 package taxonomy
 
-import "strings"
+import (
+	"path"
+	"strings"
+)
 
 // Class identifies one of the three path-taxonomy classes.
 type Class string
@@ -50,14 +53,20 @@ var processPrefixes = []string{
 }
 
 // Classify returns the taxonomy class of a checkout-relative path. Paths
-// use forward-slash separators, as produced by Git. A path matching
-// neither the Specification nor the Process rules is Implementation-class,
-// which includes everything else such as src/** and tests/**.
-func Classify(path string) Class {
-	if specificationExact[path] || hasAnyPrefix(path, specificationPrefixes) {
+// use forward-slash separators, as produced by Git. Paths are normalized
+// with path.Clean; absolute paths, directory traversal escaping the root,
+// and paths matching neither the Specification nor the Process rules are
+// Implementation-class, which includes everything else such as src/** and
+// tests/**.
+func Classify(rawPath string) Class {
+	p := path.Clean(rawPath)
+	if p == "." || p == ".." || strings.HasPrefix(p, "../") || path.IsAbs(p) {
+		return ClassImplementation
+	}
+	if specificationExact[p] || hasAnyPrefix(p, specificationPrefixes) {
 		return ClassSpecification
 	}
-	if processExact[path] || hasAnyPrefix(path, processPrefixes) {
+	if processExact[p] || hasAnyPrefix(p, processPrefixes) {
 		return ClassProcess
 	}
 	return ClassImplementation

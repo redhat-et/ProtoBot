@@ -75,6 +75,66 @@ func TestClassifyRootExactMatchesDoNotMatchNestedPaths(t *testing.T) {
 	}
 }
 
+func TestClassifyProcessRootExactMatchesDoNotMatchNestedPaths(t *testing.T) {
+	paths := []string{
+		"sub/AGENTS.md",
+		"sub/CLAUDE.md",
+		"sub/opencode.json",
+		"vendor/opencode.json",
+	}
+	for _, path := range paths {
+		if got := Classify(path); got != ClassImplementation {
+			t.Errorf("Classify(%q) = %s, want %s", path, got, ClassImplementation)
+		}
+	}
+}
+
+func TestClassifyNormalizationAndTraversal(t *testing.T) {
+	tests := []struct {
+		path string
+		want Class
+	}{
+		// Path traversal resolving outside or to another class
+		{"spec/../src/app.go", ClassImplementation},
+		{"docs/../Vision.md", ClassSpecification},
+		{"spec/../AGENTS.md", ClassProcess},
+		{"../spec/requirements/req-001.yaml", ClassImplementation},
+		{"..", ClassImplementation},
+		{".", ClassImplementation},
+		{"", ClassImplementation},
+		{"sub/../spec/requirements/req-001.yaml", ClassSpecification},
+		{"sub/../../spec/requirements/req-001.yaml", ClassImplementation},
+
+		// Leading slash / absolute paths
+		{"/spec/requirements/req-001.yaml", ClassImplementation},
+		{"/Vision.md", ClassImplementation},
+		{"/AGENTS.md", ClassImplementation},
+
+		// Duplicate slashes
+		{"spec//requirements/req-001.yaml", ClassSpecification},
+		{"ci//tasks/classify.sh", ClassProcess},
+		{"src//main.go", ClassImplementation},
+
+		// Mixed-case variants of exact-match entries
+		{"vision.md", ClassImplementation},
+		{"VISION.MD", ClassImplementation},
+		{"architecture.md", ClassImplementation},
+		{"ARCHITECTURE.MD", ClassImplementation},
+		{"agents.md", ClassImplementation},
+		{"AGENTS.MD", ClassImplementation},
+		{"claude.md", ClassImplementation},
+		{"CLAUDE.MD", ClassImplementation},
+		{"opencode.JSON", ClassImplementation},
+		{"OPENCODE.JSON", ClassImplementation},
+		{"SPEC/requirements/req-001.yaml", ClassImplementation},
+	}
+	for _, tt := range tests {
+		if got := Classify(tt.path); got != tt.want {
+			t.Errorf("Classify(%q) = %s, want %s", tt.path, got, tt.want)
+		}
+	}
+}
+
 func TestEvaluateDetectsMixedSpecificationAndImplementation(t *testing.T) {
 	eval := Evaluate([]string{"Vision.md", "src/main.go"})
 	if !eval.Mixed {
