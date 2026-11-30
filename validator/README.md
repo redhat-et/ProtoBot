@@ -40,7 +40,7 @@ none, including a diff that is process-only (such as docs-only) or
 process plus implementation. It has no CLI wiring yet; downstream
 workflow integration is tracked separately (#380, #382).
 
-It reads requirement and interface YAML records from `spec/requirements/` and
+`validator` reads requirement and interface YAML records from `spec/requirements/` and
 `spec/interfaces/` in the target checkout. Missing directories are treated as
 empty. Unreadable files, non-YAML entries, `.yaml` records larger than 1 MiB,
 and malformed YAML produce diagnostics. A mapping key that contains `.`, `[`,

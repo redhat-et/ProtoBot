@@ -195,6 +195,30 @@ func TestEvaluateFailsGateEndToEnd(t *testing.T) {
 	}
 }
 
+func TestEvaluateDetectsMixedAcrossRenameBoundary(t *testing.T) {
+	root := gitRepo(t)
+	content := strings.Repeat("the quick brown fox jumps over the lazy dog\n", 200)
+	writeFile(t, root, "Vision.md", content)
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitOutputSHA(t, root, "HEAD")
+
+	mustMkdirAll(t, root, "src")
+	git(t, root, "mv", "Vision.md", "src/Vision.md")
+	git(t, root, "commit", "-m", "move vision doc into src")
+
+	decision, err := Evaluate(root, base)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if !decision.Mixed {
+		t.Fatalf("Evaluate(...).Mixed = false, want true for a rename across the Specification/Implementation boundary")
+	}
+	if decision.Profile != "" {
+		t.Fatalf("Evaluate(...).Profile = %q, want zero value on a Mixed decision", decision.Profile)
+	}
+}
+
 func TestEvaluateSelectsSpecificationProfileEndToEnd(t *testing.T) {
 	root := gitRepo(t)
 	writeFile(t, root, "README.md", "hello\n")
