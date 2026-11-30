@@ -18,6 +18,14 @@ stay at or below the recorded baseline ceiling. Otherwise skillsaw can stop
 emitting the finding before the file grows past the ceiling, creating the same
 silent-ceiling-loss path.
 
+Non-ceiling baseline entries are frozen on existing files: a non-ceiling
+violation newly suppressed in ``.skillsaw-baseline.json`` for a ``file_path``
+that already existed on the base branch is rejected, so agents cannot
+grandfather a style, lint, or section-length violation they introduced by
+appending a baseline entry instead of fixing it. A non-ceiling entry is
+accepted only when it is already present on the base branch (grandfathered)
+or its ``file_path`` did not exist there (a newly introduced file).
+
 Used as the ``baseline-ratchet`` local pre-commit hook (and via
 ``scripts/lint.py``). Base content is loaded from the first existing git ref
 in this order: ``--base-ref``, ``BASELINE_RATCHET_BASE_REF``,
@@ -294,6 +302,35 @@ def _ceiling_number(value: object, file_path: str, source: str) -> int:
     return value
 
 
+def _normalize_file_path(file_path: str, source: str, label: str) -> str:
+    """Return *file_path* normalized to a POSIX-style repo-relative path.
+
+    Shared by :func:`ceiling_values` and :func:`non_ceiling_keys` so both
+    index kinds reject the same absolute paths, drive letters, and ``..``
+    segments, and collapse the same alternate spellings (``./AGENTS.md``,
+    ``docs//vision.md``, Windows backslashes, a trailing separator) to one
+    canonical form. *label* (e.g. ``"ceiling"`` or ``"non-ceiling entry"``)
+    customizes the error message with the violation kind being validated.
+    """
+    clean_source = sanitize_log_string(source)
+    clean_path = sanitize_log_string(file_path)
+    raw_path = file_path.strip().replace("\\", "/")
+    invalid = (
+        raw_path.startswith("/")
+        or re.match(r"^[a-zA-Z]:", raw_path) is not None
+        or ".." in raw_path.split("/")
+    )
+    normalized_path = ""
+    if not invalid:
+        normalized_path = Path(os.path.normpath(raw_path)).as_posix()
+        invalid = normalized_path == "." or normalized_path.startswith(("/", ".."))
+    if invalid:
+        raise BaselineRatchetError(
+            f"ERROR: {clean_source} {label} for {clean_path} has an invalid file_path"
+        )
+    return normalized_path
+
+
 def ceiling_values(
     data: dict[str, Any], source: str
 ) -> dict[tuple[str, str], list[int]]:
@@ -335,20 +372,7 @@ def ceiling_values(
                 f"ERROR: {clean_source} ceiling for {clean_path} is missing a value"
             )
         number = _ceiling_number(entry["value"], file_path, source)
-        raw_path = file_path.strip().replace("\\", "/")
-        if (
-            raw_path.startswith("/")
-            or re.match(r"^[a-zA-Z]:", raw_path) is not None
-            or ".." in raw_path.split("/")
-        ):
-            raise BaselineRatchetError(
-                f"ERROR: {clean_source} ceiling for {clean_path} has an invalid file_path"
-            )
-        normalized_path = Path(os.path.normpath(raw_path)).as_posix()
-        if normalized_path == "." or normalized_path.startswith(("/", "..")):
-            raise BaselineRatchetError(
-                f"ERROR: {clean_source} ceiling for {clean_path} has an invalid file_path"
-            )
+        normalized_path = _normalize_file_path(file_path, source, "ceiling")
         key = (normalized_path, rule_id)
         if key in index:
             clean_rule = sanitize_log_string(rule_id)
@@ -417,6 +441,93 @@ def compare_ceilings(
                 "Baseline ceilings may only ratchet downwards or remain "
                 "unchanged, not be deleted."
             )
+    return diagnostics
+
+
+def non_ceiling_keys(data: dict[str, Any], source: str) -> set[tuple[str, str, str]]:
+    """Index non-ceiling baseline violations as ``(file_path, rule_id, message)``.
+
+    Entries with ``baseline_mode == "ceiling"`` are excluded; those are
+    covered by :func:`ceiling_values`. ``file_path`` is normalized the same
+    way as for ceiling entries (see :func:`_normalize_file_path`). Unlike
+    ceiling entries, duplicate keys are permitted here and simply collapse to
+    one set member: non-ceiling entries carry no ratchet value that a
+    duplicate could make ambiguous.
+    """
+    clean_source = sanitize_log_string(source)
+    keys: set[tuple[str, str, str]] = set()
+    for entry in data.get("violations", []):
+        if not isinstance(entry, dict):
+            raise BaselineRatchetError(
+                f"ERROR: {clean_source} violations must be JSON objects"
+            )
+        if entry.get("baseline_mode") == "ceiling":
+            continue
+        file_path = entry.get("file_path")
+        rule_id = entry.get("rule_id")
+        if not isinstance(file_path, str) or not file_path.strip():
+            raise BaselineRatchetError(
+                f"ERROR: {clean_source} non-ceiling entry is missing file_path"
+            )
+        clean_path = sanitize_log_string(file_path)
+        if not isinstance(rule_id, str) or not rule_id:
+            raise BaselineRatchetError(
+                f"ERROR: {clean_source} non-ceiling entry for {clean_path} "
+                "is missing rule_id"
+            )
+        message = entry.get("message")
+        if not isinstance(message, str):
+            message = ""
+        normalized_path = _normalize_file_path(file_path, source, "non-ceiling entry")
+        keys.add((normalized_path, rule_id, message))
+    return keys
+
+
+def git_path_exists_at_ref(repo_root: Path, ref: str, path: str) -> bool:
+    """Return True when *path* exists in the tree at *ref*.
+
+    *ref* must already have been validated with :func:`git_ref_exists`.
+    """
+    result = _git(repo_root, "cat-file", "-e", f"{ref}:{path}")
+    return result.returncode == 0
+
+
+def compare_baseline_suppressions(
+    head: dict[str, Any],
+    base: dict[str, Any],
+    repo_root: Path,
+    base_git_ref: str | None,
+) -> list[str]:
+    """Return diagnostics for new non-ceiling suppressions on existing files.
+
+    A non-ceiling baseline entry present in *head* but absent from *base* is
+    a new suppression. It is allowed only when its ``file_path`` did not
+    exist in the tree at *base_git_ref* — i.e., the file is newly introduced
+    by this change. A new suppression for a file that already existed on the
+    base branch must be rejected: the underlying violation must be resolved,
+    not grandfathered into the baseline.
+
+    When *base_git_ref* is ``None`` (the base baseline was fetched over HTTP
+    without a resolvable local git ref), base-branch file existence cannot be
+    checked, so this comparison is skipped.
+    """
+    if base_git_ref is None:
+        return []
+    head_keys = non_ceiling_keys(head, "working tree")
+    base_keys = non_ceiling_keys(base, "base branch")
+    diagnostics: list[str] = []
+    for file_path, rule_id, message in sorted(head_keys - base_keys):
+        if not git_path_exists_at_ref(repo_root, base_git_ref, file_path):
+            continue
+        clean_path = sanitize_log_string(file_path)
+        clean_rule = sanitize_log_string(rule_id)
+        clean_message = sanitize_log_string(message)
+        diagnostics.append(
+            "ERROR: .skillsaw-baseline.json contains new non-ceiling "
+            f"suppression for existing file {clean_path} ({clean_rule}): "
+            f"{clean_message}. New violations in existing files must be "
+            "resolved rather than suppressed in the baseline."
+        )
     return diagnostics
 
 
@@ -569,8 +680,14 @@ def load_working_tree_baseline(repo_root: Path) -> dict[str, Any] | None:
 
 def load_base_baseline(
     repo_root: Path, explicit_ref: str | None = None
-) -> tuple[str, dict[str, Any]] | None:
-    """Return ``(source_label, baseline)`` for the resolved base, if any.
+) -> tuple[str, dict[str, Any], str | None] | None:
+    """Return ``(source_label, baseline, base_git_ref)`` for the resolved base.
+
+    Returns ``None`` if no base source can be resolved. ``base_git_ref`` is
+    the local git ref/commit the baseline was read from, usable with
+    :func:`git_path_exists_at_ref` to check base-branch file existence; it is
+    ``None`` when the baseline was instead fetched over HTTP, since that path
+    resolves no local git ref.
 
     An explicit ``--base-ref`` that is missing or unsafe is an error, not a
     skip. Auto-detection falling through git refs tries GitHub raw next.
@@ -589,8 +706,8 @@ def load_base_baseline(
         raw = git_show_file(repo_root, target_ref, BASELINE_RELATIVE_PATH)
         source = f"{target_ref}:{BASELINE_RELATIVE_PATH}"
         if raw is None:
-            return source, {"violations": []}
-        return source, parse_baseline(raw, source)
+            return source, {"violations": []}, target_ref
+        return source, parse_baseline(raw, source), target_ref
 
     resolved = resolve_base_ref(repo_root)
     if resolved is not None:
@@ -599,8 +716,8 @@ def load_base_baseline(
         raw = git_show_file(repo_root, target_ref, BASELINE_RELATIVE_PATH)
         source = f"{target_ref}:{BASELINE_RELATIVE_PATH}"
         if raw is None:
-            return source, {"violations": []}
-        return source, parse_baseline(raw, source)
+            return source, {"violations": []}, target_ref
+        return source, parse_baseline(raw, source), target_ref
 
     repository = github_repository(repo_root)
     if repository is None:
@@ -610,7 +727,7 @@ def load_base_baseline(
     if raw is None:
         return None
     source = raw_baseline_url(repository, branch)
-    return source, parse_baseline(raw, source)
+    return source, parse_baseline(raw, source), None
 
 
 def check_repo(repo_root: Path, base_ref: str | None = None) -> tuple[int, list[str]]:
@@ -620,9 +737,10 @@ def check_repo(repo_root: Path, base_ref: str | None = None) -> tuple[int, list[
     base source can be resolved outside CI. In CI, exit 1 if no base
     source can be resolved. Exit 0 with a validation message when every
     existing ceiling is less than or equal to its base value, no ceiling for
-    an existing file was dropped, and the tracked ``AGENTS.md``
-    context-budget warn limit is at or below its baseline ceiling. Exit 1 on
-    any of those regressions or on unreadable input.
+    an existing file was dropped, the tracked ``AGENTS.md`` context-budget
+    warn limit is at or below its baseline ceiling, and no new non-ceiling
+    suppression was added for a file that already existed on the base
+    branch. Exit 1 on any of those regressions or on unreadable input.
     """
     try:
         head = load_working_tree_baseline(repo_root)
@@ -648,7 +766,7 @@ def check_repo(repo_root: Path, base_ref: str | None = None) -> tuple[int, list[
         )
         return 0, [warning]
 
-    source, base = loaded
+    source, base, base_git_ref = loaded
     head_missing = head is None
     if head is None:
         head = {"violations": []}
@@ -658,6 +776,9 @@ def check_repo(repo_root: Path, base_ref: str | None = None) -> tuple[int, list[
             head, base, repo_root=repo_root, head_index=head_index
         )
         diagnostics += compare_warn_limits(head_index, load_skillsaw_config(repo_root))
+        diagnostics += compare_baseline_suppressions(
+            head, base, repo_root, base_git_ref
+        )
         n_ceilings = sum(len(values) for values in head_index.values())
     except BaselineRatchetError as error:
         return 1, [str(error)]

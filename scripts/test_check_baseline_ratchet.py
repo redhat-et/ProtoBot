@@ -35,9 +35,62 @@ def _ceiling(
     }
 
 
+def _non_ceiling(
+    file_path: str = "AGENTS.md",
+    rule_id: str = "content-section-length",
+    message: str = "test message",
+) -> dict[str, object]:
+    """Return one skillsaw non-ceiling baseline entry (no ``baseline_mode``)."""
+    return {
+        "fingerprint": "test",
+        "rule_id": rule_id,
+        "file_path": file_path,
+        "message": message,
+        "severity": "warning",
+    }
+
+
 def _baseline(*entries: dict[str, object]) -> dict[str, object]:
     """Return a skillsaw baseline document containing *entries*."""
     return {"version": "1", "violations": list(entries)}
+
+
+def _init_git_repo(root: Path) -> None:
+    """Initialize a minimal git repository at *root* on branch ``main``."""
+    for args in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "ratchet@example.com"],
+        ["config", "user.name", "Ratchet Test"],
+        ["config", "commit.gpgsign", "false"],
+    ):
+        subprocess.run(
+            ["git", *args], cwd=str(root), capture_output=True, text=True, check=True
+        )
+
+
+def _commit_file(root: Path, path: str, content: str) -> str:
+    """Write *content* to *path* under *root*, commit it, and return its SHA."""
+    full_path = root / path
+    full_path.parent.mkdir(parents=True, exist_ok=True)
+    full_path.write_text(content, encoding="utf-8")
+    subprocess.run(
+        ["git", "add", path], cwd=str(root), capture_output=True, text=True, check=True
+    )
+    subprocess.run(
+        ["git", "commit", "-m", f"add {path}"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    result = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
 
 
 def _skillsaw_config(agents_md_limit: object) -> dict[str, object]:
@@ -298,6 +351,229 @@ class CompareCeilingsTests(unittest.TestCase):
         self.assertEqual(1, len(diagnostics))
         self.assertIn("docs/vision.md", diagnostics[0])
         self.assertIn("increased from 2050 to 2100", diagnostics[0])
+
+
+class NonCeilingKeysTests(unittest.TestCase):
+    def test_basic_entry_is_indexed(self) -> None:
+        """Index a non-ceiling entry by (file_path, rule_id, message)."""
+        keys = checker.non_ceiling_keys(_baseline(_non_ceiling()), "working tree")
+
+        self.assertEqual(
+            {("AGENTS.md", "content-section-length", "test message")}, keys
+        )
+
+    def test_ceiling_entries_are_excluded(self) -> None:
+        """Ceiling-mode entries are not indexed as non-ceiling suppressions."""
+        keys = checker.non_ceiling_keys(_baseline(_ceiling()), "working tree")
+
+        self.assertEqual(set(), keys)
+
+    def test_missing_baseline_mode_is_treated_as_non_ceiling(self) -> None:
+        """An entry with no baseline_mode key is a non-ceiling suppression."""
+        entry = _non_ceiling()
+        self.assertNotIn("baseline_mode", entry)
+
+        keys = checker.non_ceiling_keys(_baseline(entry), "working tree")
+
+        self.assertEqual(1, len(keys))
+
+    def test_duplicate_entries_collapse_to_one_key(self) -> None:
+        """Repeated identical non-ceiling entries produce one set member."""
+        keys = checker.non_ceiling_keys(
+            _baseline(_non_ceiling(), _non_ceiling()), "working tree"
+        )
+
+        self.assertEqual(1, len(keys))
+
+    def test_distinct_messages_are_distinct_keys(self) -> None:
+        """Two findings on the same (file_path, rule_id) with different messages differ."""
+        keys = checker.non_ceiling_keys(
+            _baseline(
+                _non_ceiling(message="first message"),
+                _non_ceiling(message="second message"),
+            ),
+            "working tree",
+        )
+
+        self.assertEqual(2, len(keys))
+
+    def test_non_string_message_defaults_to_empty(self) -> None:
+        """A missing or non-string message indexes as an empty string."""
+        entry = _non_ceiling()
+        del entry["message"]
+
+        keys = checker.non_ceiling_keys(_baseline(entry), "working tree")
+
+        self.assertEqual({("AGENTS.md", "content-section-length", "")}, keys)
+
+    def test_missing_file_path_is_rejected(self) -> None:
+        """Reject a non-ceiling entry without file_path."""
+        entry = _non_ceiling()
+        del entry["file_path"]
+
+        with self.assertRaises(checker.BaselineRatchetError) as raised:
+            checker.non_ceiling_keys(_baseline(entry), "working tree")
+
+        self.assertIn("missing file_path", str(raised.exception))
+
+    def test_missing_rule_id_is_rejected(self) -> None:
+        """Reject a non-ceiling entry without rule_id."""
+        entry = _non_ceiling()
+        del entry["rule_id"]
+
+        with self.assertRaises(checker.BaselineRatchetError) as raised:
+            checker.non_ceiling_keys(_baseline(entry), "working tree")
+
+        self.assertIn("missing rule_id", str(raised.exception))
+
+    def test_invalid_file_path_is_rejected(self) -> None:
+        """Reject a non-ceiling entry whose file_path escapes the repo root."""
+        with self.assertRaises(checker.BaselineRatchetError) as raised:
+            checker.non_ceiling_keys(
+                _baseline(_non_ceiling(file_path="../AGENTS.md")), "working tree"
+            )
+
+        self.assertIn("invalid file_path", str(raised.exception))
+
+    def test_file_path_is_normalized(self) -> None:
+        """Normalize alternate path spellings the same way as ceiling entries."""
+        keys = checker.non_ceiling_keys(
+            _baseline(_non_ceiling(file_path="./docs//vision.md")), "working tree"
+        )
+
+        self.assertEqual(
+            {("docs/vision.md", "content-section-length", "test message")}, keys
+        )
+
+
+class CompareBaselineSuppressionsTests(unittest.TestCase):
+    def test_new_suppression_on_existing_file_is_rejected(self) -> None:
+        """Reject a new non-ceiling suppression for a file tracked at base."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "AGENTS.md", "dummy")
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(_non_ceiling()), _baseline(), root, base_ref
+            )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertEqual(
+            "ERROR: .skillsaw-baseline.json contains new non-ceiling "
+            "suppression for existing file AGENTS.md (content-section-length): "
+            "test message. New violations in existing files must be resolved "
+            "rather than suppressed in the baseline.",
+            diagnostics[0],
+        )
+
+    def test_new_suppression_on_new_file_is_accepted(self) -> None:
+        """Allow a new non-ceiling suppression for a file absent at base."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "README.md", "dummy")
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(_non_ceiling(file_path="NEW_MODULE.md")),
+                _baseline(),
+                root,
+                base_ref,
+            )
+
+        self.assertEqual([], diagnostics)
+
+    def test_grandfathered_suppression_is_accepted(self) -> None:
+        """Allow a non-ceiling suppression already present in the base baseline."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "AGENTS.md", "dummy")
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(_non_ceiling()), _baseline(_non_ceiling()), root, base_ref
+            )
+
+        self.assertEqual([], diagnostics)
+
+    def test_differing_message_for_existing_file_is_rejected(self) -> None:
+        """A changed message for the same file/rule is still a new suppression."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "AGENTS.md", "dummy")
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(_non_ceiling(message="different message")),
+                _baseline(_non_ceiling(message="test message")),
+                root,
+                base_ref,
+            )
+
+        self.assertEqual(1, len(diagnostics))
+
+    def test_ceiling_entries_are_not_treated_as_suppressions(self) -> None:
+        """Ceiling-mode entries are excluded from the suppression comparison."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "AGENTS.md", "dummy")
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(_ceiling(value=4100)),
+                _baseline(_ceiling(value=4000)),
+                root,
+                base_ref,
+            )
+
+        self.assertEqual([], diagnostics)
+
+    def test_removed_suppression_is_not_flagged(self) -> None:
+        """Dropping a non-ceiling suppression is not this check's concern."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "AGENTS.md", "dummy")
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(), _baseline(_non_ceiling()), root, base_ref
+            )
+
+        self.assertEqual([], diagnostics)
+
+    def test_missing_base_git_ref_skips_check(self) -> None:
+        """Skip the suppression check when no local base git ref is resolvable."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(_non_ceiling()), _baseline(), root, None
+            )
+
+        self.assertEqual([], diagnostics)
+
+    def test_sanitizes_fields_in_diagnostic(self) -> None:
+        """Strip control bytes and :: from rule_id and message in diagnostics."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "AGENTS.md", "dummy")
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(
+                    _non_ceiling(
+                        rule_id="content-section-length",
+                        message="payload\n::warning::msg",
+                    )
+                ),
+                _baseline(),
+                root,
+                base_ref,
+            )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertNotIn("\n", diagnostics[0])
+        self.assertNotIn("::", diagnostics[0])
 
 
 class WarnLimitTests(unittest.TestCase):
@@ -946,6 +1222,46 @@ class CheckRepoTests(unittest.TestCase):
             f"Validated 1 ceiling(s) against {head_sha}:{checker.BASELINE_RELATIVE_PATH}",
             messages[0],
         )
+
+    def test_reject_new_non_ceiling_suppression_on_existing_file(self) -> None:
+        """Reject a newly added non-ceiling suppression for a file tracked at base."""
+        (self.root / "AGENTS.md").write_text("dummy", encoding="utf-8")
+        self._git("add", "AGENTS.md")
+        self._git("commit", "-m", "track AGENTS.md")
+        self._write_baseline(_baseline(_ceiling(value=4000), _non_ceiling()))
+
+        exit_code, messages = checker.check_repo(self.root, base_ref="main")
+
+        self.assertEqual(1, exit_code)
+        self.assertIn(
+            "contains new non-ceiling suppression for existing file AGENTS.md "
+            "(content-section-length): test message",
+            messages[0],
+        )
+
+    def test_accept_grandfathered_non_ceiling_suppressions(self) -> None:
+        """Accept a non-ceiling suppression already present in the base baseline."""
+        (self.root / "AGENTS.md").write_text("dummy", encoding="utf-8")
+        self._git("add", "AGENTS.md")
+        self._write_baseline(_baseline(_ceiling(value=4000), _non_ceiling()))
+        self._git("add", checker.BASELINE_RELATIVE_PATH)
+        self._git("commit", "-m", "track AGENTS.md and its suppression")
+
+        exit_code, messages = checker.check_repo(self.root, base_ref="main")
+
+        self.assertEqual(0, exit_code)
+        self.assertIn("none increased", messages[0])
+
+    def test_accept_non_ceiling_suppressions_for_new_files(self) -> None:
+        """Accept a non-ceiling suppression for a file not present at base."""
+        self._write_baseline(
+            _baseline(_ceiling(value=4000), _non_ceiling(file_path="NEW_MODULE.md"))
+        )
+
+        exit_code, messages = checker.check_repo(self.root, base_ref="main")
+
+        self.assertEqual(0, exit_code)
+        self.assertIn("none increased", messages[0])
 
     def test_dropped_ceiling_for_existing_file_fails(self) -> None:
         """Fail when a tracked file's ceiling is removed but the file remains."""
