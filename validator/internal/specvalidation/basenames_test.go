@@ -11,12 +11,13 @@ import (
 
 func TestValidateBasenames(t *testing.T) {
 	cases := []struct {
-		name      string
-		snapshot  layout.Snapshot
-		wantCode  string
-		wantPath  string
-		wantField string
-		wantInMsg []string
+		name        string
+		snapshot    layout.Snapshot
+		wantCode    string
+		wantPath    string
+		wantField   string
+		wantInMsg   []string
+		wantMessage string
 	}{
 		{
 			name: "conforming requirement and interface",
@@ -47,9 +48,9 @@ func TestValidateBasenames(t *testing.T) {
 					),
 				},
 			},
-			wantCode:  CodeRequirementInvalidBasename,
-			wantPath:  "spec/requirements/notes.yaml",
-			wantInMsg: []string{"notes", "REQ-<SCOPE>-<NNNNN>.yaml"},
+			wantCode:    CodeRequirementInvalidBasename,
+			wantPath:    "spec/requirements/notes.yaml",
+			wantMessage: `Requirement file basename "notes" is invalid. Use REQ-<SCOPE>-<NNNNN>.yaml with an uppercase scope starting with a letter and consisting of hyphen-separated alphanumeric segments and a five-digit sequence.`,
 		},
 		{
 			name: "requirement id differs from valid basename",
@@ -180,6 +181,9 @@ func TestValidateBasenames(t *testing.T) {
 				if !strings.Contains(got[0].Message, fragment) {
 					t.Errorf("message %q does not contain %q", got[0].Message, fragment)
 				}
+			}
+			if tc.wantMessage != "" && got[0].Message != tc.wantMessage {
+				t.Errorf("message=%q, want %q", got[0].Message, tc.wantMessage)
 			}
 		})
 	}
