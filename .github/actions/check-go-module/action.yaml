@@ -56,10 +56,20 @@ runs:
         GOWORK: "off"
 
     - name: Check formatting
+      # `gofmt -l .` recurses into vendor/, but vendored files must
+      # stay byte-identical to upstream (see .pre-commit-config.yaml),
+      # so this step checks only first-party Go files.
       shell: bash
       working-directory: ${{ inputs.module-path }}
       run: |
-        files="$(gofmt -l .)" || exit $?
+        list="$(mktemp)"
+        trap 'rm -f "$list"' EXIT
+        find . -name '*.go' -not -path '*/vendor/*' -print0 > "$list" || exit $?
+        mapfile -d '' go_files < "$list"
+        if [ "${#go_files[@]}" -eq 0 ]; then
+          exit 0
+        fi
+        files="$(gofmt -l -- "${go_files[@]}")" || exit $?
         if [ -n "$files" ]; then
           echo "These files need gofmt:"
           echo "$files"
