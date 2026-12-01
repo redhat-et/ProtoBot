@@ -731,14 +731,7 @@ class ProtoBotV2ParityTests(unittest.TestCase):
 
     def test_missing_validator_heading_in_protobot_v2_is_an_error(self) -> None:
         """A renamed or missing Validator heading in ProtoBotV2.md reports a section error."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            go_path, readme, spec = _layout(root)
-            _write(go_path, _SAMPLE_GO)
-            _write(readme, _SAMPLE_README)
-            _write(spec, "### Validator component\n`sample.error`\n")
-            _write(_arch_path(root), "#### Validator\n`sample.error`\n")
-            report = checker.evaluate(root)
+        report = self._evaluate_with_spec("### Validator component\n`sample.error`\n")
 
         self.assertFalse(report.ok)
         self.assertTrue(
