@@ -14,9 +14,11 @@ from unittest.mock import patch
 import yaml
 
 if __package__:
+    from scripts import discover_go_modules as discovery
     from scripts import host_tool
     from scripts import select_comparison_base as selector
 else:
+    import discover_go_modules as discovery
     import host_tool
     import select_comparison_base as selector
 
@@ -481,7 +483,14 @@ class WorkflowBindingTests(unittest.TestCase):
         step = self._action_step("Validate the module path")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for module_path in ("wms", "tests/gherkin", "."):
+            for module_path in (
+                "wms",
+                "tests/gherkin",
+                ".",
+                "tools/demo+extra",
+                "a b",
+                "café",
+            ):
                 with self.subTest(module_path=module_path):
                     result = self._run_action_step(step, module_path, root)
                     self.assertEqual(0, result.returncode, result.stderr)
@@ -494,6 +503,18 @@ class WorkflowBindingTests(unittest.TestCase):
                         "::error::Invalid module path",
                         result.stdout + result.stderr,
                     )
+
+    def test_every_discovered_module_passes_the_path_validation(self) -> None:
+        """Discovery and the action must accept the same module names."""
+        step = self._action_step("Validate the module path")
+        modules = discovery.discover_modules()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for module_path in modules:
+                with self.subTest(module_path=module_path):
+                    result = self._run_action_step(step, module_path, root)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual("", result.stderr)
 
     def test_steps_run_in_dependency_order(self) -> None:
         order = [

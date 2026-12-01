@@ -174,6 +174,7 @@ class RepositoryRegressionTests(unittest.TestCase):
             [
                 "git",
                 "ls-files",
+                "-z",
                 "--cached",
                 "--others",
                 "--exclude-standard",
@@ -182,12 +183,13 @@ class RepositoryRegressionTests(unittest.TestCase):
             ],
             cwd=discovery.REPO_ROOT,
             capture_output=True,
-            text=True,
             check=True,
         )
         expected: set[str] = set()
-        for line in listing.stdout.splitlines():
-            path = PurePosixPath(line)
+        for entry in listing.stdout.split(b"\0"):
+            if not entry:
+                continue
+            path = PurePosixPath(os.fsdecode(entry))
             directory = str(path.parent)
             if path.name != "go.mod" or "vendor" in path.parts:
                 continue

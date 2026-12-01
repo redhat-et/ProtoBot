@@ -18,15 +18,15 @@ runs:
   steps:
     - name: Validate the module path
       # The matrix supplies module-path from repository data, so the
-      # value is untrusted. A newline could forge a GITHUB_OUTPUT line,
-      # and a path outside the repository could escape
-      # working-directory. Reject anything but a plain relative path.
+      # value is untrusted. A newline or carriage return could forge a
+      # GITHUB_OUTPUT line. An absolute path or a '..' component could
+      # escape working-directory.
       shell: bash
       env:
         MODULE_PATH: ${{ inputs.module-path }}
       run: |
-        if [[ ! "$MODULE_PATH" =~ ^[A-Za-z0-9._/-]+$ ]]; then
-          echo "::error::Invalid module path; it must match ^[A-Za-z0-9._/-]+\$"
+        if [[ "$MODULE_PATH" == *$'\n'* || "$MODULE_PATH" == *$'\r'* ]]; then
+          echo "::error::Invalid module path; it must not contain a newline"
           exit 1
         fi
         if [[ "$MODULE_PATH" == /* ]]; then
