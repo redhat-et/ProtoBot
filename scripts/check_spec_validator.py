@@ -49,6 +49,11 @@ try:
 except ImportError:  # imported as ``scripts.<module>``
     from scripts import git_base
 
+try:
+    from ci import ci_is_enabled as _ci_is_enabled
+except ImportError:  # imported as ``scripts.<module>``
+    from scripts.ci import ci_is_enabled as _ci_is_enabled
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VALIDATOR_MODULE = Path("validator")
 VALIDATOR_PACKAGE = "./cmd/validator"
@@ -64,19 +69,6 @@ CI_MISSING_BASE_MESSAGE = (
     "all missing or unresolvable; refusing to compare the working tree "
     "with HEAD in CI"
 )
-
-
-def _ci_is_enabled(environ: dict[str, str]) -> bool:
-    """Return whether *environ* explicitly enables CI's fail-closed mode.
-
-    Mirrors ``scripts/lint.py``'s and
-    ``scripts/check_harness_integrity.py``'s identically named helper,
-    which establishes this repository's ``CI=true`` convention. Takes
-    the already-resolved environment mapping (rather than reading
-    ``os.environ`` directly) so callers and tests can pass an
-    isolated environment the same way ``resolve_base`` and ``check`` do.
-    """
-    return environ.get("CI", "").strip().casefold() == "true"
 
 
 def resolve_base(
