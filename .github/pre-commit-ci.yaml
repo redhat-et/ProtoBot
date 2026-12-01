@@ -65,7 +65,13 @@ repos:
         entry: env GOWORK=off go test -C scripts/nulldevice ./...
         language: system
         pass_filenames: false
-        files: ^scripts/(check_portable_null_device\.py|nulldevice/.+)$
+        files: ^scripts/nulldevice/.+$
+      - id: test-check-portable-null-device-wrapper
+        name: test-check-portable-null-device-wrapper
+        entry: python3 scripts/test_check_portable_null_device.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(check_portable_null_device|test_check_portable_null_device)\.py$
       - id: spec-validator
         name: spec-validator
         entry: python3 scripts/check_spec_validator.py

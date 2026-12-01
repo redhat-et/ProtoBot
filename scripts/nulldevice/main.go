@@ -24,6 +24,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"sort"
 	"strconv"
@@ -164,7 +165,7 @@ func findViolations(filename string, src []byte) ([]violation, error) {
 
 // check reports violations for each file to stdout and read or parse errors
 // to stderr, returning the process exit code.
-func check(files []string) int {
+func check(stdout, stderr io.Writer, files []string) int {
 	failed := false
 	for _, path := range files {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
@@ -172,18 +173,18 @@ func check(files []string) int {
 		}
 		src, err := os.ReadFile(path)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "ERROR: cannot read %s: %v\n", path, err)
+			fmt.Fprintf(stderr, "ERROR: cannot read %s: %v\n", path, err)
 			failed = true
 			continue
 		}
 		found, err := findViolations(path, src)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "ERROR: cannot parse %s: %v\n", path, err)
+			fmt.Fprintf(stderr, "ERROR: cannot parse %s: %v\n", path, err)
 			failed = true
 			continue
 		}
 		for _, v := range found {
-			fmt.Printf("%s:%d: hardcoded %q is not portable "+
+			fmt.Fprintf(stdout, "%s:%d: hardcoded %q is not portable "+
 				"(Windows uses %q); use os.DevNull instead: %s\n",
 				path, v.line, nullDevice, "NUL", v.text)
 			failed = true
@@ -196,5 +197,5 @@ func check(files []string) int {
 }
 
 func main() {
-	os.Exit(check(os.Args[1:]))
+	os.Exit(check(os.Stdout, os.Stderr, os.Args[1:]))
 }

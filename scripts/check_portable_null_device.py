@@ -21,6 +21,29 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOL_DIR = REPO_ROOT / "scripts" / "nulldevice"
 
 
+def check(files: list[str]) -> int:
+    """Run the Go checker on the ``.go`` entries of *files*.
+
+    Non-Go arguments are ignored. Paths are made absolute because the
+    Go tool runs from its own module directory. Returns the checker's
+    exit code, or 1 when ``go`` is not on ``PATH``.
+    """
+    go_files = [str(Path(f).resolve()) for f in files if f.endswith(".go")]
+    if not go_files:
+        return 0
+    env = {**os.environ, "GOWORK": "off"}
+    try:
+        result = subprocess.run(
+            ["go", "run", "-C", str(TOOL_DIR), ".", *go_files],
+            env=env,
+            check=False,
+        )
+    except FileNotFoundError:
+        print("ERROR: go not found on PATH", file=sys.stderr)
+        return 1
+    return result.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -29,20 +52,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Go source files (paths relative to the repository root)",
     )
     args = parser.parse_args(argv)
-    files = [str(Path(f).resolve()) for f in args.files if f.endswith(".go")]
-    if not files:
-        return 0
-    env = {**os.environ, "GOWORK": "off"}
-    try:
-        result = subprocess.run(
-            ["go", "run", "-C", str(TOOL_DIR), ".", *files],
-            env=env,
-            check=False,
-        )
-    except FileNotFoundError:
-        print("ERROR: go not found on PATH", file=sys.stderr)
-        return 1
-    return result.returncode
+    return check(args.files)
 
 
 if __name__ == "__main__":

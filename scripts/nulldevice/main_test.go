@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -78,24 +80,56 @@ func TestCheck(t *testing.T) {
 		return p
 	}
 	bad := "package main\nvar _ = \"a=/dev/null\"\n"
+	badPath := write("b.go", bad)
+	missingPath := filepath.Join(dir, "missing.go")
+	parsePath := write("d.go", "not go")
 	tests := []struct {
-		name  string
-		files []string
-		want  int
+		name       string
+		files      []string
+		want       int
+		wantStdout []string // substrings the diagnostic stream must contain
+		wantStderr []string // substrings the error stream must contain
 	}{
-		{"no files", nil, 0},
-		{"non-go ignored", []string{write("n.txt", bad)}, 0},
-		{"test file exempt", []string{write("a_test.go", bad)}, 0},
-		{"violation fails", []string{write("b.go", bad)}, 1},
-		{"conforming passes", []string{write("c.go", "package main\nvar _ = os.DevNull\n")}, 0},
-		{"missing file fails", []string{filepath.Join(dir, "missing.go")}, 1},
-		{"parse error fails", []string{write("d.go", "not go")}, 1},
+		{"no files", nil, 0, nil, nil},
+		{"non-go ignored", []string{write("n.txt", bad)}, 0, nil, nil},
+		{"test file exempt", []string{write("a_test.go", bad)}, 0, nil, nil},
+		{
+			"violation fails with diagnostic", []string{badPath}, 1,
+			[]string{badPath + ":2:", "os.DevNull", `"NUL"`}, nil,
+		},
+		{"conforming passes", []string{write("c.go", "package main\nvar _ = os.DevNull\n")}, 0, nil, nil},
+		{
+			"missing file fails", []string{missingPath}, 1,
+			nil, []string{"ERROR: cannot read", missingPath},
+		},
+		{
+			"parse error fails", []string{parsePath}, 1,
+			nil, []string{"ERROR: cannot parse", parsePath},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := check(tc.files); got != tc.want {
+			var stdout, stderr bytes.Buffer
+			if got := check(&stdout, &stderr, tc.files); got != tc.want {
 				t.Fatalf("check() = %d, want %d", got, tc.want)
 			}
+			assertContains(t, "stdout", stdout.String(), tc.wantStdout)
+			assertContains(t, "stderr", stderr.String(), tc.wantStderr)
+			if len(tc.wantStdout) == 0 && stdout.Len() != 0 {
+				t.Fatalf("unexpected stdout: %q", stdout.String())
+			}
+			if len(tc.wantStderr) == 0 && stderr.Len() != 0 {
+				t.Fatalf("unexpected stderr: %q", stderr.String())
+			}
 		})
+	}
+}
+
+func assertContains(t *testing.T, stream, got string, want []string) {
+	t.Helper()
+	for _, sub := range want {
+		if !strings.Contains(got, sub) {
+			t.Fatalf("%s %q does not contain %q", stream, got, sub)
+		}
 	}
 }
