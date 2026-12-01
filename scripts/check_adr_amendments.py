@@ -26,6 +26,19 @@ or an unsafe ``PRE_COMMIT_FROM_REF``, ``GITHUB_BASE_SHA``, or
 ``scripts/git_base.py`` helper), is rejected before use.
 Unsafe environment variables are skipped in favor of subsequent fallback
 tiers, while an unsafe explicit ref fails closed immediately.
+
+When ``CI`` is ``true`` (this repository's convention, shared with
+``scripts/lint.py`` and ``scripts/check_harness_integrity.py``), the
+hardcoded default-branch candidates (``origin/main``, ``main``,
+``origin/master``, ``master``, ``refs/remotes/origin/HEAD``) are never
+consulted: resolving one of those mutable refs at CI run time is the skew
+this check must avoid (issue #577), since the default branch tip can
+advance after a pull request opens. In CI, a base must come from an
+explicit ref, ``PRE_COMMIT_FROM_REF``, ``GITHUB_BASE_SHA``, or
+``GITHUB_BASE_REF``; when none resolves, the check fails closed naming the
+missing inputs. Outside CI (local or sandboxed runs with no event
+payload), the hardcoded candidates remain available so ``scripts/lint.py``
+keeps working offline, per AGENTS.md.
 """
 
 from __future__ import annotations
@@ -700,6 +713,19 @@ def _relative_to_repo(path: Path, repo_root: Path) -> Path | None:
         return None
 
 
+def _ci_is_enabled(environ: dict[str, str] | None = None) -> bool:
+    """Return whether *environ* explicitly enables CI's fail-closed mode.
+
+    Mirrors ``scripts/lint.py``'s and
+    ``scripts/check_harness_integrity.py``'s identically named helper,
+    which establishes this repository's ``CI=true`` convention. Takes an
+    optional environment mapping (defaulting to ``os.environ``) so tests
+    can isolate the check from the ambient environment.
+    """
+    source = os.environ if environ is None else environ
+    return source.get("CI", "").strip().casefold() == "true"
+
+
 def _fetch_target(repo_root: Path, target: str) -> bool:
     """Attempt to fetch *target* (SHA or ref name) from origin.
 
@@ -738,9 +764,14 @@ def resolve_baseline_ref(
     3. ``GITHUB_BASE_SHA`` environment variable if set.
     4. ``GITHUB_BASE_REF`` environment variable if set (probing ``origin/<ref>``,
        ``<ref>``, and ``refs/remotes/origin/<ref>``).
-    5. Merge-base with the default branch (probing candidate refs:
-       ``origin/main``, ``main``, ``origin/master``, ``master``,
-       ``refs/remotes/origin/HEAD``).
+    5. Outside CI (``CI`` is not ``true``): merge-base with the default
+       branch, probing candidate refs ``origin/main``, ``main``,
+       ``origin/master``, ``master``, ``refs/remotes/origin/HEAD`` in
+       order. These mutable-tip candidates are never consulted when
+       ``CI`` is ``true``, so a CI run never resolves a base by reading
+       whatever the default branch currently points to (issue #577); a
+       CI run that reaches this tier with nothing resolved fails closed
+       instead, naming the missing inputs.
 
     When a ref or commit SHA is not present locally, an attempt is made
     to fetch it from ``origin`` with ``--depth=1``.
@@ -898,6 +929,14 @@ def resolve_baseline_ref(
                 resolved = _resolve_commit(candidate)
                 if resolved:
                     return resolved
+        return None
+
+    if _ci_is_enabled():
+        # In CI, resolving one of these mutable-tip candidates would let
+        # the default branch's current position (not the event's actual
+        # base) decide the comparison base, reintroducing the skew this
+        # check must avoid (issue #577). Fail closed instead, naming the
+        # inputs that were all missing or unresolvable.
         return None
 
     candidates = [
@@ -1200,6 +1239,14 @@ def check(
         if baseline_ref:
             print(
                 f"ERROR: cannot resolve explicit baseline ref {baseline_ref!r} to check against",
+                file=sys.stderr,
+            )
+        elif _ci_is_enabled():
+            print(
+                "ERROR: cannot resolve default-branch baseline ref to check "
+                "against: PRE_COMMIT_FROM_REF, GITHUB_BASE_SHA, and "
+                "GITHUB_BASE_REF are all missing or unresolvable, and CI=true "
+                "disables the mutable-tip default-branch candidates",
                 file=sys.stderr,
             )
         else:

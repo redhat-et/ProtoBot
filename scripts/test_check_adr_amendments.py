@@ -1049,11 +1049,25 @@ class PathFilterTests(unittest.TestCase):
         self.assertFalse(checker.is_adr_markdown(Path("docs") / "architecture.md"))
 
 
+class CiIsEnabledTests(unittest.TestCase):
+    def test_true_is_case_and_whitespace_insensitive(self) -> None:
+        """CI is enabled by 'true' regardless of case or surrounding whitespace."""
+        for value in ("true", "True", "TRUE", "  true "):
+            with self.subTest(value=value):
+                self.assertTrue(checker._ci_is_enabled({"CI": value}))
+
+    def test_other_values_are_not_enabled(self) -> None:
+        """Any value other than 'true' (including unset) disables CI mode."""
+        for environ in ({}, {"CI": ""}, {"CI": "false"}, {"CI": "1"}):
+            with self.subTest(environ=environ):
+                self.assertFalse(checker._ci_is_enabled(environ))
+
+
 class GitRepoCheckTests(unittest.TestCase):
     def setUp(self) -> None:
         """Create a temporary git repository with one accepted ADR."""
         saved_env = {}
-        for var in ("PRE_COMMIT_FROM_REF", "GITHUB_BASE_SHA", "GITHUB_BASE_REF"):
+        for var in ("PRE_COMMIT_FROM_REF", "GITHUB_BASE_SHA", "GITHUB_BASE_REF", "CI"):
             if var in os.environ:
                 saved_env[var] = os.environ.pop(var)
         if saved_env:
@@ -1523,6 +1537,68 @@ class GitRepoCheckTests(unittest.TestCase):
             rc, _output = self._check()
         self.assertEqual(1, rc)
         self.assertIn("cannot resolve default-branch baseline", stderr.getvalue())
+
+    def test_ci_mode_ignores_default_branch_candidates_and_fails_closed(self) -> None:
+        """CI=true never falls back to the local main branch tip (issue #577).
+
+        Outside CI the same setup (no explicit ref, no
+        PRE_COMMIT_FROM_REF/GITHUB_BASE_SHA/GITHUB_BASE_REF, but a local
+        ``main`` branch still present) resolves via the default-branch
+        fallback and catches the mutation. Under CI=true, that mutable-tip
+        fallback must not be consulted at all, so the check fails closed
+        instead of silently comparing against whatever main happens to
+        point to right now.
+        """
+        _git(self.root, "checkout", "-b", "feature")
+        path = self.root / self.adr_rel
+        path.write_text(
+            _ACCEPTED_ADR.replace(
+                "Use one file per record.",
+                "Use JSONL storage instead.",
+            ),
+            encoding="utf-8",
+        )
+        _git(self.root, "commit", "--no-gpg-sign", "-am", "rewrite ADR in place")
+        # main still exists and is unmoved, so the non-CI fallback would
+        # resolve it and catch the mutation (see
+        # test_committed_mutation_on_feature_branch_fails_against_baseline).
+        os.environ["CI"] = "true"
+        try:
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                rc, _output = self._check()
+            self.assertEqual(1, rc)
+            message = stderr.getvalue()
+            self.assertIn("cannot resolve default-branch baseline", message)
+            self.assertIn("PRE_COMMIT_FROM_REF", message)
+            self.assertIn("GITHUB_BASE_SHA", message)
+            self.assertIn("GITHUB_BASE_REF", message)
+        finally:
+            os.environ.pop("CI", None)
+
+    def test_ci_mode_github_base_sha_still_resolves(self) -> None:
+        """CI=true still resolves a base from GITHUB_BASE_SHA (e.g. merge_group)."""
+        base_sha = _git(self.root, "rev-parse", "main").stdout.strip()
+        _git(self.root, "checkout", "-b", "feature")
+        path = self.root / self.adr_rel
+        path.write_text(
+            _ACCEPTED_ADR.replace(
+                "Use one file per record.",
+                "Use JSONL storage instead.",
+            ),
+            encoding="utf-8",
+        )
+        _git(self.root, "commit", "--no-gpg-sign", "-am", "rewrite ADR in place")
+        _git(self.root, "branch", "-D", "main")
+        os.environ["CI"] = "true"
+        os.environ["GITHUB_BASE_SHA"] = base_sha
+        try:
+            rc, output = self._check()
+            self.assertEqual(1, rc)
+            self.assertIn("rewritten or replaced in place", output)
+        finally:
+            os.environ.pop("CI", None)
+            os.environ.pop("GITHUB_BASE_SHA", None)
 
     def test_invalid_explicit_baseline_ref_fails_closed(self) -> None:
         """An invalid explicit baseline ref fails closed."""
