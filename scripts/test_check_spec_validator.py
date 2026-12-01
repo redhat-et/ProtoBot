@@ -381,6 +381,8 @@ class CheckFailClosedUnitTests(unittest.TestCase):
             rc, err = _run_check(Path(tmp), {})
         self.assertEqual(0, rc, err)
         self.assertIn(checker.FALLBACK_NOTE, err)
+
+
 class BuildValidatorTests(unittest.TestCase):
     def _completed(self, rc: int, stderr: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess([], rc, stdout="", stderr=stderr)
