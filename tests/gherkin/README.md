@@ -174,9 +174,9 @@ When a requirement has both failed and missing associations, `failing` takes
 precedence over `missing`. Otherwise a requirement with only missing
 associations is `untested`, and missing associations mixed with collected
 non-failing results make it `incomplete`. A requirement cannot be `passing`
-unless every scenario collected from the selected `--features` input was
-collected and passed. Features excluded by that selection are outside the
-report's passing guarantee.
+unless every associated scenario collected from the selected `--features`
+input was collected and passed. Features excluded by that selection are
+outside the report's passing guarantee.
 
 Collection is `complete` when a valid association report is produced, even
 when the test runner exits non-zero for failing scenarios. A missing or
