@@ -1,0 +1,509 @@
+package splitgate
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/redhat-et/protobot/validator/internal/gitcmd"
+)
+
+func TestDecideFailsGateOnMixedPaths(t *testing.T) {
+	tests := []struct {
+		name  string
+		paths []string
+	}{
+		{
+			name:  "specification and implementation",
+			paths: []string{"Vision.md", "src/main.go"},
+		},
+		{
+			name:  "specification, implementation, and process",
+			paths: []string{"spec/requirements/req.yaml", "src/main.go", "AGENTS.md"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			decision := Decide(tt.paths)
+			if !decision.Mixed {
+				t.Fatalf("Decide(%v).Mixed = false, want true", tt.paths)
+			}
+			if decision.Profile != "" {
+				t.Fatalf("Decide(%v).Profile = %q, want zero value on a Mixed decision", tt.paths, decision.Profile)
+			}
+		})
+	}
+}
+
+func TestDecideSelectsSpecificationProfile(t *testing.T) {
+	tests := []struct {
+		name  string
+		paths []string
+	}{
+		{name: "specification only", paths: []string{"Vision.md"}},
+		{name: "specification and process", paths: []string{"spec/requirements/req.yaml", "AGENTS.md"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			decision := Decide(tt.paths)
+			if decision.Mixed {
+				t.Fatalf("Decide(%v).Mixed = true, want false", tt.paths)
+			}
+			if decision.Profile != ProfileSpecification {
+				t.Fatalf("Decide(%v).Profile = %q, want %q", tt.paths, decision.Profile, ProfileSpecification)
+			}
+		})
+	}
+}
+
+func TestDecideSelectsImplementationProfile(t *testing.T) {
+	tests := []struct {
+		name  string
+		paths []string
+	}{
+		{name: "implementation only", paths: []string{"src/main.go"}},
+		{name: "process only, including docs", paths: []string{"AGENTS.md", "docs/overview.md"}},
+		{name: "process and implementation", paths: []string{"AGENTS.md", "src/main.go"}},
+		{name: "empty diff", paths: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			decision := Decide(tt.paths)
+			if decision.Mixed {
+				t.Fatalf("Decide(%v).Mixed = true, want false", tt.paths)
+			}
+			if decision.Profile != ProfileImplementation {
+				t.Fatalf("Decide(%v).Profile = %q, want %q", tt.paths, decision.Profile, ProfileImplementation)
+			}
+		})
+	}
+}
+
+func TestDecideDeterministic(t *testing.T) {
+	paths := []string{"src/main.go", "AGENTS.md", "spec/requirements/req.yaml"}
+	first := Decide(paths)
+	for i := 0; i < 10; i++ {
+		if got := Decide(paths); got != first {
+			t.Fatalf("Decide(%v) is not deterministic: run 0 = %+v, run %d = %+v", paths, first, i+1, got)
+		}
+	}
+}
+
+func TestChangedPathsDiffsAgainstMergeBase(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00001\n")
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "src/main.go", "package main\n")
+	writeFile(t, root, "docs/overview.md", "notes\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "add implementation and docs")
+
+	paths, err := ChangedPaths(root, base, Options{})
+	if err != nil {
+		t.Fatalf("ChangedPaths: %v", err)
+	}
+	if !containsAll(paths, "src/main.go", "docs/overview.md") {
+		t.Fatalf("ChangedPaths = %v, want src/main.go and docs/overview.md", paths)
+	}
+	if containsAny(paths, "spec/requirements/req.yaml", "README.md") {
+		t.Fatalf("ChangedPaths = %v, should not include unchanged base paths", paths)
+	}
+}
+
+func TestChangedPathsUsesMergeBaseNotBranchTip(t *testing.T) {
+	// The branch tip of base is ahead of the fork point: base itself
+	// gained a Specification-class commit after the branches diverged.
+	// Diffing HEAD directly against base's tip would report that
+	// Specification-class path too (as a deletion relative to HEAD) and
+	// falsely mix with HEAD's own Implementation-class change. Diffing
+	// against the merge base must not.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "fork point")
+
+	git(t, root, "checkout", "-b", "feature")
+	writeFile(t, root, "src/main.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "implementation on feature")
+
+	git(t, root, "checkout", "main")
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00001\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "specification change on main after the fork")
+
+	git(t, root, "checkout", "feature")
+
+	decision, err := Evaluate(root, "main", Options{})
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if decision.Mixed {
+		t.Fatalf("Evaluate(...).Mixed = true, want false: a branch-tip-ahead-of-fork-point base must not falsely mix with HEAD's own changes")
+	}
+	if decision.Profile != ProfileImplementation {
+		t.Fatalf("Evaluate(...).Profile = %q, want %q", decision.Profile, ProfileImplementation)
+	}
+}
+
+func TestChangedPathsDisablesRenameDetection(t *testing.T) {
+	root := gitRepo(t)
+	// Content large and distinctive enough that Git's default similarity
+	// heuristic would otherwise pair the old and new path as one rename.
+	content := strings.Repeat("the quick brown fox jumps over the lazy dog\n", 200)
+	writeFile(t, root, "Vision.md", content)
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	mustMkdirAll(t, root, "src")
+	git(t, root, "mv", "Vision.md", "src/Vision.md")
+	git(t, root, "commit", "-m", "move vision doc into src")
+
+	paths, err := ChangedPaths(root, base, Options{})
+	if err != nil {
+		t.Fatalf("ChangedPaths: %v", err)
+	}
+	if !containsAll(paths, "Vision.md", "src/Vision.md") {
+		t.Fatalf("ChangedPaths = %v, want both Vision.md and src/Vision.md reported separately (no rename pairing)", paths)
+	}
+}
+
+func TestChangedPathsUnknownBase(t *testing.T) {
+	root := gitRepo(t)
+	_, err := ChangedPaths(root, "not-a-ref", Options{})
+	if err == nil {
+		t.Fatal("expected error for unknown base ref")
+	}
+	if !strings.Contains(err.Error(), "is not a commit") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "is not a commit")
+	}
+}
+
+func TestChangedPathsEmptyBase(t *testing.T) {
+	root := gitRepo(t)
+	_, err := ChangedPaths(root, "   ", Options{})
+	if err == nil {
+		t.Fatal("expected error for blank base ref")
+	}
+	if !strings.Contains(err.Error(), "base revision is required") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "base revision is required")
+	}
+}
+
+func TestChangedPathsNonGitTarget(t *testing.T) {
+	_, err := ChangedPaths(t.TempDir(), "HEAD", Options{})
+	if err == nil {
+		t.Fatal("expected error for non-git target")
+	}
+	if !strings.Contains(err.Error(), "not a git checkout") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "not a git checkout")
+	}
+}
+
+func TestChangedPathsSubdirectoryTarget(t *testing.T) {
+	root := gitRepo(t)
+	sub := filepath.Join(root, "subdir")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ChangedPaths(sub, "HEAD", Options{})
+	if err == nil {
+		t.Fatal("expected error for subdirectory target")
+	}
+	if !strings.Contains(err.Error(), "not the root of a git checkout") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "not the root of a git checkout")
+	}
+}
+
+func TestChangedPathsRejectsSelfComparisonByDefault(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+
+	_, err := ChangedPaths(root, "HEAD", Options{})
+	if err == nil {
+		t.Fatal("expected error for base equal to HEAD")
+	}
+	if !strings.Contains(err.Error(), "self_comparison") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "self_comparison")
+	}
+	if !strings.Contains(err.Error(), "distinct revision required") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "distinct revision required")
+	}
+}
+
+func TestChangedPathsAllowsSelfComparisonWhenOptedIn(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+
+	paths, err := ChangedPaths(root, "HEAD", Options{AllowSelfComparison: true})
+	if err != nil {
+		t.Fatalf("ChangedPaths with AllowSelfComparison: %v", err)
+	}
+	if len(paths) != 0 {
+		t.Fatalf("ChangedPaths = %v, want no changes for a self-comparison", paths)
+	}
+}
+
+func TestChangedPathsMergeBaseFailureForUnrelatedHistories(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	unrelatedBase := gitcmdResolve(t, root, "HEAD")
+
+	git(t, root, "checkout", "--orphan", "unrelated")
+	git(t, root, "rm", "-rf", "--cached", ".")
+	writeFile(t, root, "src/main.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "unrelated history")
+
+	_, err := ChangedPaths(root, unrelatedBase, Options{})
+	if err == nil {
+		t.Fatal("expected error computing merge base of unrelated histories")
+	}
+	if !strings.Contains(err.Error(), "cannot compute merge base") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "cannot compute merge base")
+	}
+}
+
+func TestChangedPathsReportsDeletedFiles(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	writeFile(t, root, "Vision.md", "# Vision\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	git(t, root, "rm", "Vision.md")
+	git(t, root, "commit", "-m", "delete vision doc")
+
+	paths, err := ChangedPaths(root, base, Options{})
+	if err != nil {
+		t.Fatalf("ChangedPaths: %v", err)
+	}
+	if !containsAll(paths, "Vision.md") {
+		t.Fatalf("ChangedPaths = %v, want Vision.md in deleted paths", paths)
+	}
+	if containsAny(paths, "README.md") {
+		t.Fatalf("ChangedPaths = %v, should not include unchanged README.md", paths)
+	}
+}
+
+func TestChangedPathsWithMergeCommitHEAD(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	git(t, root, "checkout", "-b", "feature")
+	writeFile(t, root, "src/feature.go", "package src\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "feature commit")
+
+	git(t, root, "checkout", "main")
+	writeFile(t, root, "docs/notes.md", "notes\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "main commit")
+
+	git(t, root, "merge", "--no-edit", "feature")
+
+	paths, err := ChangedPaths(root, base, Options{})
+	if err != nil {
+		t.Fatalf("ChangedPaths: %v", err)
+	}
+	if !containsAll(paths, "src/feature.go", "docs/notes.md") {
+		t.Fatalf("ChangedPaths = %v, want src/feature.go and docs/notes.md from merge commit HEAD", paths)
+	}
+	if containsAny(paths, "README.md") {
+		t.Fatalf("ChangedPaths = %v, should not include unchanged README.md", paths)
+	}
+}
+
+func TestChangedPathsNoChanges(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	git(t, root, "checkout", "-b", "feature")
+	git(t, root, "commit", "--allow-empty", "-m", "empty commit, no tree changes")
+
+	paths, err := ChangedPaths(root, base, Options{})
+	if err != nil {
+		t.Fatalf("ChangedPaths: %v", err)
+	}
+	if len(paths) != 0 {
+		t.Fatalf("ChangedPaths = %v, want no changes", paths)
+	}
+}
+
+func TestEvaluateFailsGateEndToEnd(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "Vision.md", "# Vision\n")
+	writeFile(t, root, "src/main.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "mix specification and implementation")
+
+	decision, err := Evaluate(root, base, Options{})
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if !decision.Mixed {
+		t.Fatalf("Evaluate(...).Mixed = false, want true for a mixed diff")
+	}
+}
+
+func TestEvaluateDetectsMixedAcrossRenameBoundary(t *testing.T) {
+	root := gitRepo(t)
+	content := strings.Repeat("the quick brown fox jumps over the lazy dog\n", 200)
+	writeFile(t, root, "Vision.md", content)
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	mustMkdirAll(t, root, "src")
+	git(t, root, "mv", "Vision.md", "src/Vision.md")
+	git(t, root, "commit", "-m", "move vision doc into src")
+
+	decision, err := Evaluate(root, base, Options{})
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if !decision.Mixed {
+		t.Fatalf("Evaluate(...).Mixed = false, want true for a rename across the Specification/Implementation boundary")
+	}
+	if decision.Profile != "" {
+		t.Fatalf("Evaluate(...).Profile = %q, want zero value on a Mixed decision", decision.Profile)
+	}
+}
+
+func TestEvaluateSelectsSpecificationProfileEndToEnd(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "Vision.md", "# Vision\n")
+	writeFile(t, root, "AGENTS.md", "# Agents\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "specification plus process")
+
+	decision, err := Evaluate(root, base, Options{})
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if decision.Mixed {
+		t.Fatalf("Evaluate(...).Mixed = true, want false")
+	}
+	if decision.Profile != ProfileSpecification {
+		t.Fatalf("Evaluate(...).Profile = %q, want %q", decision.Profile, ProfileSpecification)
+	}
+}
+
+func TestEvaluateSelectsImplementationProfileEndToEnd(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "docs/overview.md", "notes\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "process-only (docs) diff")
+
+	decision, err := Evaluate(root, base, Options{})
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if decision.Mixed {
+		t.Fatalf("Evaluate(...).Mixed = true, want false")
+	}
+	if decision.Profile != ProfileImplementation {
+		t.Fatalf("Evaluate(...).Profile = %q, want %q", decision.Profile, ProfileImplementation)
+	}
+}
+
+func containsAll(haystack []string, wants ...string) bool {
+	for _, want := range wants {
+		if !containsAny(haystack, want) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsAny(haystack []string, wants ...string) bool {
+	for _, item := range haystack {
+		for _, want := range wants {
+			if item == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func gitcmdResolve(t *testing.T, root, ref string) string {
+	t.Helper()
+	commit, err := gitcmd.ResolveCommit(root, ref)
+	if err != nil {
+		t.Fatalf("ResolveCommit(%s): %v", ref, err)
+	}
+	return commit
+}
+
+func gitRepo(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	git(t, root, "init", "-b", "main")
+	git(t, root, "config", "user.email", "test@example.invalid")
+	git(t, root, "config", "user.name", "Test User")
+	git(t, root, "config", "commit.gpgsign", "false")
+	git(t, root, "commit", "--allow-empty", "-m", "init")
+	return root
+}
+
+func git(t *testing.T, root string, args ...string) {
+	t.Helper()
+	command := gitcmd.Command(append([]string{"-C", root}, args...)...)
+	command.Env = append(command.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_TERMINAL_PROMPT=0")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, output)
+	}
+}
+
+func mustMkdirAll(t *testing.T, root, rel string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(rel)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFile(t *testing.T, root, rel, content string) {
+	t.Helper()
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

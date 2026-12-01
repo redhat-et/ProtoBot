@@ -240,14 +240,14 @@ func TestSafeRepoPath(t *testing.T) {
 
 func TestGitOutputRejectsUnknownRef(t *testing.T) {
 	root := gitRepo(t)
-	if _, err := resolveCommit(root, strings.Repeat("a", 40)); err == nil {
+	if _, err := gitcmd.ResolveCommit(root, strings.Repeat("a", 40)); err == nil {
 		t.Fatal("expected unknown SHA to fail")
 	}
 }
 
 func TestGitOutputCapturesStderrOnFailure(t *testing.T) {
 	root := gitRepo(t)
-	_, err := gitOutput(root, "ls-tree", strings.Repeat("a", 40), "spec")
+	_, err := gitcmd.Output(root, "ls-tree", strings.Repeat("a", 40), "spec")
 	if err == nil {
 		t.Fatal("expected error from gitOutput on invalid commit")
 	}
@@ -258,7 +258,7 @@ func TestGitOutputCapturesStderrOnFailure(t *testing.T) {
 
 func TestResolveCommitUnknownRefIncludesGitStderr(t *testing.T) {
 	root := gitRepo(t)
-	_, err := resolveCommit(root, "not-a-ref")
+	_, err := gitcmd.ResolveCommit(root, "not-a-ref")
 	if err == nil {
 		t.Fatal("expected error for unknown ref")
 	}
@@ -341,7 +341,10 @@ func TestReadAllowsSelfComparisonWhenOptedIn(t *testing.T) {
 
 func TestReadEmptyBaseEmitsNote(t *testing.T) {
 	root := gitRepo(t)
-	empty := gitOutputSHA(t, root, "HEAD")
+	empty, err := gitcmd.ResolveCommit(root, "HEAD")
+	if err != nil {
+		t.Fatalf("ResolveCommit(HEAD): %v", err)
+	}
 	writeFile(t, root, "spec/requirements/REQ-API-00001.yaml", requirementYAML("REQ-API-00001"))
 	git(t, root, "add", ".")
 	git(t, root, "commit", "-m", "with spec")
@@ -369,7 +372,10 @@ func TestReadEmptyRequirementsTreeWithGitkeepEmitsNote(t *testing.T) {
 	writeFile(t, root, "spec/requirements/.gitkeep", "")
 	git(t, root, "add", ".")
 	git(t, root, "commit", "-m", "empty requirements tree")
-	empty := gitOutputSHA(t, root, "HEAD")
+	empty, err := gitcmd.ResolveCommit(root, "HEAD")
+	if err != nil {
+		t.Fatalf("ResolveCommit(HEAD): %v", err)
+	}
 
 	writeFile(t, root, "spec/requirements/REQ-TEST-00001.yaml", "id: REQ-TEST-00001\n")
 	git(t, root, "add", ".")
@@ -394,16 +400,6 @@ func TestReadEmptyRequirementsTreeWithGitkeepEmitsNote(t *testing.T) {
 	if !strings.Contains(diagnostics[0].Message, "contains no requirement records") {
 		t.Fatalf("message %q omitted accurate description", diagnostics[0].Message)
 	}
-}
-
-func gitOutputSHA(t *testing.T, root string, ref string) string {
-	t.Helper()
-	command := gitcmd.Command("-C", root, "rev-parse", ref)
-	output, err := command.Output()
-	if err != nil {
-		t.Fatalf("rev-parse %s failed: %v", ref, err)
-	}
-	return strings.TrimSpace(string(output))
 }
 
 func gitRepo(t *testing.T) string {
