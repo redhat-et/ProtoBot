@@ -15,14 +15,16 @@
 - A gate pass never implies merge-time-only checks (Go checks,
   cloned hooks, `adr-amendments`, `baseline-ratchet`, and the
   validator) passed, as those commonly cannot complete locally
-  without network/Go toolchain access; do not claim they passed.
-  If `pre-commit run --files FILE [FILE ...]` cannot run, do not
-  claim gate checks passed, do not hand-format files, and list the
-  failing command, why, and each skipped gate check in the pull request
-  body. If [scripts/lint.py](scripts/lint.py) cannot run, do not claim
-  the CI configuration passed, even if the gate configuration did, and
-  list the failing command, why, and each skipped CI-configuration check
-  in the pull request body.
+  without network/Go toolchain access; do not claim they passed; a
+  CI-configuration run covers only the hooks that ran. If a gate check
+  fails, do not hand-format files. If
+  `pre-commit run --files FILE [FILE ...]` cannot run, do not claim
+  gate checks passed, and list the failing command, why, and each
+  skipped gate check in the pull request body. If
+  [scripts/lint.py](scripts/lint.py) cannot run, do not claim the CI
+  configuration passed, even if the gate configuration did, and list
+  the failing command, why, and each skipped CI-configuration check in
+  the pull request body.
 
 ## Workflow files and CI boundaries
 
@@ -44,8 +46,8 @@ Rules:
 
 ## Context budget and prompt efficiency
 
-`AGENTS.md` enters every dispatched agent's prompt. The `context-budget`
-rule's `agents-md` warn limit in `.skillsaw.yaml` triggers the finding;
+The `context-budget` rule's `agents-md` warn limit in `.skillsaw.yaml`
+triggers the finding;
 [`scripts/check_baseline_ratchet.py`](scripts/check_baseline_ratchet.py)
 rejects `.skillsaw-baseline.json` ceiling increases.
 
@@ -65,8 +67,8 @@ rejects `.skillsaw-baseline.json` ceiling increases.
 
 ## Rules for creating or modifying sibling entries
 
-A governed scope defines a domain of applicability; its list or
-governed collection defines the sibling set. A **module README** is
+A governed scope's list or governed collection defines the sibling
+set. A **module README** is
 the top-level `README.md` of a directory with a `go.mod`.
 
 When creating or modifying a numbered rule in `AGENTS.md`, specification
@@ -102,18 +104,18 @@ create, modify, or consolidate entries within `AGENTS.md` itself.
 
 ### Examples of sibling entries
 
-A rule's siblings are other rules in `AGENTS.md`; a `docs/`
-file's, other governed Markdown files; a skill's, other
-`.agents/skills/` files; a module README's, other module READMEs
-and specification documents under `docs/` describing the module.
+Siblings: rules in `AGENTS.md`; governed `docs/` files;
+`.agents/skills/` files; module READMEs and specification
+documents under `docs/` describing the module.
 
 ## Specification document hierarchy
 
 Every `docs/` Markdown file is a governed hierarchy member; the prefix
 defines membership.
 
-- `docs/vision.md` — Vision artifact.
-- `docs/architecture.md` — Architecture artifact.
+- `docs/vision.md` — Vision artifact (purpose, users, outcomes).
+- `docs/architecture.md` — Architecture artifact (external interfaces,
+  persistent state, environmental constraints).
 - `docs/architecture/overview.md` — guiding principles, EARS
   format, workflow, and platform.
 - `docs/architecture/components.md` — component architecture,
@@ -126,8 +128,10 @@ defines membership.
   WMS contract.
 - [`docs/architecture/jobsite-sandbox.md`][jobsite-sandbox-doc] —
   Job Site sandbox contract.
-- `docs/architecture/user-interaction-flow.md` — interaction flow.
-- `docs/architecture/drafting-table-ux.md` — interaction contract.
+- `docs/architecture/user-interaction-flow.md` — phase details,
+  sequence diagrams, testing strategy.
+- `docs/architecture/drafting-table-ux.md` — stable interaction
+  contract for the first local Drafting Table.
 - [`docs/architecture/agent-harness/`][agent-harness-doc] —
   Adapter Contract and bindings.
 - [`docs/architecture/related-work.md`][related-work-doc] —
@@ -195,7 +199,8 @@ rules:
    renamed, even after supersession or component retirement. To amend a
    record, append a dated amendment block citing the change, its
    rationale, and updated architecture documents. The only authorized
-   transition is one dated accepted-to-superseded status-line change per the [supersession
+   transition is one dated accepted-to-superseded status-line change per
+   the [supersession
    skill](.agents/skills/adr-supersession/SKILL.md). Review agents must
    verify no in-place rewrite, deletion, or rename, and amendments and
    transitions match it.
@@ -222,15 +227,15 @@ follow these rules:
    incorrect prior behavior and impact, or justify why none was filed
    in the PR description with that substance; comment acknowledgments do
    not qualify. Omitting both or a vacuous justification is a defect.
-   Gating-condition or gated-action diffs (e.g., status moves) are in
-   scope; other edits are not. Scope is determined by the diff, not author
+   Gating-condition or gated-action diffs are in scope; other edits are
+   not. Scope is determined by the diff, not author
    characterization (default in-scope if uncertain).
 
 4. **Review agents must check for a linked issue or
    justification.** When reviewing a PR that creates or modifies a skill
    file, verify that the PR meets Rule 3's issue-or-justification
    requirement. Reject comments, vacuous justifications, and
-   non-substantive issues (default in-scope if uncertain). Findings should
+   non-substantive issues. Findings should
    include missing or inadequate issues and justifications, not only
    formatting and specification-hierarchy checks.
 
