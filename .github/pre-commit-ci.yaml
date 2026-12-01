@@ -59,6 +59,7 @@ repos:
         entry: python3 scripts/check_portable_null_device.py
         language: system
         files: \.go$
+        exclude: ^validator/vendor/
       - id: test-check-portable-null-device
         name: test-check-portable-null-device
         entry: env GOWORK=off go test -C scripts/nulldevice ./...
