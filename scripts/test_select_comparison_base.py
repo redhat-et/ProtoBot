@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -373,8 +374,17 @@ class WorkflowBindingTests(unittest.TestCase):
     def _run_module_cache_step(self, root: Path, module_path: str) -> str:
         step = self._action_step("Resolve module cache inputs")
         output_path = root / "github-output"
+        # The gate rehearsal runs the hooks under a minimal PATH that
+        # holds no bash, although the host has /bin/bash, so resolve
+        # the interpreter from PATH first, then from fixed locations.
+        candidates = (shutil.which("bash"), "/bin/bash", "/usr/bin/bash")
+        bash = next(
+            (path for path in candidates if path and os.path.isfile(path)), None
+        )
+        if bash is None:
+            self.skipTest("bash is not available")
         subprocess.run(
-            ["bash", "-c", step["run"]],
+            [bash, "-c", step["run"]],
             cwd=root,
             env={
                 **os.environ,
