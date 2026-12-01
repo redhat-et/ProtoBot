@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -586,7 +587,11 @@ class CheckCiBaseUnitTests(unittest.TestCase):
         ``subprocess.run`` outright would silence those queries too.
         """
         record = Path(self.tmp.name) / "validator-args"
-        script = f'#!/bin/sh\nprintf "%s\\n" "$@" > {record}\nexit 0\n'
+        # Quote the destination: a TMPDIR whose name contains a space
+        # would otherwise break the shell redirection.
+        script = (
+            f'#!/bin/sh\nprintf "%s\\n" "$@" > {shlex.quote(str(record))}\nexit 0\n'
+        )
 
         def stub_build(output: Path, repo_root: Path) -> tuple[bool, str]:
             output.write_text(script)
@@ -621,6 +626,25 @@ class CheckCiBaseUnitTests(unittest.TestCase):
         rc, err, _ = self._run_check_with_validator_stubbed(env)
         self.assertEqual(1, rc)
         _assert_ci_missing_base_message(self, err, self.repo, env)
+
+    def test_ci_ignored_event_base_reported_as_ignored(self) -> None:
+        """Report an ignored event base as ignored, never as unresolved.
+
+        ``GITHUB_EVENT_NAME`` is ``push``, so the run selects
+        ``PUSH_BEFORE_SHA``, which is not set. ``PULL_REQUEST_BASE_SHA``
+        names a commit that exists, but a push event ignores it.
+        """
+        env = {
+            "CI": "true",
+            "GITHUB_EVENT_NAME": "push",
+            "PULL_REQUEST_BASE_SHA": self.head,
+        }
+        rc, err, _ = self._run_check_with_validator_stubbed(env)
+        self.assertEqual(1, rc)
+        _assert_ci_missing_base_message(self, err, self.repo, env)
+        self.assertIn("PUSH_BEFORE_SHA is not set", err)
+        self.assertIn("PULL_REQUEST_BASE_SHA is set but ignored for a push event", err)
+        self.assertNotIn("PULL_REQUEST_BASE_SHA is set but resolves to no commit", err)
 
     def test_ci_resolvable_event_base_runs_validator(self) -> None:
         """Run the validator under CI against the event base, not HEAD.
