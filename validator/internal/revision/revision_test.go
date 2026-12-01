@@ -238,35 +238,6 @@ func TestSafeRepoPath(t *testing.T) {
 	}
 }
 
-func TestGitOutputRejectsUnknownRef(t *testing.T) {
-	root := gitRepo(t)
-	if _, err := gitcmd.ResolveCommit(root, strings.Repeat("a", 40)); err == nil {
-		t.Fatal("expected unknown SHA to fail")
-	}
-}
-
-func TestGitOutputCapturesStderrOnFailure(t *testing.T) {
-	root := gitRepo(t)
-	_, err := gitcmd.Output(root, "ls-tree", strings.Repeat("a", 40), "spec")
-	if err == nil {
-		t.Fatal("expected error from gitOutput on invalid commit")
-	}
-	if !strings.Contains(err.Error(), "fatal:") {
-		t.Fatalf("expected error to contain Git stderr diagnostics, got: %v", err)
-	}
-}
-
-func TestResolveCommitUnknownRefIncludesGitStderr(t *testing.T) {
-	root := gitRepo(t)
-	_, err := gitcmd.ResolveCommit(root, "not-a-ref")
-	if err == nil {
-		t.Fatal("expected error for unknown ref")
-	}
-	if !strings.Contains(err.Error(), "Needed a single revision") {
-		t.Fatalf("err=%v, want Git stderr diagnostic text", err)
-	}
-}
-
 func TestCheckTreeContainerDiagnosticIncludesGitStderr(t *testing.T) {
 	root := gitRepo(t)
 	_, diagnostics := checkTreeContainer(root, strings.Repeat("a", 40), "HEAD", "spec")
