@@ -16,6 +16,28 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Validate the module path
+      # The matrix supplies module-path from repository data, so the
+      # value is untrusted. A newline could forge a GITHUB_OUTPUT line,
+      # and a path outside the repository could escape
+      # working-directory. Reject anything but a plain relative path.
+      shell: bash
+      env:
+        MODULE_PATH: ${{ inputs.module-path }}
+      run: |
+        if [[ ! "$MODULE_PATH" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+          echo "::error::Invalid module path; it must match ^[A-Za-z0-9._/-]+\$"
+          exit 1
+        fi
+        if [[ "$MODULE_PATH" == /* ]]; then
+          echo "::error::Invalid module path; it must be relative"
+          exit 1
+        fi
+        if [[ "$MODULE_PATH" =~ (^|/)\.\.(/|$) ]]; then
+          echo "::error::Invalid module path; it must not contain a '..' component"
+          exit 1
+        fi
+
     - name: Resolve module cache inputs
       id: module
       shell: bash

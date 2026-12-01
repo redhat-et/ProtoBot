@@ -845,6 +845,25 @@ entries.
 This amendment references `.pre-commit-config.yaml`,
 `.github/pre-commit-ci.yaml`, and `eval/corpus/test_contract.py`.
 
+## Amendment (December 2026, #628)
+
+**[Amended December 2026, #628]**
+
+On 2026-12-01, module discovery replaced the static Go module job list
+in `.github/workflows/ci-workflow.yaml` (issue #628), because the
+static list left `tests/gherkin` without the shared module checks. The
+`discover-go-modules` job runs `scripts/discover_go_modules.py`, and
+the `go-module-checks` matrix job runs the shared composite action for
+each discovered module. The `scm` and `wms` jobs keep only their
+module-specific build steps, and the `drafting-table` job is removed.
+The `validator` job keeps `Set up Go`, `Select the comparison base`,
+and its build, because the validator build uses `-mod=vendor`.
+`test-discover-go-modules` stays in the gate configuration, because no
+CI-placement cause applies; `scripts/check_gate_invariant.py` reports the
+resulting hook count. This amendment supersedes the #560
+statement that the `scm`, `wms`, `validator`, and `drafting-table` jobs
+call the composite action and that `ci-success` lists `drafting-table`.
+
 ## Related Documents
 
 - [ADR-0001: One-File-Per-Record YAML Storage Format](0001-requirements-storage-format.md)

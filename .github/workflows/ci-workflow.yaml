@@ -115,6 +115,57 @@ jobs:
         # directory the lint step ran against.
         run: pre-commit gc
 
+  # Issue #628: static per-module jobs left a new module without the
+  # shared module checks, because AGENTS.md Rule 2 reserves this file
+  # for manual human pull requests. Discovery derives the matrix from
+  # the tree instead, so a new module needs no edit here.
+  discover-go-modules:
+    name: Discover Go modules
+    runs-on: ubuntu-latest
+    outputs:
+      modules: ${{ steps.discover.outputs.modules }}
+
+    steps:
+      - name: Checkout repository
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Discover Go modules
+        # scripts/discover_go_modules.py prints one JSON array and
+        # exits 1 when it finds no module, because GitHub Actions
+        # rejects an empty matrix. The assignment propagates that
+        # exit status; a substitution inside printf would hide it.
+        id: discover
+        run: |
+          modules="$(python3 scripts/discover_go_modules.py)"
+          printf 'modules=%s\n' "$modules" >> "$GITHUB_OUTPUT"
+
+  go-module-checks:
+    name: Go module checks (${{ matrix.module }})
+    needs: discover-go-modules
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.discover-go-modules.outputs.modules) }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Run shared Go module checks
+        # actionlint rejects the $/ form and zizmor prefers it. Keep
+        # the local path and the ignore below.
+        uses: ./.github/actions/check-go-module # zizmor: ignore[self-repository]
+        with:
+          module-path: ${{ matrix.module }}
+
   validator:
     name: V2 specification validator
     runs-on: ubuntu-latest
@@ -128,15 +179,15 @@ jobs:
           # Full history so the comparison base resolves locally.
           fetch-depth: 0
 
-      # scripts/check_spec_validator.py builds the validator with module
-      # downloads disabled. The composite action runs first, and its
-      # go mod download step warms the module cache for that script.
-      - name: Run shared Go module checks
-        # actionlint rejects the $/ form and zizmor prefers it. Keep
-        # the local path and the ignore below.
-        uses: ./.github/actions/check-go-module # zizmor: ignore[self-repository]
+      - name: Set up Go
+        # The shared module checks run in go-module-checks. The validator
+        # build uses -mod=vendor, so this job needs only the toolchain.
+        # This job builds only, so it opens no module cache.
+        # https://github.com/actions/setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          module-path: validator
+          go-version-file: validator/go.mod
+          cache: false
 
       # Requirement text is only approved once it reaches the default branch.
       # A pull request or merge group run compares the candidate with the base
@@ -173,10 +224,16 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
-      - name: Run shared Go module checks
-        uses: ./.github/actions/check-go-module # zizmor: ignore[self-repository]
+      - name: Set up Go
+        # The shared module checks moved to the go-module-checks job
+        # (issue #628). This job keeps the pinned toolchain for its
+        # module-specific build. This job builds only, so it opens no
+        # module cache.
+        # https://github.com/actions/setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          module-path: source-control-manager
+          go-version-file: source-control-manager/go.mod
+          cache: false
 
       - name: Build static binary
         run: CGO_ENABLED=0 go build -trimpath -buildvcs=false -o source-control-manager ./cmd/source-control-manager
@@ -198,30 +255,20 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
-      - name: Run shared Go module checks
-        uses: ./.github/actions/check-go-module # zizmor: ignore[self-repository]
+      - name: Set up Go
+        # The shared module checks moved to the go-module-checks job
+        # (issue #628). This job keeps the pinned toolchain for its
+        # module-specific build. This job builds only, so it opens no
+        # module cache.
+        # https://github.com/actions/setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          module-path: wms
+          go-version-file: wms/go.mod
+          cache: false
 
       - name: Build Go packages
         run: CGO_ENABLED=0 go build -trimpath -buildvcs=false ./...
         working-directory: wms
-
-  drafting-table:
-    name: Drafting Table checks
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        # https://github.com/actions/checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Run shared Go module checks
-        uses: ./.github/actions/check-go-module # zizmor: ignore[self-repository]
-        with:
-          module-path: drafting-table
 
   evidence:
     name: Requirement evidence report
@@ -320,10 +367,11 @@ jobs:
     if: always()
     needs:
       - pre-commit
+      - discover-go-modules
+      - go-module-checks
       - validator
       - scm
       - wms
-      - drafting-table
       - evidence
       - gate-rehearsal
     runs-on: ubuntu-latest
