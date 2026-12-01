@@ -231,6 +231,73 @@ class ValidatorSectionTests(unittest.TestCase):
         self.assertIn("sample.error", listing)
         self.assertNotIn("other.code", listing)
 
+    def test_extract_validator_section_ignores_fenced_code_blocks(self) -> None:
+        """A ``#`` comment inside a fence does not truncate the section."""
+        sample_text = (
+            "# Overview\n\n"
+            "```markdown\n"
+            "### Validator\n"
+            "# comment in early fence\n"
+            "```\n\n"
+            "### Validator\n\n"
+            "```sh\n"
+            "# Comment starting with hash should not match _ANY_HEADING\n"
+            "export TEST_VAR=1\n"
+            "```\n\n"
+            "`diag.code.example`\n\n"
+            "### Next Section\n"
+        )
+        section = checker.extract_validator_section(sample_text)
+        self.assertIn("`diag.code.example`", section)
+        self.assertNotIn("comment in early fence", section)
+        self.assertNotIn("Next Section", section)
+
+    def test_fenced_validator_heading_does_not_open_section_early(self) -> None:
+        """A fenced ``#### Validator`` example does not open the section."""
+        text = (
+            "### Earlier\n\n"
+            "```\n"
+            "#### Validator\n"
+            "`early.code`\n"
+            "```\n\n"
+            "### Validator\n\n"
+            "`real.code`\n\n"
+            "### Next\n"
+        )
+        section = checker.extract_validator_section(text)
+        self.assertIn("real.code", section)
+        self.assertNotIn("early.code", section)
+
+    def test_tilde_fence_hides_comment_heading(self) -> None:
+        """A tilde-fenced ``#`` line does not truncate the section."""
+        text = (
+            "### Validator\n\n~~~\n# not a heading\n~~~\n\n`a.b`\n\n### Next\n`c.d`\n"
+        )
+        section = checker.extract_validator_section(text)
+        self.assertIn("a.b", section)
+        self.assertNotIn("c.d", section)
+
+    def test_indented_fence_hides_comment_heading(self) -> None:
+        """A fence indented by up to three spaces still masks its contents."""
+        text = (
+            "### Validator\n\n"
+            "   ```\n"
+            "   # not a heading\n"
+            "   ```\n\n"
+            "`a.b`\n\n"
+            "### Next\n"
+            "`c.d`\n"
+        )
+        section = checker.extract_validator_section(text)
+        self.assertIn("a.b", section)
+        self.assertNotIn("c.d", section)
+
+    def test_diagnostic_codes_after_fenced_block_are_detected(self) -> None:
+        """A diagnostic code listed after a fenced block stays in the listing."""
+        text = "### Validator\n\n```sh\n# setup\n```\n\n`after.fence`\n"
+        section = checker.extract_validator_section(text)
+        self.assertTrue(checker.is_listed_in_spec("after.fence", section))
+
 
 class IsListedInSpecTests(unittest.TestCase):
     def test_empty_inputs_are_not_listed(self) -> None:

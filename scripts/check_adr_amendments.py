@@ -27,6 +27,12 @@ or an unsafe ``PRE_COMMIT_FROM_REF``, ``GITHUB_BASE_SHA``, or
 Unsafe environment variables are skipped in favor of subsequent fallback
 tiers, while an unsafe explicit ref fails closed immediately.
 
+CommonMark fenced-code-block detection (``fenced_code_mask`` and its
+helpers) is shared with ``scripts/check_validator_spec_parity.py`` via
+the ``scripts/markdown_fence.py`` helper, so both checks mask fenced
+text with one tested implementation instead of independently-derived
+copies (see issue #648).
+
 When ``CI`` is ``true`` (this repository's convention, shared with
 ``scripts/lint.py`` and ``scripts/check_harness_integrity.py``), the
 hardcoded default-branch candidates (``origin/main``, ``main``,
@@ -66,6 +72,11 @@ except ImportError:  # imported as ``scripts.<module>``
         is_safe_revision_expression,
         resolve_revision_commit,
     )
+
+try:
+    from markdown_fence import fenced_code_mask
+except ImportError:  # imported as ``scripts.<module>``
+    from scripts.markdown_fence import fenced_code_mask
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -121,9 +132,6 @@ _AMENDMENT_MARKER = re.compile(
     rf"^\*\*\[Amended (?:{_MONTH_NAMES}) \d{{4}}\]\*\*$",
     re.MULTILINE,
 )
-# CommonMark fence opening: three or more backticks or tildes after up
-# to three leading spaces.
-_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _HEADER_LINE_LIMIT = 30
 _MAX_REPORTED_LINES = 10
 
@@ -195,7 +203,7 @@ def is_protected(text: str) -> bool:
         return True
     if _ACCEPTED_STATUS.search(text) or _SUPERSEDED_STATUS.search(text):
         return True
-    fenced = _fenced_code_mask(lines)
+    fenced = fenced_code_mask(lines)
     return any(
         not fenced[idx] and _is_status_line(line) for idx, line in enumerate(lines)
     )
@@ -203,70 +211,12 @@ def is_protected(text: str) -> bool:
 
 def _ambiguous_status_lines(lines: list[str]) -> list[str]:
     """Return status-like lines that do not use the canonical status format."""
-    fenced = _fenced_code_mask(lines)
+    fenced = fenced_code_mask(lines)
     return [
         line
         for idx, line in enumerate(lines)
         if not fenced[idx] and _is_status_line(line) and not _is_canonical_status(line)
     ]
-
-
-def _fence_opener(line: str) -> tuple[str, int] | None:
-    """Return ``(character, length)`` when *line* opens a fenced code block.
-
-    A backtick fence info string may not contain backticks
-    (CommonMark), so such a line does not open a fence.
-    """
-    matched = _FENCE_OPEN.match(line)
-    if matched is None:
-        return None
-    run = matched.group(1)
-    if run[0] == "`" and "`" in line[matched.end() :]:
-        return None
-    return run[0], len(run)
-
-
-def _closes_fence(line: str, fence_char: str, fence_len: int) -> bool:
-    """Return True when *line* closes the fence opened by *fence_char*/*fence_len*.
-
-    A closing fence uses the same character as the opening fence, is at
-    least as long, and carries no trailing info text (CommonMark). Only
-    spaces and tabs count as no info text; other whitespace, such as a
-    non-breaking space, is info text.
-    """
-    matched = _FENCE_OPEN.match(line)
-    if matched is None or matched.group(1)[0] != fence_char:
-        return False
-    if len(matched.group(1)) < fence_len:
-        return False
-    return line[matched.end() :].strip(" \t") == ""
-
-
-def _fenced_code_mask(lines: list[str]) -> list[bool]:
-    """Return a per-line mask that is True while *lines* is inside a fence.
-
-    A fence delimiter line itself is marked True: text may not be hidden in
-    the delimiter line, and a marker immediately following the delimiter is
-    still inside the fenced block. Fence delimiters follow CommonMark: an
-    opening fence is three or more backticks or tildes after up to three
-    leading spaces, and only a same-character run of at least the opening
-    length with no trailing info text closes it.
-    """
-    mask: list[bool] = []
-    fence: tuple[str, int] | None = None
-    for line in lines:
-        if fence is None:
-            opened = _fence_opener(line)
-            if opened is not None:
-                fence = opened
-                mask.append(True)
-            else:
-                mask.append(False)
-        else:
-            mask.append(True)
-            if _closes_fence(line, fence[0], fence[1]):
-                fence = None
-    return mask
 
 
 def _html_comment_mask(lines: list[str]) -> list[bool]:
@@ -342,7 +292,7 @@ def _hidden_line_mask(lines: list[str]) -> list[bool]:
     A line inside a fenced code block, an HTML comment, or a raw HTML
     preformatted block is hidden.
     """
-    fenced = _fenced_code_mask(lines)
+    fenced = fenced_code_mask(lines)
     commented = _html_comment_mask(lines)
     preformatted = _pre_block_mask(lines)
     return [
@@ -654,8 +604,8 @@ def historical_mutations(
     """
     authorized = _authorized_transition(old_lines, new_lines)
     opcodes = _mutation_opcodes(old_lines, new_lines, authorized)
-    old_fenced = _fenced_code_mask(old_lines)
-    new_fenced = _fenced_code_mask(new_lines)
+    old_fenced = fenced_code_mask(old_lines)
+    new_fenced = fenced_code_mask(new_lines)
     return (
         _replace_or_delete_mutations(old_lines, opcodes, authorized)
         + _unexpected_status_mutations(

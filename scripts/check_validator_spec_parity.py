@@ -8,14 +8,22 @@ listed in ``docs/architecture/ProtoBotV2.md`` and in the registered
 specification artifact ``docs/architecture.md``. Raw string literals in
 ``validator/internal/specvalidation/`` that duplicate an exported
 ``Code*`` value are also rejected.
+
+``extract_validator_section`` ignores ``_VALIDATOR_HEADING`` and
+``_ANY_HEADING`` matches that fall inside a fenced code block, using
+the shared ``scripts/markdown_fence.py`` helper (also used by
+``scripts/check_adr_amendments.py``) so a ``#`` comment or an example
+heading quoted inside a fence cannot truncate or prematurely open the
+Validator section (see issue #648).
 """
 
 from __future__ import annotations
 
 import argparse
+import bisect
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -160,14 +168,43 @@ def extract_documented_codes(text: str) -> set[str]:
     return set(_BACKTICK_CODE.findall(text))
 
 
+def _unfenced_matches(
+    text: str, pattern: re.Pattern[str], start: int = 0
+) -> Iterator[re.Match[str]]:
+    """Yield *pattern* matches in *text* at or after *start* outside fences.
+
+    A match whose line falls inside a CommonMark fenced code block (per
+    ``scripts.markdown_fence.fenced_code_mask``) is skipped, so a ``#``
+    comment or an example heading quoted only inside a fence is never
+    mistaken for a live Markdown heading.
+    """
+    try:
+        from markdown_fence import fenced_code_mask
+    except ImportError:  # imported as ``scripts.<module>``
+        from scripts.markdown_fence import fenced_code_mask
+
+    lines = text.splitlines()
+    fenced = fenced_code_mask(lines)
+    offsets: list[int] = []
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        offsets.append(pos)
+        pos += len(line)
+    for match in pattern.finditer(text, start):
+        line_index = bisect.bisect_right(offsets, match.start()) - 1
+        if 0 <= line_index < len(fenced) and fenced[line_index]:
+            continue
+        yield match
+
+
 def extract_validator_section(text: str) -> str:
     """Return the Validator component section, or an empty string."""
-    match = _VALIDATOR_HEADING.search(text)
+    match = next(_unfenced_matches(text, _VALIDATOR_HEADING), None)
     if match is None:
         return ""
     start = match.end()
     level = len(match.group("hashes"))
-    for nxt in _ANY_HEADING.finditer(text, start):
+    for nxt in _unfenced_matches(text, _ANY_HEADING, start):
         if len(nxt.group("hashes")) <= level:
             return text[start : nxt.start()]
     return text[start:]
