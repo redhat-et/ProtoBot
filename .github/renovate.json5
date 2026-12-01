@@ -37,7 +37,6 @@
   // cover it too; otherwise Renovate cannot update its hook revs.
   "pre-commit": {
     "managerFilePatterns": [
-      "/(^|/)\\.pre-commit-config\\.ya?ml$/",
       "/(^|/)\\.github/pre-commit-ci\\.yaml$/",
     ],
   },
