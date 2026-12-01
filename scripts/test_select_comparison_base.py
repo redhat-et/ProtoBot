@@ -427,5 +427,45 @@ class WorkflowBindingTests(unittest.TestCase):
                 self.assertIn(job, needs)
 
 
+class WorkflowTriggerTests(unittest.TestCase):
+    """The CI workflow runs on the agreed trigger set (issue #626).
+
+    A push run on an agent branch duplicates the pull-request run,
+    and it fails when the default branch moves ahead.
+    """
+
+    WORKFLOW = (
+        Path(__file__).resolve().parent.parent / ".github/workflows/ci-workflow.yaml"
+    )
+
+    def setUp(self) -> None:
+        self.workflow = yaml.safe_load(self.WORKFLOW.read_text(encoding="utf-8"))
+        # YAML 1.1 parses the bare `on:` key as the boolean True.
+        self.triggers = self.workflow[True]
+
+    def test_push_ignores_merge_queue_and_agent_branches(self) -> None:
+        self.assertCountEqual(
+            ["gh-readonly-queue/**", "agent/**"],
+            self.triggers["push"]["branches-ignore"],
+        )
+
+    def test_push_sets_no_branches_filter(self) -> None:
+        # GitHub rejects a push filter that sets both branches and
+        # branches-ignore.
+        self.assertNotIn("branches", self.triggers["push"])
+
+    def test_push_runs_for_tags(self) -> None:
+        self.assertEqual(["*"], self.triggers["push"]["tags"])
+
+    def test_pull_requests_target_main(self) -> None:
+        # Agent branches stay validated through their pull requests.
+        self.assertEqual(["main"], self.triggers["pull_request"]["branches"])
+
+    def test_merge_group_and_dispatch_triggers_are_present(self) -> None:
+        for trigger in ("merge_group", "workflow_dispatch"):
+            with self.subTest(trigger=trigger):
+                self.assertIn(trigger, self.triggers)
+
+
 if __name__ == "__main__":
     unittest.main()

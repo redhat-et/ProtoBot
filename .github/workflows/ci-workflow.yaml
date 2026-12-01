@@ -7,7 +7,10 @@ on:  # yamllint disable-line rule:truthy
     # Merge queue entries already run CI through the merge_group trigger.
     # Skip the ephemeral gh-readonly-queue/** refs so each enqueued commit
     # runs CI once (issue #312).
-    branches-ignore: ["gh-readonly-queue/**"]
+    # Agent branches exist to back pull requests. The pull_request run
+    # validates them, so a push run is redundant. The push run also
+    # fails when the default branch moves ahead (issue #626).
+    branches-ignore: ["gh-readonly-queue/**", "agent/**"]
     tags: ["*"]
   pull_request:
     branches:
