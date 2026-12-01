@@ -503,6 +503,47 @@ class ReadCommitShaTests(unittest.TestCase):
 
             generator.read_commit_sha(root)
 
+    def test_rejects_features_outside_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+
+            with self.assertRaisesRegex(
+                generator.EvidenceError, "outside the repository"
+            ):
+                generator.read_commit_sha(root, str(root.parent / "outside.feature"))
+
+    def test_ignored_input_check_oserror_is_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+
+            with (
+                patch.object(
+                    generator.subprocess, "run", side_effect=OSError("git missing")
+                ),
+                self.assertRaisesRegex(
+                    generator.EvidenceError, "cannot inspect ignored inputs"
+                ),
+            ):
+                generator._reject_ignored_inputs(root, "features")
+
+    def test_ignored_input_check_failure_is_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            failed = subprocess.CompletedProcess(
+                [], 2, stdout="", stderr="cannot list files"
+            )
+
+            with (
+                patch.object(generator.subprocess, "run", return_value=failed),
+                self.assertRaisesRegex(
+                    generator.EvidenceError, "cannot inspect ignored inputs"
+                ),
+            ):
+                generator._reject_ignored_inputs(root, "features")
+
     @staticmethod
     def _commit_file(root: Path) -> None:
         for args in (
