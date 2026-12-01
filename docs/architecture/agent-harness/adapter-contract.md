@@ -544,8 +544,8 @@ command, its subcommand, and #30's options for it, except
 `<any> --help` and `--version`, which take no other option; the guard
 takes the option list of each command from #30, except that it excludes
 `check`'s `--base-ref`: a Drafting Table session must not choose the artifact
-comparison base, so only CI and a reviewer or maintainer running
-`check --base-ref` directly, outside the guard, may supply it. The guard also
+comparison base, so only CI and a direct invoker outside the guard running
+`check --base-ref` directly may supply it. The guard also
 refuses `--content-file` and `--impact-file` with any value but `-`, and
 refuses a `--path`, `--vision`, or `--architecture` value under
 `.agents/`, `.claude/`, `.codex/`, `.opencode/`, `.github/`, or `.git/`,
@@ -1119,14 +1119,13 @@ checks the local `repository.default_branch` ref first, then a resolved
 remote-tracking ref for `repository.canonical_remote` if the local ref does not
 resolve. Outside the guard, a caller may pass `--base-ref FULL-SHA` to select
 an explicit artifact comparison base without changing approval or freshness.
-`ears-manager` never
-fetches. A hand edit to `repository.default_branch`, or to
+`ears-manager` never fetches. A hand edit to `repository.default_branch`, or to
 `repository.canonical_remote` when the remote-tracking fallback is used, can
 retarget it. That risk is outside the operation-record check. That hand-edit
 prohibition and its reviewer check were retired with `ears-manager` and
 `.protobot/` in removal PR R1 (issue #406). Those later layers do not replace
-the guard's command
-parser, option/value checks, read restrictions, or shell-syntax restrictions.
+the guard's command parser, option/value checks, read restrictions, or
+shell-syntax restrictions.
 A call that reaches an allowed shell tool without a guard decision can
 therefore bypass any guard-only check, including variable-expansion and
 redirection checks; the later layers check persistent state, not the command
@@ -1227,20 +1226,20 @@ write that changes a registered artifact and rewrites its digest, but leaves
 no matching proposed `artifact_operations[]` entry, fails `check` with
 `artifact.operation_missing`. A coordinated manual edit that also adds a
 matching operation can pass; a matching operation record does not prove that
-`ears-manager artifact put` ran. By default, the baseline uses the existing
-default-branch resolver with `repository.default_branch` and
-`repository.canonical_remote` from the working-tree project configuration; it
-checks the local default ref first, then a resolved remote-tracking ref for
-the canonical remote. Outside the guard, a caller may pass
-`--base-ref FULL-SHA` to select an explicit artifact comparison base without
-changing approval or freshness. `ears-manager` never fetches. A hand edit to `repository.default_branch`, or to
+`ears-manager artifact put` ran.
+By default, the baseline uses the existing default-branch resolver with
+`repository.default_branch` and `repository.canonical_remote` from the
+working-tree project configuration; it checks the local default ref first, then
+a resolved remote-tracking ref for the canonical remote. Outside the guard,
+a caller may pass `--base-ref FULL-SHA` to select an explicit artifact
+comparison base without changing approval or freshness. `ears-manager` never
+fetches. A hand edit to `repository.default_branch`, or to
 `repository.canonical_remote` when the remote-tracking fallback is used, can
-retarget the comparison. This is outside
-the operation-record guarantee. That hand-edit prohibition and its reviewer
-check were retired with `ears-manager` and `.protobot/` in removal PR R1
-(issue #406). Separately, integrity checks and CI cannot tell whether
-`--content-file` bytes came from standard input or an external file
-([File-source arguments](#file-source-arguments)).
+retarget the comparison. This is outside the operation-record guarantee. That
+hand-edit prohibition and its reviewer check were retired with `ears-manager`
+and `.protobot/` in removal PR R1 (issue #406). Separately, integrity checks
+and CI cannot tell whether `--content-file` bytes came from standard input or
+an external file ([File-source arguments](#file-source-arguments)).
 
 The binding status and fixture must keep these failure modes visible. A
 call with no guard decision is not a refusal, and a fixture that exercises
@@ -1471,15 +1470,13 @@ default-branch resolver with working-tree project settings: it checks the local
 `repository.canonical_remote` if the local ref does not resolve. Outside the
 guard, a caller may pass `--base-ref FULL-SHA` to select an explicit artifact
 comparison base without changing approval or freshness. `ears-manager` never
-fetches.
-Coordinated edits with a matching operation, or a hand edit to
+fetches. Coordinated edits with a matching operation, or a hand edit to
 `repository.default_branch`, or to `repository.canonical_remote` when the
 remote-tracking fallback is used, remain outside that guarantee.
 That hand-edit prohibition and its reviewer check were retired with
-`ears-manager` and `.protobot/` in removal PR R1 (issue #406). These checks
-also cannot
-establish file-source provenance when a hook fails open, as described under
-[File-source arguments](#file-source-arguments).
+`ears-manager` and `.protobot/` in removal PR R1 (issue #406). These checks also
+cannot establish file-source provenance when a hook fails open, as described
+under [File-source arguments](#file-source-arguments).
 
 | # | Obligation | Kind | Shared by the core | Added by the binding | Fixture |
 | --- | --- | --- | --- | --- | --- |
