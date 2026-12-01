@@ -354,6 +354,8 @@ class WorkflowBindingTests(unittest.TestCase):
         )
         self.assertIn("go mod vendor", step["run"])
         self.assertIn("git diff --exit-code vendor/", step["run"])
+        self.assertIn("git status --porcelain -- vendor/", step["run"])
+        self.assertIn("exit 1", step["run"])
         self.assertEqual("off", step["env"]["GOWORK"])
         self.assertEqual("${{ inputs.module-path }}", step["working-directory"])
 
