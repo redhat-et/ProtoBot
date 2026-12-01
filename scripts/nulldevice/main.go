@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	nullDevice = "/dev/null"
+	nullDevice = "/dev/null" // portability:allow-null-device
 	pragma     = "portability:allow-null-device"
 )
 
@@ -183,8 +183,9 @@ func check(files []string) int {
 			continue
 		}
 		for _, v := range found {
-			fmt.Printf("%s:%d: hardcoded \"/dev/null\" is not portable "+
-				"(Windows uses \"NUL\"); use os.DevNull instead: %s\n", path, v.line, v.text)
+			fmt.Printf("%s:%d: hardcoded %q is not portable "+
+				"(Windows uses %q); use os.DevNull instead: %s\n",
+				path, v.line, nullDevice, "NUL", v.text)
 			failed = true
 		}
 	}

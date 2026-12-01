@@ -11,6 +11,7 @@ out of ``go run`` argument parsing.
 
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 import sys
@@ -21,15 +22,26 @@ TOOL_DIR = REPO_ROOT / "scripts" / "nulldevice"
 
 
 def main(argv: list[str] | None = None) -> int:
-    files = [str(Path(f).resolve()) for f in (sys.argv[1:] if argv is None else argv)]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "files",
+        nargs="*",
+        help="Go source files (paths relative to the repository root)",
+    )
+    args = parser.parse_args(argv)
+    files = [str(Path(f).resolve()) for f in args.files if f.endswith(".go")]
     if not files:
         return 0
     env = {**os.environ, "GOWORK": "off"}
-    result = subprocess.run(
-        ["go", "run", "-C", str(TOOL_DIR), ".", *files],
-        env=env,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["go", "run", "-C", str(TOOL_DIR), ".", *files],
+            env=env,
+            check=False,
+        )
+    except FileNotFoundError:
+        print("ERROR: go not found on PATH", file=sys.stderr)
+        return 1
     return result.returncode
 
 
