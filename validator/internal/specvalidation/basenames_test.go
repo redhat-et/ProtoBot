@@ -9,6 +9,15 @@ import (
 	"github.com/redhat-et/protobot/validator/internal/testutil"
 )
 
+// invalidInterfaceBasenameRemediation is the remediation guidance that the
+// validator appends to every "invalid interface file basename" diagnostic
+// message. Table rows below reuse this constant instead of repeating the
+// literal so that a wording change only requires updating the message in
+// basenames.go and this constant, not every table row. It is intentionally
+// not shared with interfaceNameRemediation in schema.go, which pins a
+// different diagnostic's wording.
+const invalidInterfaceBasenameRemediation = "Use a single path segment without leading or trailing dots or path separators."
+
 func TestValidateBasenames(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -113,7 +122,7 @@ func TestValidateBasenames(t *testing.T) {
 			wantCode:    CodeInterfaceInvalidBasename,
 			wantPath:    "spec/interfaces/...yaml",
 			wantInMsg:   []string{".."},
-			wantMessage: `Interface file basename ".." is invalid. Use a single path segment without leading or trailing dots or path separators.`,
+			wantMessage: `Interface file basename ".." is invalid. ` + invalidInterfaceBasenameRemediation,
 		},
 		{
 			name: "trailing dot basename matching a trailing dot name is still rejected",
@@ -128,7 +137,7 @@ func TestValidateBasenames(t *testing.T) {
 			wantCode:    CodeInterfaceInvalidBasename,
 			wantPath:    "spec/interfaces/service..yaml",
 			wantInMsg:   []string{"service."},
-			wantMessage: `Interface file basename "service." is invalid. Use a single path segment without leading or trailing dots or path separators.`,
+			wantMessage: `Interface file basename "service." is invalid. ` + invalidInterfaceBasenameRemediation,
 		},
 		{
 			name: "invalid interface basename does not emit spurious name mismatch when name differs",
@@ -143,7 +152,7 @@ func TestValidateBasenames(t *testing.T) {
 			wantCode:    CodeInterfaceInvalidBasename,
 			wantPath:    "spec/interfaces/...yaml",
 			wantInMsg:   []string{".."},
-			wantMessage: `Interface file basename ".." is invalid. Use a single path segment without leading or trailing dots or path separators.`,
+			wantMessage: `Interface file basename ".." is invalid. ` + invalidInterfaceBasenameRemediation,
 		},
 		{
 			name: "invalid interface name paired with valid differing basename emits name mismatch",

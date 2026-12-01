@@ -106,8 +106,8 @@ func TestValidateRequirementIDs(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if len(tc.wantMessages) != len(tc.wantCodes) {
-				t.Fatalf("test case %q: slice length mismatch: wantCodes=%d, wantMessages=%d", tc.name, len(tc.wantCodes), len(tc.wantMessages))
+			if len(tc.wantIDs) != len(tc.wantCodes) || len(tc.wantMessages) != len(tc.wantCodes) {
+				t.Fatalf("test case %q: slice length mismatch: wantCodes=%d, wantIDs=%d, wantMessages=%d", tc.name, len(tc.wantCodes), len(tc.wantIDs), len(tc.wantMessages))
 			}
 			diagnostics := Validate(snapshotFromIDs(tc.ids))
 			got := identifierDiagnostics(diagnostics)
