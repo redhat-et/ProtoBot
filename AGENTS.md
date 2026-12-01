@@ -2,7 +2,7 @@
 
 - All gate checks must pass before committing. Run
   `pre-commit run --files FILE [FILE ...]` against the gate
-  configuration (`.pre-commit-config.yaml`, default); needs no
+  configuration (`.pre-commit-config.yaml`, the default); it needs no
   VCS access. CI runs [scripts/lint.py](scripts/lint.py) over both
   configurations with
   `--all-files`, `--files`, or `--check-parity`; `--online-if-ci`
@@ -11,13 +11,13 @@
   time in CI.
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
-  there. Do not add under `.claude/` directly.
-- A gate or CI-configuration pass never implies merge-time-only
-  checks (Go checks, cloned hooks, `adr-amendments`, `baseline-ratchet`,
-  and the validator) passed, as those commonly cannot complete
-  locally without network/Go toolchain access; do not claim they
-  passed. If `pre-commit run --files FILE [FILE ...]` cannot run, do
-  not claim gate checks passed, do not hand-format files, and list the
+  there. Do not add them under `.claude/` directly.
+- A gate pass never implies merge-time-only checks (Go checks,
+  cloned hooks, `adr-amendments`, `baseline-ratchet`, and the
+  validator) passed, as those commonly cannot complete locally
+  without network/Go toolchain access; do not claim they passed.
+  If `pre-commit run --files FILE [FILE ...]` cannot run, do not
+  claim gate checks passed, do not hand-format files, and list the
   failing command, why, and each skipped gate check in the pull request
   body. If [scripts/lint.py](scripts/lint.py) cannot run, do not claim
   the CI configuration passed, even if the gate configuration did, and
@@ -45,7 +45,7 @@ Rules:
 ## Context budget and prompt efficiency
 
 `AGENTS.md` enters every dispatched agent's prompt. The `context-budget`
-`agents-md` warn limit triggers the finding;
+rule's `agents-md` warn limit in `.skillsaw.yaml` triggers the finding;
 [`scripts/check_baseline_ratchet.py`](scripts/check_baseline_ratchet.py)
 rejects `.skillsaw-baseline.json` ceiling increases.
 
@@ -103,18 +103,17 @@ create, modify, or consolidate entries within `AGENTS.md` itself.
 ### Examples of sibling entries
 
 A rule's siblings are other rules in `AGENTS.md`; a `docs/`
-file's are other governed Markdown files; a skill's
-are other `.agents/skills/` files; a module README's
-are other module READMEs and related `docs/` files.
+file's, other governed Markdown files; a skill's, other
+`.agents/skills/` files; a module README's, other module READMEs
+and specification documents under `docs/` describing the module.
 
 ## Specification document hierarchy
 
 Every `docs/` Markdown file is a governed hierarchy member; the prefix
 defines membership.
 
-- `docs/vision.md` — Vision artifact (purpose, users, outcomes).
-- `docs/architecture.md` — Architecture artifact (external interfaces,
-  persistent state, environmental constraints).
+- `docs/vision.md` — Vision artifact.
+- `docs/architecture.md` — Architecture artifact.
 - `docs/architecture/overview.md` — guiding principles, EARS
   format, workflow, and platform.
 - `docs/architecture/components.md` — component architecture,
@@ -126,11 +125,9 @@ defines membership.
 - [`docs/architecture/drafting-table-wms.md`][drafting-table-wms-doc] —
   WMS contract.
 - [`docs/architecture/jobsite-sandbox.md`][jobsite-sandbox-doc] —
-  sandbox contract.
-- `docs/architecture/user-interaction-flow.md` — phase details,
-  sequence diagrams, testing strategy.
-- `docs/architecture/drafting-table-ux.md` — stable interaction
-  contract for the first Drafting Table.
+  Job Site sandbox contract.
+- `docs/architecture/user-interaction-flow.md` — interaction flow.
+- `docs/architecture/drafting-table-ux.md` — interaction contract.
 - [`docs/architecture/agent-harness/`][agent-harness-doc] —
   Adapter Contract and bindings.
 - [`docs/architecture/related-work.md`][related-work-doc] —
@@ -176,11 +173,12 @@ rules:
    interfaces, and constraints from `components.md` and
    `overview.md`. Findings should include coverage gaps, not
    only formatting and cross-reference matching. Do not raise
-   hierarchy-membership findings for unlisted `docs/` files. Beyond
-   link freshness and heading alignment: register new capabilities
-   where `components.md` enumerates them, avoid conflicting with
-   principles in `overview.md` or `components.md` (e.g., the
-   harness-agnostic Toolkit principle), and match defined ProtoBot
+   hierarchy-membership findings for unlisted `docs/` files.
+   Checks must go beyond link freshness and heading alignment:
+   register new capabilities where `components.md` enumerates
+   them, avoid conflicting with principles in `overview.md`
+   or `components.md` (e.g., the harness-agnostic
+   Toolkit principle), and match defined ProtoBot
    keywords and relationship terms; an undeclared alias for a
    defined keyword is a defect.
 
@@ -193,11 +191,11 @@ rules:
 
 5. **Preserve accepted and superseded architecture decision records.**
    Accepted and superseded records under `docs/decisions/` are
-   immutable: never rewritten in place, deleted, or renamed, even
-   after supersession or retirement. To amend a record, append a dated
-   amendment block citing the change, rationale, and updated
-   architecture documents. The only authorized transition is one dated
-   accepted-to-superseded status-line change per the [supersession
+   immutable: never rewritten or replaced in place, never deleted or
+   renamed, even after supersession or component retirement. To amend a
+   record, append a dated amendment block citing the change, its
+   rationale, and updated architecture documents. The only authorized
+   transition is one dated accepted-to-superseded status-line change per the [supersession
    skill](.agents/skills/adr-supersession/SKILL.md). Review agents must
    verify no in-place rewrite, deletion, or rename, and amendments and
    transitions match it.
@@ -243,7 +241,7 @@ Toolkit capability must be consistent with every governed `docs/`
 document. When creating, modifying, or reviewing one:
 
 1. **Register new Toolkit capabilities.** Add the capability to
-   `components.md` and distinguish from repository process
+   `components.md` and distinguish it from repository process
    skills.
 
 2. **Keep Toolkit frontmatter harness-agnostic.** Use `name`
@@ -267,7 +265,7 @@ document. When creating, modifying, or reviewing one:
    fields (`Affected interfaces`, `Observable at the named boundary alone`)
    onto ADR-0002 persistence fields (`applies_to`, `verification.mode`).
    Do not demand persistence fields from host-independent skills;
-   emit required properties as fields, not as prose.
+   emit required properties as fields, not only as prose.
 
 5. **Review agents must check skill-to-spec alignment.** When
    reviewing a PR that creates or modifies a skill file, verify
