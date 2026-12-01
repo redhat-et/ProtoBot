@@ -469,7 +469,7 @@ class WorkflowBindingTests(unittest.TestCase):
         self, step: dict, module_path: str, root: Path
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["bash", "-e", "-c", step["run"]],
+            [host_tool.require_host_binary("bash"), "-e", "-c", step["run"]],
             cwd=root,
             env={**os.environ, "MODULE_PATH": module_path},
             capture_output=True,
