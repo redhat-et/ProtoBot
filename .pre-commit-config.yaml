@@ -249,7 +249,7 @@ repos:
         entry: python3 scripts/test_check_harness_integrity.py
         language: system
         pass_filenames: false
-        files: ^scripts/(check_harness_integrity|test_check_harness_integrity)\.py$
+        files: ^scripts/(check_harness_integrity|test_check_harness_integrity|ci|test_ci)\.py$
       # baseline-ratchet is CI-only (see .github/pre-commit-ci.yaml):
       # it needs a default-branch ref to compare ceilings against.
       - id: test-baseline-ratchet
@@ -266,7 +266,7 @@ repos:
         entry: python3 scripts/test_lint.py
         language: system
         pass_filenames: false
-        files: ^(scripts/(lint|test_lint)\.py|\.github/workflows/ci-workflow\.yaml)$
+        files: ^(scripts/(lint|test_lint|ci|test_ci)\.py|\.github/workflows/ci-workflow\.yaml)$
       - id: validator-spec-parity
         name: validator-spec-parity
         entry: python3 scripts/check_validator_spec_parity.py
@@ -297,3 +297,9 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(git_base|test_git_base|check_adr_amendments|test_check_adr_amendments|check_spec_validator|test_check_spec_validator|check_baseline_ratchet|test_check_baseline_ratchet)\.py$
+      - id: test-ci
+        name: test-ci
+        entry: python3 scripts/test_ci.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(ci|test_ci|check_harness_integrity|test_check_harness_integrity|lint|test_lint|check_spec_validator|test_check_spec_validator)\.py$

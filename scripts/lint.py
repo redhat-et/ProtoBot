@@ -155,11 +155,17 @@ _LANGUAGES_WITH_ENVIRONMENT = frozenset(
 def _ci_is_enabled() -> bool:
     """Return whether the environment explicitly enables online checks.
 
-    Mirrors ``scripts/check_harness_integrity.py``'s identically named
-    helper, which establishes this repository's ``CI=true`` convention
-    for opting ``--online-if-ci`` flags into network access.
+    ``ci_is_enabled`` is imported here, not at module import time, like
+    ``_load_config``'s PyYAML import: the gate-invariant checker only
+    resolves module-scope imports for a reached dependency, and a bare
+    ``import ci`` does not resolve when this module is reached as
+    ``scripts.lint`` rather than run directly (ADR-0005).
     """
-    return os.environ.get("CI", "").strip().casefold() == "true"
+    try:
+        from ci import ci_is_enabled
+    except ImportError:  # imported as ``scripts.<module>``
+        from scripts.ci import ci_is_enabled
+    return ci_is_enabled()
 
 
 def _pre_commit_home() -> Path:

@@ -214,26 +214,6 @@ _CONFIG_LOCAL_DEPENDENCIES: dict[str, object] = {
 }
 
 
-class CiIsEnabledTests(unittest.TestCase):
-    def test_true_when_ci_true(self) -> None:
-        with patch.dict(os.environ, {"CI": "true"}, clear=False):
-            self.assertTrue(checker._ci_is_enabled())
-
-    def test_case_insensitive(self) -> None:
-        with patch.dict(os.environ, {"CI": "True"}, clear=False):
-            self.assertTrue(checker._ci_is_enabled())
-
-    def test_false_when_unset(self) -> None:
-        env = dict(os.environ)
-        env.pop("CI", None)
-        with patch.dict(os.environ, env, clear=True):
-            self.assertFalse(checker._ci_is_enabled())
-
-    def test_false_for_other_values(self) -> None:
-        with patch.dict(os.environ, {"CI": "1"}, clear=False):
-            self.assertFalse(checker._ci_is_enabled())
-
-
 class PreCommitHomeTests(unittest.TestCase):
     def test_uses_pre_commit_home_when_set(self) -> None:
         with patch.dict(os.environ, {"PRE_COMMIT_HOME": "/tmp/explicit-home"}):

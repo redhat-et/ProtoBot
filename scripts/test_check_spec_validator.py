@@ -345,24 +345,6 @@ class ResolveBaseTests(unittest.TestCase):
         )
 
 
-class CiIsEnabledTests(unittest.TestCase):
-    def test_true_when_ci_true(self) -> None:
-        """Enable CI's fail-closed mode when CI is true."""
-        self.assertTrue(checker._ci_is_enabled({"CI": "true"}))
-
-    def test_case_insensitive(self) -> None:
-        """Treat CI's value case-insensitively."""
-        self.assertTrue(checker._ci_is_enabled({"CI": "True"}))
-
-    def test_false_when_unset(self) -> None:
-        """Disable CI's fail-closed mode when CI is unset."""
-        self.assertFalse(checker._ci_is_enabled({}))
-
-    def test_false_for_other_values(self) -> None:
-        """Disable CI's fail-closed mode for a non-'true' CI value."""
-        self.assertFalse(checker._ci_is_enabled({"CI": "1"}))
-
-
 class BuildValidatorTests(unittest.TestCase):
     def _completed(self, rc: int, stderr: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess([], rc, stdout="", stderr=stderr)
