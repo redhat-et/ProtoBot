@@ -212,32 +212,34 @@ rules:
 When creating or modifying skill files under `.agents/skills/`,
 follow these rules:
 
-1. **Follow the formatting conventions observed in sibling files.**
-   Match sibling skills' backtick-quoting of refs, command syntax, and
-   structural patterns. Quote git refs as `` `upstream/main` `` rather
-   than unquoted; inconsistent sibling formatting is a defect.
+1. **Follow sibling formatting and structural conventions; keep
+   behavioral fields independent.** Match sibling skills'
+   backtick-quoting of refs (e.g., `` `upstream/main` ``), command
+   syntax, and structural patterns; inconsistent sibling formatting is
+   a defect. Behavioral fields like dispatch parameters must follow
+   the skill's own requirements, not copied sibling configuration.
 
-2. **Match structural conventions, not behavioral fields.**
-   Behavioral fields like dispatch parameters must follow the skill's own
-   requirements, not copied sibling configuration, which risks
-   incorrect dispatch or workflow behavior.
+2. **Link a GitHub issue or justify why none is needed.**
+   When reversing or correcting a business rule, link an issue
+   describing incorrect prior behavior and impact, or justify why none
+   was filed in the PR description with that substance; comment
+   acknowledgments do not qualify, and omitting both or a vacuous
+   justification is a defect. Scope is gating-condition or
+   gated-action diffs (e.g., status moves) per the diff, not other
+   edits or author characterization (default in-scope if uncertain).
 
-3. **Link a GitHub issue or justify why none is needed.**
-   When reversing or correcting a business rule, link an issue describing
-   incorrect prior behavior and impact, or justify why none was filed
-   in the PR description with that substance; comment acknowledgments do
-   not qualify. Omitting both or a vacuous justification is a defect.
-   Gating-condition or gated-action diffs are in scope; other edits are
-   not. Scope is determined by the diff, not author
-   characterization (default in-scope if uncertain).
+3. **Review agents must check for a linked issue or
+   justification.** Verify PRs creating or modifying a skill file meet
+   Rule 2's issue-or-justification requirement, rejecting comments,
+   vacuous justifications, and non-substantive issues (default
+   in-scope if uncertain). Findings should include missing or
+   inadequate issues and justifications, not only formatting and
+   specification-hierarchy checks.
 
-4. **Review agents must check for a linked issue or
-   justification.** When reviewing a PR that creates or modifies a skill
-   file, verify that the PR meets Rule 3's issue-or-justification
-   requirement. Reject comments, vacuous justifications, and
-   non-substantive issues. Findings should
-   include missing or inadequate issues and justifications, not only
-   formatting and specification-hierarchy checks.
+4. **Keep frontmatter descriptions complete.** `description` must
+   enumerate skill-body operations, lifecycle transitions, and
+   diagnostic or hook rejection triggers; an omission is a
+   review-flagged defect.
 
 ### Aligning skills with the specification hierarchy
 
@@ -272,10 +274,9 @@ document. When creating, modifying, or reviewing one:
    Do not demand persistence fields from host-independent skills;
    emit required properties as fields, not only as prose.
 
-5. **Review agents must check skill-to-spec alignment.** When
-   reviewing a PR that creates or modifies a skill file, verify
-   the skill against the specification hierarchy, not only
-   sibling skills. Findings should include
-   capability-registration gaps, harness-specific frontmatter
-   that violates Toolkit skill rules, and terminology
-   conflicting with `overview.md` or `components.md`.
+5. **Review agents must check skill-to-spec alignment.** Verify
+   PRs creating or modifying a skill file against the specification
+   hierarchy, not only sibling skills. Findings should include
+   capability-registration gaps, harness-specific frontmatter that
+   violates Toolkit skill rules, and terminology conflicting with
+   `overview.md` or `components.md`.
