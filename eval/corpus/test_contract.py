@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
 import shutil
 import tempfile
 import unittest
@@ -116,6 +118,22 @@ class FixtureContractTests(unittest.TestCase):
 
     def test_negative_cases_fail_deterministically(self) -> None:
         self.assertEqual(validate.run_negative_checks(), [])
+
+    def test_cli_fails_with_diagnostic_on_empty_corpus(self) -> None:
+        """main() exits nonzero and names the diagnostic on bad input.
+
+        This is eval-corpus-schema's negative fixture (ADR-0005, issue
+        #580): a corpus root with no example fixtures makes the real
+        CLI entrypoint fail, naming a specific diagnostic.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                status = validate.main(["--root", tmp_dir])
+            self.assertEqual(1, status)
+            output = buffer.getvalue()
+            self.assertIn("EVAL CORPUS VALIDATION FAILED", output)
+            self.assertIn("no example fixtures found", output)
 
     def test_result_invariants_and_identities_enforced(self) -> None:
         fixtures, results = validate.discover_examples(validate.CORPUS_ROOT)

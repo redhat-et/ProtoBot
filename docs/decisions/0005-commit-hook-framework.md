@@ -804,6 +804,47 @@ This amendment references `.pre-commit-config.yaml`,
 `.github/pre-commit-ci.yaml`, `scripts/check_gate_invariant.py`, and
 `.github/workflows/ci-workflow.yaml`.
 
+## Amendment (December 2026, #580)
+
+**[Amended December 2026, #580]**
+
+The pull request for issue #580 converts `eval-corpus-schema` and
+`test-select-comparison-base` from `language: system` hooks in
+`.github/pre-commit-ci.yaml` to `language: python` hooks with pinned
+`additional_dependencies` (`jsonschema==4.25.1` and `pyyaml==6.0.4` for
+`eval-corpus-schema`; `pyyaml==6.0.4` for `test-select-comparison-base`)
+in `.pre-commit-config.yaml`. Both hooks now declare every
+non-standard-library import they make, so neither meets cause 5 of the
+Placement rule, and both move back to the gate configuration.
+
+This amendment supersedes the November 2026 (#585) placement table's
+rows for `eval-corpus-schema` and `test-select-comparison-base`:
+neither names a CI cause as of this commit. It also supersedes that
+table's `test-pre-commit-cache` row: issue #581 already deleted the
+`test-pre-commit-cache` hook and `scripts/test_pre_commit_cache.py`
+before this change, so that row no longer names an existing hook.
+
+`eval-corpus-schema` gains a companion `test-eval-corpus-schema` hook
+that runs the existing `eval/corpus/test_contract.py` module,
+supplying the negative-fixture coverage that the Negative fixture
+subsection recorded as missing. The new
+`test_cli_fails_with_diagnostic_on_empty_corpus` test is
+`eval-corpus-schema`'s negative fixture: it runs `validate.main()`
+against an empty corpus root and asserts a nonzero exit and the named
+diagnostic. The following row extends the verified checker table:
+
+| Hook | Test hook | Negative test | Expected diagnostic |
+| --- | --- | --- | --- |
+| `eval-corpus-schema` | `test-eval-corpus-schema` | `eval/corpus/test_contract.py:122` | `no example fixtures found` |
+
+After this amendment, the gate configuration keeps 34 local hooks: 22
+`language: python`, 1 `language: pygrep`, and 11 `language: system`.
+`.github/pre-commit-ci.yaml` keeps 10 local hooks plus the 3 remote
+entries.
+
+This amendment references `.pre-commit-config.yaml`,
+`.github/pre-commit-ci.yaml`, and `eval/corpus/test_contract.py`.
+
 ## Related Documents
 
 - [ADR-0001: One-File-Per-Record YAML Storage Format](0001-requirements-storage-format.md)
