@@ -96,6 +96,15 @@ class DiscoverActiveRequirementsTests(unittest.TestCase):
             with self.assertRaisesRegex(generator.EvidenceError, "missing top-level"):
                 generator.discover_active_requirements(root / "spec" / "requirements")
 
+    def test_rejects_missing_requirements_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "spec" / "requirements"
+
+            with self.assertRaisesRegex(
+                generator.EvidenceError, "requirements directory not found"
+            ):
+                generator.discover_active_requirements(missing)
+
 
 class BuildRequirementsTests(unittest.TestCase):
     def test_classifies_passing_failing_skipped_and_untested(self) -> None:
@@ -135,6 +144,30 @@ class BuildRequirementsTests(unittest.TestCase):
             generator._requirement_status(["passed", "undefined"]),
         )
         self.assertEqual("incomplete", generator._requirement_status(["surprise"]))
+
+    def test_missing_association_prevents_passing(self) -> None:
+        self.assertEqual("untested", generator._requirement_status(["missing"]))
+        self.assertEqual(
+            "incomplete", generator._requirement_status(["passed", "missing"])
+        )
+
+    def test_missing_association_is_retained_for_status_calculation(self) -> None:
+        requirements = generator.build_requirements(
+            ["REQ-A-00001"],
+            [
+                _association("REQ-A-00001", "passed", "passes"),
+                {
+                    "requirement_id": "REQ-A-00001",
+                    "feature": "Missing feature",
+                    "uri": "features/missing.feature",
+                    "scenario": "",
+                    "status": "missing",
+                },
+            ],
+        )
+
+        self.assertEqual("incomplete", requirements[0]["status"])
+        self.assertEqual(1, len(requirements[0]["tests"]))
 
     def test_ignores_missing_association_as_missing_test(self) -> None:
         requirements = generator.build_requirements(
@@ -233,6 +266,33 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual("incomplete", collection["status"])
         self.assertEqual(2, collection["exit_code"])
 
+    def test_execution_entry_without_scenario_is_incomplete(self) -> None:
+        invalid = json.dumps([_association("REQ-A-00001", "failed", "")])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._fake_wrapper(root, f"args.out.write_text({invalid!r})\nsys.exit(1)")
+
+            associations, collection = generator.collect_associations(root, "features")
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("has no scenario for status failed", collection["error"])
+
+    def test_wrapper_launch_oserror_is_incomplete(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                generator.subprocess, "run", side_effect=OSError("no interpreter")
+            ),
+        ):
+            associations, collection = generator.collect_associations(
+                Path(tmp), "features"
+            )
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("cannot run Gherkin tests", collection["error"])
+
 
 class ReportTests(unittest.TestCase):
     def test_collection_error_marks_every_active_requirement_incomplete(self) -> None:
@@ -274,6 +334,16 @@ class ReportTests(unittest.TestCase):
             },
             report["summary"],
         )
+
+    def test_generate_report_joins_preflight_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            report = generator.generate_report(Path(tmp), "features")
+
+        error = report["collection"]["error"]
+        self.assertEqual("incomplete", report["status"])
+        self.assertIsNone(report["commit_sha"])
+        self.assertIn("cannot read commit SHA", error)
+        self.assertIn("requirements directory not found", error)
 
 
 class MainTests(unittest.TestCase):

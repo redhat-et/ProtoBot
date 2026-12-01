@@ -41,7 +41,8 @@ UNTESTED = "untested"
 _SHA_RE = re.compile(r"[0-9a-f]{40,64}")
 _FAILING_TEST_STATUSES = frozenset({"failed"})
 _SKIPPED_TEST_STATUSES = frozenset({"skipped", "pending"})
-_INCOMPLETE_TEST_STATUSES = frozenset({"ambiguous", "undefined", "missing"})
+_INCOMPLETE_TEST_STATUSES = frozenset({"ambiguous", "undefined"})
+_MISSING_TEST_STATUS = "missing"
 
 
 class EvidenceError(RuntimeError):
@@ -161,6 +162,10 @@ def _read_association_report(path: Path) -> list[dict[str, Any]]:
                     f"association report entry {index} has non-string {field}"
                 )
             association[field] = value or ""
+        if not association["scenario"] and status != _MISSING_TEST_STATUS:
+            raise EvidenceError(
+                f"association report entry {index} has no scenario for status {status}"
+            )
         associations.append(association)
     return associations
 
@@ -246,6 +251,10 @@ def _requirement_status(test_statuses: list[str]) -> str:
         return FAILING
     if statuses & _INCOMPLETE_TEST_STATUSES:
         return INCOMPLETE
+    if statuses == {_MISSING_TEST_STATUS}:
+        return UNTESTED
+    if _MISSING_TEST_STATUS in statuses:
+        return INCOMPLETE
     if statuses & _SKIPPED_TEST_STATUSES:
         return SKIPPED
     if statuses == {"passed"}:
@@ -259,6 +268,9 @@ def build_requirements(
 ) -> list[dict[str, Any]]:
     """Build deterministic per-requirement evidence entries."""
     active = set(active_ids)
+    statuses_by_requirement: dict[str, list[str]] = {
+        requirement_id: [] for requirement_id in active_ids
+    }
     tests_by_requirement: dict[str, list[dict[str, str]]] = {
         requirement_id: [] for requirement_id in active_ids
     }
@@ -268,6 +280,7 @@ def build_requirements(
             continue
         scenario = association.get("scenario", "")
         status = association["status"]
+        statuses_by_requirement[requirement_id].append(status)
         if not scenario:
             continue
         tests_by_requirement[requirement_id].append(
@@ -288,7 +301,7 @@ def build_requirements(
         requirements.append(
             {
                 "requirement_id": requirement_id,
-                "status": _requirement_status([test["status"] for test in tests]),
+                "status": _requirement_status(statuses_by_requirement[requirement_id]),
                 "tests": tests,
             }
         )

@@ -129,8 +129,9 @@ requirement records.
 - `status: "missing"` currently conflates a feature with no test execution
   report with one that ran but produced no scenarios for its URI. The
   evidence generator distinguishes a missing report (incomplete collection)
-  from a missing association (untested requirement), but the extraction
-  report alone does not.
+  from a missing association: a requirement with only missing associations is
+  `untested`, while missing associations mixed with collected results make it
+  `incomplete`. The extraction report alone does not make that distinction.
 - Requirement joins operate at feature-URI granularity. Scenarios filtered
   out by `--tags` do not appear in the execution report and are omitted from
   the associations rather than reported as missing.
@@ -172,7 +173,9 @@ when the test runner exits non-zero for failing scenarios. A missing or
 malformed association report, an unreadable requirement record, or a failure
 to read the exact commit SHA makes the report `incomplete`; every listed
 requirement is then also `incomplete`. Incomplete evidence never counts as
-passing.
+passing. An association with an execution status but no scenario is malformed
+and makes collection `incomplete`; only the producer's `status: "missing"`
+placeholder may omit the scenario.
 
 The CI `evidence` job generates the report and uploads it as an artifact on
 every run, including when tests fail. The upload uses `if: always()` so a
