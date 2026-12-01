@@ -278,6 +278,46 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual("incomplete", collection["status"])
         self.assertIn("has no scenario for status failed", collection["error"])
 
+    def test_entry_without_requirement_id_is_incomplete(self) -> None:
+        for entry in (
+            {"status": "passed", "scenario": "passes"},
+            {"requirement_id": 1, "status": "passed", "scenario": "passes"},
+        ):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._fake_wrapper(
+                    root,
+                    f"args.out.write_text({json.dumps([entry])!r})\nsys.exit(0)",
+                )
+
+                associations, collection = generator.collect_associations(
+                    root, "features"
+                )
+
+            self.assertEqual([], associations)
+            self.assertEqual("incomplete", collection["status"])
+            self.assertIn("has no requirement_id", collection["error"])
+
+    def test_entry_without_status_is_incomplete(self) -> None:
+        for entry in (
+            {"requirement_id": "REQ-A-00001", "scenario": "passes"},
+            {"requirement_id": "REQ-A-00001", "status": 1, "scenario": "passes"},
+        ):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._fake_wrapper(
+                    root,
+                    f"args.out.write_text({json.dumps([entry])!r})\nsys.exit(0)",
+                )
+
+                associations, collection = generator.collect_associations(
+                    root, "features"
+                )
+
+            self.assertEqual([], associations)
+            self.assertEqual("incomplete", collection["status"])
+            self.assertIn("has no status", collection["error"])
+
     def test_wrapper_launch_oserror_is_incomplete(self) -> None:
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -424,6 +464,20 @@ class MainTests(unittest.TestCase):
                 rc = generator.main(["--repo-root", str(root), "--out", str(out)])
 
         self.assertEqual(0, rc)
+
+    def test_write_failure_returns_two(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "report-dir"
+            out.mkdir()
+
+            with (
+                patch.object(generator, "generate_report", return_value={}),
+                patch("sys.stderr", new_callable=io.StringIO) as stderr,
+            ):
+                rc = generator.main(["--out", str(out)])
+
+        self.assertEqual(2, rc)
+        self.assertIn("failed writing", stderr.getvalue())
 
 
 @unittest.skipUnless(shutil.which("git"), "git required")

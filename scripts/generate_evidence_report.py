@@ -12,7 +12,9 @@ The report is derived CI output, not committed authority. A missing or
 malformed association report marks the whole collection incomplete. A valid
 association report marks collection complete even when the test runner exits
 non-zero for failing scenarios, so a failing run still yields complete
-failing evidence.
+failing evidence. A requirement with collected results plus a ``missing``
+association is ``incomplete`` because at least one associated feature has no
+execution entry, even when every collected scenario passed.
 """
 
 from __future__ import annotations
