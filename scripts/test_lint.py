@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,8 +13,10 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 if __package__:
+    from scripts import host_tool
     from scripts import lint as checker
 else:
+    import host_tool
     import lint as checker
 
 
@@ -1580,12 +1582,9 @@ class CiWorkflowContractTests(unittest.TestCase):
         # The gate rehearsal runs the hooks under a minimal PATH that
         # holds no bash, although the host has /bin/bash, so resolve
         # the interpreter from PATH first, then from fixed locations.
-        candidates = (shutil.which("bash"), "/bin/bash", "/usr/bin/bash")
-        bash = next(
-            (path for path in candidates if path and os.path.isfile(path)), None
-        )
-        if bash is None:
-            self.skipTest("bash is not available")
+        # bash is required here, not optional: a missing bash must
+        # fail the test rather than silently skip it.
+        bash = host_tool.require_host_binary("bash")
         commands = self._rehearsal_direct_run_commands()
         start = commands.index("sanitize_workflow_value() {")
         end = next(
@@ -2135,6 +2134,157 @@ class CheckScriptCliCompatibilityTests(unittest.TestCase):
                     f"{script.name} did not report unrecognized arguments "
                     f"in stderr:\n{result.stderr}",
                 )
+
+
+# Shell interpreters that may be absent from the gate rehearsal's
+# minimal PATH; a gate script or test must resolve one through
+# scripts/host_tool.py rather than naming it bare in a subprocess argv
+# list (issue #672).
+_BARE_SHELL_INTERPRETERS = frozenset({"bash", "sh", "zsh", "ksh", "dash"})
+
+_SUBPROCESS_CALL_METHODS = frozenset(
+    {"run", "call", "check_call", "check_output", "Popen"}
+)
+
+# scripts/host_tool.py is what every other gate script must route
+# through, and its tests patch shutil.which/os.path.isfile rather than
+# naming a bare interpreter in a subprocess argv list; both are
+# excluded from the scan below.
+_BARE_SUBPROCESS_SCAN_EXCLUDED_MODULES = frozenset(
+    {"host_tool.py", "test_host_tool.py"}
+)
+
+
+def _is_subprocess_module_call(node: ast.Call) -> bool:
+    """Return True when *node* calls subprocess.<run|call|...>(...)."""
+    func = node.func
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr in _SUBPROCESS_CALL_METHODS
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "subprocess"
+    )
+
+
+def _subprocess_argv_node(node: ast.Call) -> ast.expr | None:
+    """Return the AST node holding *node*'s argv list/tuple, if any."""
+    if node.args:
+        return node.args[0]
+    for keyword in node.keywords:
+        if keyword.arg == "args":
+            return keyword.value
+    return None
+
+
+def _bare_shell_interpreter_violations(path: Path) -> list[str]:
+    """Return one description per bare-shell-interpreter subprocess call in *path*.
+
+    A call such as ``subprocess.run(["bash", "-c", script])`` fails
+    under the gate rehearsal's minimal PATH when bash is not on PATH,
+    even though the host has one at a fixed location (issue #672).
+    Only a string literal naming one of ``_BARE_SHELL_INTERPRETERS`` as
+    the first argv element is flagged; a resolved variable (for
+    example the return value of
+    ``scripts.host_tool.require_host_binary``) or ``sys.executable``
+    is not a string literal and is never flagged.
+    """
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except SyntaxError:
+        return []
+    violations = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _is_subprocess_module_call(node):
+            continue
+        argv = _subprocess_argv_node(node)
+        if not isinstance(argv, (ast.List, ast.Tuple)) or not argv.elts:
+            continue
+        first = argv.elts[0]
+        if (
+            isinstance(first, ast.Constant)
+            and isinstance(first.value, str)
+            and first.value in _BARE_SHELL_INTERPRETERS
+        ):
+            violations.append(
+                f"{path}:{node.lineno}: subprocess call invokes bare "
+                f"{first.value!r} without resolving its path via "
+                f"scripts.host_tool.require_host_binary"
+            )
+    return violations
+
+
+class BareSubprocessShellInvocationTests(unittest.TestCase):
+    """Gate scripts and their tests must resolve shell interpreters first.
+
+    scripts/host_tool.py exists because scripts/test_lint.py and
+    scripts/test_select_comparison_base.py each called
+    ``subprocess.run(["bash", ...])`` directly: a bare name the gate
+    rehearsal's minimal PATH does not always provide (issue #672).
+    This scan proves no file under scripts/ regresses to that
+    pattern, mirroring ``CheckScriptCliCompatibilityTests``'s
+    glob-based discovery (#543) but inspecting subprocess call sites
+    with ``ast`` instead of invoking each script.
+    """
+
+    def _scanned_scripts(self) -> list[Path]:
+        scripts_dir = Path(__file__).resolve().parent
+        scripts = [
+            path
+            for path in sorted(scripts_dir.glob("*.py"))
+            if path.name not in _BARE_SUBPROCESS_SCAN_EXCLUDED_MODULES
+        ]
+        self.assertTrue(scripts, "expected to find *.py scripts in scripts/")
+        return scripts
+
+    def test_no_script_invokes_a_bare_shell_interpreter(self) -> None:
+        violations = []
+        for script in self._scanned_scripts():
+            violations.extend(_bare_shell_interpreter_violations(script))
+        self.assertEqual([], violations)
+
+    def test_scan_detects_an_intentional_bare_bash_fixture(self) -> None:
+        # Regression test for the scanner itself: an intentional bare
+        # subprocess.run(["bash", ...]) in a fixture file must be
+        # flagged, proving the detector catches the exact pattern this
+        # consolidation removed from the real gate tests.
+        fixture_source = (
+            "import subprocess\nsubprocess.run(['bash', '-c', 'echo hi'])\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fixture_with_bare_bash.py"
+            fixture.write_text(fixture_source, encoding="utf-8")
+            violations = _bare_shell_interpreter_violations(fixture)
+        self.assertEqual(1, len(violations))
+        self.assertIn("bash", violations[0])
+
+    def test_scan_allows_sys_executable(self) -> None:
+        # sys.executable is a resolved interpreter path, not a bare
+        # external binary name, and must never be flagged.
+        fixture_source = (
+            "import subprocess\n"
+            "import sys\n"
+            "subprocess.run([sys.executable, '-c', 'print(1)'])\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fixture_with_sys_executable.py"
+            fixture.write_text(fixture_source, encoding="utf-8")
+            violations = _bare_shell_interpreter_violations(fixture)
+        self.assertEqual([], violations)
+
+    def test_scan_allows_a_resolved_variable(self) -> None:
+        # After the host_tool consolidation, the real gate tests pass
+        # a resolved variable (not a string literal) as the first
+        # argv element; the scan must not flag it.
+        fixture_source = (
+            "import subprocess\n"
+            "bash = require_host_binary('bash')\n"
+            "subprocess.run([bash, '-c', 'echo hi'])\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fixture_with_resolved_bash.py"
+            fixture.write_text(fixture_source, encoding="utf-8")
+            violations = _bare_shell_interpreter_violations(fixture)
+        self.assertEqual([], violations)
 
 
 if __name__ == "__main__":
