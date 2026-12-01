@@ -101,6 +101,13 @@ def discover_modules() -> list[str]:
     return module_dirs(os.fsdecode(path) for path in result.stdout.split(b"\0") if path)
 
 
+def _invalid_directory(modules: Iterable[str]) -> str | None:
+    """Return the first module directory that holds a newline or carriage return."""
+    return next(
+        (module for module in modules if "\n" in module or "\r" in module), None
+    )
+
+
 def main() -> int:
     """Print the discovered modules as one JSON array."""
     try:
@@ -123,6 +130,15 @@ def main() -> int:
     if not modules:
         print(
             "ERROR: no Go modules discovered; GitHub Actions rejects an empty matrix",
+            file=sys.stderr,
+        )
+        return 1
+    invalid = _invalid_directory(modules)
+    if invalid is not None:
+        print(
+            f"ERROR: module directory {invalid!r} contains a newline or carriage "
+            "return; a module directory must not contain a newline or carriage "
+            "return",
             file=sys.stderr,
         )
         return 1

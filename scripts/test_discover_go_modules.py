@@ -100,6 +100,20 @@ class MainTests(unittest.TestCase):
             self.assertEqual(1, discovery.main())
         self.assertIn("no Go modules discovered", stderr.getvalue())
 
+    def test_rejects_a_module_directory_with_a_newline(self) -> None:
+        """A newline in a module name fails before the matrix is printed."""
+        with (
+            patch.object(discovery, "discover_modules", return_value=["a\nb"]),
+            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(1, discovery.main())
+        diagnostic = stderr.getvalue()
+        self.assertEqual("", stdout.getvalue())
+        self.assertNotIn("\n", diagnostic.rstrip("\n"))
+        self.assertIn("a\\nb", diagnostic)
+        self.assertIn("must not contain a newline or carriage return", diagnostic)
+
     def test_missing_git_exits_one_with_diagnostic(self) -> None:
         with (
             patch.object(
@@ -163,13 +177,23 @@ class GitCommandTests(unittest.TestCase):
 
 
 class RepositoryRegressionTests(unittest.TestCase):
+    # The modules that exist today. A new module must not fail this test,
+    # so the tuple is a guard, not the complete roster.
+    CURRENT_MODULES = (
+        "drafting-table",
+        "source-control-manager",
+        "tests/gherkin",
+        "validator",
+        "wms",
+    )
+
     def test_excluded_modules_stays_at_the_lint_fixture_only(self) -> None:
         # An added entry removes a module from CI, so a change needs an
         # issue.
         self.assertEqual(("tests/lint/fixtures",), discovery.EXCLUDED_MODULES)
 
-    def test_discovery_matches_an_independent_git_listing(self) -> None:
-        """The real tree matches every allowed go.mod path that git lists."""
+    def test_discovery_covers_the_tracked_modules(self) -> None:
+        """No tracked module is missing, and the fixture stays out."""
         listing = subprocess.run(
             [
                 "git",
@@ -198,7 +222,12 @@ class RepositoryRegressionTests(unittest.TestCase):
             ):
                 continue
             expected.add(directory)
-        self.assertEqual(expected, set(discovery.discover_modules()))
+        discovered = set(discovery.discover_modules())
+        self.assertEqual(expected, discovered)
+        for module in self.CURRENT_MODULES:
+            with self.subTest(module=module):
+                self.assertIn(module, discovered)
+        self.assertNotIn("tests/lint/fixtures", discovered)
 
     def test_discovery_covers_the_gherkin_module(self) -> None:
         """The real tree keeps tests/gherkin in the result (issue #628)."""
