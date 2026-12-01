@@ -650,13 +650,9 @@ approval.
 
 ### Validator
 
-Rework `ears-manager` into the V2 validator by retaining useful validation code
-and replacing its V1 contract. Its record parsing, EARS shape checks, ID and
-reference checks, relationship validation, and deterministic diagnostics are
-useful foundations for a small tool that runs in CI and on a developer machine.
-The existing `ears-manager` does not implement V2 as-is; preserving its name,
-CLI, or schema compatibility is not a constraint, and no competing validator
-is required.
+The validator is a new Go module: a small tool that runs in CI and on a
+developer machine, with record parsing, EARS shape checks, ID and reference
+checks, relationship validation, and deterministic diagnostics.
 
 The validator reads the plain `spec/` layout and reduced records in
 [Artifacts](#artifacts) and checks:
