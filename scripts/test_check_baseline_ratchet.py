@@ -40,10 +40,11 @@ def _non_ceiling(
     file_path: str = "AGENTS.md",
     rule_id: str = "content-section-length",
     message: str = "test message",
+    fingerprint: str = "test",
 ) -> dict[str, object]:
     """Return one skillsaw non-ceiling baseline entry (no ``baseline_mode``)."""
     return {
-        "fingerprint": "test",
+        "fingerprint": fingerprint,
         "rule_id": rule_id,
         "file_path": file_path,
         "message": message,
@@ -356,12 +357,10 @@ class CompareCeilingsTests(unittest.TestCase):
 
 class NonCeilingKeysTests(unittest.TestCase):
     def test_basic_entry_is_indexed(self) -> None:
-        """Index a non-ceiling entry by (file_path, rule_id, message)."""
+        """Index a non-ceiling entry by (file_path, rule_id, identifier)."""
         keys = checker.non_ceiling_keys(_baseline(_non_ceiling()), "working tree")
 
-        self.assertEqual(
-            {("AGENTS.md", "content-section-length", "test message"): 1}, keys
-        )
+        self.assertEqual({("AGENTS.md", "content-section-length", "test"): 1}, keys)
 
     def test_ceiling_entries_are_excluded(self) -> None:
         """Ceiling-mode entries are not indexed as non-ceiling suppressions."""
@@ -384,21 +383,63 @@ class NonCeilingKeysTests(unittest.TestCase):
             _baseline(_non_ceiling(), _non_ceiling()), "working tree"
         )
 
-        self.assertEqual(
-            2, keys[("AGENTS.md", "content-section-length", "test message")]
-        )
+        self.assertEqual(2, keys[("AGENTS.md", "content-section-length", "test")])
 
-    def test_distinct_messages_are_distinct_keys(self) -> None:
-        """Two findings on the same (file_path, rule_id) with different messages differ."""
+    def test_distinct_fingerprints_are_distinct_keys(self) -> None:
+        """Two findings on the same (file_path, rule_id) with different fingerprints differ."""
         keys = checker.non_ceiling_keys(
             _baseline(
-                _non_ceiling(message="first message"),
-                _non_ceiling(message="second message"),
+                _non_ceiling(fingerprint="first-fp"),
+                _non_ceiling(fingerprint="second-fp"),
             ),
             "working tree",
         )
 
         self.assertEqual(2, len(keys))
+
+    def test_same_fingerprint_with_different_messages_collapses_to_one_key(
+        self,
+    ) -> None:
+        """Two findings with the same fingerprint share a key despite differing message text."""
+        keys = checker.non_ceiling_keys(
+            _baseline(
+                _non_ceiling(fingerprint="shared-fp", message="first message"),
+                _non_ceiling(fingerprint="shared-fp", message="second message"),
+            ),
+            "working tree",
+        )
+
+        self.assertEqual(1, len(keys))
+        self.assertEqual(2, keys[("AGENTS.md", "content-section-length", "shared-fp")])
+
+    def test_missing_fingerprint_falls_back_to_message(self) -> None:
+        """When fingerprint is omitted, fall back to message as the stable identifier."""
+        entry1 = _non_ceiling(message="first message")
+        del entry1["fingerprint"]
+        entry2 = _non_ceiling(message="second message")
+        del entry2["fingerprint"]
+        keys = checker.non_ceiling_keys(
+            _baseline(entry1, entry2),
+            "working tree",
+        )
+
+        self.assertEqual(2, len(keys))
+        self.assertEqual(
+            1, keys[("AGENTS.md", "content-section-length", "first message")]
+        )
+        self.assertEqual(
+            1, keys[("AGENTS.md", "content-section-length", "second message")]
+        )
+
+    def test_non_string_fingerprint_is_rejected(self) -> None:
+        """Reject a non-ceiling entry whose fingerprint is not a string."""
+        entry = _non_ceiling()
+        entry["fingerprint"] = 123
+
+        with self.assertRaises(checker.BaselineRatchetError) as raised:
+            checker.non_ceiling_keys(_baseline(entry), "working tree")
+
+        self.assertIn("has non-string fingerprint", str(raised.exception))
 
     def test_non_string_message_is_rejected(self) -> None:
         """Reject a non-ceiling entry with a missing or non-string message."""
@@ -455,7 +496,7 @@ class NonCeilingKeysTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            {("docs/vision.md", "content-section-length", "test message"): 1}, keys
+            {("docs/vision.md", "content-section-length", "test"): 1}, keys
         )
 
 
@@ -570,21 +611,90 @@ class CompareBaselineSuppressionsTests(unittest.TestCase):
 
         self.assertEqual([], diagnostics)
 
-    def test_differing_message_for_existing_file_is_rejected(self) -> None:
-        """A changed message for the same file/rule is still a new suppression."""
+    def test_message_drift_with_same_fingerprint_is_accepted(self) -> None:
+        """A changed message with the same fingerprint is accepted as grandfathered."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
             _init_git_repo(root)
             base_ref = _commit_file(root, "AGENTS.md", "dummy")
 
             diagnostics = checker.compare_baseline_suppressions(
-                _baseline(_non_ceiling(message="different message")),
-                _baseline(_non_ceiling(message="test message")),
+                _baseline(
+                    _non_ceiling(
+                        fingerprint="fp1",
+                        message="Section 1 has 50 tokens at line 25",
+                    )
+                ),
+                _baseline(
+                    _non_ceiling(
+                        fingerprint="fp1",
+                        message="Section 1 has 50 tokens at line 20",
+                    )
+                ),
+                root,
+                base_ref,
+            )
+
+        self.assertEqual([], diagnostics)
+
+    def test_new_fingerprint_for_existing_file_is_rejected(self) -> None:
+        """A new fingerprint for the same file/rule is a new suppression and rejected."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "AGENTS.md", "dummy")
+
+            diagnostics = checker.compare_baseline_suppressions(
+                _baseline(_non_ceiling(fingerprint="new-fp", message="new message")),
+                _baseline(_non_ceiling(fingerprint="old-fp", message="test message")),
                 root,
                 base_ref,
             )
 
         self.assertEqual(1, len(diagnostics))
+        self.assertIn("contains new non-ceiling suppression", diagnostics[0])
+        self.assertIn("new message", diagnostics[0])
+
+    def test_git_tree_paths_failure_raises_baseline_ratchet_error(self) -> None:
+        """Fail closed when git ls-tree fails rather than returning an empty set."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            with self.assertRaises(checker.BaselineRatchetError) as raised:
+                checker.git_tree_paths(root, "nonexistent-ref")
+
+            self.assertIn("failed to inspect git tree", str(raised.exception))
+
+    def test_compare_baseline_suppressions_fails_closed_on_git_failure(self) -> None:
+        """Fail closed in compare_baseline_suppressions when git tree inspection fails."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _init_git_repo(root)
+            base_ref = _commit_file(root, "AGENTS.md", "dummy")
+
+            orig_git = checker._git
+
+            def fake_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+                if args and args[0] == "ls-tree":
+                    return subprocess.CompletedProcess(
+                        args=["git", *args],
+                        returncode=128,
+                        stdout="",
+                        stderr="fatal: corrupted repository",
+                    )
+                return orig_git(repo, *args)
+
+            with (
+                patch.object(checker, "_git", side_effect=fake_git),
+                self.assertRaises(checker.BaselineRatchetError) as raised,
+            ):
+                checker.compare_baseline_suppressions(
+                    _baseline(_non_ceiling(file_path="NEW_FILE.md")),
+                    _baseline(),
+                    root,
+                    base_ref,
+                )
+
+            self.assertIn("failed to inspect git tree", str(raised.exception))
 
     def test_ceiling_entries_are_not_treated_as_suppressions(self) -> None:
         """Ceiling-mode entries are excluded from the suppression comparison."""
@@ -1961,7 +2071,7 @@ class CheckRepoTests(unittest.TestCase):
             checker.main(["--help"])
 
         self.assertEqual(0, cm.exception.code)
-        help_text = stdout.getvalue()
+        help_text = " ".join(stdout.getvalue().split())
         self.assertIn("--base-ref", help_text)
         self.assertIn("enforce non-ceiling suppression checks", help_text)
         self.assertIn("locally when running offline", help_text)

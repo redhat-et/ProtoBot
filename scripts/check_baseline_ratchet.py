@@ -461,7 +461,7 @@ def compare_ceilings(
 def non_ceiling_keys(
     data: dict[str, Any], source: str
 ) -> Counter[tuple[str, str, str]]:
-    """Index non-ceiling baseline violations as ``(file_path, rule_id, message)`` counts.
+    """Index non-ceiling baseline violations as ``(file_path, rule_id, identifier)`` counts.
 
     Entries with ``baseline_mode == "ceiling"`` are excluded; those are
     covered by :func:`ceiling_values`. ``file_path`` is normalized the same
@@ -469,6 +469,13 @@ def non_ceiling_keys(
     multiset (:class:`~collections.Counter`) tracks the count of each
     violation key so adding duplicate violation instances to an existing
     file is flagged as a new suppression.
+
+    The third tuple element is a stable identifier: the entry's
+    ``fingerprint`` if present and non-empty, falling back to ``message``
+    only when ``fingerprint`` is omitted. Keying on ``fingerprint`` ensures
+    that line number shifts and volatile message drift (e.g. token counts)
+    from edits elsewhere in an existing file do not cause grandfathered
+    violations to be misidentified as new suppressions.
     """
     clean_source = sanitize_log_string(source)
     keys: Counter[tuple[str, str, str]] = Counter()
@@ -497,16 +504,34 @@ def non_ceiling_keys(
                 f"ERROR: {clean_source} non-ceiling entry for {clean_path} "
                 "is missing message"
             )
+        fingerprint = entry.get("fingerprint")
+        if fingerprint is not None and not isinstance(fingerprint, str):
+            raise BaselineRatchetError(
+                f"ERROR: {clean_source} non-ceiling entry for {clean_path} "
+                "has non-string fingerprint"
+            )
+        identifier = (
+            fingerprint
+            if isinstance(fingerprint, str) and fingerprint.strip()
+            else message
+        )
         normalized_path = _normalize_file_path(file_path, source, "non-ceiling entry")
-        keys[(normalized_path, rule_id, message)] += 1
+        keys[(normalized_path, rule_id, identifier)] += 1
     return keys
 
 
 def git_tree_paths(repo_root: Path, ref: str) -> set[str]:
-    """Return all tracked file paths in the tree at *ref*."""
+    """Return all tracked file paths in the tree at *ref*.
+
+    Raises :class:`BaselineRatchetError` if git fails to inspect the tree at *ref*.
+    """
     result = _git(repo_root, "ls-tree", "-r", "-z", "--name-only", ref)
     if result.returncode != 0:
-        return set()
+        clean_ref = sanitize_log_string(ref)
+        err = sanitize_log_string(result.stderr.strip() or "git command failed")
+        raise BaselineRatchetError(
+            f"ERROR: failed to inspect git tree at {clean_ref}: {err}"
+        )
     return {p for p in result.stdout.split("\0") if p}
 
 
@@ -589,7 +614,25 @@ def compare_baseline_suppressions(
 
     diagnostics: list[str] = []
     base_tree_paths: set[str] | None = None
-    for (file_path, rule_id, message), count in sorted(new_suppressions.items()):
+    head_messages: dict[tuple[str, str, str], str] = {}
+    for entry in head.get("violations", []):
+        if not isinstance(entry, dict) or entry.get("baseline_mode") == "ceiling":
+            continue
+        fp = entry.get("file_path")
+        rid = entry.get("rule_id")
+        msg = entry.get("message")
+        if isinstance(fp, str) and isinstance(rid, str) and isinstance(msg, str):
+            try:
+                norm_fp = _normalize_file_path(fp, "working tree", "non-ceiling entry")
+            except BaselineRatchetError:
+                continue
+            fgp = entry.get("fingerprint")
+            ident = fgp if isinstance(fgp, str) and fgp.strip() else msg
+            key = (norm_fp, rid, ident)
+            if key not in head_messages:
+                head_messages[key] = msg
+
+    for (file_path, rule_id, identifier), count in sorted(new_suppressions.items()):
         if (
             base_tree_paths is None
             and _git(
@@ -604,7 +647,8 @@ def compare_baseline_suppressions(
             continue
         clean_path = sanitize_log_string(file_path)
         clean_rule = sanitize_log_string(rule_id)
-        clean_message = sanitize_log_string(message)
+        msg = head_messages.get((file_path, rule_id, identifier), identifier)
+        clean_message = sanitize_log_string(msg)
         for _ in range(count):
             diagnostics.append(
                 "ERROR: .skillsaw-baseline.json contains new non-ceiling "
