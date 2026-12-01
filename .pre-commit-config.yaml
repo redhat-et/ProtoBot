@@ -322,7 +322,7 @@ repos:
         entry: python eval/corpus/validate.py
         language: python
         additional_dependencies:
-          - jsonschema==4.25.1
+          - jsonschema==4.26.0
           - pyyaml==6.0.4
         pass_filenames: false
         files: ^(eval/corpus/.+|docs/architecture/evaluation-corpus\.md)$
@@ -331,7 +331,7 @@ repos:
         entry: python eval/corpus/test_contract.py
         language: python
         additional_dependencies:
-          - jsonschema==4.25.1
+          - jsonschema==4.26.0
           - pyyaml==6.0.4
         pass_filenames: false
         files: ^(eval/corpus/.+|docs/architecture/evaluation-corpus\.md)$
