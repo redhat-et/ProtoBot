@@ -79,11 +79,17 @@ def discover_active_requirements(requirements_dir: Path) -> list[str]:
     """Return sorted active requirement IDs from *requirements_dir*.
 
     Non-active records are ignored by the evidence report. A malformed active
-    record, or duplicate active IDs, is an incomplete-collection error rather
-    than a silent gap.
+    record, duplicate active IDs, or a nested directory is an
+    incomplete-collection error rather than a silent gap.
     """
     if not requirements_dir.is_dir():
         raise EvidenceError(f"requirements directory not found: {requirements_dir}")
+
+    nested = sorted(path for path in requirements_dir.iterdir() if path.is_dir())
+    if nested:
+        raise EvidenceError(
+            f"requirements directory must be flat; found subdirectory: {nested[0].name}"
+        )
 
     paths = sorted(
         path

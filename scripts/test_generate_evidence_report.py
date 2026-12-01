@@ -105,6 +105,19 @@ class DiscoverActiveRequirementsTests(unittest.TestCase):
             ):
                 generator.discover_active_requirements(missing)
 
+    def test_rejects_nested_requirement_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_requirement(root, "REQ-A-00001")
+            nested = root / "spec" / "requirements" / "sub"
+            nested.mkdir()
+            _write_requirement(root, "REQ-B-00002", filename="sub/REQ-B-00002.yaml")
+
+            with self.assertRaisesRegex(
+                generator.EvidenceError, "requirements directory must be flat"
+            ):
+                generator.discover_active_requirements(root / "spec" / "requirements")
+
 
 class BuildRequirementsTests(unittest.TestCase):
     def test_classifies_passing_failing_skipped_and_untested(self) -> None:

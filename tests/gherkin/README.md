@@ -159,7 +159,8 @@ otherwise attribute working-tree results to the committed SHA, so the
 generator reports an incomplete collection instead of running the suite.
 
 ```sh
-python3 scripts/generate_evidence_report.py [--out <path>]
+python3 scripts/generate_evidence_report.py \
+  [--features <path>] [--repo-root <path>] [--out <path>]
 ```
 
 The default output is `evidence-report.json` at the repository root; it is
