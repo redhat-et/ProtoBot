@@ -147,7 +147,14 @@ class ChangedFilesTests(unittest.TestCase):
         _init_repo(self.root)
         (self.root / "committed.txt").write_text("one\n", encoding="utf-8")
         _git(self.root, "add", "committed.txt")
-        _git(self.root, "commit", "-m", "initial")
+        _git(
+            self.root,
+            "-c",
+            f"core.hooksPath={self.root / '.git' / 'no-hooks'}",
+            "commit",
+            "-m",
+            "initial",
+        )
 
     def test_includes_unstaged_edits(self) -> None:
         (self.root / "committed.txt").write_text("two\n", encoding="utf-8")
