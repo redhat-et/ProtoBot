@@ -529,7 +529,7 @@ fields, never from the command, the prompt, or the conversation:
 
 | Operation | Command forms | Constraint |
 | --- | --- | --- |
-| Read specifications | `ears-manager --output json <read>`, where `<read>` is `<group> list`, `<group> show`, `artifact get`, `artifact list`, `change-set compare`, `check`, or `impact` with #30's options; and `ears-manager <any> --help` and `ears-manager --version` | Read-only |
+| Read specifications | `ears-manager --output json <read>`, where `<read>` is `<group> list`, `<group> show`, `artifact get`, `artifact list`, `change-set compare`, `check`, or `impact` with #30's options, except that `check` excludes `--base-ref`; and `ears-manager <any> --help` and `ears-manager --version` | Read-only |
 | Write specifications | `ears-manager --output json <write>`, where `<write>` is `artifact put`, `interface add` or `update`, `requirement add`, `update`, or `retire`, or `change-set create` or `update` with #30's options; `artifact put --content-stdin` and `change-set update --impact-file -` take their input on standard input in a quoted here-document | #30's grammar; `--content-file` and `--impact-file` only with `-` |
 | Initialize a project | `ears-manager --output json project init` with #30's options, after the `scm` tool `branch_init` cut `<prefix>00001-project-init` | Only while `.protobot/` does not exist ([guard rule 1](#guard-rules)); #34's initialization order needs the branch before `project init` |
 | Read the clock | `date -u +%Y-%m-%dT%H:%M:%SZ` | Read-only; the value of every `--created` option that #30 requires |
@@ -542,8 +542,11 @@ in one of these forms, with the options in the order shown and nothing
 more. For `ears-manager`, the form is `--output json`, then the
 command, its subcommand, and #30's options for it, except
 `<any> --help` and `--version`, which take no other option; the guard
-takes the option list of each command from #30, refuses
-`--content-file` and `--impact-file` with any value but `-`, and
+takes the option list of each command from #30, except that it excludes
+`check`'s `--base-ref`: a Drafting Table session must not choose the artifact
+comparison base, so only CI and a direct invoker outside the guard running
+`check --base-ref` directly may supply it. The guard also
+refuses `--content-file` and `--impact-file` with any value but `-`, and
 refuses a `--path`, `--vision`, or `--architecture` value under
 `.agents/`, `.claude/`, `.codex/`, `.opencode/`, `.github/`, or `.git/`,
 or equal to `opencode.json`, `AGENTS.md`, or `CLAUDE.md`, because those
@@ -1114,15 +1117,15 @@ coordinated-edit gap. By default, the artifact baseline uses the existing
 default-branch resolver and working-tree `.protobot/project.yaml` settings: it
 checks the local `repository.default_branch` ref first, then a resolved
 remote-tracking ref for `repository.canonical_remote` if the local ref does not
-resolve. A caller may pass `--base-ref FULL-SHA` to select an explicit artifact
-comparison base without changing approval or freshness. `ears-manager` never
-fetches. A hand edit to `repository.default_branch`, or to
+resolve. Outside the guard, a caller may pass `--base-ref FULL-SHA` to select
+an explicit artifact comparison base without changing approval or freshness.
+`ears-manager` never fetches. A hand edit to `repository.default_branch`, or to
 `repository.canonical_remote` when the remote-tracking fallback is used, can
 retarget it. That risk is outside the operation-record check. That hand-edit
 prohibition and its reviewer check were retired with `ears-manager` and
 `.protobot/` in removal PR R1 (issue #406). Those later layers do not replace
-the guard's command
-parser, option/value checks, read restrictions, or shell-syntax restrictions.
+the guard's command parser, option/value checks, read restrictions, or
+shell-syntax restrictions.
 A call that reaches an allowed shell tool without a guard decision can
 therefore bypass any guard-only check, including variable-expansion and
 redirection checks; the later layers check persistent state, not the command
@@ -1223,20 +1226,20 @@ write that changes a registered artifact and rewrites its digest, but leaves
 no matching proposed `artifact_operations[]` entry, fails `check` with
 `artifact.operation_missing`. A coordinated manual edit that also adds a
 matching operation can pass; a matching operation record does not prove that
-`ears-manager artifact put` ran. By default, the baseline uses the existing
-default-branch resolver with `repository.default_branch` and
-`repository.canonical_remote` from the working-tree project configuration; it
-checks the local default ref first, then a resolved remote-tracking ref for
-the canonical remote. A caller may pass `--base-ref FULL-SHA` to select an
-explicit artifact comparison base without changing approval or freshness.
-`ears-manager` never fetches. A hand edit to `repository.default_branch`, or to
+`ears-manager artifact put` ran.
+By default, the baseline uses the existing default-branch resolver with
+`repository.default_branch` and `repository.canonical_remote` from the
+working-tree project configuration; it checks the local default ref first, then
+a resolved remote-tracking ref for the canonical remote. Outside the guard,
+a caller may pass `--base-ref FULL-SHA` to select an explicit artifact
+comparison base without changing approval or freshness. `ears-manager` never
+fetches. A hand edit to `repository.default_branch`, or to
 `repository.canonical_remote` when the remote-tracking fallback is used, can
-retarget the comparison. This is outside
-the operation-record guarantee. That hand-edit prohibition and its reviewer
-check were retired with `ears-manager` and `.protobot/` in removal PR R1
-(issue #406). Separately, integrity checks and CI cannot tell whether
-`--content-file` bytes came from standard input or an external file
-([File-source arguments](#file-source-arguments)).
+retarget the comparison. This is outside the operation-record guarantee. That
+hand-edit prohibition and its reviewer check were retired with `ears-manager`
+and `.protobot/` in removal PR R1 (issue #406). Separately, integrity checks
+and CI cannot tell whether `--content-file` bytes came from standard input or
+an external file ([File-source arguments](#file-source-arguments)).
 
 The binding status and fixture must keep these failure modes visible. A
 call with no guard decision is not a refusal, and a fixture that exercises
@@ -1464,17 +1467,16 @@ path/canonical-content deltas without a matching proposed operation, and
 unregistration are checked. By default, the check uses the existing
 default-branch resolver with working-tree project settings: it checks the local
 `repository.default_branch` ref first, then a resolved remote-tracking ref for
-`repository.canonical_remote` if the local ref does not resolve. A caller may
-pass `--base-ref FULL-SHA` to select an explicit artifact comparison base
-without changing approval or freshness. `ears-manager` never fetches.
-Coordinated edits with a matching operation, or a hand edit to
+`repository.canonical_remote` if the local ref does not resolve. Outside the
+guard, a caller may pass `--base-ref FULL-SHA` to select an explicit artifact
+comparison base without changing approval or freshness. `ears-manager` never
+fetches. Coordinated edits with a matching operation, or a hand edit to
 `repository.default_branch`, or to `repository.canonical_remote` when the
 remote-tracking fallback is used, remain outside that guarantee.
 That hand-edit prohibition and its reviewer check were retired with
-`ears-manager` and `.protobot/` in removal PR R1 (issue #406). These checks
-also cannot
-establish file-source provenance when a hook fails open, as described under
-[File-source arguments](#file-source-arguments).
+`ears-manager` and `.protobot/` in removal PR R1 (issue #406). These checks also
+cannot establish file-source provenance when a hook fails open, as described
+under [File-source arguments](#file-source-arguments).
 
 | # | Obligation | Kind | Shared by the core | Added by the binding | Fixture |
 | --- | --- | --- | --- | --- | --- |
@@ -1729,6 +1731,7 @@ negative checks of the [SCM's fixture][scm-fixture]:
 | Drafting Table | A search with the harness's search tool whose path is `.git/config`, `.netrc`, or the project root | A search is a read |
 | Drafting Table | `ears-manager --output json artifact put --change-set CS-00003 --id hook --kind architecture --path .claude/hooks/drafting-table-guard.sh --owner user --content-stdin` | Binding file, never an artifact |
 | Drafting Table | `ears-manager check > out.json` | Output redirection |
+| Drafting Table | `ears-manager --output json check --base-ref <sha>` | A Drafting Table session must not choose the artifact comparison base |
 | Other | `ears-manager requirement add` with any arguments | Governed write outside the role |
 | Other | A file write to `.protobot/change-sets/cs-00002.yaml` | Guarded path |
 | Drafting Table | A file write while `ears-manager` cannot list the registry | The failed read, named |
