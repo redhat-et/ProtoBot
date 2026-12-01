@@ -735,7 +735,7 @@ class ArchitectureParityTests(unittest.TestCase):
         self.assertEqual([], list(report.missing_in_protobot_v2))
         lines = checker.format_report(report)
         self.assertTrue(any("docs/architecture.md" in line for line in lines))
-        self.assertIn("ears-manager artifact put", stderr.getvalue())
+        self.assertNotIn("ears-manager", stderr.getvalue())
 
     def test_missing_architecture_md_file_is_an_error(self) -> None:
         """Report a read error when docs/architecture.md does not exist."""
@@ -749,6 +749,46 @@ class ArchitectureParityTests(unittest.TestCase):
             report = checker.evaluate(root)
         self.assertFalse(report.ok)
         self.assertTrue(any("architecture.md" in e for e in report.errors))
+        # The read error stands alone; constants are not also listed as absent.
+        self.assertEqual((), report.missing_in_architecture_md)
+
+    def _evaluate_with_arch(self, arch_text: str) -> checker.ParityReport:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            go_path, readme, spec = _layout(root)
+            _write(go_path, _SAMPLE_GO)
+            _write(readme, _SAMPLE_README)
+            _write(spec, _SAMPLE_SPEC)
+            _write(_arch_path(root), arch_text)
+            return checker.evaluate(root)
+
+    def test_missing_validator_heading_is_an_error(self) -> None:
+        """A renamed heading must not widen the search to the whole document."""
+        report = self._evaluate_with_arch("#### Validator component\n`sample.error`\n")
+        self.assertFalse(report.ok)
+        self.assertTrue(any("'Validator' section" in e for e in report.errors))
+        self.assertEqual((), report.missing_in_architecture_md)
+
+    def test_empty_validator_section_is_an_error(self) -> None:
+        """A heading with no body is reported, not treated as whole-document."""
+        report = self._evaluate_with_arch(
+            "#### Validator\n\n#### Next\n`sample.error`\n"
+        )
+        self.assertFalse(report.ok)
+        self.assertTrue(any("'Validator' section" in e for e in report.errors))
+        self.assertEqual((), report.missing_in_architecture_md)
+
+    def test_present_validator_section_reports_no_section_error(self) -> None:
+        """A populated section lists codes without a section error."""
+        report = self._evaluate_with_arch("#### Validator\n`sample.error`\n")
+        self.assertEqual((), report.errors)
+        self.assertEqual((), report.missing_in_architecture_md)
+
+    def test_require_section_does_not_fall_back_to_document(self) -> None:
+        """With require_section, a missing section yields an empty listing."""
+        text = "# Title\n`sample.error`\n"
+        self.assertEqual("", checker.spec_listing_text(text, require_section=True))
+        self.assertEqual(text, checker.spec_listing_text(text))
 
     def test_level_four_validator_section_is_bounded(self) -> None:
         """A #### Validator section ends at the next heading of level <= 4."""
@@ -763,6 +803,23 @@ class ArchitectureParityTests(unittest.TestCase):
         section = checker.extract_validator_section(text)
         self.assertIn("a.b", section)
         self.assertNotIn("c.d", section)
+
+    def test_level_two_section_keeps_level_three_subheadings(self) -> None:
+        """A ## Validator section includes its ### subsections."""
+        text = "## Validator\n\nx\n\n### Sub\n\n`a.b`\n\n## Next\n`c.d`\n"
+        section = checker.extract_validator_section(text)
+        self.assertIn("### Sub", section)
+        self.assertIn("a.b", section)
+        self.assertNotIn("c.d", section)
+
+    def test_deep_validator_heading_levels_are_recognized(self) -> None:
+        """Heading levels 5 and 6 still open a Validator section."""
+        for hashes in ("#####", "######"):
+            with self.subTest(hashes=hashes):
+                section = checker.extract_validator_section(
+                    f"{hashes} Validator\n`a.b`\n"
+                )
+                self.assertIn("a.b", section)
 
 
 class FormatReportTests(unittest.TestCase):

@@ -37,7 +37,7 @@ _POTENTIAL_CODE_ASSIGN = re.compile(
 _LINE_COMMENT = re.compile(r"^\s*//")
 _STRING_LIT = re.compile(r"`[^`]*`|\"(?:[^\"\\]|\\.)*\"")
 _BACKTICK_CODE = re.compile(r"`(" + _CODE_VALUE + r")`")
-_VALIDATOR_HEADING = re.compile(r"(?m)^(?P<hashes>#{2,4})[ \t]+Validator[ \t]*$")
+_VALIDATOR_HEADING = re.compile(r"(?m)^(?P<hashes>#{2,6})[ \t]+Validator[ \t]*$")
 _ANY_HEADING = re.compile(r"(?m)^(?P<hashes>#{1,6})[ \t]+")
 
 
@@ -173,10 +173,15 @@ def extract_validator_section(text: str) -> str:
     return text[start:]
 
 
-def spec_listing_text(text: str) -> str:
-    """Return Validator-section text, falling back to the whole document."""
+def spec_listing_text(text: str, *, require_section: bool = False) -> str:
+    """Return Validator-section text.
+
+    Fall back to the whole document unless *require_section* is set. With
+    *require_section*, a missing or blank section yields an empty string, so a
+    renamed heading cannot widen the search to the whole document.
+    """
     section = extract_validator_section(text)
-    if section.strip():
+    if section.strip() or require_section:
         return section
     return text
 
@@ -345,16 +350,25 @@ def evaluate(repo_root: Path) -> ParityReport:
     except ValidatorSpecParityError as error:
         errors.append(str(error))
 
-    arch_text = ""
+    arch_listing = ""
     arch_path = repo_root / ARCH_SPEC_RELATIVE
     try:
         arch_text = _read_text(arch_path)
     except ValidatorSpecParityError as error:
         errors.append(str(error))
+    else:
+        arch_listing = spec_listing_text(arch_text, require_section=True)
+        if not arch_listing.strip():
+            errors.append(
+                f"{ARCH_SPEC_RELATIVE.as_posix()} has no non-empty "
+                "'Validator' section (heading levels 2-6)"
+            )
+    # An unreadable file or a missing section is already reported above;
+    # listing every constant as absent would only bury that error.
+    arch_checkable = bool(arch_listing.strip())
 
     documented = extract_documented_codes(readme_text)
     listing = spec_listing_text(spec_text)
-    arch_listing = spec_listing_text(arch_text)
     missing_readme: list[str] = []
     missing_spec: list[str] = []
     missing_arch: list[str] = []
@@ -367,7 +381,7 @@ def evaluate(repo_root: Path) -> ParityReport:
             missing_readme.append(constant.value)
         if not is_listed_in_spec(constant.value, listing):
             missing_spec.append(constant.value)
-        if not is_listed_in_spec(constant.value, arch_listing):
+        if arch_checkable and not is_listed_in_spec(constant.value, arch_listing):
             missing_arch.append(constant.value)
     return ParityReport(
         constants=tuple(constants),
@@ -408,9 +422,7 @@ def format_report(report: ParityReport) -> list[str]:
         suffix = f" ({where})" if where else ""
         lines.append(
             "ERROR: diagnostic code "
-            f"{code}{suffix} is not listed in {ARCH_SPEC_RELATIVE.as_posix()}; "
-            "update it with `ears-manager artifact put` in an active change "
-            "set (AGENTS.md Rules 5 and 6), never by hand"
+            f"{code}{suffix} is not listed in {ARCH_SPEC_RELATIVE.as_posix()}"
         )
     for duplicate in report.raw_string_duplicates:
         lines.append(
