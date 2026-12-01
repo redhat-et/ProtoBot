@@ -1,20 +1,23 @@
 # ProtoBot V2: A Minimal Specification-Driven Factory
 
-> **Status:** Proposal · November 2026
+> **Status:** Target design, adopted by ADR-0004 · November 2026
 >
 > V2 keeps V1's thesis — prose becomes EARS requirements, and EARS
 > requirements are the authoritative artifact from which code is derived —
 > and deletes the platform built around it. The EARS statement is the full
 > obligation; ordinary tests are derived evidence. Implementation converges
 > on the current approved specification; it is not organized into per-change
-> delivery units. This document describes the proposed system. It is not yet
-> implemented.
+> delivery units. This document describes the V2 system; implementation is
+> underway in stages (ADR-0004), and not every component described below is
+> implemented yet.
 >
-> **Publication scope:** Nonadopted clean-slate V2 discussion proposal.
-> Existing V1 specifications and accepted ADRs remain the current contracts.
-> Merging this document records the proposal; it does not adopt V2, supersede
-> V1, or authorize changes to current tooling, permissions, or workflow.
-> Prescriptive statements below describe the proposed V2 system only.
+> **Publication scope:** ADR-0004 adopted this document as the V2 target
+> design. This document is the design source for V2 until it becomes an
+> appendix in the root `Architecture.md` (ADR-0004). V1 specifications and
+> accepted ADRs remain the current contracts until the removal pull request
+> that supersedes each one merges, except for ADR-0003, which ADR-0004
+> supersedes ahead of removal PR R1 and which is not a current contract.
+> Prescriptive statements below describe the V2 system only.
 > Repository paths, including the proposed layout, are repository-root-relative,
 > not relative to this document's location under `docs/architecture/`.
 
@@ -647,13 +650,9 @@ approval.
 
 ### Validator
 
-Rework `ears-manager` into the V2 validator by retaining useful validation code
-and replacing its V1 contract. Its record parsing, EARS shape checks, ID and
-reference checks, relationship validation, and deterministic diagnostics are
-useful foundations for a small tool that runs in CI and on a developer machine.
-The existing `ears-manager` does not implement V2 as-is; preserving its name,
-CLI, or schema compatibility is not a constraint, and no competing validator
-is required.
+The validator is a new Go module: a small tool that runs in CI and on a
+developer machine, with record parsing, EARS shape checks, ID and reference
+checks, relationship validation, and deterministic diagnostics.
 
 The validator reads the plain `spec/` layout and reduced records in
 [Artifacts](#artifacts) and checks:
@@ -1315,15 +1314,13 @@ verified closure. No human closure gate is required.
 
 ## Adoption path
 
-This document is a proposal; nothing here authorizes implementation. If V2
-is adopted, rollout proceeds in independently gated stages, each separately
-reviewed. Issue #346 tracks the discussion and adoption scope.
+[ADR-0004](../decisions/0004-adopt-protobot-v2.md) adopts V2. Rollout
+proceeds in independently gated stages, each separately reviewed. Issue #346
+tracks the discussion and adoption scope.
 
-1. **Proceed decision.** Record the decision to build and evaluate V2 within
-   a stated scope. V1 specifications and accepted ADRs remain the current
-   contracts until V2 is adopted and supersedes them.
-2. **Validator.** Rework `ears-manager` into the V2 validator, retaining
-   useful validation code and replacing its V1 contract
+1. **Proceed decision.** ADR-0004 records the decision to build and evaluate
+   V2 in four milestones.
+2. **Validator.** Build the validator as a new Go module
    ([Validator](#validator)). It is deterministic and network-free, so it is
    testable on a developer machine without any service.
 3. **Template.** Build the repository template: layout, path taxonomy, check
