@@ -109,7 +109,11 @@ def discover_active_requirements(requirements_dir: Path) -> list[str]:
 
 
 def read_commit_sha(repo_root: Path) -> str:
-    """Return the exact commit SHA of the checkout at *repo_root*."""
+    """Return the exact commit SHA of a clean checkout at *repo_root*.
+
+    Running against a dirty worktree would attribute working-tree results to
+    the committed ``HEAD``, so dirty tracked or untracked inputs are rejected.
+    """
     try:
         completed = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -126,6 +130,29 @@ def read_commit_sha(repo_root: Path) -> str:
     if completed.returncode != 0 or not _SHA_RE.fullmatch(sha):
         detail = completed.stderr.strip() or completed.stdout.strip()
         raise EvidenceError(f"cannot read commit SHA{': ' + detail if detail else ''}")
+
+    try:
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=all"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise EvidenceError(f"cannot inspect working tree: {exc}") from exc
+
+    if status.returncode != 0:
+        detail = status.stderr.strip() or status.stdout.strip()
+        raise EvidenceError(
+            f"cannot inspect working tree{': ' + detail if detail else ''}"
+        )
+    if status.stdout.strip():
+        raise EvidenceError(
+            "working tree has uncommitted changes; "
+            "exact-SHA evidence requires a clean checkout"
+        )
     return sha
 
 

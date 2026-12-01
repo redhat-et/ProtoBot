@@ -431,34 +431,7 @@ class ReadCommitShaTests(unittest.TestCase):
     def test_reads_exact_head(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for args in (
-                ["init", "-b", "main"],
-                ["config", "user.email", "evidence@example.com"],
-                ["config", "user.name", "Evidence test"],
-                ["config", "commit.gpgsign", "false"],
-            ):
-                subprocess.run(
-                    ["git", *args],
-                    cwd=root,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-            (root / "file.txt").write_text("content\n", encoding="utf-8")
-            subprocess.run(
-                ["git", "add", "file.txt"],
-                cwd=root,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            subprocess.run(
-                ["git", "commit", "-m", "test"],
-                cwd=root,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
+            self._commit_file(root)
             expected = subprocess.run(
                 ["git", "rev-parse", "HEAD"],
                 cwd=root,
@@ -470,6 +443,55 @@ class ReadCommitShaTests(unittest.TestCase):
             actual = generator.read_commit_sha(root)
 
         self.assertEqual(expected, actual)
+
+    def test_rejects_dirty_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            (root / "file.txt").write_text("changed\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(generator.EvidenceError, "uncommitted changes"):
+                generator.read_commit_sha(root)
+
+    def test_rejects_untracked_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            (root / "extra.feature").write_text("untracked\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(generator.EvidenceError, "uncommitted changes"):
+                generator.read_commit_sha(root)
+
+    @staticmethod
+    def _commit_file(root: Path) -> None:
+        for args in (
+            ["init", "-b", "main"],
+            ["config", "user.email", "evidence@example.com"],
+            ["config", "user.name", "Evidence test"],
+            ["config", "commit.gpgsign", "false"],
+        ):
+            subprocess.run(
+                ["git", *args],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        (root / "file.txt").write_text("content\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "add", "file.txt"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "commit", "-m", "test"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
 
 
 if __name__ == "__main__":

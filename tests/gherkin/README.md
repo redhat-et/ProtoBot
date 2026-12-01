@@ -154,7 +154,9 @@ to stdout (or `--out`), and propagates the test runner's exit code.
 
 `scripts/generate_evidence_report.py` joins the association report with the
 active records under `spec/requirements/` and writes one report for the exact
-`HEAD` commit:
+`HEAD` commit. The checkout must be clean: tracked or untracked changes would
+otherwise attribute working-tree results to the committed SHA, so the
+generator reports an incomplete collection instead of running the suite.
 
 ```sh
 python3 scripts/generate_evidence_report.py [--out <path>]
@@ -167,6 +169,12 @@ requirement status is `passing`, `failing`, `skipped`, `untested`, or
 `incomplete`, with the associated collected scenario results beneath it.
 Retired requirements and tests tagged only to retired or unknown IDs do not
 satisfy an active requirement.
+
+When a requirement has both failed and missing associations, `failing` takes
+precedence over `missing`. Otherwise a requirement with only missing
+associations is `untested`, and missing associations mixed with collected
+non-failing results make it `incomplete`. A requirement cannot be `passing`
+unless every associated scenario was collected and passed.
 
 Collection is `complete` when a valid association report is produced, even
 when the test runner exits non-zero for failing scenarios. A missing or
