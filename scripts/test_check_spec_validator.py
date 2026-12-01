@@ -345,6 +345,44 @@ class ResolveBaseTests(unittest.TestCase):
         )
 
 
+class CheckFailClosedUnitTests(unittest.TestCase):
+    """Go-free coverage for ``check()``'s CI fail-closed branch.
+
+    ``CheckEndToEndTests.test_ci_missing_base_fails_closed`` rehearses the
+    same behavior against the real Go-built validator, but that class is
+    skipped entirely when ``go`` is absent, leaving the fail-closed
+    branch untested in Go-free environments (see
+    https://github.com/redhat-et/ProtoBot/pull/617#pullrequestreview-3522227181).
+    The fail-closed check runs before ``build_validator`` is ever called,
+    so patching ``resolve_base`` exercises it without a Go toolchain.
+    """
+
+    def test_ci_missing_base_fails_closed_without_go(self) -> None:
+        """Fail closed, naming the missing inputs, when CI has no base."""
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(checker, "resolve_base", return_value=("HEAD", True)),
+        ):
+            rc, err = _run_check(Path(tmp), {"CI": "true"})
+        self.assertEqual(1, rc)
+        self.assertIn(checker.CI_MISSING_BASE_MESSAGE, err)
+        self.assertIn("GITHUB_BASE_SHA", err)
+        self.assertIn("GITHUB_BASE_REF", err)
+
+    def test_non_ci_missing_base_emits_fallback_note(self) -> None:
+        """Fall back to comparing with HEAD and only note it outside CI."""
+        completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(checker, "resolve_base", return_value=("HEAD", True)),
+            patch.object(checker, "build_validator", return_value=(True, "")),
+            patch.object(checker.subprocess, "run", return_value=completed),
+        ):
+            rc, err = _run_check(Path(tmp), {})
+        self.assertEqual(0, rc, err)
+        self.assertIn(checker.FALLBACK_NOTE, err)
+
+
 class BuildValidatorTests(unittest.TestCase):
     def _completed(self, rc: int, stderr: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess([], rc, stdout="", stderr=stderr)
