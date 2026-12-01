@@ -12,10 +12,11 @@ import (
 // invalidInterfaceBasenameRemediation is the remediation guidance that the
 // validator appends to every "invalid interface file basename" diagnostic
 // message. Table rows below reuse this constant instead of repeating the
-// literal so that a wording change only requires updating the message in
-// basenames.go and this constant, not every table row. It is intentionally
-// not shared with interfaceNameRemediation in schema.go, which pins a
-// different diagnostic's wording.
+// literal so that a wording change only requires updating the wording in
+// schema.go (interfaceNameRemediation, which basenames.go reuses) and this
+// constant, not every table row. It is intentionally not shared with
+// interfaceNameRemediation in schema.go to keep the test suite's regression
+// assertion pin independent of production constants.
 const invalidInterfaceBasenameRemediation = "Use a single path segment without leading or trailing dots or path separators."
 
 func TestValidateBasenames(t *testing.T) {
