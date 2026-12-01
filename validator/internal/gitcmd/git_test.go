@@ -199,6 +199,38 @@ func TestOutputAndResolveCommit(t *testing.T) {
 	}
 }
 
+func TestGitOutputRejectsUnknownRef(t *testing.T) {
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+	if _, err := ResolveCommit(root, strings.Repeat("a", 40)); err == nil {
+		t.Fatal("expected unknown SHA to fail")
+	}
+}
+
+func TestGitOutputCapturesStderrOnFailure(t *testing.T) {
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+	_, err := Output(root, "ls-tree", strings.Repeat("a", 40), "spec")
+	if err == nil {
+		t.Fatal("expected error from Output on invalid commit")
+	}
+	if !strings.Contains(err.Error(), "fatal:") {
+		t.Fatalf("expected error to contain Git stderr diagnostics, got: %v", err)
+	}
+}
+
+func TestResolveCommitUnknownRefIncludesGitStderr(t *testing.T) {
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+	_, err := ResolveCommit(root, "not-a-ref")
+	if err == nil {
+		t.Fatal("expected error for unknown ref")
+	}
+	if !strings.Contains(err.Error(), "Needed a single revision") {
+		t.Fatalf("err=%v, want Git stderr diagnostic text", err)
+	}
+}
+
 func TestRequireCheckoutRoot(t *testing.T) {
 	root := t.TempDir()
 	initTestGitRepo(t, root)
