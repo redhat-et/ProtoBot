@@ -108,3 +108,27 @@ runs:
       run: go test -v ./...
       env:
         GOWORK: "off"
+
+    - name: Verify vendor directory consistency
+      # Only modules that vendor dependencies (e.g. validator, see
+      # .pre-commit-config.yaml) have a vendor/ tree to check. GOWORK=off
+      # isolates the module from the workspace, matching the local
+      # pre-commit hooks and avoiding "go mod vendor" failing with
+      # "cannot be run in workspace mode". `go mod vendor` regenerates the
+      # tree in place. `git diff --exit-code` fails the step on modifications
+      # or deletions of tracked files, and `git status --porcelain` fails
+      # on untracked additions, catching stale vendoring and drift.
+      if: hashFiles(format('{0}/vendor/**', inputs.module-path)) != ''
+      shell: bash
+      working-directory: ${{ inputs.module-path }}
+      run: |
+        go mod vendor
+        git diff --exit-code vendor/
+        untracked="$(git status --porcelain -- vendor/)"
+        if [ -n "$untracked" ]; then
+          echo "Untracked files detected in vendor/:"
+          echo "$untracked"
+          exit 1
+        fi
+      env:
+        GOWORK: "off"

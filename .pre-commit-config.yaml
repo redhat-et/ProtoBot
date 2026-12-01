@@ -35,7 +35,10 @@
 # formatting" step (.github/actions/check-go-module/action.yaml)
 # excludes vendor/ directories, so pristine upstream formatting does
 # not fail CI. Formatting fixers below exclude validator/vendor/
-# individually, keeping secret scans and size checks unfiltered.
+# individually, keeping secret scans and size checks unfiltered. The
+# same composite action's "Verify vendor directory consistency" step
+# mechanically enforces that the tree stays byte-for-byte identical to
+# `GOWORK=off go mod vendor`.
 
 # Completely exclude certain files from checks
 # exclude: |
