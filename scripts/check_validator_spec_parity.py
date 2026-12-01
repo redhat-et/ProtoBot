@@ -380,12 +380,22 @@ def evaluate(repo_root: Path) -> ParityReport:
     except ValidatorSpecParityError as error:
         errors.append(str(error))
 
-    spec_text = ""
+    listing = ""
     spec_path = repo_root / SPEC_RELATIVE
     try:
         spec_text = _read_text(spec_path)
     except ValidatorSpecParityError as error:
         errors.append(str(error))
+    else:
+        listing = spec_listing_text(spec_text, require_section=True)
+        if not listing.strip():
+            errors.append(
+                f"{SPEC_RELATIVE.as_posix()} has no non-empty "
+                "'Validator' section (heading levels 2-6)"
+            )
+    # An unreadable file or a missing section is already reported above;
+    # listing every constant as absent would only bury that error.
+    spec_checkable = bool(listing.strip())
 
     arch_listing = ""
     arch_path = repo_root / ARCH_SPEC_RELATIVE
@@ -405,7 +415,6 @@ def evaluate(repo_root: Path) -> ParityReport:
     arch_checkable = bool(arch_listing.strip())
 
     documented = extract_documented_codes(readme_text)
-    listing = spec_listing_text(spec_text)
     missing_readme: list[str] = []
     missing_spec: list[str] = []
     missing_arch: list[str] = []
@@ -416,7 +425,7 @@ def evaluate(repo_root: Path) -> ParityReport:
         seen.add(constant.value)
         if constant.value not in documented:
             missing_readme.append(constant.value)
-        if not is_listed_in_spec(constant.value, listing):
+        if spec_checkable and not is_listed_in_spec(constant.value, listing):
             missing_spec.append(constant.value)
         if arch_checkable and not is_listed_in_spec(constant.value, arch_listing):
             missing_arch.append(constant.value)

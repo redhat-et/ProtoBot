@@ -219,10 +219,18 @@ class ValidatorSectionTests(unittest.TestCase):
         text = "## Validator\n\nonly this\n"
         self.assertIn("only this", checker.extract_validator_section(text))
 
-    def test_listing_falls_back_to_whole_document(self) -> None:
-        """Use the whole document when the Validator section is empty."""
+    def test_listing_falls_back_to_whole_document_without_require_section(
+        self,
+    ) -> None:
+        """Without require_section, an empty section falls back to the document.
+
+        Production callers always pass ``require_section=True`` (see
+        ``evaluate()``); this only covers the explicit opt-out default.
+        """
         text = "### Validator\n\n### Next\n`sample.error`\n"
-        self.assertIn("sample.error", checker.spec_listing_text(text))
+        self.assertIn(
+            "sample.error", checker.spec_listing_text(text, require_section=False)
+        )
 
     def test_listing_uses_nonempty_section(self) -> None:
         """Prefer a non-empty Validator section over the rest of the file."""
@@ -776,6 +784,47 @@ class EvaluateAndCheckTests(unittest.TestCase):
             rc = checker.check(checker.REPO_ROOT)
         self.assertEqual(0, rc)
         self.assertIn("Validated", stdout.getvalue())
+
+
+class ProtoBotV2ParityTests(unittest.TestCase):
+    def _evaluate_with_spec(self, spec_text: str) -> checker.ParityReport:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            go_path, readme, spec = _layout(root)
+            _write(go_path, _SAMPLE_GO)
+            _write(readme, _SAMPLE_README)
+            _write(spec, spec_text)
+            return checker.evaluate(root)
+
+    def test_missing_validator_heading_in_protobot_v2_is_an_error(self) -> None:
+        """A renamed or missing Validator heading in ProtoBotV2.md reports a section error."""
+        report = self._evaluate_with_spec("### Validator component\n`sample.error`\n")
+
+        self.assertFalse(report.ok)
+        self.assertTrue(
+            any(
+                "docs/architecture/ProtoBotV2.md has no non-empty 'Validator' section"
+                in error
+                for error in report.errors
+            )
+        )
+        # The missing section error is reported once; constants are not cascaded as absent.
+        self.assertEqual((), report.missing_in_protobot_v2)
+
+    def test_empty_validator_section_in_protobot_v2_is_an_error(self) -> None:
+        """A heading with no body is reported, not treated as whole-document."""
+        report = self._evaluate_with_spec("### Validator\n\n### Next\n`sample.error`\n")
+        self.assertFalse(report.ok)
+        self.assertTrue(any("'Validator' section" in e for e in report.errors))
+        self.assertEqual((), report.missing_in_protobot_v2)
+
+    def test_present_validator_section_in_protobot_v2_reports_no_section_error(
+        self,
+    ) -> None:
+        """A populated section lists codes without a section error."""
+        report = self._evaluate_with_spec(_SAMPLE_SPEC)
+        self.assertEqual((), report.errors)
+        self.assertEqual((), report.missing_in_protobot_v2)
 
 
 class ArchitectureParityTests(unittest.TestCase):
