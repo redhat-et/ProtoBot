@@ -31,10 +31,12 @@ files.
 
 When the base baseline is resolved via HTTP fallback (such as shallow local
 checkouts without a local base ref), base file existence cannot be verified
-locally: in CI environments this fails closed with an error diagnostic, while
-local non-CI runs emit a non-blocking warning and skip suppression
-enforcement unless an explicit ``--base-ref`` pointing to a local git ref
-is provided.
+locally because git tree objects are unavailable. In CI environments this
+fails closed with an error diagnostic, preventing unverified suppressions from
+bypassing the ratchet. In local non-CI runs, suppression checks are skipped
+with a non-blocking warning to avoid blocking offline commits and developer
+workflows when base history is absent. To enforce suppression verification
+locally, pass an explicit ``--base-ref`` pointing to a valid local git ref.
 
 Used as the ``baseline-ratchet`` local pre-commit hook (and via
 ``scripts/lint.py``). Base content is loaded from the first existing git ref
@@ -553,9 +555,12 @@ def compare_baseline_suppressions(
 
     When *base_git_ref* is ``None`` (the base baseline was fetched over HTTP
     without a resolvable local git ref), base-branch file existence cannot be
-    checked for new suppressions. In CI environments, this fails closed by
-    returning an error diagnostic. For offline local runs, a warning is
-    appended to *warnings* (if provided) and the suppression check is skipped.
+    checked for new suppressions because git tree objects are unavailable. In
+    CI environments, this fails closed by returning an error diagnostic so
+    shallow CI checkouts cannot bypass the ratchet. For offline local runs,
+    the suppression check is skipped with a warning appended to *warnings* (if
+    provided) rather than failing closed, avoiding disruption to offline
+    developer workflows and pre-commit hooks when base history is absent.
     To enforce suppression verification locally, pass an explicit
     ``--base-ref`` pointing to a valid local git ref.
     """
@@ -576,7 +581,9 @@ def compare_baseline_suppressions(
         if warnings is not None:
             warnings.append(
                 "WARNING: baseline ratchet skipped suppression check: "
-                "cannot verify new non-ceiling baseline suppressions without a base git ref"
+                "cannot verify new non-ceiling baseline suppressions without a base git ref. "
+                "Local runs skip to avoid blocking offline commits; "
+                "pass --base-ref <ref> to enforce locally, or rely on CI enforcement."
             )
         return []
 
@@ -882,7 +889,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--base-ref",
         default=None,
-        help="Git ref of the base branch (default: auto-detect)",
+        help=(
+            "Git ref of the base branch (default: auto-detect). "
+            "Pass explicitly to enforce non-ceiling suppression checks locally "
+            "when running offline without a tracked base ref."
+        ),
     )
     args = parser.parse_args(argv)
     exit_code, messages = check_repo(REPO_ROOT, base_ref=args.base_ref)

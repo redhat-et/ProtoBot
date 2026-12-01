@@ -703,6 +703,7 @@ class CompareBaselineSuppressionsTests(unittest.TestCase):
             "cannot verify new non-ceiling baseline suppressions without a base git ref",
             warnings[0],
         )
+        self.assertIn("pass --base-ref", warnings[0])
 
     def test_missing_base_git_ref_with_no_new_suppressions_passes(self) -> None:
         """Pass when base_git_ref is None but no new suppressions were added."""
@@ -1949,6 +1950,21 @@ class CheckRepoTests(unittest.TestCase):
             exit_code, messages = checker.check_repo(self.root)
             self.assertEqual(0, exit_code)
             self.assertIn("shallow push checkout lacks base history", messages[0])
+
+    def test_cli_base_ref_help_documents_suppression_enforcement(self) -> None:
+        """Verify that --base-ref help documents local non-ceiling suppression enforcement."""
+        stdout = io.StringIO()
+        with (
+            contextlib.redirect_stdout(stdout),
+            self.assertRaises(SystemExit) as cm,
+        ):
+            checker.main(["--help"])
+
+        self.assertEqual(0, cm.exception.code)
+        help_text = stdout.getvalue()
+        self.assertIn("--base-ref", help_text)
+        self.assertIn("enforce non-ceiling suppression checks", help_text)
+        self.assertIn("locally when running offline", help_text)
 
 
 if __name__ == "__main__":
