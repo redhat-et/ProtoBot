@@ -15,10 +15,10 @@ pinned Python hook dependencies from PyPI.
 
 The wrapper script `scripts/lint.py` runs every existing configuration. The CI
 configuration, `.github/pre-commit-ci.yaml`, holds hooks that need a VCS clone.
-Therefore a `scripts/lint.py` run needs network access or a warm hook cache.
-The `--online` flag allows zizmor's online audits only. When the cache is cold
-and network access is unavailable, run the direct gate command instead of
-`scripts/lint.py`.
+Therefore a `scripts/lint.py` run needs VCS access or a warm hook cache. The
+`--online` flag allows zizmor's online audits only. When the cache is cold and
+VCS access is unavailable while PyPI stays reachable, run the direct gate
+command instead of `scripts/lint.py`.
 
 A developer who wants a warm cache runs `pre-commit install-hooks` for the
 gate configuration and
@@ -35,7 +35,8 @@ for the branch-sync pre-script in issue #549.
 A local `pre_script` replaces the base value instead of chaining, so a new
 pre-script must run the base script itself. Fullsend fetches the base
 `pre_script` from the pinned tag. The `#sha256=` fragment covers the harness
-YAML only, not the script.
+YAML only, not the script. Pinning the inherited script content is tracked in
+[issue #646](https://github.com/redhat-et/ProtoBot/issues/646).
 
 ## Version pin
 

@@ -75,30 +75,150 @@ class HarnessOverlayTests(unittest.TestCase):
     )
 
     # The overlay mapping keys that seeded the sandbox with host
-    # files or a pinned PRE_COMMIT_HOME, in block or flow-mapping
-    # form. The lookbehind rejects a name glued into a longer one
-    # (check-host_files.sh), and the colon rules out prose that
-    # names a key without mapping it.
+    # files or a pinned PRE_COMMIT_HOME. A key counts only in a
+    # mapping-key position: at the start of a line (optionally
+    # after a sequence dash), or directly after a flow-sequence,
+    # flow-mapping, or comma opener. Scalar values that name a
+    # retired key ('echo "host_files: old"') and names glued into
+    # a longer one (check-host_files.sh) hold no such position, so
+    # they do not match.
     _RETIRED_KEY_PATTERN = re.compile(
-        r"""(?<![\w-])(?:host_files|PRE_COMMIT_HOME)["']?\s*:"""
+        r"""(?m)(?:^\s*(?:-\s+)?|(?<=[\[{,]))"""
+        r"""\s*["']?(?:host_files|PRE_COMMIT_HOME)["']?\s*:"""
     )
 
-    def test_overlays_carry_no_retired_cache_bootstrap(self) -> None:
-        for name in self._OVERLAYS:
-            with self.subTest(overlay=name):
-                text = (checker.REPO_ROOT / name).read_text(encoding="utf-8")
-                # Drop full-line comments only: a "#" inside a quoted
-                # scalar ("#status") is data, so cutting a line at
-                # its first "#" could hide a retired key.
-                uncommented = "\n".join(
-                    line
-                    for line in text.splitlines()
-                    if not line.lstrip().startswith("#")
+    @classmethod
+    def _overlay_violations(cls) -> dict[str, list[str]]:
+        """Return every retired-bootstrap violation of every overlay.
+
+        The result maps an overlay that holds violations to its list
+        of violations, so a clean overlay has no entry. The overlays
+        are read through ``checker.REPO_ROOT`` so the fixture tests
+        can point the same guard at temporary overlays.
+        """
+        violations: dict[str, list[str]] = {}
+        for name in cls._OVERLAYS:
+            text = (checker.REPO_ROOT / name).read_text(encoding="utf-8")
+            # Drop full-line comments only: a "#" inside a quoted
+            # scalar ("#status") is data, so cutting a line at
+            # its first "#" could hide a retired key.
+            uncommented = "\n".join(
+                line for line in text.splitlines() if not line.lstrip().startswith("#")
+            )
+            found = [
+                f"retired script reference: {script}"
+                for script in cls._RETIRED_SCRIPT_NAMES
+                if script in uncommented
+            ]
+            key = cls._RETIRED_KEY_PATTERN.search(uncommented)
+            if key is not None:
+                found.append(f"retired mapping key: {key.group(0).strip()!r}")
+            if found:
+                violations[name] = found
+        return violations
+
+    def test_retired_key_pattern_matches_only_mapping_keys(self) -> None:
+        # A retired key counts only in a mapping-key position: a
+        # block key (alone or after a sequence dash) or a flow key
+        # (after "{", "[", or ","). Scalar values that name the key
+        # and names glued into a longer one must not match.
+        for text, matches in (
+            ("PRE_COMMIT_HOME: /x", True),
+            ("host_files:", True),
+            ("  - host_files: []", True),
+            ('sandbox: {"PRE_COMMIT_HOME": "/x"}', True),
+            ("{host_files: []}", True),
+            ("pre_script: 'echo \"host_files: old\"'", False),
+            ("pre_script: scripts/check-host_files.sh", False),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    matches, self._RETIRED_KEY_PATTERN.search(text) is not None
                 )
-                for script in self._RETIRED_SCRIPT_NAMES:
-                    with self.subTest(script=script):
-                        self.assertNotIn(script, uncommented)
-                self.assertNotRegex(uncommented, self._RETIRED_KEY_PATTERN)
+
+    def test_overlays_carry_no_retired_cache_bootstrap(self) -> None:
+        self.assertEqual({}, self._overlay_violations())
+
+
+class HarnessOverlayGuardFixtureTests(unittest.TestCase):
+    """The overlay guard gives the correct verdict on fixture overlays.
+
+    ``HarnessOverlayTests`` proves that the shipped overlays are
+    clean. These cases prove the guard logic itself: each case
+    writes both overlays under a temporary ``checker.REPO_ROOT``
+    and runs the same guard, so the fixture exercises the real
+    code path — overlay discovery, comment handling, retired
+    script names, and the mapping-key pattern — not a copy of it.
+    """
+
+    def _guard_violations(self, code: str, fix: str) -> dict[str, list[str]]:
+        """Write both fixture overlays and run the real guard on them."""
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        root = Path(temporary_directory.name).resolve()
+        harness = root / ".fullsend" / "harness"
+        harness.mkdir(parents=True)
+        (harness / "code.yaml").write_text(code, encoding="utf-8")
+        (harness / "fix.yaml").write_text(fix, encoding="utf-8")
+        with patch.object(checker, "REPO_ROOT", root):
+            return HarnessOverlayTests._overlay_violations()
+
+    def test_guard_verdicts_on_fixture_overlays(self) -> None:
+        # A legitimate overlay: a base pin, a local pre-script, and
+        # scalar text that names a retired key without mapping it.
+        clean = (
+            'base: "https://example.invalid/harness/code.yaml"\n'
+            "pre_script: scripts/pre-fix.sh\n"
+            "post_script: 'echo \"host_files: old\"'\n"
+            "env:\n"
+            "    sandbox:\n"
+            '        TIMEOUT_SECONDS: "2700"\n'
+        )
+        # The retired forms: a nested block key, a flow-mapping key,
+        # a retired pre-script reference, and a full-line comment.
+        block_key = clean + "        PRE_COMMIT_HOME: /opt/cache\n"
+        flow_key = clean + '        CACHE: {"PRE_COMMIT_HOME": "/opt/cache"}\n'
+        retired_script = clean.replace(
+            "pre_script: scripts/pre-fix.sh",
+            "pre_script: scripts/pre-fix-cache.sh",
+        )
+        comment = clean + "# PRE_COMMIT_HOME is no longer pinned here.\n"
+        # Each expectation pairs an overlay that must be reported
+        # with the retired artifact its violation must name.
+        for case, code, fix, expected in (
+            ("legitimate content passes", clean, clean, ()),
+            (
+                "a block retired key in code.yaml fails",
+                block_key,
+                clean,
+                ((".fullsend/harness/code.yaml", "PRE_COMMIT_HOME"),),
+            ),
+            (
+                "a flow retired key in fix.yaml fails",
+                clean,
+                flow_key,
+                ((".fullsend/harness/fix.yaml", "PRE_COMMIT_HOME"),),
+            ),
+            (
+                "a retired script reference fails",
+                retired_script,
+                clean,
+                ((".fullsend/harness/code.yaml", "pre-fix-cache"),),
+            ),
+            (
+                "a full-line comment naming PRE_COMMIT_HOME passes",
+                comment,
+                comment,
+                (),
+            ),
+        ):
+            with self.subTest(case=case):
+                violations = self._guard_violations(code, fix)
+                self.assertEqual(
+                    [overlay for overlay, _ in expected], sorted(violations)
+                )
+                for overlay, token in expected:
+                    self.assertIn(token, " ".join(violations[overlay]))
 
 
 class AnyAlwaysRunTests(unittest.TestCase):
@@ -465,6 +585,7 @@ class MainEnvironmentTests(unittest.TestCase):
         env = dict(os.environ)
         env.pop("ZIZMOR_NO_ONLINE_AUDITS", None)
         env.pop("CI", None)
+        env.pop("PRE_COMMIT_HOME", None)
         return env
 
     def test_offline_run_sets_the_zizmor_flag(self) -> None:
@@ -475,6 +596,30 @@ class MainEnvironmentTests(unittest.TestCase):
             mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
             checker.main(["--all-files"])
             self.assertEqual("true", os.environ.get("ZIZMOR_NO_ONLINE_AUDITS"))
+
+    def test_offline_preserves_a_caller_pre_commit_home(self) -> None:
+        # The cache bootstrap is retired (#581): an offline run must
+        # leave a caller-set PRE_COMMIT_HOME alone.
+        sentinel = "/tmp/opencode/sentinel-pre-commit-home"
+        with (
+            patch.dict(os.environ, self._clean_env(), clear=True),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            os.environ["PRE_COMMIT_HOME"] = sentinel
+            checker.main(["--all-files"])
+            self.assertEqual(sentinel, os.environ.get("PRE_COMMIT_HOME"))
+
+    def test_offline_leaves_an_unset_pre_commit_home_unset(self) -> None:
+        # The mirror of the case above: no caller value means the
+        # wrapper must not create one.
+        with (
+            patch.dict(os.environ, self._clean_env(), clear=True),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            checker.main(["--all-files"])
+            self.assertNotIn("PRE_COMMIT_HOME", os.environ)
 
     def test_online_does_not_force_zizmor_offline(self) -> None:
         with (

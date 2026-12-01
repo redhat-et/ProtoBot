@@ -22,6 +22,9 @@
 #     default scope;
 #   * ZIZMOR_NO_ONLINE_AUDITS is exported correctly for offline and
 #     --online runs;
+#   * PRE_COMMIT_HOME stays the caller's: a set value passes through
+#     unchanged and an unset value stays unset (#581 retired the
+#     wrapper's cache bootstrap);
 #   * this repository's own `repo: local` `language: system` hooks
 #     still run correctly through the full wrapper -> pre-commit ->
 #     local-hook chain. gofmt and go-vet moved to
@@ -71,6 +74,9 @@ WARM_CACHE="${WORKDIR}/warm-cache"
 STUB_BIN="${WORKDIR}/stub-bin"
 STUB_CAPTURE="${WORKDIR}/stub-capture"
 PARITY_CACHE="${WORKDIR}/parity-cache"
+# A caller PRE_COMMIT_HOME value that the wrapper must preserve
+# (#581); run_with_stub exports it.
+SENTINEL_HOME="${WORKDIR}/sentinel-home"
 
 # Track fixture files created in the repo so they are cleaned up even
 # if the script is interrupted.
@@ -127,7 +133,9 @@ done < <(find "${WARM_CACHE}" -name pyvenv.cfg -type f)
 
 # A stub `pre-commit` placed ahead of the real one on PATH. Records the
 # argv it was called with (one per line) and the environment variables
-# the wrapper is responsible for, then exits with $STUB_EXIT_CODE.
+# under test — ZIZMOR_NO_ONLINE_AUDITS, which the wrapper sets offline,
+# and PRE_COMMIT_HOME, which the wrapper must leave alone (#581) —
+# then exits with $STUB_EXIT_CODE.
 mkdir -p "${STUB_BIN}"
 cat > "${STUB_BIN}/pre-commit" <<'STUB'
 #!/usr/bin/env python3
@@ -139,6 +147,7 @@ with open(os.path.join(capture_dir, "argv"), "w") as fh:
     fh.write("\n".join(sys.argv) + "\n")
 with open(os.path.join(capture_dir, "env"), "w") as fh:
     fh.write("ZIZMOR_NO_ONLINE_AUDITS=" + os.environ.get("ZIZMOR_NO_ONLINE_AUDITS", "<unset>") + "\n")
+    fh.write("PRE_COMMIT_HOME=" + os.environ.get("PRE_COMMIT_HOME", "<unset>") + "\n")
 sys.exit(int(os.environ.get("STUB_EXIT_CODE", "0")))
 STUB
 chmod +x "${STUB_BIN}/pre-commit"
@@ -156,14 +165,29 @@ fail_test() {
 }
 
 # Run lint.py against the real configurations through the stub
-# `pre-commit`.
+# `pre-commit`. The caller's PRE_COMMIT_HOME is set to the sentinel
+# value so the captured environment can prove that the wrapper
+# preserves a caller-set value (#581).
 run_with_stub() {
     rm -rf "${STUB_CAPTURE}"
     mkdir -p "${STUB_CAPTURE}"
     local rc=0
     PATH="${STUB_BIN}:${PATH}" \
         STUB_CAPTURE_DIR="${STUB_CAPTURE}" \
+        PRE_COMMIT_HOME="${SENTINEL_HOME}" \
         env -u CI "${PYTHON}" "${LINT}" "$@" >/dev/null 2>&1 || rc=$?
+    return "${rc}"
+}
+
+# The same run with no caller PRE_COMMIT_HOME: the wrapper must not
+# set one where the caller had none (#581).
+run_with_stub_unset_home() {
+    rm -rf "${STUB_CAPTURE}"
+    mkdir -p "${STUB_CAPTURE}"
+    local rc=0
+    PATH="${STUB_BIN}:${PATH}" \
+        STUB_CAPTURE_DIR="${STUB_CAPTURE}" \
+        env -u CI -u PRE_COMMIT_HOME "${PYTHON}" "${LINT}" "$@" >/dev/null 2>&1 || rc=$?
     return "${rc}"
 }
 
@@ -248,18 +272,34 @@ fi
 echo ""
 echo "── Environment propagation ───────────────────────────────"
 
+# The wrapper owns ZIZMOR_NO_ONLINE_AUDITS but not PRE_COMMIT_HOME
+# (#581 retired the cache bootstrap): a caller-set value must pass
+# through unchanged, and an unset one must stay unset. The sentinel
+# directory is the caller value; the stub replaces pre-commit, so
+# no run reads it.
+mkdir -p "${SENTINEL_HOME}"
+
 run_with_stub --all-files
-if captured_env | grep -qF "ZIZMOR_NO_ONLINE_AUDITS=true"; then
-    pass_test "offline runs export ZIZMOR_NO_ONLINE_AUDITS=true"
+if captured_env | grep -qF "ZIZMOR_NO_ONLINE_AUDITS=true" \
+    && captured_env | grep -qx "PRE_COMMIT_HOME=${SENTINEL_HOME}"; then
+    pass_test "offline runs export ZIZMOR_NO_ONLINE_AUDITS=true and preserve a caller PRE_COMMIT_HOME"
 else
     fail_test "env-offline" "unexpected env: $(captured_env | tr '\n' ' ')"
 fi
 
 run_with_stub --all-files --online
-if captured_env | grep -qF "ZIZMOR_NO_ONLINE_AUDITS=<unset>"; then
-    pass_test "--online does not force ZIZMOR_NO_ONLINE_AUDITS"
+if captured_env | grep -qF "ZIZMOR_NO_ONLINE_AUDITS=<unset>" \
+    && captured_env | grep -qx "PRE_COMMIT_HOME=${SENTINEL_HOME}"; then
+    pass_test "--online does not force ZIZMOR_NO_ONLINE_AUDITS and preserves a caller PRE_COMMIT_HOME"
 else
     fail_test "env-online" "unexpected env: $(captured_env | tr '\n' ' ')"
+fi
+
+run_with_stub_unset_home --all-files
+if captured_env | grep -qx "PRE_COMMIT_HOME=<unset>"; then
+    pass_test "offline runs leave an unset PRE_COMMIT_HOME unset"
+else
+    fail_test "env-unset-home" "unexpected env: $(captured_env | tr '\n' ' ')"
 fi
 
 # ── Local hook wiring (offline execution with a warm cache) ──────
