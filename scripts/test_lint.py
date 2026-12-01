@@ -5286,15 +5286,19 @@ class CheckScriptCliCompatibilityTests(unittest.TestCase):
         )
         return check_scripts
 
+    @staticmethod
+    def _run(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(script), *args],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
     def test_check_scripts_support_help(self) -> None:
         for script in self._check_scripts():
             with self.subTest(script=script.name):
-                result = subprocess.run(
-                    [sys.executable, str(script), "--help"],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
+                result = self._run(script, "--help")
                 self.assertEqual(
                     result.returncode,
                     0,
@@ -5310,12 +5314,7 @@ class CheckScriptCliCompatibilityTests(unittest.TestCase):
         # is used so checkers that process Go source do not fail on it.
         for script in self._check_scripts():
             with self.subTest(script=script.name):
-                result = subprocess.run(
-                    [sys.executable, str(script), "dummy_file.txt"],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
+                result = self._run(script, "dummy_file.txt")
                 self.assertNotEqual(
                     result.returncode,
                     2,
@@ -5332,12 +5331,7 @@ class CheckScriptCliCompatibilityTests(unittest.TestCase):
     def test_check_scripts_reject_unknown_flags(self) -> None:
         for script in self._check_scripts():
             with self.subTest(script=script.name):
-                result = subprocess.run(
-                    [sys.executable, str(script), "--bogus-flag"],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
+                result = self._run(script, "--bogus-flag")
                 self.assertEqual(
                     result.returncode,
                     2,
