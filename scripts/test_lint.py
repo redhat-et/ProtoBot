@@ -34,6 +34,11 @@ def _init_repo(repo: Path) -> None:
     _git(repo, "config", "user.email", "lint@example.com")
     _git(repo, "config", "user.name", "Lint Test")
     _git(repo, "config", "commit.gpgsign", "false")
+    # A global commit-msg hook must not reject fixture commits when
+    # test-lint-wrapper runs for an overlay-only change.
+    no_hooks = repo / ".git" / "no-hooks"
+    no_hooks.mkdir()
+    _git(repo, "config", "core.hooksPath", str(no_hooks))
 
 
 class HarnessOverlayTests(unittest.TestCase):
@@ -46,7 +51,11 @@ class HarnessOverlayTests(unittest.TestCase):
     only the retired bootstrap artifacts, not any local pre-script.
     Like the workflow contract tests below, the check parses file
     text so it needs no PyYAML (the gate runs this file as a
-    ``language: system`` hook).
+    ``language: system`` hook). Only full-line comments are dropped,
+    so a ``#`` inside a quoted scalar cannot hide a retired key;
+    retired script and module names are matched as plain strings,
+    and retired mapping keys are matched as a pattern that catches
+    block and flow-mapping keys.
     """
 
     _OVERLAYS = (
@@ -54,32 +63,42 @@ class HarnessOverlayTests(unittest.TestCase):
         ".fullsend/harness/fix.yaml",
     )
 
-    # Retired bootstrap artifacts: the two pre-script wrappers, the
-    # cache builder they invoked, and the overlay keys that seeded
-    # the sandbox with host files or a pinned PRE_COMMIT_HOME.
-    _RETIRED_BOOTSTRAP_KEYS = (
+    # Retired bootstrap artifacts: the two pre-script wrappers and
+    # the cache builder they invoked. These names appear only as
+    # script or module references, so they are matched as plain
+    # strings.
+    _RETIRED_SCRIPT_NAMES = (
         "pre-code-cache",
         "pre-fix-cache",
         "pre_commit_cache",
         "pre-commit-cache",
-        "host_files",
-        "PRE_COMMIT_HOME",
+    )
+
+    # The overlay mapping keys that seeded the sandbox with host
+    # files or a pinned PRE_COMMIT_HOME, in block or flow-mapping
+    # form. The lookbehind rejects a name glued into a longer one
+    # (check-host_files.sh), and the colon rules out prose that
+    # names a key without mapping it.
+    _RETIRED_KEY_PATTERN = re.compile(
+        r"""(?<![\w-])(?:host_files|PRE_COMMIT_HOME)["']?\s*:"""
     )
 
     def test_overlays_carry_no_retired_cache_bootstrap(self) -> None:
         for name in self._OVERLAYS:
             with self.subTest(overlay=name):
                 text = (checker.REPO_ROOT / name).read_text(encoding="utf-8")
-                # Comments are stripped (each line is cut at its first
-                # "#") so a comment that mentions a retired name in
-                # prose, for example "# The sandbox no longer overrides
-                # PRE_COMMIT_HOME.", does not trip the guard.
+                # Drop full-line comments only: a "#" inside a quoted
+                # scalar ("#status") is data, so cutting a line at
+                # its first "#" could hide a retired key.
                 uncommented = "\n".join(
-                    line.split("#", 1)[0] for line in text.splitlines()
+                    line
+                    for line in text.splitlines()
+                    if not line.lstrip().startswith("#")
                 )
-                for key in self._RETIRED_BOOTSTRAP_KEYS:
-                    with self.subTest(key=key):
-                        self.assertNotIn(key, uncommented)
+                for script in self._RETIRED_SCRIPT_NAMES:
+                    with self.subTest(script=script):
+                        self.assertNotIn(script, uncommented)
+                self.assertNotRegex(uncommented, self._RETIRED_KEY_PATTERN)
 
 
 class AnyAlwaysRunTests(unittest.TestCase):
