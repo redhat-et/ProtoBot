@@ -169,6 +169,62 @@ func runTestGit(t *testing.T, root string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+func TestOutputAndResolveCommit(t *testing.T) {
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+
+	out, err := Output(root, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("Output failed: %v", err)
+	}
+	headSHA := strings.TrimSpace(string(out))
+	if len(headSHA) == 0 {
+		t.Fatal("empty SHA from Output")
+	}
+
+	commit, err := ResolveCommit(root, "HEAD")
+	if err != nil {
+		t.Fatalf("ResolveCommit(HEAD) failed: %v", err)
+	}
+	if commit != headSHA {
+		t.Fatalf("ResolveCommit = %q, want %q", commit, headSHA)
+	}
+
+	if _, err := ResolveCommit(root, "nonexistent-ref"); err == nil {
+		t.Fatal("expected error resolving nonexistent ref")
+	}
+
+	if _, err := Output(root, "not-a-git-command"); err == nil {
+		t.Fatal("expected error running invalid git command")
+	}
+}
+
+func TestRequireCheckoutRoot(t *testing.T) {
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+
+	if err := RequireCheckoutRoot(root); err != nil {
+		t.Fatalf("RequireCheckoutRoot(root) failed: %v", err)
+	}
+
+	sub := filepath.Join(root, "subdir")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RequireCheckoutRoot(sub); err == nil {
+		t.Fatal("expected error for subdirectory of git checkout")
+	} else if !strings.Contains(err.Error(), "not the root of a git checkout") {
+		t.Fatalf("unexpected error message: %v", err)
+	}
+
+	nonGit := t.TempDir()
+	if err := RequireCheckoutRoot(nonGit); err == nil {
+		t.Fatal("expected error for non-git directory")
+	} else if !strings.Contains(err.Error(), "not a git checkout") {
+		t.Fatalf("unexpected error message: %v", err)
+	}
+}
+
 func TestGitCommandPrependsIsolationArgs(t *testing.T) {
 	cmd := Command("-C", "/repo", "status")
 	want := []string{

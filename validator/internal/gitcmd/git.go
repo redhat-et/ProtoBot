@@ -4,8 +4,11 @@
 package gitcmd
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -53,6 +56,62 @@ func Command(args ...string) *exec.Cmd {
 	command := exec.Command("git", append(isolationArgs(), args...)...)
 	command.Env = Environ(os.Environ())
 	return command
+}
+
+// Output runs Git with args in dir and returns stdout, or an error with
+// stderr if Git exited nonzero.
+func Output(dir string, args ...string) ([]byte, error) {
+	cmd := Command(append([]string{"-C", dir}, args...)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return nil, fmt.Errorf("%w: %s", err, msg)
+		}
+		return nil, err
+	}
+	return out, nil
+}
+
+// ResolveCommit resolves ref in dir to a full commit SHA.
+func ResolveCommit(dir, ref string) (string, error) {
+	out, err := Output(dir, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	commit := strings.TrimSpace(string(out))
+	if commit == "" {
+		return "", fmt.Errorf("not a commit")
+	}
+	return commit, nil
+}
+
+// RequireCheckoutRoot returns an error if dir is not the root of a Git
+// checkout.
+func RequireCheckoutRoot(dir string) error {
+	inside, err := Output(dir, "rev-parse", "--is-inside-work-tree")
+	if err != nil || strings.TrimSpace(string(inside)) != "true" {
+		return fmt.Errorf("target is not a git checkout")
+	}
+	toplevel, err := Output(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return fmt.Errorf("target is not a git checkout")
+	}
+	root := strings.TrimSpace(string(toplevel))
+	if !samePath(dir, root) {
+		return fmt.Errorf("target is not the root of a git checkout")
+	}
+	return nil
+}
+
+func samePath(a, b string) bool {
+	as, errA := os.Stat(a)
+	bs, errB := os.Stat(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return os.SameFile(as, bs)
 }
 
 // Environ returns env without the variables that redirect Git, plus the

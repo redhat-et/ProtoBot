@@ -72,11 +72,11 @@ func Read(target, ref string, opts Options) (layout.Snapshot, []layout.Diagnosti
 	if err != nil {
 		return layout.Snapshot{}, nil, &Error{Code: CodeReadFailed, Message: fmt.Sprintf("cannot resolve checkout path: %s", err)}
 	}
-	if err := requireCheckoutRoot(absolute); err != nil {
+	if err := gitcmd.RequireCheckoutRoot(absolute); err != nil {
 		return layout.Snapshot{}, nil, &Error{Code: CodeReadFailed, Message: err.Error()}
 	}
 
-	commit, err := resolveCommit(absolute, ref)
+	commit, err := gitcmd.ResolveCommit(absolute, ref)
 	if err != nil {
 		return layout.Snapshot{}, nil, &Error{Code: CodeNotFound, Message: fmt.Sprintf("comparison base %q is not a commit in the checkout", ref)}
 	}
@@ -146,7 +146,7 @@ func emptyBaseNote(ref string) []layout.Diagnostic {
 }
 
 func checkSelfComparison(target, commit, ref string, opts Options) *Error {
-	headCommit, err := resolveCommit(target, "HEAD")
+	headCommit, err := gitcmd.ResolveCommit(target, "HEAD")
 	if err != nil {
 		return &Error{Code: CodeReadFailed, Message: fmt.Sprintf("cannot resolve target checkout HEAD: %s", err)}
 	}
@@ -159,36 +159,8 @@ func checkSelfComparison(target, commit, ref string, opts Options) *Error {
 	return nil
 }
 
-func requireCheckoutRoot(target string) error {
-	inside, err := gitOutput(target, "rev-parse", "--is-inside-work-tree")
-	if err != nil || strings.TrimSpace(string(inside)) != "true" {
-		return fmt.Errorf("target is not a git checkout")
-	}
-	toplevel, err := gitOutput(target, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return fmt.Errorf("target is not a git checkout")
-	}
-	root := strings.TrimSpace(string(toplevel))
-	if !samePath(target, root) {
-		return fmt.Errorf("target is not the root of a git checkout")
-	}
-	return nil
-}
-
-func resolveCommit(target, ref string) (string, error) {
-	out, err := gitOutput(target, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
-	if err != nil {
-		return "", err
-	}
-	commit := strings.TrimSpace(string(out))
-	if commit == "" {
-		return "", fmt.Errorf("not a commit")
-	}
-	return commit, nil
-}
-
 func checkTreeContainer(target, commit, ref, repoPath string) (bool, []layout.Diagnostic) {
-	out, err := gitOutput(target, "ls-tree", "-z", commit, repoPath)
+	out, err := gitcmd.Output(target, "ls-tree", "-z", commit, repoPath)
 	if err != nil {
 		return false, []layout.Diagnostic{{Code: CodeReadFailed, Message: fmt.Sprintf("cannot read comparison base %q: %s", ref, err)}}
 	}
@@ -207,7 +179,7 @@ func checkTreeContainer(target, commit, ref, repoPath string) (bool, []layout.Di
 }
 
 func listRequirements(target, commit, ref string) ([]treeEntry, []layout.Diagnostic, error) {
-	out, err := gitOutput(target, "ls-tree", "-r", "--full-tree", "-z", "-l", commit, "--", layout.RequirementsDir)
+	out, err := gitcmd.Output(target, "ls-tree", "-r", "--full-tree", "-z", "-l", commit, "--", layout.RequirementsDir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -373,27 +345,4 @@ func safeRepoPath(p string) bool {
 		return false
 	}
 	return p == layout.RequirementsDir || strings.HasPrefix(p, layout.RequirementsDir+"/")
-}
-
-func samePath(a, b string) bool {
-	as, errA := os.Stat(a)
-	bs, errB := os.Stat(b)
-	if errA != nil || errB != nil {
-		return filepath.Clean(a) == filepath.Clean(b)
-	}
-	return os.SameFile(as, bs)
-}
-
-func gitOutput(dir string, args ...string) ([]byte, error) {
-	cmd := gitcmd.Command(append([]string{"-C", dir}, args...)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return nil, fmt.Errorf("%w: %s", err, msg)
-		}
-		return nil, err
-	}
-	return out, nil
 }
