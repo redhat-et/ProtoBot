@@ -108,7 +108,61 @@ def discover_active_requirements(requirements_dir: Path) -> list[str]:
     return sorted(active_ids)
 
 
-def read_commit_sha(repo_root: Path) -> str:
+def _input_pathspecs(repo_root: Path, features: str) -> list[str]:
+    """Return repository-relative paths that feed evidence collection."""
+    repo = repo_root.resolve()
+    feature_path = Path(features)
+    if not feature_path.is_absolute():
+        feature_path = repo / "tests" / "gherkin" / feature_path
+
+    paths = (repo / "spec" / "requirements", feature_path)
+    pathspecs: list[str] = []
+    for path in paths:
+        try:
+            pathspecs.append(str(path.resolve().relative_to(repo)))
+        except ValueError as exc:
+            raise EvidenceError(
+                f"evidence input is outside the repository: {path}"
+            ) from exc
+    return pathspecs
+
+
+def _reject_ignored_inputs(repo_root: Path, features: str) -> None:
+    """Reject ignored files under the inputs that collection reads from disk."""
+    try:
+        completed = subprocess.run(
+            [
+                "git",
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--",
+                *_input_pathspecs(repo_root, features),
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise EvidenceError(f"cannot inspect ignored inputs: {exc}") from exc
+
+    ignored = completed.stdout.strip()
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or ignored
+        raise EvidenceError(
+            f"cannot inspect ignored inputs{': ' + detail if detail else ''}"
+        )
+    if ignored:
+        first = ignored.splitlines()[0]
+        raise EvidenceError(
+            f"ignored input files would enter the evidence report: {first}"
+        )
+
+
+def read_commit_sha(repo_root: Path, features: str = "features") -> str:
     """Return the exact commit SHA of a clean checkout at *repo_root*.
 
     Running against a dirty worktree would attribute working-tree results to
@@ -153,6 +207,7 @@ def read_commit_sha(repo_root: Path) -> str:
             "working tree has uncommitted changes; "
             "exact-SHA evidence requires a clean checkout"
         )
+    _reject_ignored_inputs(repo_root, features)
     return sha
 
 
@@ -369,7 +424,7 @@ def generate_report(repo_root: Path, features: str) -> dict[str, Any]:
     """Collect inputs and generate one evidence report."""
     errors: list[str] = []
     try:
-        commit_sha: str | None = read_commit_sha(repo_root)
+        commit_sha: str | None = read_commit_sha(repo_root, features)
     except EvidenceError as exc:
         commit_sha = None
         errors.append(str(exc))

@@ -462,6 +462,47 @@ class ReadCommitShaTests(unittest.TestCase):
             with self.assertRaisesRegex(generator.EvidenceError, "uncommitted changes"):
                 generator.read_commit_sha(root)
 
+    def test_rejects_ignored_feature_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            (root / ".git" / "info" / "exclude").write_text(
+                "*.feature\n", encoding="utf-8"
+            )
+            feature = root / "tests" / "gherkin" / "features" / "ignored.feature"
+            feature.parent.mkdir(parents=True)
+            feature.write_text("Feature: ignored\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(generator.EvidenceError, "ignored input files"):
+                generator.read_commit_sha(root)
+
+    def test_rejects_ignored_requirement_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            (root / ".git" / "info" / "exclude").write_text(
+                "*.yaml\n", encoding="utf-8"
+            )
+            requirement = root / "spec" / "requirements" / "ignored.yaml"
+            requirement.parent.mkdir(parents=True)
+            requirement.write_text(
+                "id: REQ-A-00001\nstatus: active\n", encoding="utf-8"
+            )
+
+            with self.assertRaisesRegex(generator.EvidenceError, "ignored input files"):
+                generator.read_commit_sha(root)
+
+    def test_allows_ignored_generated_output_outside_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            (root / ".git" / "info" / "exclude").write_text(
+                "evidence-report.json\n", encoding="utf-8"
+            )
+            (root / "evidence-report.json").write_text("{}\n", encoding="utf-8")
+
+            generator.read_commit_sha(root)
+
     @staticmethod
     def _commit_file(root: Path) -> None:
         for args in (
