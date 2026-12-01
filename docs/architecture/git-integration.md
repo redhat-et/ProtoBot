@@ -656,7 +656,9 @@ report is a view of the Finding Ledger.
 
 - CI runs the V2 specification validator on pull requests that target
   `main`, on merge groups, and on pushes except pushes to
-  `gh-readonly-queue/**`. The `V2 specification validator` job runs
+  `gh-readonly-queue/**` and `agent/**`. An `agent/**` branch exists
+  to back a pull request, and CI validates that pull request, so a
+  push run is redundant. The `V2 specification validator` job runs
   `scripts/check_spec_validator.py`, which selects the comparison base with
   `scripts/select_comparison_base.py` and fails closed when an event requires
   a base that Git cannot resolve. The validator checks the requirement and
