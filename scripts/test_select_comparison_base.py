@@ -324,6 +324,11 @@ class WorkflowBindingTests(unittest.TestCase):
         self.assertIn("gofmt -l", step["run"])
         self.assertEqual("${{ inputs.module-path }}", step["working-directory"])
 
+    def test_action_formatting_check_excludes_vendor(self) -> None:
+        run = self._action_step("Check formatting")["run"]
+        self.assertIn("-not -path '*/vendor/*'", run)
+        self.assertNotIn("gofmt -l .", run)
+
     def test_action_lints_the_module(self) -> None:
         lint = self._action_step("Run golangci-lint")
         self.assertEqual("${{ inputs.module-path }}", lint["with"]["working-directory"])
