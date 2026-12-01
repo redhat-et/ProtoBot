@@ -266,7 +266,7 @@ repos:
         entry: python3 scripts/test_lint.py
         language: system
         pass_filenames: false
-        files: ^(scripts/(lint|test_lint|ci|test_ci)\.py|\.github/workflows/ci-workflow\.yaml)$
+        files: ^(scripts/(lint|test_lint|ci|test_ci)\.py|\.github/workflows/ci-workflow\.yaml|\.fullsend/harness/[^/]+\.ya?ml)$
       - id: validator-spec-parity
         name: validator-spec-parity
         entry: python3 scripts/check_validator_spec_parity.py

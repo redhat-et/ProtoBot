@@ -12,23 +12,23 @@
 # -a` against the genuine hook repositories. This suite instead
 # verifies the wrapper's own contract:
 #
-#   * the offline cache pre-flight fails closed with an actionable
-#     message when a hook repository/revision or local hook dependency
-#     environment is missing, and is skipped entirely with --online;
 #   * --check-parity validates both configurations
 #     (.pre-commit-config.yaml and .github/pre-commit-ci.yaml; a
-#     missing CI configuration is merge skew and is skipped) and the
-#     cache without running any hooks;
+#     missing CI configuration is merge skew and is skipped) with the
+#     real `pre-commit`, without running any hooks;
 #   * --all-files / --files / bare invocation translate to one
 #     `pre-commit run --config <path> <scope>` invocation per existing
 #     configuration, including the changed-vs-HEAD (not staged-only)
 #     default scope;
-#   * ZIZMOR_NO_ONLINE_AUDITS and PRE_COMMIT_HOME are exported
-#     correctly for offline and --online runs;
+#   * ZIZMOR_NO_ONLINE_AUDITS is exported correctly for offline and
+#     --online runs;
+#   * PRE_COMMIT_HOME stays the caller's: a set value passes through
+#     unchanged and an unset value stays unset (#581 retired the
+#     wrapper's cache bootstrap);
 #   * this repository's own `repo: local` `language: system` hooks
 #     still run correctly through the full wrapper -> pre-commit ->
-#     local-hook chain once the cache is warm. gofmt and go-vet moved
-#     to .github/pre-commit-ci.yaml in the ADR-0005 cutover, so their
+#     local-hook chain. gofmt and go-vet moved to
+#     .github/pre-commit-ci.yaml in the ADR-0005 cutover, so their
 #     wiring is asserted through the CI configuration invocation;
 #     check-portable-null-device stays in the gate.
 #
@@ -70,10 +70,13 @@ fi
 LAST_CONFIG_PATH="${REPO_ROOT}/${LAST_CONFIG}"
 
 WORKDIR="$(mktemp -d)"
-EMPTY_CACHE="${WORKDIR}/empty-cache"
 WARM_CACHE="${WORKDIR}/warm-cache"
 STUB_BIN="${WORKDIR}/stub-bin"
 STUB_CAPTURE="${WORKDIR}/stub-capture"
+PARITY_CACHE="${WORKDIR}/parity-cache"
+# A caller PRE_COMMIT_HOME value that the wrapper must preserve
+# (#581); run_with_stub exports it.
+SENTINEL_HOME="${WORKDIR}/sentinel-home"
 
 # Track fixture files created in the repo so they are cleaned up even
 # if the script is interrupted.
@@ -130,7 +133,9 @@ done < <(find "${WARM_CACHE}" -name pyvenv.cfg -type f)
 
 # A stub `pre-commit` placed ahead of the real one on PATH. Records the
 # argv it was called with (one per line) and the environment variables
-# the wrapper is responsible for, then exits with $STUB_EXIT_CODE.
+# under test — ZIZMOR_NO_ONLINE_AUDITS, which the wrapper sets offline,
+# and PRE_COMMIT_HOME, which the wrapper must leave alone (#581) —
+# then exits with $STUB_EXIT_CODE.
 mkdir -p "${STUB_BIN}"
 cat > "${STUB_BIN}/pre-commit" <<'STUB'
 #!/usr/bin/env python3
@@ -159,22 +164,30 @@ fail_test() {
     FAIL=$((FAIL + 1))
 }
 
-# Run lint.py against the *real* configurations with an empty cache
-# directory (no db.db at all), network assumed unavailable.
-run_with_empty_cache() {
-    PRE_COMMIT_HOME="${EMPTY_CACHE}" env -u CI "${PYTHON}" "${LINT}" "$@" 2>&1
-}
-
 # Run lint.py against the real configurations through the stub
-# `pre-commit`, with the fake warm cache so the pre-flight passes.
+# `pre-commit`. The caller's PRE_COMMIT_HOME is set to the sentinel
+# value so the captured environment can prove that the wrapper
+# preserves a caller-set value (#581).
 run_with_stub() {
     rm -rf "${STUB_CAPTURE}"
     mkdir -p "${STUB_CAPTURE}"
     local rc=0
     PATH="${STUB_BIN}:${PATH}" \
-        PRE_COMMIT_HOME="${WARM_CACHE}" \
         STUB_CAPTURE_DIR="${STUB_CAPTURE}" \
+        PRE_COMMIT_HOME="${SENTINEL_HOME}" \
         env -u CI "${PYTHON}" "${LINT}" "$@" >/dev/null 2>&1 || rc=$?
+    return "${rc}"
+}
+
+# The same run with no caller PRE_COMMIT_HOME: the wrapper must not
+# set one where the caller had none (#581).
+run_with_stub_unset_home() {
+    rm -rf "${STUB_CAPTURE}"
+    mkdir -p "${STUB_CAPTURE}"
+    local rc=0
+    PATH="${STUB_BIN}:${PATH}" \
+        STUB_CAPTURE_DIR="${STUB_CAPTURE}" \
+        env -u CI -u PRE_COMMIT_HOME "${PYTHON}" "${LINT}" "$@" >/dev/null 2>&1 || rc=$?
     return "${rc}"
 }
 
@@ -186,68 +199,23 @@ captured_env() {
     cat "${STUB_CAPTURE}/env" 2>/dev/null
 }
 
-# ── Cache pre-flight ─────────────────────────────────────────────
+# ── Configuration parity ─────────────────────────────────────────
 
-echo "── Cache pre-flight (offline) ────────────────────────────"
+echo ""
+echo "── Configuration parity ──────────────────────────────────"
 
-preflight_rc=0
-preflight_output="$(run_with_empty_cache --check-parity)" || preflight_rc=$?
-missing_repos_ok=true
-while IFS= read -r repo_url; do
-    [[ -z "${repo_url}" ]] && continue
-    if ! echo "${preflight_output}" | grep -qF "${repo_url}"; then
-        missing_repos_ok=false
-    fi
-# The missing-revision report must name every non-local repository
-# from BOTH configuration files; a file that does not exist is merge
-# skew and is skipped.
-done < <("${PYTHON}" - "${REPO_ROOT}" <<'PY'
-import sys
-from pathlib import Path
-
-import yaml
-
-root = Path(sys.argv[1])
-for name in (".pre-commit-config.yaml", ".github/pre-commit-ci.yaml"):
-    config_path = root / name
-    if not config_path.exists():
-        continue
-    with open(config_path) as fh:
-        config = yaml.safe_load(fh)
-    for entry in config.get("repos", []):
-        repo = entry.get("repo", "")
-        if repo not in ("local", "meta"):
-            print(repo)
-PY
-)
-
-if [[ "${preflight_rc}" -ne 0 ]] \
-    && echo "${preflight_output}" | grep -qF "pre-commit install-hooks" \
-    && ${missing_repos_ok}; then
-    pass_test "cache-miss: --check-parity fails closed and names every missing repo + bootstrap command"
+# The real wrapper, real configurations, and real `pre-commit`: no
+# stub on PATH. PRE_COMMIT_HOME is a dedicated empty directory, so the
+# case exercises a cold cache; `pre-commit validate-config` needs no
+# hook cache.
+mkdir -p "${PARITY_CACHE}"
+parity_rc=0
+parity_output="$(PRE_COMMIT_HOME="${PARITY_CACHE}" env -u CI "${PYTHON}" "${LINT}" --check-parity 2>&1)" || parity_rc=$?
+if [[ "${parity_rc}" -eq 0 ]] && echo "${parity_output}" | grep -qF "PARITY CHECK PASSED"; then
+    pass_test "--check-parity validates the real configurations with the real pre-commit"
 else
-    fail_test "cache-miss" "expected non-zero exit naming all missing repos and the bootstrap command (exit ${preflight_rc})"
-    echo "${preflight_output}" | tail -10 | sed 's/^/    /'
-fi
-
-online_parity_rc=0
-online_parity_output="$(run_with_empty_cache --check-parity --online)" || online_parity_rc=$?
-if [[ "${online_parity_rc}" -eq 0 ]] \
-    && echo "${online_parity_output}" | grep -qF "PARITY CHECK PASSED"; then
-    pass_test "--check-parity --online skips the cache gate and validates the config"
-else
-    fail_test "check-parity-online" "expected exit 0 with PARITY CHECK PASSED (exit ${online_parity_rc})"
-    echo "${online_parity_output}" | tail -10 | sed 's/^/    /'
-fi
-
-warm_parity_rc=0
-warm_parity_output="$(PRE_COMMIT_HOME="${WARM_CACHE}" env -u CI "${PYTHON}" "${LINT}" --check-parity)" || warm_parity_rc=$?
-if [[ "${warm_parity_rc}" -eq 0 ]] \
-    && echo "${warm_parity_output}" | grep -qF "PARITY CHECK PASSED"; then
-    pass_test "--check-parity passes offline once every configured repo/revision is cached"
-else
-    fail_test "check-parity-warm" "expected exit 0 with PARITY CHECK PASSED (exit ${warm_parity_rc})"
-    echo "${warm_parity_output}" | tail -10 | sed 's/^/    /'
+    fail_test "check-parity" "expected exit 0 with PARITY CHECK PASSED (exit ${parity_rc})"
+    echo "${parity_output}" | tail -10 | sed 's/^/    /'
 fi
 
 # ── CLI argument mapping ─────────────────────────────────────────
@@ -304,19 +272,34 @@ fi
 echo ""
 echo "── Environment propagation ───────────────────────────────"
 
+# The wrapper owns ZIZMOR_NO_ONLINE_AUDITS but not PRE_COMMIT_HOME
+# (#581 retired the cache bootstrap): a caller-set value must pass
+# through unchanged, and an unset one must stay unset. The sentinel
+# directory is the caller value; the stub replaces pre-commit, so
+# no run reads it.
+mkdir -p "${SENTINEL_HOME}"
+
 run_with_stub --all-files
 if captured_env | grep -qF "ZIZMOR_NO_ONLINE_AUDITS=true" \
-    && captured_env | grep -qF "PRE_COMMIT_HOME=${WARM_CACHE}"; then
-    pass_test "offline runs export ZIZMOR_NO_ONLINE_AUDITS=true and PRE_COMMIT_HOME"
+    && captured_env | grep -qx "PRE_COMMIT_HOME=${SENTINEL_HOME}"; then
+    pass_test "offline runs export ZIZMOR_NO_ONLINE_AUDITS=true and preserve a caller PRE_COMMIT_HOME"
 else
     fail_test "env-offline" "unexpected env: $(captured_env | tr '\n' ' ')"
 fi
 
 run_with_stub --all-files --online
-if captured_env | grep -qF "ZIZMOR_NO_ONLINE_AUDITS=<unset>"; then
-    pass_test "--online does not force ZIZMOR_NO_ONLINE_AUDITS"
+if captured_env | grep -qF "ZIZMOR_NO_ONLINE_AUDITS=<unset>" \
+    && captured_env | grep -qx "PRE_COMMIT_HOME=${SENTINEL_HOME}"; then
+    pass_test "--online does not force ZIZMOR_NO_ONLINE_AUDITS and preserves a caller PRE_COMMIT_HOME"
 else
     fail_test "env-online" "unexpected env: $(captured_env | tr '\n' ' ')"
+fi
+
+run_with_stub_unset_home --all-files
+if captured_env | grep -qx "PRE_COMMIT_HOME=<unset>"; then
+    pass_test "offline runs leave an unset PRE_COMMIT_HOME unset"
+else
+    fail_test "env-unset-home" "unexpected env: $(captured_env | tr '\n' ' ')"
 fi
 
 # ── Local hook wiring (offline execution with a warm cache) ──────

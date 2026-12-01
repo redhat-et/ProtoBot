@@ -121,12 +121,6 @@ repos:
         language: system
         pass_filenames: false
         files: ^(eval/corpus/.+|docs/architecture/evaluation-corpus\.md)$
-      - id: test-pre-commit-cache
-        name: test-pre-commit-cache
-        entry: python3 scripts/test_pre_commit_cache.py
-        language: system
-        pass_filenames: false
-        files: ^(scripts/(pre_commit_cache|test_pre_commit_cache)\.py|\.fullsend/harness/[^/]+\.ya?ml)$
       - id: test-select-comparison-base
         name: test-select-comparison-base
         entry: python3 scripts/test_select_comparison_base.py

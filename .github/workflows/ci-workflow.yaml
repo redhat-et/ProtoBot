@@ -108,8 +108,8 @@ jobs:
           python3 scripts/lint.py --all-files --online-if-ci
 
       - name: Run pre-commit gc
-        # scripts/lint.py sets PRE_COMMIT_HOME only for its own process,
-        # so this step still uses ~/.cache/pre-commit.
+        # This step prunes ~/.cache/pre-commit, the same default cache
+        # directory the lint step ran against.
         run: pre-commit gc
 
   validator:

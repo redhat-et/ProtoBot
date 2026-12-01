@@ -13,12 +13,13 @@ non-local, non-meta repository this writes a minimal manifest
 hook that installs an environment (``language: python``, with or
 without ``additional_dependencies``) it registers pre-commit's own
 ``local:<deps>`` key (or bare ``local`` without dependencies) and a
-healthy ``py_env-<version>`` directory, so the offline pre-flight's
-dependency-environment check passes. The fake environment holds a
-``pyvenv.cfg`` plus a ``bin/python`` symlink to the running interpreter
-that satisfy pre-commit's health check, a touched ``.install_state_v2``,
-and one no-op ``bin/<entry>`` stub per hook so third-party tools (ruff,
-yamllint, ...) never install. Everything registers in a ``db.db``
+healthy ``py_env-<version>`` directory, so pre-commit's own
+install-state check accepts the environment. The fake environment
+holds a ``pyvenv.cfg`` plus a ``bin/python`` symlink to the running
+interpreter that satisfy pre-commit's health check, a touched
+``.install_state_v2``, and one no-op ``bin/<entry>`` stub per hook so
+third-party tools (ruff, yamllint, ...) never install. Everything
+registers in a ``db.db``
 matching pre-commit's own ``Store`` schema. ``pre-commit`` then loads
 every repo's manifest (it always does this up front, regardless of
 which files are given) without attempting to clone anything, and the
@@ -28,8 +29,8 @@ are passed in.
 This intentionally does not exercise third-party tool behaviour
 (ruff, yamllint, shellcheck, ...) — that is CI's job, via a real
 ``pre-commit run -a`` against the genuine hook repositories. It only
-proves that the wrapper's cache bookkeeping and this repository's own
-system hooks keep working together offline.
+proves that this repository's own system hooks keep working through
+the wrapper offline.
 
 Usage::
 
@@ -82,7 +83,7 @@ def _hook_executable(entry: str) -> str | None:
 
 
 def _write_local_environment(repo_dir: Path, entries: tuple[str, ...] = ()) -> None:
-    """Write a Python environment that passes the pre-flight health check.
+    """Write a Python environment that passes pre-commit's install-state and health check.
 
     ``_hook_installed`` in pre-commit's repository module requires a
     ``pyvenv.cfg`` whose ``version_info`` matches what ``bin/python``
@@ -130,11 +131,12 @@ def _collect_env_hooks(
 ) -> None:
     """Register ``repo: local`` hooks that install an environment.
 
-    Mirrors ``scripts/lint.py``'s ``_configured_repos`` key format
-    (``local:<dep1,dep2,...>``, or ``local`` without dependencies) and
-    pre-commit's own ``Store.db_repo_name``. Only ``language: python``
-    hooks install an environment in these configurations; system and
-    pygrep hooks run from the working directory.
+    Mirrors pre-commit's store key format
+    (``local:<dep1,dep2,...>``, or ``local`` without dependencies),
+    which ``Store.db_repo_name`` derives from a repository URL.
+    Only ``language: python`` hooks install an environment in these
+    configurations; system and pygrep hooks run from the working
+    directory.
     """
     hooks = repo_config.get("hooks", [])
     if not isinstance(hooks, list):
