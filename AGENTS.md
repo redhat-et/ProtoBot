@@ -12,40 +12,52 @@
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
   there. Do not add them under `.claude/` directly.
+- A gate pass never implies merge-time-only checks (Go checks,
+  cloned hooks, `adr-amendments`, `baseline-ratchet`, and the
+  validator) passed, as those commonly cannot complete locally
+  without network/Go toolchain access; do not claim they passed; a
+  CI-configuration run covers only the hooks that ran. If a gate check
+  fails, do not hand-format files. If
+  `pre-commit run --files FILE [FILE ...]` cannot run, do not claim
+  gate checks passed, and list the failing command, why, and each
+  skipped gate check in the pull request body. If
+  [scripts/lint.py](scripts/lint.py) cannot run, do not claim the CI
+  configuration passed, even if the gate configuration did, and list
+  the failing command, why, and each skipped CI-configuration check in
+  the pull request body.
 
 ## Workflow files and CI boundaries
 
-Agents must follow these rules:
+Rules:
 
 1. **Workflow file restrictions.** Fullsend agents running via
    GitHub workflows must not create or modify files under
    `.github/workflows/`. Local coding agents may create or modify
-   them, except as restricted by Rule 2, when the change requires
-   it and the user authorizes it.
+   them, except per Rule 2, when required and
+   user-authorized.
 
 2. **Defer CI integration for new modules.** When introducing a new
    Go module, package, or tool, implement code, local test suites,
-   and module-local configs (`go.mod`, `.golangci.yml`), but do not
+   and module configs (`go.mod`, `.golangci.yml`), but do not
    create or modify [`.github/workflows/ci-workflow.yaml`][ci-workflow]
-   — that is reserved for manual human pull requests.
+   — reserved for manual human pull requests.
 
 [ci-workflow]: .github/workflows/ci-workflow.yaml
 
 ## Context budget and prompt efficiency
 
-`AGENTS.md` enters every dispatched agent's prompt. The `context-budget`
-rule's `agents-md` warn limit in `.skillsaw.yaml` triggers the finding;
+The `context-budget` rule's `agents-md` warn limit in `.skillsaw.yaml`
+triggers the finding;
 [`scripts/check_baseline_ratchet.py`](scripts/check_baseline_ratchet.py)
-rejects a `.skillsaw-baseline.json` ceiling increase.
+rejects `.skillsaw-baseline.json` ceiling increases.
 
 1. **Respect the prompt context budget.** Never raise or delete a
    `.skillsaw-baseline.json` ceiling row for an existing file. After a
-   genuine prose shrink, lower the `agents-md` warn limit, then run
-   `skillsaw baseline` to ratchet the ceiling
-   down.
-2. **Consolidate or extract when adding prose.** Offset new rules or
-   explanations by consolidating prose or extracting detail into an
-   on-demand `.agents/skills/` skill.
+   genuine prose shrink, lower the `agents-md` warn limit and run
+   `skillsaw baseline`.
+2. **Consolidate or extract when adding prose.** Offset new rules by
+   consolidating prose or extracting detail into an on-demand
+   `.agents/skills/` skill.
 3. **Review agents must recognize budget consolidation.** Treat prose
    consolidation offsetting a new `AGENTS.md` addition as budget compliance,
    not scope creep, if it omits no governance requirement, defined
@@ -55,14 +67,14 @@ rejects a `.skillsaw-baseline.json` ceiling increase.
 
 ## Rules for creating or modifying sibling entries
 
-A governed scope defines a domain of applicability; its list or
-governed collection defines the sibling set. A **module README** is
+A governed scope's list or governed collection defines the sibling
+set. A **module README** is
 the top-level `README.md` of a directory with a `go.mod`.
 
 When creating or modifying a numbered rule in `AGENTS.md`, specification
 document under `docs/`, skill file under `.agents/skills/`, module
-README, or an entry in a future governed scope, agents must follow these
-rules. Review agents must enforce these rules reflexively on PRs that
+README, or an entry in a future governed scope, these rules apply.
+Review agents enforce these rules reflexively on PRs that
 create, modify, or consolidate entries within `AGENTS.md` itself.
 
 1. **Read all sibling entries first.** Read every other entry in the
@@ -75,7 +87,7 @@ create, modify, or consolidate entries within `AGENTS.md` itself.
 3. **Review agents must check sibling-entry terminology.** When reviewing
    a PR that creates or modifies an entry in a governed scope, verify
    that the new or changed entry reuses established sibling terminology
-   rather than inventing an alias. In a module README, also check for
+   rather than inventing an alias. In a module README, check for
    drift between neighboring paragraphs and between a CLI flag and its
    description. Findings should include terminology drift within the
    same list or governed collection, not only specification-hierarchy
@@ -92,15 +104,14 @@ create, modify, or consolidate entries within `AGENTS.md` itself.
 
 ### Examples of sibling entries
 
-Numbered rules in `AGENTS.md` (other rules in the list); specification
-documents under `docs/` (other governed Markdown files); skill files under
-`.agents/skills/` (other skill files); module READMEs (other module READMEs
-and `docs/` specification documents describing the module).
+Siblings: rules in `AGENTS.md`; governed `docs/` files;
+`.agents/skills/` files; module READMEs and specification
+documents under `docs/` describing the module.
 
 ## Specification document hierarchy
 
-Every `docs/` Markdown file is a governed hierarchy member; the prefix,
-not the list, defines membership.
+Every `docs/` Markdown file is a governed hierarchy member; the prefix
+defines membership.
 
 - `docs/vision.md` — Vision artifact (purpose, users, outcomes).
 - `docs/architecture.md` — Architecture artifact (external interfaces,
@@ -109,25 +120,24 @@ not the list, defines membership.
   format, workflow, and platform.
 - `docs/architecture/components.md` — component architecture,
   interfaces, and cross-cutting concerns.
-- [`docs/architecture/git-integration.md`][git-integration-doc] — governed Git
-  and project-repository integration.
-- [`docs/architecture/validation-rules.md`][validation-rules-doc] — lifecycle
-  validation, authorization, transition, and rejection contract.
+- [`docs/architecture/git-integration.md`][git-integration-doc] — Git
+  integration.
+- [`docs/architecture/validation-rules.md`][validation-rules-doc] —
+  validation contract.
 - [`docs/architecture/drafting-table-wms.md`][drafting-table-wms-doc] —
-  backend-neutral Drafting Table WMS operations and fixture.
+  WMS contract.
 - [`docs/architecture/jobsite-sandbox.md`][jobsite-sandbox-doc] —
-  Job Site sandbox contract and local conformance suite.
+  Job Site sandbox contract.
 - `docs/architecture/user-interaction-flow.md` — phase details,
   sequence diagrams, testing strategy.
 - `docs/architecture/drafting-table-ux.md` — stable interaction
   contract for the first local Drafting Table.
-- [`docs/architecture/agent-harness/`][agent-harness-doc] — Agent
-  Harness Adapter Contract (`adapter-contract.md`) and bindings
-  (`opencode.md`, `claude-code.md`, `codex.md`).
+- [`docs/architecture/agent-harness/`][agent-harness-doc] —
+  Adapter Contract and bindings.
 - [`docs/architecture/related-work.md`][related-work-doc] —
-  internal and external projects informing the design.
+  related work.
 - [`docs/architecture/evaluation-corpus.md`][evaluation-corpus-doc] —
-  versioned evaluation fixture schema and result contract.
+  evaluation corpus contract.
 - `docs/architecture/open-questions.md` — unresolved design questions
   across all areas.
 - `docs/decisions/` — architecture decision records.
@@ -143,8 +153,8 @@ not the list, defines membership.
 
 ### Rules for creating or modifying specification documents
 
-When creating or modifying documents under `docs/`, agents
-must follow these rules:
+When creating or modifying documents under `docs/`, follow these
+rules:
 
 1. **Account for all components, interfaces, and constraints.**
    Specification documents must account for every
@@ -172,15 +182,15 @@ must follow these rules:
    register new capabilities where `components.md` enumerates
    them, avoid conflicting with principles in `overview.md`
    or `components.md` (e.g., the harness-agnostic
-   Toolkit principle), and match defined
-   ProtoBot keywords and relationship terms; an undeclared
-   alias for a defined keyword is a defect.
+   Toolkit principle), and match defined ProtoBot
+   keywords and relationship terms; an undeclared alias for a
+   defined keyword is a defect.
 
-4. **Review agents must also check for staleness introduced
+4. **Review agents must check for staleness introduced
    elsewhere.** When a PR changes a contract, lifecycle, or
    behavior description in a specification document, search
-   every other governed Markdown document under `docs/` for
-   prose describing the same behavior and flag any
+   every other governed `docs/` document for
+   prose describing that behavior and flag any
    not updated to match.
 
 5. **Preserve accepted and superseded architecture decision records.**
@@ -200,7 +210,7 @@ must follow these rules:
 ### Rules for creating or modifying skill files
 
 When creating or modifying skill files under `.agents/skills/`,
-agents must follow these rules:
+follow these rules:
 
 1. **Follow the formatting conventions observed in sibling files.**
    Match sibling skills' backtick-quoting of refs, command syntax, and
@@ -209,7 +219,7 @@ agents must follow these rules:
 
 2. **Match structural conventions, not behavioral fields.**
    Behavioral fields like dispatch parameters must follow the skill's own
-   requirements, not copied sibling configuration, which can cause
+   requirements, not copied sibling configuration, which risks
    incorrect dispatch or workflow behavior.
 
 3. **Link a GitHub issue or justify why none is needed.**
@@ -217,15 +227,15 @@ agents must follow these rules:
    incorrect prior behavior and impact, or justify why none was filed
    in the PR description with that substance; comment acknowledgments do
    not qualify. Omitting both or a vacuous justification is a defect.
-   Gating-condition or gated-action diffs (e.g., status moves) are in
-   scope; other edits are not. Scope is determined by the diff, not author
+   Gating-condition or gated-action diffs are in scope; other edits are
+   not. Scope is determined by the diff, not author
    characterization (default in-scope if uncertain).
 
 4. **Review agents must check for a linked issue or
    justification.** When reviewing a PR that creates or modifies a skill
    file, verify that the PR meets Rule 3's issue-or-justification
    requirement. Reject comments, vacuous justifications, and
-   non-substantive issues (default in-scope if uncertain). Findings should
+   non-substantive issues. Findings should
    include missing or inadequate issues and justifications, not only
    formatting and specification-hierarchy checks.
 
@@ -233,8 +243,7 @@ agents must follow these rules:
 
 A skill implementing or describing a ProtoBot or Specification
 Toolkit capability must be consistent with every governed `docs/`
-Markdown document. When creating, modifying, or reviewing one, agents
-must:
+document. When creating, modifying, or reviewing one:
 
 1. **Register new Toolkit capabilities.** Add the capability to
    `components.md` and distinguish it from repository process
