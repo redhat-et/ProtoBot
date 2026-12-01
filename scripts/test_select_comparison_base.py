@@ -346,6 +346,17 @@ class WorkflowBindingTests(unittest.TestCase):
                 self.assertEqual("off", step["env"]["GOWORK"])
                 self.assertEqual("${{ inputs.module-path }}", step["working-directory"])
 
+    def test_action_verifies_vendor_directory_consistency(self) -> None:
+        step = self._action_step("Verify vendor directory consistency")
+        self.assertEqual(
+            "hashFiles(format('{0}/vendor/**', inputs.module-path)) != ''",
+            step["if"],
+        )
+        self.assertIn("go mod vendor", step["run"])
+        self.assertIn("git diff --exit-code vendor/", step["run"])
+        self.assertEqual("off", step["env"]["GOWORK"])
+        self.assertEqual("${{ inputs.module-path }}", step["working-directory"])
+
     def test_action_wires_the_module_cache(self) -> None:
         self._action_step("Resolve module cache inputs")
         setup = self._action_step("Set up Go")
