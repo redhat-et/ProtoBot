@@ -35,6 +35,8 @@
   // by default. ADR-0005 adds .github/pre-commit-ci.yaml as a second
   // pre-commit configuration, so extend the manager's file patterns to
   // cover it too; otherwise Renovate cannot update its hook revs.
+  // Renovate adds user patterns to the manager defaults; defaults cannot
+  // be removed, so do not re-list the default.
   "pre-commit": {
     "managerFilePatterns": [
       "/(^|/)\\.github/pre-commit-ci\\.yaml$/",
