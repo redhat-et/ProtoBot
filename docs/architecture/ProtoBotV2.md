@@ -1318,14 +1318,13 @@ verified closure. No human closure gate is required.
 
 ## Adoption path
 
-[ADR-0004](../decisions/0004-adopt-protobot-v2.md) adopts V2. Rollout proceeds in
-independently gated stages, each separately reviewed. Issue #346 tracks the
-discussion and adoption scope.
+[ADR-0004](../decisions/0004-adopt-protobot-v2.md) adopts V2. Rollout
+proceeds in independently gated stages, each separately reviewed. Issue #346
+tracks the discussion and adoption scope.
 
 1. **Proceed decision.** ADR-0004 records the decision to build and evaluate
    V2 in four milestones.
-2. **Validator.** Rework `ears-manager` into the V2 validator, retaining
-   useful validation code and replacing its V1 contract
+2. **Validator.** Build the validator as a new Go module
    ([Validator](#validator)). It is deterministic and network-free, so it is
    testable on a developer machine without any service.
 3. **Template.** Build the repository template: layout, path taxonomy, check
