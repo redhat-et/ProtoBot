@@ -27,11 +27,6 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-try:
-    from markdown_fence import fenced_code_mask
-except ImportError:  # imported as ``scripts.<module>``
-    from scripts.markdown_fence import fenced_code_mask
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VALIDATOR_INTERNAL = Path("validator") / "internal"
 README_RELATIVE = Path("validator") / "README.md"
@@ -183,6 +178,11 @@ def _unfenced_matches(
     comment or an example heading quoted only inside a fence is never
     mistaken for a live Markdown heading.
     """
+    try:
+        from markdown_fence import fenced_code_mask
+    except ImportError:  # imported as ``scripts.<module>``
+        from scripts.markdown_fence import fenced_code_mask
+
     lines = text.splitlines()
     fenced = fenced_code_mask(lines)
     offsets: list[int] = []
