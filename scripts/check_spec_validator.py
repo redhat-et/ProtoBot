@@ -5,17 +5,25 @@ Used as the ``spec-validator`` local pre-commit hook (and via
 ``scripts/lint.py``). The validator is built from ``validator/`` with
 module downloads disabled, so the check needs no network access and no
 credentials; the Go module cache (or a vendor directory) must already
-hold the dependencies. The working tree is compared against the default
-base: the merge base of ``HEAD`` with the first of ``GITHUB_BASE_SHA``,
-``origin/$GITHUB_BASE_REF``, ``$GITHUB_BASE_REF``, ``upstream/main``,
-``origin/main``, or ``main`` that resolves (see
-``scripts/git_base.py``). When none resolves and ``CI`` is not
-``true``, the tree is compared with ``HEAD`` itself, the base-relative
-checks (text immutability, deletion, replacement) cannot fire, and a
-note says so on stderr. Under ``CI=true`` that same fallback instead
-fails closed with a diagnostic naming the missing inputs, so a pull
-request cannot delete a specification record and get a green check
-simply because no base resolved.
+hold the dependencies. The working tree is compared against a
+comparison base: the merge base of ``HEAD`` with the first resolvable
+candidate (see ``scripts/git_base.py``). Under ``CI=true`` the only
+candidates are ``GITHUB_BASE_SHA`` and the event base that
+``GITHUB_EVENT_NAME`` selects (``PULL_REQUEST_BASE_SHA`` for
+``pull_request``, ``MERGE_GROUP_BASE_SHA`` for ``merge_group``,
+``PUSH_BEFORE_SHA`` for ``push``). In CI the check probes neither
+``GITHUB_BASE_REF`` nor default-branch refs, and ``GITHUB_BASE_SHA``
+must carry a value the workflow derived from the event
+(``scripts/select_comparison_base.py`` supplies it). Outside CI the
+candidates are ``GITHUB_BASE_SHA``, ``GITHUB_BASE_REF``, and the
+default branch (``upstream/main``, ``origin/main``, ``main``), in
+that order, so a local run needs no event payload. When none resolves
+and ``CI`` is not ``true``, the tree is compared with ``HEAD`` itself, the
+base-relative checks (text immutability, deletion, replacement) cannot
+fire, and a note says so on stderr. Under ``CI=true`` that same
+fallback instead fails closed with a diagnostic naming the missing
+inputs, so a pull request cannot delete a specification record and get
+a green check simply because no base resolved.
 Set ``PROTOBOT_VALIDATOR_BASE`` to compare against another revision; a
 value starting with ``-`` (option injection) or containing ``:`` (path
 smuggling) is rejected.
@@ -59,15 +67,25 @@ VALIDATOR_MODULE = Path("validator")
 VALIDATOR_PACKAGE = "./cmd/validator"
 BASE_ENV = "PROTOBOT_VALIDATOR_BASE"
 DEFAULT_BASE_CANDIDATES = git_base.DEFAULT_BASE_REF_CANDIDATES
+# CI base inputs: the variables ``check`` consults under ``CI=true``.
+# The authoritative event-to-variable mapping is
+# ``git_base._EVENT_BASE_ENV_VARS``; a new event added there must be
+# added here too. ``GITHUB_BASE_SHA`` carries the value the workflow
+# derives from the event with ``scripts/select_comparison_base.py``.
+CI_BASE_ENV_VARS = (
+    "GITHUB_BASE_SHA",
+    "PULL_REQUEST_BASE_SHA",
+    "MERGE_GROUP_BASE_SHA",
+    "PUSH_BEFORE_SHA",
+)
+# Variables forwarded to ``git_base.resolve_comparison_base`` under CI.
+# Under CI the script withholds ``GITHUB_BASE_REF`` because the shared
+# helper probes ``origin/<ref>``, a mutable branch tip. Outside CI the
+# script forwards only ``GITHUB_BASE_SHA`` and ``GITHUB_BASE_REF``.
+CI_FORWARDED_ENV_VARS = ("GITHUB_EVENT_NAME", *CI_BASE_ENV_VARS)
 FALLBACK_NOTE = (
     "note: no default-branch ref resolved; comparing the working tree with "
     "HEAD, so base-relative checks are skipped"
-)
-CI_MISSING_BASE_MESSAGE = (
-    "no comparison base resolved: GITHUB_BASE_SHA, GITHUB_BASE_REF, and the "
-    f"default branch candidates ({', '.join(DEFAULT_BASE_CANDIDATES)}) are "
-    "all missing or unresolvable; refusing to compare the working tree "
-    "with HEAD in CI"
 )
 
 
@@ -83,12 +101,18 @@ def resolve_base(
     unresolvable or unresolved override is not retried against
     ``git_base.resolve_comparison_base`` because an explicit override
     should never be silently replaced by an automatically discovered
-    base. Otherwise the merge base of ``HEAD`` and the first resolvable
-    candidate from ``GITHUB_BASE_SHA``, ``GITHUB_BASE_REF``, or
-    ``DEFAULT_BASE_CANDIDATES`` is used (see
-    ``git_base.resolve_comparison_base``), so a feature branch is
-    compared against where it diverged. When no candidate resolves, the
-    base is ``HEAD`` itself.
+    base. Otherwise the base is the merge base of ``HEAD`` with the
+    first resolvable candidate from ``git_base.resolve_comparison_base``,
+    so a feature branch is compared against where it diverged. Under
+    ``CI=true`` the candidates are ``GITHUB_BASE_SHA`` and the event
+    base selected by ``GITHUB_EVENT_NAME``: this script withholds
+    ``GITHUB_BASE_REF`` (the shared helper would probe
+    ``origin/<ref>``) and passes no default-branch candidates.
+    ``GITHUB_BASE_SHA`` must carry a value the workflow derived from
+    the event. Outside CI the candidates are ``GITHUB_BASE_SHA``,
+    ``GITHUB_BASE_REF``, and ``DEFAULT_BASE_CANDIDATES``, in that
+    order, and the event variables are not forwarded. When no
+    candidate resolves, the base is ``HEAD`` itself.
     """
     environ = os.environ if env is None else env
     override = environ.get(BASE_ENV, "").strip()
@@ -96,17 +120,59 @@ def resolve_base(
         head = git_base.git_commit_sha(repo_root, "HEAD")
         resolved = git_base.resolve_revision_commit(repo_root, override)
         return override, resolved is not None and resolved == head
-    base, is_head = git_base.resolve_comparison_base(
-        repo_root,
-        env={
+    ci = _ci_is_enabled(environ)
+    if ci:
+        base_env = {name: environ.get(name, "") for name in CI_FORWARDED_ENV_VARS}
+    else:
+        base_env = {
             "GITHUB_BASE_SHA": environ.get("GITHUB_BASE_SHA", ""),
             "GITHUB_BASE_REF": environ.get("GITHUB_BASE_REF", ""),
-        },
-        default_candidates=DEFAULT_BASE_CANDIDATES,
+        }
+    base, is_head = git_base.resolve_comparison_base(
+        repo_root,
+        env=base_env,
+        default_candidates=() if ci else DEFAULT_BASE_CANDIDATES,
     )
     if base is None:
         return "HEAD", True
     return base, is_head
+
+
+def build_ci_missing_base_message(repo_root: Path, environ: dict[str, str]) -> str:
+    """Return the diagnostic ``check`` prints when CI resolves no base.
+
+    The diagnostic names the ``GITHUB_EVENT_NAME`` value and every CI
+    base input that is set but resolves to no commit in the checkout.
+    When no CI base input is set, it says so and lists the accepted
+    names. It also states that CI ignores ``GITHUB_BASE_REF`` and
+    default-branch refs, and that the run refuses to compare the
+    working tree with ``HEAD``. The message validates no input syntax
+    and suggests no fetch.
+    """
+    event = environ.get("GITHUB_EVENT_NAME", "").strip()
+    if event:
+        event_text = f"GITHUB_EVENT_NAME: {event}"
+    else:
+        event_text = "GITHUB_EVENT_NAME is not set"
+    set_names = [name for name in CI_BASE_ENV_VARS if environ.get(name, "").strip()]
+    unresolved_names = [
+        name
+        for name in set_names
+        if not git_base.git_ref_exists(repo_root, environ.get(name, "").strip())
+    ]
+    if not set_names:
+        inputs_text = "No CI base input is set. Accepted inputs are " + ", ".join(
+            CI_BASE_ENV_VARS
+        )
+    else:
+        # A set input that resolves but yields no merge base (unrelated
+        # history) still belongs in the report.
+        inputs_text = "Set but unresolved: " + ", ".join(unresolved_names or set_names)
+    return (
+        f"no comparison base resolved in CI. {event_text}. {inputs_text}. "
+        "GITHUB_BASE_REF and default-branch refs are ignored in CI. "
+        "Refusing to compare the working tree with HEAD."
+    )
 
 
 def build_validator(
@@ -156,7 +222,10 @@ def check(repo_root: Path = REPO_ROOT, env: dict[str, str] | None = None) -> int
     base, base_is_head = resolve_base(repo_root, env)
     if base == "HEAD" and base_is_head and not override:
         if _ci_is_enabled(environ):
-            print(CI_MISSING_BASE_MESSAGE, file=sys.stderr)
+            print(
+                build_ci_missing_base_message(repo_root, environ),
+                file=sys.stderr,
+            )
             return 1
         print(FALLBACK_NOTE, file=sys.stderr)
     with tempfile.TemporaryDirectory(prefix="protobot-validator-") as tmp:
