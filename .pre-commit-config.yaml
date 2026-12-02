@@ -276,6 +276,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(rehearse_gate|test_rehearse_gate)\.py$
+      - id: test-discover-go-modules
+        name: test-discover-go-modules
+        entry: python3 scripts/test_discover_go_modules.py
+        language: system
+        pass_filenames: false
+        files: ^(scripts/(discover_go_modules|test_discover_go_modules)\.py|(.*/)?go\.mod)$
       - id: validator-spec-parity
         name: validator-spec-parity
         entry: python3 scripts/check_validator_spec_parity.py

@@ -14,9 +14,11 @@ from unittest.mock import patch
 import yaml
 
 if __package__:
+    from scripts import discover_go_modules as discovery
     from scripts import host_tool
     from scripts import select_comparison_base as selector
 else:
+    import discover_go_modules as discovery
     import host_tool
     import select_comparison_base as selector
 
@@ -286,6 +288,11 @@ class WorkflowBindingTests(unittest.TestCase):
         self.assertEqual(1, len(matches), f"expected one {name!r} step")
         return matches[0]
 
+    def _job_step(self, job: dict, name: str) -> dict:
+        matches = [step for step in job["steps"] if step.get("name") == name]
+        self.assertEqual(1, len(matches), f"expected one {name!r} step")
+        return matches[0]
+
     def _action_step(self, name: str) -> dict:
         matches = [step for step in self.action_steps if step.get("name") == name]
         self.assertEqual(1, len(matches), f"expected one {name!r} step")
@@ -316,10 +323,54 @@ class WorkflowBindingTests(unittest.TestCase):
             "${{ steps.base.outputs.exact_base }}", env["PROTOBOT_VALIDATOR_BASE"]
         )
 
-    def test_job_runs_the_shared_module_checks(self) -> None:
-        step = self._step("Run shared Go module checks")
-        self.assertEqual("./.github/actions/check-go-module", step["uses"])
-        self.assertEqual("validator", step["with"]["module-path"])
+    def test_job_builds_the_validator_without_the_shared_checks(self) -> None:
+        """The module checks run in go-module-checks; this job only builds."""
+        setup = self._step("Set up Go")
+        self.assertEqual("validator/go.mod", setup["with"]["go-version-file"])
+        uses = [step.get("uses") for step in self.steps]
+        self.assertNotIn("./.github/actions/check-go-module", uses)
+
+    def test_matrix_consumes_the_discovery_output(self) -> None:
+        """Bind the matrix to discovery, so a static list cannot return."""
+        jobs = self.workflow["jobs"]
+        discovery_job = jobs["discover-go-modules"]
+        self.assertEqual(
+            "${{ steps.discover.outputs.modules }}",
+            discovery_job["outputs"]["modules"],
+        )
+        discover_run = self._job_step(discovery_job, "Discover Go modules")["run"]
+        self.assertIn("python3 scripts/discover_go_modules.py", discover_run)
+        matrix_job = jobs["go-module-checks"]
+        needs = matrix_job["needs"]
+        needs_list = [needs] if isinstance(needs, str) else needs
+        self.assertIn("discover-go-modules", needs_list)
+        matrix = matrix_job["strategy"]["matrix"]
+        self.assertEqual({"module"}, set(matrix))
+        self.assertEqual(
+            "${{ fromJSON(needs.discover-go-modules.outputs.modules) }}",
+            matrix["module"],
+        )
+        self.assertNotIn("continue-on-error", matrix_job)
+        self.assertNotIn("if", matrix_job)
+        action_steps = [
+            step
+            for step in matrix_job["steps"]
+            if step.get("uses") == "./.github/actions/check-go-module"
+        ]
+        self.assertEqual(1, len(action_steps), "expected one module check step")
+        action_step = action_steps[0]
+        self.assertNotIn("continue-on-error", action_step)
+        self.assertEqual("${{ matrix.module }}", action_step["with"]["module-path"])
+        for job_name, job in jobs.items():
+            for step in job.get("steps", []):
+                value = (step.get("with") or {}).get("module-path")
+                if value is not None:
+                    with self.subTest(job=job_name, step=step.get("name")):
+                        self.assertIn(
+                            "${{",
+                            value,
+                            "a literal module-path would freeze the module list",
+                        )
 
     def test_action_checks_formatting(self) -> None:
         step = self._action_step("Check formatting")
@@ -414,9 +465,60 @@ class WorkflowBindingTests(unittest.TestCase):
                 self._run_module_cache_step(root, "module-without-sum"),
             )
 
+    def _run_action_step(
+        self, step: dict, module_path: str, root: Path
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [host_tool.require_host_binary("bash"), "-e", "-c", step["run"]],
+            cwd=root,
+            env={**os.environ, "MODULE_PATH": module_path},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_action_validates_the_module_path(self) -> None:
+        """The first action step rejects a path that could forge output."""
+        self.assertEqual("Validate the module path", self.action_steps[0]["name"])
+        step = self._action_step("Validate the module path")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for module_path in (
+                "wms",
+                "tests/gherkin",
+                ".",
+                "tools/demo+extra",
+                "a b",
+                "café",
+            ):
+                with self.subTest(module_path=module_path):
+                    result = self._run_action_step(step, module_path, root)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual("", result.stderr)
+            for module_path in ("wms\ngo-sum=forged", "/abs/path", "../x"):
+                with self.subTest(module_path=module_path):
+                    result = self._run_action_step(step, module_path, root)
+                    self.assertEqual(1, result.returncode)
+                    self.assertIn(
+                        "::error::Invalid module path",
+                        result.stdout + result.stderr,
+                    )
+
+    def test_every_discovered_module_passes_the_path_validation(self) -> None:
+        """Discovery and the action must accept the same module names."""
+        step = self._action_step("Validate the module path")
+        modules = discovery.discover_modules()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for module_path in modules:
+                with self.subTest(module_path=module_path):
+                    result = self._run_action_step(step, module_path, root)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual("", result.stderr)
+
     def test_steps_run_in_dependency_order(self) -> None:
         order = [
-            "Run shared Go module checks",
+            "Set up Go",
             "Select the comparison base",
             "Run the V2 specification validator",
         ]
@@ -443,7 +545,13 @@ class WorkflowBindingTests(unittest.TestCase):
         jobs = self.workflow["jobs"]
         needs = jobs["ci-success"]["needs"]
         self.assertEqual(sorted(set(jobs) - {"ci-success"}), sorted(needs))
-        for job in ("validator", "scm", "wms", "drafting-table"):
+        for job in (
+            "discover-go-modules",
+            "go-module-checks",
+            "validator",
+            "scm",
+            "wms",
+        ):
             with self.subTest(job=job):
                 self.assertIn(job, needs)
 
