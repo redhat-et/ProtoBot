@@ -35,6 +35,12 @@ changes:
   resolved from the matching `fullsend-ai/fullsend` tag, including
   `fullsend.yaml` and `prioritize.yml` (which references
   `reusable-prioritize.yml`).
+- Fullsend reusable-workflow commit/tag references in Markdown files under
+  `docs/` — workflow-file blob permalinks (under `/.github/workflows/`) and
+  backtick-SHA-plus-`(vX.Y.Z)` pairs, as in `docs/architecture/ProtoBotV2.md`
+  Appendix C — to the same resolved values as the workflow pins above.
+  Non-workflow source permalinks (such as `/internal/...` with line-range
+  anchors) are excluded. Repositories without such references are unaffected.
 - `.fullsend/lock.yaml`, by running `fullsend lock --all --update` after the
   pin files are written.
 
@@ -205,10 +211,16 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT" --check
 ```
 
-Pass `--harness-file` or `--workflow-file` only for non-default paths. Default
-discovery confines files to `--root` and rejects symlink escapes. Invalid
-releases, read errors, and resolution failures exit `2` before writes. Writes
-replace each file atomically, not as a multi-file transaction.
+These invocations also resync the same commit/tag in every `*.md` file under
+`docs/`, when present, so docs like `docs/architecture/ProtoBotV2.md`
+Appendix C stay current; `--check` reports a stale doc reference like any
+other pin.
+
+Pass `--harness-file`, `--workflow-file`, or `--doc-file` only for
+non-default paths. Default discovery confines files to `--root` and rejects
+symlink escapes. Invalid releases, read errors, and resolution failures exit
+`2` before writes. Writes replace each file atomically, not as a multi-file
+transaction.
 
 Reusable-workflow pins match when both the 40-character SHA and release tag
 match. Quoted references retain their quotes with the tag comment outside the
@@ -233,5 +245,7 @@ they differ.
 ## Step 6: Verify and document the upgrade
 
 Read [the verification reference](references/verification.md) and run its
-release-specific config audit, inherited-value check, and applicable repository
-checks. Do not report the upgrade complete until every required check passes.
+release-specific config audit, inherited-value check, applicable repository
+checks, and Step 5's `--check` (a non-zero exit means a doc still references
+a prior commit or tag; fix it via Step 5's `--write`, not a hand edit). Do not
+report the upgrade complete until every required check passes.

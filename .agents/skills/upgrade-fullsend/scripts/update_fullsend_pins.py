@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update Fullsend harness hashes, standalone harness image and policy pins, and reusable workflow commit pins."""
+"""Update Fullsend harness hashes, standalone harness image and policy pins, reusable workflow commit pins, and doc commit references."""
 
 from __future__ import annotations
 
@@ -60,6 +60,17 @@ STANDALONE_ROLE_PATTERN = re.compile(
 )
 # Mirrors scripts/check_harness_integrity.py `_SAFE_PATH_SEGMENT`.
 _SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+DOC_BLOB_SHA_PATTERN = re.compile(
+    r"(?P<prefix>https://github\.com/fullsend-ai/fullsend/blob/)"
+    r"(?P<sha>[0-9A-Fa-f]{40})"
+    r"(?P<suffix>/)"
+)
+DOC_INLINE_SHA_PATTERN = re.compile(
+    r"`(?P<sha>[0-9A-Fa-f]{40})`"
+    r"(?P<between>[ \t]*\([ \t]*)"
+    r"(?P<tag>v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"
+    r"(?P<after>[ \t]*\))"
+)
 
 NETWORK_READ_DEADLINE_SECONDS = 30
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -272,10 +283,21 @@ def discover_targets(
 
     if kind == "harness":
         directory = root / ".fullsend" / "harness"
+        patterns: tuple[str, ...] = ("*.yaml", "*.yml")
+        recursive = False
+    elif kind == "doc":
+        directory = root / "docs"
+        patterns = ("*.md",)
+        recursive = True
     else:
         directory = root / ".github" / "workflows"
-    patterns = ("*.yaml", "*.yml")
+        patterns = ("*.yaml", "*.yml")
+        recursive = False
     if not directory.is_dir():
+        if kind == "doc":
+            # Documentation references are optional: most repositories have
+            # no docs/ tree that mentions Fullsend commit pins.
+            return []
         raise UpdateError(f"could not find Fullsend {kind} directory: {directory}")
     resolved_directory = directory.resolve()
     try:
@@ -284,11 +306,12 @@ def discover_targets(
         raise UpdateError(
             f"target directory escapes repository root: {directory}"
         ) from exc
+    glob = resolved_directory.rglob if recursive else resolved_directory.glob
     return sorted(
         {
             resolve_target(root, str(path))
             for pattern in patterns
-            for path in resolved_directory.glob(pattern)
+            for path in glob(pattern)
             if path.is_file()
         }
     )
@@ -572,6 +595,49 @@ def update_workflow_file(
     return FilePlan(path, original, updated_text.encode("utf-8"), tuple(replacements))
 
 
+def update_doc_file(
+    path: Path,
+    version: str,
+    workflow_sha: str,
+) -> FilePlan | None:
+    """Resync Fullsend reusable-workflow commit/tag references in a doc.
+
+    Matches two forms: ``fullsend-ai/fullsend`` blob permalinks, whose commit
+    SHA segment is replaced in isolation, and inline code-span commit SHAs
+    immediately followed by a parenthesized release tag (for example
+    `` `<sha>` (vX.Y.Z) ``), whose SHA and tag are both replaced together.
+    A doc with no matching references is left untouched; docs are optional.
+    """
+    original, text = read_utf8(path)
+    updated_text = text
+    replacements: list[Replacement] = []
+
+    for match in reversed(list(DOC_BLOB_SHA_PATTERN.finditer(updated_text))):
+        if match.group("sha").lower() == workflow_sha.lower():
+            continue
+        old = match.group(0)
+        new = f"{match.group('prefix')}{workflow_sha}{match.group('suffix')}"
+        start, end = match.span()
+        updated_text = updated_text[:start] + new + updated_text[end:]
+        replacements.append(Replacement(path, old, new))
+
+    for match in reversed(list(DOC_INLINE_SHA_PATTERN.finditer(updated_text))):
+        if (
+            match.group("sha").lower() == workflow_sha.lower()
+            and match.group("tag") == version
+        ):
+            continue
+        old = match.group(0)
+        new = f"`{workflow_sha}`{match.group('between')}{version}{match.group('after')}"
+        start, end = match.span()
+        updated_text = updated_text[:start] + new + updated_text[end:]
+        replacements.append(Replacement(path, old, new))
+
+    if not replacements:
+        return None
+    return FilePlan(path, original, updated_text.encode("utf-8"), tuple(replacements))
+
+
 def atomic_write(path: Path, content: bytes) -> None:
     mode = stat.S_IMODE(path.stat().st_mode)
     file_descriptor, temporary_name = tempfile.mkstemp(
@@ -685,6 +751,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="explicit workflow file; may be repeated",
     )
     parser.add_argument(
+        "--doc-file",
+        action="append",
+        metavar="PATH",
+        help=(
+            "explicit Markdown doc file to resync Fullsend commit/tag "
+            "references in; may be repeated. Defaults to every *.md file "
+            "under docs/, when present"
+        ),
+    )
+    parser.add_argument(
         "--timeout",
         type=float,
         default=30.0,
@@ -757,6 +833,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         workflow_sha = resolve_workflow_sha(version, args.timeout)
         for path in workflow_files:
             plan = update_workflow_file(path, version, workflow_sha)
+            if plan is not None:
+                plans.append(plan)
+
+        doc_files = discover_targets(root, args.doc_file, "doc")
+        for path in doc_files:
+            plan = update_doc_file(path, version, workflow_sha)
             if plan is not None:
                 plans.append(plan)
     except (OSError, UpdateError) as exc:
