@@ -349,6 +349,31 @@ class EnvironmentTests(TemporaryDirectoryTestCase):
                 self.assertNotIn(name, environment)
         self.assertEqual("value", environment["INHERITED"])
 
+    def test_the_job_environment_drops_the_host_configuration(self) -> None:
+        # Git reads $XDG_CONFIG_HOME/git/config and
+        # $XDG_CONFIG_HOME/git/ignore independently of HOME, so an
+        # exported XDG_CONFIG_HOME (or GIT_CONFIG) must not reach the job
+        # run. The isolated run keeps exactly its six variables.
+        root = self.temporary_directory()
+        base = {
+            "INHERITED": "value",
+            "XDG_CONFIG_HOME": "/caller-xdg",
+            "GIT_CONFIG": "/caller-config",
+        }
+        job = rehearsal.gate_environment(
+            base, root / "bin", root / "pre-commit-home", root / "home", isolated=False
+        )
+        self.assertNotIn("XDG_CONFIG_HOME", job)
+        self.assertNotIn("GIT_CONFIG", job)
+        self.assertEqual("value", job["INHERITED"])
+        isolated = rehearsal.gate_environment(
+            base, root / "bin", root / "pre-commit-home", root / "home", isolated=True
+        )
+        self.assertEqual(set(rehearsal.GATE_ENVIRONMENT_VARIABLES), set(isolated))
+        self.assertEqual(6, len(isolated))
+        self.assertNotIn("XDG_CONFIG_HOME", isolated)
+        self.assertNotIn("GIT_CONFIG", isolated)
+
 
 class UntrustedVariableSetTests(unittest.TestCase):
     """The stripped sets are closed: deleting a name must fail a test."""
@@ -388,11 +413,18 @@ class UntrustedVariableSetTests(unittest.TestCase):
             rehearsal.GIT_CONFIGURATION_VARIABLE_PREFIXES,
         )
 
+    def test_the_host_configuration_set_is_closed(self) -> None:
+        self.assertEqual(
+            ("XDG_CONFIG_HOME",),
+            rehearsal.HOST_CONFIGURATION_VARIABLES,
+        )
+
     def test_the_untrusted_set_is_the_closed_union(self) -> None:
         self.assertEqual(
             (
                 rehearsal.REPOSITORY_REDIRECT_VARIABLES
                 + rehearsal.GIT_CONFIGURATION_VARIABLES
+                + ("XDG_CONFIG_HOME",)
             ),
             rehearsal.UNTRUSTED_ENVIRONMENT_VARIABLES,
         )
@@ -402,7 +434,7 @@ class UntrustedVariableSetTests(unittest.TestCase):
         )
 
     def test_the_prefix_family_is_untrusted(self) -> None:
-        for name in ("GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_12"):
+        for name in ("GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_12", "XDG_CONFIG_HOME"):
             with self.subTest(name=name):
                 self.assertTrue(rehearsal.is_untrusted_variable(name))
         for name in ("PATH", "HOME"):
@@ -1227,8 +1259,12 @@ class SetupHazardTests(TemporaryDirectoryTestCase):
         _init_repository(control)
         (control / "data.txt").write_text("data\n", encoding="utf-8")
         control_environment = rehearsal.without_untrusted_variables(
-            {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(xdg)}
+            {**os.environ, "HOME": str(home)}
         )
+        # without_untrusted_variables strips XDG_CONFIG_HOME, so the
+        # control re-adds it: this run must see the caller's
+        # configuration for the premise to hold.
+        control_environment["XDG_CONFIG_HOME"] = str(xdg)
         result = subprocess.run(
             ["git", "add", "--all"],
             cwd=str(control),
@@ -1465,9 +1501,11 @@ class RunGateEnvironmentTests(TemporaryDirectoryTestCase):
             "PATH": os.environ["PATH"],
             "KEPT": "value",
             "GIT_DIR": "/redirect",
+            "GIT_CONFIG": "/config",
             "GIT_CONFIG_GLOBAL": "/config",
             "GIT_CONFIG_KEY_0": "core.hooksPath",
             "GIT_CONFIG_VALUE_0": "/hooks",
+            "XDG_CONFIG_HOME": "/caller-xdg",
         }
         exit_code = rehearsal.run_gate(
             pre_commit, root, environment, root / "gate.log", quiet=True
@@ -1477,9 +1515,11 @@ class RunGateEnvironmentTests(TemporaryDirectoryTestCase):
         self.assertIn("KEPT", names)
         for name in (
             "GIT_DIR",
+            "GIT_CONFIG",
             "GIT_CONFIG_GLOBAL",
             "GIT_CONFIG_KEY_0",
             "GIT_CONFIG_VALUE_0",
+            "XDG_CONFIG_HOME",
         ):
             with self.subTest(name=name):
                 self.assertNotIn(name, names)

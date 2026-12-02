@@ -33,7 +33,9 @@ every variable that injects git configuration
 (``GIT_CONFIGURATION_VARIABLES``) from every command it runs. A caller
 with ``GIT_DIR`` exported would otherwise point a setup command at the
 caller's repository, and a caller's ``GIT_CONFIG_GLOBAL`` could supply
-``core.hooksPath`` and run a hook during setup.
+``core.hooksPath`` and run a hook during setup. Git also reads its global
+configuration and ignore file from ``XDG_CONFIG_HOME`` independently of
+``HOME``, so ``HOST_CONFIGURATION_VARIABLES`` removes that value too.
 
 The caller's configuration is untrusted in another way: the default
 global and system files can run a command or change what setup reads. A
@@ -157,8 +159,8 @@ ALLOWED_SKIP_REASON = "no files to check"
 # The environment both runs carry. The isolated run holds exactly these
 # variables; the job run inherits the process environment and overrides
 # them. The job run also drops every variable in
-# UNTRUSTED_ENVIRONMENT_VARIABLES, so an inherited redirect or injected
-# configuration cannot reach the hooks.
+# UNTRUSTED_ENVIRONMENT_VARIABLES, so an inherited redirect, injected
+# configuration, or XDG configuration cannot reach the hooks.
 GATE_ENVIRONMENT_VARIABLES: tuple[str, ...] = (
     "PATH",
     "PRE_COMMIT_HOME",
@@ -218,13 +220,26 @@ GIT_CONFIGURATION_VARIABLE_PREFIXES: tuple[str, ...] = (
     "GIT_CONFIG_VALUE_",
 )
 
+# Git reads its global configuration from
+# ``$XDG_CONFIG_HOME/git/config`` and its global ignore file from
+# ``$XDG_CONFIG_HOME/git/ignore``, both independently of ``HOME``. A
+# caller's value could therefore supply ``core.hooksPath`` (a
+# ``post-checkout`` hook runs during ``prepare_copy``) or
+# ``core.excludesFile`` (a file disappears from ``git add --all``) in a
+# gate run, so the variable is untrusted like the git configuration
+# channels. The runs replace ``HOME`` but not ``XDG_CONFIG_HOME``, and the
+# isolated run starts empty, so only the job run needs the strip. The set
+# is closed: a test compares it, so a new name must be added here.
+HOST_CONFIGURATION_VARIABLES: tuple[str, ...] = ("XDG_CONFIG_HOME",)
+
 # Every variable the script removes from a command environment: the
-# redirect set plus the configuration-injection set. A single closed
-# union keeps the two channels together, so a command cannot be stripped
-# of one and left open to the other.
+# redirect set, the configuration-injection set, and the host
+# configuration set. A single closed union keeps the channels together,
+# so a command cannot be stripped of one and left open to another.
 UNTRUSTED_ENVIRONMENT_VARIABLES: tuple[str, ...] = (
     *REPOSITORY_REDIRECT_VARIABLES,
     *GIT_CONFIGURATION_VARIABLES,
+    *HOST_CONFIGURATION_VARIABLES,
 )
 
 # The name of the empty directory that every setup git command names as
@@ -430,23 +445,28 @@ def fail_on_skip(log_path: Path) -> None:
 
 
 def is_untrusted_variable(name: str) -> bool:
-    """Return True when *name* is a git variable the script removes."""
+    """Return True when *name* is a git or host variable the script removes."""
     return name in UNTRUSTED_ENVIRONMENT_VARIABLES or name.startswith(
         GIT_CONFIGURATION_VARIABLE_PREFIXES
     )
 
 
 def without_untrusted_variables(environment: Mapping[str, str]) -> dict[str, str]:
-    """Return *environment* without the untrusted git variables.
+    """Return *environment* without the untrusted variables.
 
     Git reads ``GIT_DIR`` and the other members of
     ``REPOSITORY_REDIRECT_VARIABLES`` before it reads ``cwd``, so a
     command that carries one acts on a repository the script did not
     name. It reads the configuration-injection members of
     ``GIT_CONFIGURATION_VARIABLES`` before any file, so a command that
-    carries one can run a ``core.hooksPath`` hook during setup. Removing
-    both keeps the copy the only repository the rehearsal touches and
-    keeps the setup commands free of an injected hook path.
+    carries one can run a ``core.hooksPath`` hook during setup. It also
+    reads ``$XDG_CONFIG_HOME/git/config`` and
+    ``$XDG_CONFIG_HOME/git/ignore`` from the member of
+    ``HOST_CONFIGURATION_VARIABLES`` independently of ``HOME``, so a run
+    that carries one could take a hook path or an ignore file from the
+    caller. Removing all three keeps the copy the only repository the
+    rehearsal touches, keeps the setup commands free of an injected hook
+    path, and keeps both gate runs free of caller configuration.
     """
     return {
         name: value
@@ -465,7 +485,7 @@ def gate_environment(
 ) -> dict[str, str]:
     """Return the environment for one rehearsal run.
 
-    A job run inherits *base*, minus the untrusted git variables, and
+    A job run inherits *base*, minus the untrusted variables, and
     overrides exactly the six gate variables. An isolated run starts from
     nothing and holds exactly those six, the ``env -i`` equivalent that
     catches hooks reading an inherited variable. ``PATH`` is the minimal
@@ -583,8 +603,8 @@ def _run(
 ) -> subprocess.CompletedProcess[str]:
     """Run one command and capture its output.
 
-    The command never inherits an untrusted git variable, from
-    *environment* or from this process. When *setup_home* is given, the
+    The command never inherits an untrusted variable, from *environment*
+    or from this process. When *setup_home* is given, the
     command runs as a setup command: after the strip,
     ``SETUP_CONFIGURATION_ENVIRONMENT`` names empty global and system
     files, and *setup_home* replaces ``HOME`` and ``XDG_CONFIG_HOME``. The
@@ -1320,9 +1340,9 @@ def run_gate(
     The hook output is written to *log_path* and, unless *quiet*, to
     stdout at the same time, so a developer sees the run and the skip
     predicate reads the same bytes. The environment is stripped of the
-    untrusted git variables here as well, so a caller that passes a raw
-    environment cannot redirect the gate's own git commands or inject a
-    hook path into a hook.
+    untrusted variables here as well, so a caller that passes a raw
+    environment cannot redirect the gate's own git commands, inject a
+    hook path into a hook, or hand the run a caller XDG configuration.
     """
     command = [str(pre_commit), *GATE_RUN_ARGUMENTS]
     with open(log_path, "w", encoding="utf-8") as log:
