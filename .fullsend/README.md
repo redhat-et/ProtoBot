@@ -27,17 +27,32 @@ gate configuration and
 configuration with network access. The `--check-parity` flag validates both
 configurations and needs no cache.
 
-## Pre-script slot
+## Branch-sync pre-script
 
-The local harness overlays set no `pre_script`, so the pinned base harness
-`pre_script` applies. The `pre_script` slot in `harness/fix.yaml` is available
-for the branch-sync pre-script in issue #549.
+`harness/fix.yaml` sets `pre_script` to `scripts/pre-fix-branch-sync.sh`
+(issue #549). A local `pre_script` replaces the base value instead of
+chaining, so the wrapper runs the upstream `scripts/pre-fix.sh` itself. It
+downloads that script from the pinned tag, checks it against `UPSTREAM_SHA256`,
+and runs it. A hash mismatch or an upstream failure, such as the iteration cap,
+stops the run before the sync. The `#sha256=` fragment on the harness `base:`
+covers the harness YAML only, so this hash is what pins the script content for
+the `fix` harness. Pinning the inherited script for other harnesses is tracked
+in [issue #646](https://github.com/redhat-et/ProtoBot/issues/646).
 
-A local `pre_script` replaces the base value instead of chaining, so a new
-pre-script must run the base script itself. Fullsend fetches the base
-`pre_script` from the pinned tag. The `#sha256=` fragment covers the harness
-YAML only, not the script. Pinning the inherited script content is tracked in
-[issue #646](https://github.com/redhat-et/ProtoBot/issues/646).
+After the upstream script passes, the wrapper fetches the pull request base
+branch and the pull request branch, then rebases the workspace onto
+`origin/<base>`. It publishes the result with `--force-with-lease` on the
+fetched pull request branch tip. A conflicting rebase aborts, pushes nothing,
+and fails the run with the conflicting files. The wrapper also fails closed on a
+detached HEAD, uncommitted changes, or `GITHUB_SIGNED_COMMITS=true`, because it
+publishes with a plain `git push`. The wrapper passes `PUSH_TOKEN` to git
+through `GIT_CONFIG_*` environment variables, so the token never reaches
+`.git/config` in the checkout that the sandbox mounts.
+
+When the `base:` tag in `harness/fix.yaml` changes, update `UPSTREAM_TAG` and
+`UPSTREAM_SHA256` in the wrapper. `scripts/test_pre_fix_branch_sync.py` fails
+when the tags differ. The rebase and push behavior needs one live `/fs-fix` run
+on a stale branch, which the local tests cannot cover.
 
 Standalone harnesses (such as `protobot-coordinator.yaml`) omit `base:` and
 define their own `pre_script`, `post_script`, and runner configuration

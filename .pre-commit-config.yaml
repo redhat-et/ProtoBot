@@ -332,6 +332,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(host_tool|test_host_tool)\.py$
+      - id: test-pre-fix-branch-sync
+        name: test-pre-fix-branch-sync
+        entry: python3 scripts/test_pre_fix_branch_sync.py
+        language: system
+        pass_filenames: false
+        files: ^(\.fullsend/scripts/pre-fix-branch-sync\.sh|\.fullsend/harness/fix\.yaml|scripts/test_pre_fix_branch_sync\.py)$
       - id: test-ci
         name: test-ci
         entry: python3 scripts/test_ci.py
