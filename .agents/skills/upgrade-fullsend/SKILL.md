@@ -30,10 +30,10 @@ pin updater changes only:
   `fullsend.yaml` and `prioritize.yml`; the latter
   references Fullsend's upstream `reusable-prioritize.yml` workflow.
 - Fullsend reusable-workflow commit/tag references in Markdown files under
-  `docs/` — blob permalinks and backtick-SHA-plus-`(vX.Y.Z)` pairs, as in
-  `docs/architecture/ProtoBotV2.md` Appendix C — to the same resolved values
-  as the workflow pins above. A repository with no such references is
-  unaffected.
+  `docs/` — workflow-file blob permalinks and backtick-SHA-plus-`(vX.Y.Z)`
+  pairs, as in `docs/architecture/ProtoBotV2.md` Appendix C — to the same
+  resolved values as the workflow pins above. Repositories without these
+  references are unaffected.
 
 The pin updater does not regenerate workflow logic or change permissions,
 event filters, secrets, comments, or harness overlays; workflow synchronization
@@ -217,13 +217,12 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT" --check
 ```
 
-These invocations also resync the same commit/tag in every `*.md` file under
-`docs/`, when present, so docs like `docs/architecture/ProtoBotV2.md`
-Appendix C stay current; `--check` reports a stale doc reference like any
-other pin.
+These invocations also resync the same commit/tag in `*.md` files under
+`docs/`, when present, keeping docs like `docs/architecture/ProtoBotV2.md`
+Appendix C current; `--check` reports stale doc references like any other pin.
 
-Pass `--harness-file` / `--workflow-file` / `--doc-file` only when the target
-uses non-default paths. Default discovery confines selected directories and
+Pass `--harness-file`, `--workflow-file`, or `--doc-file` only when targets
+use non-default paths. Default discovery confines selected directories and
 files to `--root`, rejecting symlink escapes before reading file contents.
 Invalid release strings and file-read
 errors during planning produce a controlled error (status `2`) before writes. Each
@@ -245,7 +244,7 @@ On ProtoBot, also compare `FULLSEND_PRE_COMMIT_VERSION` in
 ## Step 6: Verify and document the upgrade
 
 Read [the verification reference](references/verification.md) and run its
-release-specific config audit, inherited-value check, applicable repository
-checks, and Step 5's `--check` (a non-zero exit means a doc still references
-a prior commit or tag; fix it via Step 5's `--write`, not a hand edit). Do not
-report the upgrade complete until every required check passes.
+checks: the release-specific config audit, inherited-value check, applicable
+repository checks, manual workflow parameter audit, and Step 5's `--check`
+(`--check` verifies commit and tag pins only; fix reported stale references
+via `--write`). Do not report the upgrade complete until every check passes.

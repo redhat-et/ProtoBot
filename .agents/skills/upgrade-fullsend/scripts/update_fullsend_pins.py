@@ -43,7 +43,7 @@ WORKFLOW_PIN_PATTERN = re.compile(
 DOC_BLOB_SHA_PATTERN = re.compile(
     r"(?P<prefix>https://github\.com/fullsend-ai/fullsend/blob/)"
     r"(?P<sha>[0-9A-Fa-f]{40})"
-    r"(?P<suffix>/)"
+    r"(?P<suffix>/\.github/workflows/)"
 )
 DOC_INLINE_SHA_PATTERN = re.compile(
     r"`(?P<sha>[0-9A-Fa-f]{40})`"
@@ -415,12 +415,14 @@ def update_doc_file(
 ) -> FilePlan | None:
     """Resync Fullsend reusable-workflow commit/tag references in a doc.
 
-    Matches two forms: ``fullsend-ai/fullsend`` blob permalinks, whose commit
-    SHA segment is replaced in isolation, and inline code-span commit SHAs
-    immediately followed by a parenthesized release tag (for example
-    `` `<sha>` (vX.Y.Z) ``) when preceded by a Fullsend reference on the same
-    or preceding line, whose SHA and tag are both replaced together.
-    A doc with no matching references is left untouched; docs are optional.
+    Matches two forms: ``fullsend-ai/fullsend`` workflow-file blob permalinks
+    (under ``/.github/workflows/``), whose commit SHA segment is replaced in
+    isolation, and inline code-span commit SHAs immediately followed by a
+    parenthesized release tag (for example `` `<sha>` (vX.Y.Z) ``) when preceded
+    by a Fullsend reference on the same or preceding line, whose SHA and tag are
+    both replaced together. Permalinks to source code files (e.g. under
+    ``/internal/``) are left untouched. A doc with no matching references is left
+    untouched; docs are optional.
     """
     original, text = read_utf8(path)
     updated_text = text
