@@ -396,14 +396,17 @@ def update_workflow_file(
     return FilePlan(path, original, updated_text.encode("utf-8"), tuple(replacements))
 
 
-def _discover_known_shas(path: Path, text: str) -> set[str]:
+def _discover_known_shas(path: Path, text: str, root: Path | None = None) -> set[str]:
     """Discover known Fullsend workflow commit SHAs from doc blob URLs and repo workflows."""
     shas: set[str] = set()
     for match in DOC_BLOB_SHA_PATTERN.finditer(text):
         shas.add(match.group("sha").lower())
     try:
         current = path.parent.resolve()
-        for _ in range(5):
+        resolved_root = root.resolve() if root is not None else None
+        while True:
+            if resolved_root is not None and not current.is_relative_to(resolved_root):
+                break
             workflows_dir = current / ".github" / "workflows"
             if workflows_dir.is_dir():
                 for wf in workflows_dir.glob("*.y*ml"):
@@ -411,8 +414,13 @@ def _discover_known_shas(path: Path, text: str) -> set[str]:
                         _, wf_text = read_utf8(wf)
                         for match in WORKFLOW_PIN_PATTERN.finditer(wf_text):
                             shas.add(match.group("sha").lower())
-                    except OSError:
+                    except (OSError, UpdateError):
                         pass
+                break
+            if resolved_root is not None:
+                if current == resolved_root:
+                    break
+            else:
                 break
             if current.parent == current:
                 break
@@ -450,7 +458,7 @@ def _has_fullsend_context(
         return False
 
     last_context = context_matches[-1]
-    between = text[last_context.end() : match_start]
+    between = window_before_match[last_context.end() :]
     if bool(re.search(r"(?<!\be\.g)(?<!\bi\.e)(?:[.!?]\s|[.!?]$)", between)):
         return False
 
@@ -530,6 +538,7 @@ def update_doc_file(
     version: str,
     workflow_sha: str,
     known_shas: Sequence[str] | set[str] | None = None,
+    root: Path | None = None,
 ) -> FilePlan | None:
     """Resync Fullsend reusable-workflow commit/tag references in a doc.
 
@@ -555,7 +564,7 @@ def update_doc_file(
         updated_text = updated_text[:start] + new + updated_text[end:]
         replacements.append(Replacement(path, old, new))
 
-    discovered_shas = _discover_known_shas(path, text)
+    discovered_shas = _discover_known_shas(path, text, root=root)
     effective_known_shas = (
         {s.lower() for s in known_shas} | discovered_shas
         if known_shas is not None
@@ -613,7 +622,7 @@ def relative_path(path: Path, root: Path) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Update Fullsend harness hashes and reusable workflow commit pins."
+        description="Update Fullsend harness hashes, workflow pins, and doc commit references."
     )
     parser.add_argument(
         "--version",
@@ -724,7 +733,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         doc_files = discover_targets(root, args.doc_file, "doc")
         for path in doc_files:
             plan = update_doc_file(
-                path, version, workflow_sha, known_shas=known_workflow_shas
+                path,
+                version,
+                workflow_sha,
+                known_shas=known_workflow_shas,
+                root=root,
             )
             if plan is not None:
                 plans.append(plan)

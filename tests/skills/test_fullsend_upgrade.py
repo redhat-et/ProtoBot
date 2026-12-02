@@ -973,6 +973,83 @@ class FullsendPinUpdaterTests(unittest.TestCase):
         plan = updater.update_doc_file(doc_path, "v1.2.3", workflow_sha)
         self.assertIsNone(plan)
 
+    def test_update_doc_file_resyncs_inline_pin_with_preceding_paragraphs(
+        self,
+    ) -> None:
+        fullsend_old_sha = (
+            "3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74"  # pragma: allowlist secret
+        )
+        workflow_sha = "f" * 40
+        doc_path = self.root / "docs" / "architecture" / "ProtoBotV2.md"
+        doc_path.parent.mkdir(parents=True)
+        preceding_paragraphs = "\n\n".join(
+            f"### Section {i}\n\n"
+            f"Paragraph {i}: This is background prose describing architectural components "
+            "and lifecycle invariants for ProtoBot V2 execution and coordination. "
+            "It establishes context before any workflow pins are referenced."
+            for i in range(1, 30)
+        )
+        doc_text = (
+            "# Specification\n\n"
+            f"{preceding_paragraphs}\n\n"
+            "## Appendix C: Coordinator execution contract\n\n"
+            "Call `fullsend-ai/fullsend/.github/workflows/reusable-dispatch.yml` at\n"
+            f"`{fullsend_old_sha}` (v0.45.0), using its supported custom poller.\n"
+        )
+        self.assertGreater(len(doc_text), 4096)
+        doc_path.write_text(doc_text, encoding="utf-8")
+
+        plan = updater.update_doc_file(doc_path, "v1.2.3", workflow_sha, root=self.root)
+
+        self.assertIsNotNone(plan)
+        assert plan is not None
+        updated = plan.updated.decode("utf-8")
+        self.assertIn(f"`{workflow_sha}` (v1.2.3)", updated)
+        self.assertNotIn(fullsend_old_sha, updated)
+
+        doc_path.write_text(updated, encoding="utf-8")
+        recheck_plan = updater.update_doc_file(
+            doc_path, "v1.2.3", workflow_sha, root=self.root
+        )
+        self.assertIsNone(recheck_plan)
+
+    def test_discover_known_shas_bounds_traversal_to_root(self) -> None:
+        with tempfile.TemporaryDirectory() as outer_dir:
+            outer_path = Path(outer_dir).resolve()
+            outer_workflows = outer_path / ".github" / "workflows"
+            outer_workflows.mkdir(parents=True)
+            outer_wf = outer_workflows / "reusable.yml"
+            outer_wf.write_text(
+                f"uses: fullsend-ai/fullsend/.github/workflows/reusable-ci.yml@{'d' * 40}\n",
+                encoding="utf-8",
+            )
+            repo_root = outer_path / "my_repo"
+            repo_root.mkdir()
+            doc_path = repo_root / "docs" / "architecture.md"
+            doc_path.parent.mkdir(parents=True)
+            doc_path.write_text("# Doc\n", encoding="utf-8")
+
+            discovered = updater._discover_known_shas(doc_path, "", root=repo_root)
+            self.assertEqual(discovered, set())
+
+    def test_discover_known_shas_ignores_invalid_utf8_in_workflows(self) -> None:
+        self.workflow.write_text(
+            f"uses: fullsend-ai/fullsend/.github/workflows/reusable-ci.yml@{'b' * 40}\n",
+            encoding="utf-8",
+        )
+        bad_wf = self.workflow.parent / "invalid.yml"
+        bad_wf.write_bytes(b"\xff\xfe\x00\x00invalid-utf8")
+        doc_path = self.root / "docs" / "doc.md"
+        doc_path.parent.mkdir(parents=True, exist_ok=True)
+        doc_path.write_text("# Doc\n", encoding="utf-8")
+
+        discovered = updater._discover_known_shas(doc_path, "", root=self.root)
+        self.assertIn("b" * 40, discovered)
+
+    def test_build_parser_description_matches_module_docstring(self) -> None:
+        parser = updater.build_parser()
+        self.assertEqual(parser.description, updater.__doc__)
+
     def test_doc_directory_symlink_cannot_escape_repository_root(self) -> None:
         with tempfile.TemporaryDirectory(dir=self.root.parent) as outside_directory:
             outside_file = Path(outside_directory) / "notes.md"
