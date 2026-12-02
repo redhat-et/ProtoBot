@@ -1,5 +1,5 @@
 ---
-base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.56.1/harness/fix.yaml#sha256=a3205629ec5d7b5edd1acbd44918fdf6c7b0524e5b86196feef926632f881a7f"
+base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.57.1/harness/fix.yaml#sha256=994955a340553f30e8a0a43bb438af19c765d6986e5d54cee4783f6cc8b40315"
 
 # Raise the fix budget to match the review overlay so multi-module
 # Go verification is not killed mid-run. TIMEOUT_SECONDS must equal
