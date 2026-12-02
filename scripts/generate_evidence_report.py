@@ -66,29 +66,66 @@ def _top_level_scalar(text: str, field: str) -> str | None:
         match = pattern.match(line)
         if match is None:
             continue
-        value = match.group(1)
-        if " #" in value:
-            value = value.split(" #", 1)[0].rstrip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        return value
+        return _yaml_scalar(match.group(1))
     return None
+
+
+def _yaml_scalar(value: str) -> str:
+    """Return one YAML scalar, dropping comments outside quoted values."""
+    value = value.strip()
+    if not value or value.startswith("#"):
+        return ""
+
+    if value[0] in "\"'":
+        quote = value[0]
+        chars: list[str] = []
+        index = 1
+        while index < len(value):
+            char = value[index]
+            if quote == '"' and char == "\\" and index + 1 < len(value):
+                chars.append(value[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                if quote == "'" and index + 1 < len(value) and value[index + 1] == "'":
+                    chars.append("'")
+                    index += 2
+                    continue
+                return "".join(chars).strip()
+            chars.append(char)
+            index += 1
+        return ""
+
+    comment = re.search(r"\s+#", value)
+    if comment is not None:
+        value = value[: comment.start()]
+    return value.strip()
 
 
 def discover_active_requirements(requirements_dir: Path) -> list[str]:
     """Return sorted active requirement IDs from *requirements_dir*.
 
     Non-active records are ignored by the evidence report. A malformed active
-    record, duplicate active IDs, or a nested directory is an
+    record, duplicate active IDs, or a nested requirement record is an
     incomplete-collection error rather than a silent gap.
     """
     if not requirements_dir.is_dir():
         raise EvidenceError(f"requirements directory not found: {requirements_dir}")
 
-    nested = sorted(path for path in requirements_dir.iterdir() if path.is_dir())
+    nested = sorted(
+        path
+        for path in requirements_dir.iterdir()
+        if path.is_dir()
+        and any(
+            candidate.is_file()
+            for pattern in ("*.yaml", "*.yml")
+            for candidate in path.rglob(pattern)
+        )
+    )
     if nested:
         raise EvidenceError(
-            f"requirements directory must be flat; found subdirectory: {nested[0].name}"
+            "requirements directory must be flat; "
+            f"found requirement records in subdirectory: {nested[0].name}"
         )
 
     paths = sorted(
@@ -123,7 +160,11 @@ def _input_pathspecs(repo_root: Path, features: str) -> list[str]:
     if not feature_path.is_absolute():
         feature_path = repo / "tests" / "gherkin" / feature_path
 
-    paths = (repo / "spec" / "requirements", feature_path)
+    paths = (
+        repo / "spec" / "requirements",
+        repo / "tests" / "gherkin",
+        feature_path,
+    )
     pathspecs: list[str] = []
     for path in paths:
         try:

@@ -96,6 +96,38 @@ class DiscoverActiveRequirementsTests(unittest.TestCase):
             with self.assertRaisesRegex(generator.EvidenceError, "missing top-level"):
                 generator.discover_active_requirements(root / "spec" / "requirements")
 
+    def test_rejects_comment_only_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "spec" / "requirements" / "comment-status.yaml"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                "id: REQ-A-00001\nstatus: # accidentally disabled\n",
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(generator.EvidenceError, "missing top-level"):
+                generator.discover_active_requirements(root / "spec" / "requirements")
+
+    def test_quoted_status_handles_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_requirement(root, "REQ-A-00001")
+            path = root / "spec" / "requirements" / "REQ-A-00001.yaml"
+            path.write_text(
+                'id: REQ-A-00001\nstatus: "active" # trailing comment\n',
+                encoding="utf-8",
+            )
+            other = root / "spec" / "requirements" / "REQ-B-00002.yaml"
+            other.write_text(
+                'id: REQ-B-00002\nstatus: "active # x"\n', encoding="utf-8"
+            )
+
+            self.assertEqual(
+                ["REQ-A-00001"],
+                generator.discover_active_requirements(root / "spec" / "requirements"),
+            )
+
     def test_rejects_missing_requirements_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "spec" / "requirements"
@@ -117,6 +149,19 @@ class DiscoverActiveRequirementsTests(unittest.TestCase):
                 generator.EvidenceError, "requirements directory must be flat"
             ):
                 generator.discover_active_requirements(root / "spec" / "requirements")
+
+    def test_allows_non_requirement_subdirectory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_requirement(root, "REQ-A-00001")
+            nested = root / "spec" / "requirements" / ".ipynb_checkpoints"
+            nested.mkdir()
+            (nested / "notes.txt").write_text("not a requirement\n", encoding="utf-8")
+
+            self.assertEqual(
+                ["REQ-A-00001"],
+                generator.discover_active_requirements(root / "spec" / "requirements"),
+            )
 
 
 class BuildRequirementsTests(unittest.TestCase):
@@ -555,6 +600,18 @@ class ReadCommitShaTests(unittest.TestCase):
             requirement.write_text(
                 "id: REQ-A-00001\nstatus: active\n", encoding="utf-8"
             )
+
+            with self.assertRaisesRegex(generator.EvidenceError, "ignored input files"):
+                generator.read_commit_sha(root)
+
+    def test_rejects_ignored_gherkin_source_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            (root / ".git" / "info" / "exclude").write_text("*.go\n", encoding="utf-8")
+            source = root / "tests" / "gherkin" / "internal" / "steps" / "ignored.go"
+            source.parent.mkdir(parents=True)
+            source.write_text("package steps\n", encoding="utf-8")
 
             with self.assertRaisesRegex(generator.EvidenceError, "ignored input files"):
                 generator.read_commit_sha(root)
