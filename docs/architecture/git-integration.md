@@ -658,10 +658,10 @@ report is a view of the Finding Ledger.
   `main`, on merge groups, and on pushes except pushes to
   `gh-readonly-queue/**` and `agent/**`. An `agent/**` branch exists
   to back a pull request, and CI validates that pull request, so a
-  push run is redundant. The `V2 specification validator` job runs
-  `scripts/check_spec_validator.py`, which selects the comparison base with
-  `scripts/select_comparison_base.py` and fails closed when an event requires
-  a base that Git cannot resolve. The validator checks the requirement and
+  push run is redundant. The `V2 specification validator` job selects
+  the comparison base from the event in a separate step and runs
+  `scripts/check_spec_validator.py`, which fails closed when no CI
+  base input resolves. The validator checks the requirement and
   interface record schema, identifier format and uniqueness, relationship
   types, `applies_to` and relationship reference resolution, `depends-on` and
   `supersedes` acyclicity, EARS shape, `@req:<ID>` test tags, and parsed

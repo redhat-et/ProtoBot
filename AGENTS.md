@@ -9,14 +9,16 @@
   allows network when CI=true. Go checks, cloned hooks,
   `adr-amendments`, `baseline-ratchet`, and the validator run at merge
   time in CI.
+- When creating, modifying, or moving a `.pre-commit-config.yaml`
+  hook, run `python3 scripts/rehearse_gate.py` before pushing;
+  `pre-commit run --files` on configuration files does not exercise
+  newly gated hooks; report and never hide a failed rehearsal.
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
   there. Do not add them under `.claude/` directly.
-- A gate pass never implies merge-time-only checks (Go checks,
-  cloned hooks, `adr-amendments`, `baseline-ratchet`, and the
-  validator) passed; they commonly cannot complete locally
-  without network/Go toolchain access; do not claim they passed; a
-  CI-configuration run covers only hooks that ran. If a gate check
+- Do not claim merge-time-only checks passed after a gate pass, because
+  they commonly need network/Go toolchain access; a CI-configuration
+  run covers only hooks that ran. If a gate check
   fails, do not hand-format files. If
   `pre-commit run --files FILE [FILE ...]` cannot run, do not claim
   gate checks passed; if [scripts/lint.py](scripts/lint.py) cannot run,
@@ -25,8 +27,6 @@
   skipped check in the pull request body.
 
 ## Workflow files and CI boundaries
-
-Rules:
 
 1. **Workflow file restrictions.** Fullsend agents running via
    GitHub workflows must not create or modify files under
@@ -151,8 +151,7 @@ defines membership.
 
 ### Rules for creating or modifying specification documents
 
-When creating or modifying documents under `docs/`, follow these
-rules:
+When creating or modifying documents under `docs/`:
 
 1. **Account for all components, interfaces, and constraints.**
    Specification documents must account for every
@@ -207,8 +206,7 @@ rules:
 
 ### Rules for creating or modifying skill files
 
-When creating or modifying skill files under `.agents/skills/`,
-follow these rules:
+When creating or modifying skill files under `.agents/skills/`:
 
 1. **Follow sibling formatting and structural conventions; keep
    behavioral fields independent.** Match sibling skills'
@@ -238,9 +236,8 @@ follow these rules:
    only formatting and specification-hierarchy checks.
 
 5. **Review agents must check frontmatter descriptions.** When
-   reviewing a PR creating or modifying a skill file, verify
-   `description` enumerates skill-body operations, lifecycle
-   transitions, and diagnostic or hook rejection triggers.
+   reviewing a PR creating or modifying a skill file, verify Rule 3's
+   `description` requirement.
 
 ### Aligning skills with the specification hierarchy
 

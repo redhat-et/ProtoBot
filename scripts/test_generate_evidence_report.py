@@ -1,0 +1,704 @@
+from __future__ import annotations
+
+import io
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+if __package__:
+    from scripts import generate_evidence_report as generator
+else:
+    import generate_evidence_report as generator
+
+
+SHA = "0" * 40
+
+
+def _write_requirement(
+    root: Path,
+    requirement_id: str,
+    status: str = "active",
+    filename: str | None = None,
+) -> Path:
+    path = root / "spec" / "requirements" / (filename or f"{requirement_id}.yaml")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "---\n"
+        f"id: {requirement_id}\n"
+        "type: event-driven\n"
+        "text: >-\n"
+        "  Test requirement.\n"
+        f"status: {status}\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _association(
+    requirement_id: str,
+    status: str,
+    scenario: str,
+    uri: str = "features/example.feature",
+) -> dict[str, str]:
+    return {
+        "requirement_id": requirement_id,
+        "feature": "Example feature",
+        "uri": uri,
+        "scenario": scenario,
+        "status": status,
+    }
+
+
+class DiscoverActiveRequirementsTests(unittest.TestCase):
+    def test_returns_sorted_active_ids_and_ignores_non_active_records(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_requirement(root, "REQ-B-00002")
+            _write_requirement(root, "REQ-A-00001")
+            _write_requirement(root, "REQ-R-00003", status="retired")
+
+            active = generator.discover_active_requirements(
+                root / "spec" / "requirements"
+            )
+
+        self.assertEqual(["REQ-A-00001", "REQ-B-00002"], active)
+
+    def test_rejects_duplicate_active_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_requirement(root, "REQ-A-00001", filename="first.yaml")
+            _write_requirement(root, "REQ-A-00001", filename="second.yaml")
+
+            with self.assertRaisesRegex(generator.EvidenceError, "duplicate active"):
+                generator.discover_active_requirements(root / "spec" / "requirements")
+
+    def test_rejects_active_record_without_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "spec" / "requirements" / "missing.yaml"
+            path.parent.mkdir(parents=True)
+            path.write_text("status: active\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(generator.EvidenceError, "no ID"):
+                generator.discover_active_requirements(root / "spec" / "requirements")
+
+    def test_rejects_empty_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "spec" / "requirements" / "empty-status.yaml"
+            path.parent.mkdir(parents=True)
+            path.write_text("id: REQ-A-00001\nstatus:\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(generator.EvidenceError, "missing top-level"):
+                generator.discover_active_requirements(root / "spec" / "requirements")
+
+    def test_rejects_comment_only_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "spec" / "requirements" / "comment-status.yaml"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                "id: REQ-A-00001\nstatus: # accidentally disabled\n",
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(generator.EvidenceError, "missing top-level"):
+                generator.discover_active_requirements(root / "spec" / "requirements")
+
+    def test_quoted_status_handles_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_requirement(root, "REQ-A-00001")
+            path = root / "spec" / "requirements" / "REQ-A-00001.yaml"
+            path.write_text(
+                'id: REQ-A-00001\nstatus: "active" # trailing comment\n',
+                encoding="utf-8",
+            )
+            other = root / "spec" / "requirements" / "REQ-B-00002.yaml"
+            other.write_text(
+                'id: REQ-B-00002\nstatus: "active # x"\n', encoding="utf-8"
+            )
+
+            self.assertEqual(
+                ["REQ-A-00001"],
+                generator.discover_active_requirements(root / "spec" / "requirements"),
+            )
+
+    def test_rejects_missing_requirements_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "spec" / "requirements"
+
+            with self.assertRaisesRegex(
+                generator.EvidenceError, "requirements directory not found"
+            ):
+                generator.discover_active_requirements(missing)
+
+    def test_rejects_nested_requirement_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_requirement(root, "REQ-A-00001")
+            nested = root / "spec" / "requirements" / "sub"
+            nested.mkdir()
+            _write_requirement(root, "REQ-B-00002", filename="sub/REQ-B-00002.yaml")
+
+            with self.assertRaisesRegex(
+                generator.EvidenceError, "requirements directory must be flat"
+            ):
+                generator.discover_active_requirements(root / "spec" / "requirements")
+
+    def test_allows_non_requirement_subdirectory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_requirement(root, "REQ-A-00001")
+            nested = root / "spec" / "requirements" / ".ipynb_checkpoints"
+            nested.mkdir()
+            (nested / "notes.txt").write_text("not a requirement\n", encoding="utf-8")
+
+            self.assertEqual(
+                ["REQ-A-00001"],
+                generator.discover_active_requirements(root / "spec" / "requirements"),
+            )
+
+
+class BuildRequirementsTests(unittest.TestCase):
+    def test_classifies_passing_failing_skipped_and_untested(self) -> None:
+        requirements = generator.build_requirements(
+            ["REQ-D-00004", "REQ-B-00002", "REQ-A-00001", "REQ-C-00003"],
+            [
+                _association("REQ-A-00001", "passed", "passes"),
+                _association("REQ-B-00002", "failed", "fails"),
+                _association("REQ-C-00003", "skipped", "skips"),
+                _association("REQ-RETIRED", "passed", "ignored"),
+            ],
+        )
+
+        self.assertEqual(
+            [
+                "REQ-A-00001",
+                "REQ-B-00002",
+                "REQ-C-00003",
+                "REQ-D-00004",
+            ],
+            [entry["requirement_id"] for entry in requirements],
+        )
+        self.assertEqual(
+            ["passing", "failing", "skipped", "untested"],
+            [entry["status"] for entry in requirements],
+        )
+        self.assertEqual([], requirements[3]["tests"])
+
+    def test_failure_wins_over_skipped(self) -> None:
+        status = generator._requirement_status(["passed", "skipped", "failed"])
+
+        self.assertEqual("failing", status)
+
+    def test_undefined_or_unknown_status_is_incomplete(self) -> None:
+        self.assertEqual(
+            "incomplete",
+            generator._requirement_status(["passed", "undefined"]),
+        )
+        self.assertEqual("incomplete", generator._requirement_status(["surprise"]))
+
+    def test_missing_association_prevents_passing(self) -> None:
+        self.assertEqual("untested", generator._requirement_status(["missing"]))
+        self.assertEqual(
+            "incomplete", generator._requirement_status(["passed", "missing"])
+        )
+
+    def test_missing_association_is_retained_for_status_calculation(self) -> None:
+        requirements = generator.build_requirements(
+            ["REQ-A-00001"],
+            [
+                _association("REQ-A-00001", "passed", "passes"),
+                {
+                    "requirement_id": "REQ-A-00001",
+                    "feature": "Missing feature",
+                    "uri": "features/missing.feature",
+                    "scenario": "",
+                    "status": "missing",
+                },
+            ],
+        )
+
+        self.assertEqual("incomplete", requirements[0]["status"])
+        self.assertEqual(1, len(requirements[0]["tests"]))
+
+    def test_ignores_missing_association_as_missing_test(self) -> None:
+        requirements = generator.build_requirements(
+            ["REQ-A-00001"],
+            [
+                {
+                    "requirement_id": "REQ-A-00001",
+                    "feature": "Example feature",
+                    "uri": "features/example.feature",
+                    "scenario": "",
+                    "status": "missing",
+                }
+            ],
+        )
+
+        self.assertEqual("untested", requirements[0]["status"])
+        self.assertEqual([], requirements[0]["tests"])
+
+
+class CollectionTests(unittest.TestCase):
+    def _fake_wrapper(self, root: Path, body: str) -> None:
+        script = root / "scripts" / "run_gherkin_tests.py"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(
+            "import argparse\n"
+            "import json\n"
+            "import pathlib\n"
+            "import sys\n"
+            "parser = argparse.ArgumentParser()\n"
+            "parser.add_argument('--features')\n"
+            "parser.add_argument('--out', type=pathlib.Path)\n"
+            "args = parser.parse_args()\n"
+            f"{body}\n",
+            encoding="utf-8",
+        )
+
+    def test_non_object_report_entry_is_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._fake_wrapper(
+                root,
+                "args.out.write_text(json.dumps(['placeholder']))\nsys.exit(1)",
+            )
+
+            associations, collection = generator.collect_associations(root, "features")
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("not an object", collection["error"])
+
+    def test_valid_association_report_exit_one_is_complete(self) -> None:
+        valid = json.dumps([_association("REQ-A-00001", "failed", "fails")])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._fake_wrapper(
+                root,
+                f"args.out.write_text({valid!r})\nsys.exit(1)",
+            )
+
+            associations, collection = generator.collect_associations(root, "features")
+
+        self.assertEqual("complete", collection["status"])
+        self.assertEqual(1, collection["exit_code"])
+        self.assertEqual("failed", associations[0]["status"])
+
+    def test_missing_report_is_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._fake_wrapper(root, "sys.exit(1)")
+
+            associations, collection = generator.collect_associations(root, "features")
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("not produced", collection["error"])
+
+    def test_malformed_report_is_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._fake_wrapper(root, "args.out.write_text('not json')\nsys.exit(0)")
+
+            associations, collection = generator.collect_associations(root, "features")
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("cannot read association report", collection["error"])
+
+    def test_unexpected_exit_status_is_incomplete_even_with_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._fake_wrapper(root, "args.out.write_text('[]')\nsys.exit(2)")
+
+            associations, collection = generator.collect_associations(root, "features")
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertEqual(2, collection["exit_code"])
+
+    def test_execution_entry_without_scenario_is_incomplete(self) -> None:
+        invalid = json.dumps([_association("REQ-A-00001", "failed", "")])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._fake_wrapper(root, f"args.out.write_text({invalid!r})\nsys.exit(1)")
+
+            associations, collection = generator.collect_associations(root, "features")
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("has no scenario for status failed", collection["error"])
+
+    def test_entry_without_requirement_id_is_incomplete(self) -> None:
+        for entry in (
+            {"status": "passed", "scenario": "passes"},
+            {"requirement_id": 1, "status": "passed", "scenario": "passes"},
+        ):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._fake_wrapper(
+                    root,
+                    f"args.out.write_text({json.dumps([entry])!r})\nsys.exit(0)",
+                )
+
+                associations, collection = generator.collect_associations(
+                    root, "features"
+                )
+
+            self.assertEqual([], associations)
+            self.assertEqual("incomplete", collection["status"])
+            self.assertIn("has no requirement_id", collection["error"])
+
+    def test_entry_without_status_is_incomplete(self) -> None:
+        for entry in (
+            {"requirement_id": "REQ-A-00001", "scenario": "passes"},
+            {"requirement_id": "REQ-A-00001", "status": 1, "scenario": "passes"},
+        ):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._fake_wrapper(
+                    root,
+                    f"args.out.write_text({json.dumps([entry])!r})\nsys.exit(0)",
+                )
+
+                associations, collection = generator.collect_associations(
+                    root, "features"
+                )
+
+            self.assertEqual([], associations)
+            self.assertEqual("incomplete", collection["status"])
+            self.assertIn("has no status", collection["error"])
+
+    def test_wrapper_launch_oserror_is_incomplete(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                generator.subprocess, "run", side_effect=OSError("no interpreter")
+            ),
+        ):
+            associations, collection = generator.collect_associations(
+                Path(tmp), "features"
+            )
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("cannot run Gherkin tests", collection["error"])
+
+
+class ReportTests(unittest.TestCase):
+    def test_collection_error_marks_every_active_requirement_incomplete(self) -> None:
+        report = generator.make_report(
+            SHA,
+            ["REQ-A-00001"],
+            [],
+            {
+                "status": "incomplete",
+                "exit_code": 1,
+                "error": "collection failed",
+            },
+        )
+
+        self.assertEqual("incomplete", report["status"])
+        self.assertEqual("incomplete", report["requirements"][0]["status"])
+        self.assertEqual(1, report["summary"]["incomplete"])
+
+    def test_summary_counts_each_requirement_state(self) -> None:
+        report = generator.make_report(
+            SHA,
+            ["REQ-A-00001", "REQ-B-00002", "REQ-C-00003", "REQ-D-00004"],
+            [
+                _association("REQ-A-00001", "passed", "passes"),
+                _association("REQ-B-00002", "failed", "fails"),
+                _association("REQ-C-00003", "skipped", "skips"),
+            ],
+            {"status": "complete", "exit_code": 1, "error": None},
+        )
+
+        self.assertEqual(
+            {
+                "active_requirements": 4,
+                "passing": 1,
+                "failing": 1,
+                "skipped": 1,
+                "untested": 1,
+                "incomplete": 0,
+            },
+            report["summary"],
+        )
+
+    def test_generate_report_joins_preflight_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            report = generator.generate_report(Path(tmp), "features")
+
+        error = report["collection"]["error"]
+        self.assertEqual("incomplete", report["status"])
+        self.assertIsNone(report["commit_sha"])
+        self.assertIn("cannot read commit SHA", error)
+        self.assertIn("requirements directory not found", error)
+
+
+class MainTests(unittest.TestCase):
+    def test_writes_exact_sha_report_and_returns_failure_for_failing_tests(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_requirement(root, "REQ-A-00001")
+            out = root / "evidence-report.json"
+            associations = [_association("REQ-A-00001", "failed", "fails")]
+            collection = {"status": "complete", "exit_code": 1, "error": None}
+
+            with (
+                patch.object(generator, "read_commit_sha", return_value=SHA),
+                patch.object(
+                    generator,
+                    "collect_associations",
+                    return_value=(associations, collection),
+                ),
+                patch("sys.stderr", new_callable=io.StringIO),
+            ):
+                rc = generator.main(["--repo-root", str(root), "--out", str(out)])
+
+            report = json.loads(out.read_text(encoding="utf-8"))
+
+        self.assertEqual(1, rc)
+        self.assertEqual(SHA, report["commit_sha"])
+        self.assertEqual("complete", report["status"])
+        self.assertEqual("failing", report["requirements"][0]["status"])
+        self.assertEqual("failed", report["requirements"][0]["tests"][0]["status"])
+
+    def test_writes_incomplete_report_on_collection_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_requirement(root, "REQ-A-00001")
+            out = root / "evidence-report.json"
+            collection = {
+                "status": "incomplete",
+                "exit_code": 1,
+                "error": "no report",
+            }
+
+            with (
+                patch.object(generator, "read_commit_sha", return_value=SHA),
+                patch.object(
+                    generator,
+                    "collect_associations",
+                    return_value=([], collection),
+                ),
+                patch("sys.stderr", new_callable=io.StringIO),
+            ):
+                rc = generator.main(["--repo-root", str(root), "--out", str(out)])
+
+            report = json.loads(out.read_text(encoding="utf-8"))
+
+        self.assertEqual(1, rc)
+        self.assertEqual("incomplete", report["status"])
+        self.assertEqual("incomplete", report["requirements"][0]["status"])
+
+    def test_skipped_evidence_does_not_fail_the_generator(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_requirement(root, "REQ-A-00001")
+            out = root / "evidence-report.json"
+            associations = [_association("REQ-A-00001", "skipped", "skips")]
+            collection = {"status": "complete", "exit_code": 0, "error": None}
+
+            with (
+                patch.object(generator, "read_commit_sha", return_value=SHA),
+                patch.object(
+                    generator,
+                    "collect_associations",
+                    return_value=(associations, collection),
+                ),
+                patch("sys.stderr", new_callable=io.StringIO),
+            ):
+                rc = generator.main(["--repo-root", str(root), "--out", str(out)])
+
+        self.assertEqual(0, rc)
+
+    def test_write_failure_returns_two(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "report-dir"
+            out.mkdir()
+
+            with (
+                patch.object(generator, "generate_report", return_value={}),
+                patch("sys.stderr", new_callable=io.StringIO) as stderr,
+            ):
+                rc = generator.main(["--out", str(out)])
+
+        self.assertEqual(2, rc)
+        self.assertIn("failed writing", stderr.getvalue())
+
+
+@unittest.skipUnless(shutil.which("git"), "git required")
+class ReadCommitShaTests(unittest.TestCase):
+    def test_reads_exact_head(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            expected = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+
+            actual = generator.read_commit_sha(root)
+
+        self.assertEqual(expected, actual)
+
+    def test_rejects_dirty_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            (root / "file.txt").write_text("changed\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(generator.EvidenceError, "uncommitted changes"):
+                generator.read_commit_sha(root)
+
+    def test_rejects_untracked_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            (root / "extra.feature").write_text("untracked\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(generator.EvidenceError, "uncommitted changes"):
+                generator.read_commit_sha(root)
+
+    def test_rejects_ignored_feature_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            (root / ".git" / "info" / "exclude").write_text(
+                "*.feature\n", encoding="utf-8"
+            )
+            feature = root / "tests" / "gherkin" / "features" / "ignored.feature"
+            feature.parent.mkdir(parents=True)
+            feature.write_text("Feature: ignored\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(generator.EvidenceError, "ignored input files"):
+                generator.read_commit_sha(root)
+
+    def test_rejects_ignored_requirement_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            (root / ".git" / "info" / "exclude").write_text(
+                "*.yaml\n", encoding="utf-8"
+            )
+            requirement = root / "spec" / "requirements" / "ignored.yaml"
+            requirement.parent.mkdir(parents=True)
+            requirement.write_text(
+                "id: REQ-A-00001\nstatus: active\n", encoding="utf-8"
+            )
+
+            with self.assertRaisesRegex(generator.EvidenceError, "ignored input files"):
+                generator.read_commit_sha(root)
+
+    def test_rejects_ignored_gherkin_source_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            (root / ".git" / "info" / "exclude").write_text("*.go\n", encoding="utf-8")
+            source = root / "tests" / "gherkin" / "internal" / "steps" / "ignored.go"
+            source.parent.mkdir(parents=True)
+            source.write_text("package steps\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(generator.EvidenceError, "ignored input files"):
+                generator.read_commit_sha(root)
+
+    def test_allows_ignored_generated_output_outside_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            (root / ".git" / "info" / "exclude").write_text(
+                "evidence-report.json\n", encoding="utf-8"
+            )
+            (root / "evidence-report.json").write_text("{}\n", encoding="utf-8")
+
+            generator.read_commit_sha(root)
+
+    def test_rejects_features_outside_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+
+            with self.assertRaisesRegex(
+                generator.EvidenceError, "outside the repository"
+            ):
+                generator.read_commit_sha(root, str(root.parent / "outside.feature"))
+
+    def test_ignored_input_check_oserror_is_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+
+            with (
+                patch.object(
+                    generator.subprocess, "run", side_effect=OSError("git missing")
+                ),
+                self.assertRaisesRegex(
+                    generator.EvidenceError, "cannot inspect ignored inputs"
+                ),
+            ):
+                generator._reject_ignored_inputs(root, "features")
+
+    def test_ignored_input_check_failure_is_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._commit_file(root)
+            failed = subprocess.CompletedProcess(
+                [], 2, stdout="", stderr="cannot list files"
+            )
+
+            with (
+                patch.object(generator.subprocess, "run", return_value=failed),
+                self.assertRaisesRegex(
+                    generator.EvidenceError, "cannot inspect ignored inputs"
+                ),
+            ):
+                generator._reject_ignored_inputs(root, "features")
+
+    @staticmethod
+    def _commit_file(root: Path) -> None:
+        for args in (
+            ["init", "-b", "main"],
+            ["config", "user.email", "evidence@example.com"],
+            ["config", "user.name", "Evidence test"],
+            ["config", "commit.gpgsign", "false"],
+        ):
+            subprocess.run(
+                ["git", *args],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        (root / "file.txt").write_text("content\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "add", "file.txt"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "commit", "-m", "test"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

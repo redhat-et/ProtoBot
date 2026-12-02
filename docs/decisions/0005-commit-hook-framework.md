@@ -864,3 +864,67 @@ This amendment references `.pre-commit-config.yaml`,
 - [agents#2105: Sandbox git TLS configuration](https://github.com/fullsend-ai/agents/issues/2105)
 - [agents#577: Husky hook conflict in commit path](https://github.com/fullsend-ai/agents/issues/577)
 - [agents#2091: AGENTS.md offline lint runner configuration](https://github.com/fullsend-ai/agents/issues/2091)
+
+## Amendment (December 2026, #671)
+
+**[Amended December 2026, #671]**
+
+On 2026-12-01, issue #671 moved the `gate-rehearsal` environment out of inline
+bash in `.github/workflows/ci-workflow.yaml` into one standard-library script,
+`scripts/rehearse_gate.py`. The `gate-rehearsal` job now invokes
+`scripts/rehearse_gate.py`, so local developer runs and CI runs use identical
+logic.
+
+Local callers run `python3 scripts/rehearse_gate.py` to rehearse the current
+working tree, or `python3 scripts/rehearse_gate.py --rev REV` to rehearse a
+committed revision. The script copies the repository into a temporary directory
+and runs the rehearsal on that copy. It never changes the caller's refs or
+working tree.
+
+The rehearsal rules in `### Rehearsal` remain unchanged except for the
+restricted `PATH` tool set. This amendment supersedes the words "and POSIX
+utilities" in the `### Rehearsal` bullet that lists the restricted `PATH`
+contents. The authoritative restricted-`PATH` tool set is `git`, `python3`, and
+`pre-commit` only. No other command resolves under that `PATH`, and any hook
+that needs another command fails the rehearsal. The earlier wording described
+utilities that the CI job never linked into the restricted directory.
+Consequently, a hook that needed `bash` passed locally and failed in CI.
+
+`scripts/rehearse_gate.py` verifies that the `pre-commit` executable it runs
+matches the Fullsend pin (`FULLSEND_PRE_COMMIT_VERSION`) in `scripts/lint.py`.
+This check ensures the rehearsal continues to prove the Fullsend `pre-commit`
+version.
+
+A new hook in the gate configuration, `test-rehearse-gate`, runs
+`scripts/test_rehearse_gate.py` to cover `scripts/rehearse_gate.py`. Because
+`test-rehearse-gate` runs a `scripts/test_*.py` module, it is a
+repository-owned checker hook under `### Rehearsal` and provides its own
+negative fixture. `SkipPredicateTests.test_rejects_a_disallowed_hook`
+(`scripts/test_rehearse_gate.py:210`) supplies that negative fixture. It passes
+`ruff-check....(no files to check)Skipped` to `fail_on_skip`, expects
+`RehearsalError`, and asserts that the diagnostic contains `ruff-check` (from
+`Hook ruff-check was skipped`). `scripts/rehearse_gate.py` maps `RehearsalError`
+to exit 1. The following row extends the verified checker table:
+
+| Hook | Test hook | Negative test | Expected diagnostic |
+| --- | --- | --- | --- |
+| `test-rehearse-gate` | itself | `scripts/test_rehearse_gate.py:210` | `ruff-check` |
+
+The test module covers the rehearsal contract: the skip predicate, environment
+constructors and probes, the two-run loop, positive-control commands,
+repository-redirect isolation, copy configuration, and cleanup.
+
+When issue #380 (thin workflows) lands, `scripts/rehearse_gate.py` is
+expected to move to the `ci/` location that issue #380 selects.
+
+Rationale: Moving ~200 lines of inline workflow bash into one reusable script
+eliminates CI-versus-local drift. It lets developers and sandboxed agents
+verify the minimal-`PATH` gate invariant locally before pushing.
+
+Affected files are `AGENTS.md` (local rehearsal requirement when editing
+`.pre-commit-config.yaml`), `.pre-commit-config.yaml` (`test-rehearse-gate`),
+`.github/workflows/ci-workflow.yaml` (`gate-rehearsal` delegation),
+`scripts/rehearse_gate.py`, and `scripts/test_rehearse_gate.py`. No document
+under `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
+describes the gate rehearsal or the rehearsal `PATH`. Therefore, no
+architecture document changes accompany this amendment.

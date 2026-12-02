@@ -5,6 +5,7 @@ import contextlib
 import io
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -13,10 +14,8 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 if __package__:
-    from scripts import host_tool
     from scripts import lint as checker
 else:
-    import host_tool
     import lint as checker
 
 
@@ -1149,7 +1148,10 @@ def _run_commands_by_step(text: str) -> list[list[str]]:
 
     Each ``run:`` key starts a new group holding that step's commands:
     the inline value, or every non-empty stripped line of the indented
-    block that follows. The key may be quoted or spaced
+    block that follows. A folded block scalar (``run: >``) joins its
+    equally indented lines into one command, as YAML folds them; a
+    literal block scalar (``run: |``) keeps one command per line. The
+    key may be quoted or spaced
     (``"run":``, ``'run':``, ``run :``) and the step may be a
     sequence item with no name (``- run:``). A block ends at the first
     non-blank line that is not indented deeper than the ``run`` key
@@ -1175,14 +1177,24 @@ def _run_commands_by_step(text: str) -> list[list[str]]:
         block_prefix = " " * (key.start(2) + 1)
         commands: list[str] = []
         if value[:1] in ("|", ">"):
+            folded = value[:1] == ">"
+            block: list[str] = []
             index += 1
             while index < len(lines):
                 block_line = lines[index]
                 if block_line.strip() and not block_line.startswith(block_prefix):
                     break
                 if block_line.strip():
-                    commands.append(block_line.strip())
+                    block.append(block_line.strip())
                 index += 1
+            # A folded scalar (`run: >`) joins its equally indented
+            # lines into one command, so a direct run split across them
+            # cannot evade the contract. A literal scalar (`run: |`)
+            # keeps one command per line.
+            if folded and block:
+                commands.append(" ".join(block))
+            else:
+                commands.extend(block)
         else:
             if value.strip():
                 commands.append(value.strip())
@@ -1218,12 +1230,6 @@ def _join_continuations(commands: list[str]) -> list[str]:
     return joined
 
 
-def _runs_under_env_i(command: str) -> bool:
-    """Return whether *command* runs under ``env -i`` before ``pre-commit``."""
-    head = command.split("pre-commit", 1)[0]
-    return head.startswith("env -i") or " env -i " in f" {head}"
-
-
 def _run_commands_joined(text: str) -> list[str]:
     """Return the ``run:`` commands of *text*, continuations joined.
 
@@ -1243,31 +1249,17 @@ def _job_commands(text: str, job_id: str) -> list[str]:
     return _run_commands_joined(_split_job(text, job_id)[0])
 
 
-def _direct_runs_outside_job(text: str, job_id: str) -> list[str]:
-    """Return joined commands outside job *job_id* that run ``pre-commit`` directly.
+def _direct_run_commands(text: str) -> list[str]:
+    """Return every joined ``run:`` command that runs ``pre-commit`` directly.
 
     Continuations are joined before the detection, so a direct run
     split across lines (``pre-commit \\`` then ``run -a``) cannot
-    evade the contract.
+    evade the contract. Every step form counts, including ``- run:``
+    sequence items with no name.
     """
-    _, remaining = _split_job(text, job_id)
     return [
         command
-        for command in _run_commands_joined(remaining)
-        if _has_direct_pre_commit_run(command)
-    ]
-
-
-def _direct_runs_in_job(text: str, job_id: str) -> list[str]:
-    """Return every joined command in job *job_id* that runs ``pre-commit`` directly.
-
-    Every step form counts, including ``- run:`` sequence items with
-    no name, so a direct run cannot hide from the count.
-    """
-    job, _ = _split_job(text, job_id)
-    return [
-        command
-        for command in _run_commands_joined(job)
+        for command in _run_commands_joined(text)
         if _has_direct_pre_commit_run(command)
     ]
 
@@ -1276,13 +1268,50 @@ def _direct_run_invocations(commands: list[str]) -> list[str]:
     """Return every direct ``pre-commit run`` invocation in *commands*.
 
     One command line can hold several invocations — for example
-    ``pre-commit run -a; pre-commit run -a`` — and each match counts,
-    so the rehearsal contract counts invocations, not lines.
+    ``pre-commit run -a; pre-commit run -a`` — and each match counts.
     """
     return [
         match
         for command in commands
         for match in _DIRECT_PRE_COMMIT_RUN.findall(command)
+    ]
+
+
+def _command_arguments(command: str) -> list[str]:
+    """Return the shell arguments of one ``run:`` command."""
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return command.split()
+
+
+def _script_invocations(commands: list[str], script: str) -> list[list[str]]:
+    """Return the argument lists that run *script* through ``python3``.
+
+    A command counts only when ``python3`` is the executable and *script*
+    is its first argument. The executable and the script are checked as
+    arguments, so a command that merely echoes or prints the path does
+    not satisfy a contract that requires the script to run.
+    """
+    invocations: list[list[str]] = []
+    for command in commands:
+        arguments = _command_arguments(command)
+        if len(arguments) < 2:
+            continue
+        if Path(arguments[0]).name != "python3":
+            continue
+        if arguments[1] != script:
+            continue
+        invocations.append(arguments)
+    return invocations
+
+
+def _flag_values(arguments: list[str], flag: str) -> list[str]:
+    """Return every value that *flag* carries in *arguments*."""
+    return [
+        arguments[index + 1]
+        for index, argument in enumerate(arguments)
+        if argument == flag and index + 1 < len(arguments)
     ]
 
 
@@ -1460,12 +1489,6 @@ class RunCommandsByStepTests(unittest.TestCase):
             _join_continuations(["env -i \\"]),
         )
 
-    def test_runs_under_env_i_matches_only_before_pre_commit(self) -> None:
-        self.assertTrue(_runs_under_env_i("env -i PATH=x pre-commit run"))
-        self.assertTrue(_runs_under_env_i("setup && env -i pre-commit run"))
-        self.assertFalse(_runs_under_env_i("env PATH=x pre-commit run"))
-        self.assertFalse(_runs_under_env_i("echo pre-commit run env -i"))
-
 
 class SplitJobTests(unittest.TestCase):
     def test_separates_the_named_job_from_the_rest(self) -> None:
@@ -1501,11 +1524,11 @@ class CiWorkflowContractTests(unittest.TestCase):
 
     Every assertion inspects the executed ``run:`` command lines, not
     the raw file text, so comments and step names cannot satisfy it.
-    The ``gate-rehearsal`` job (ADR-0005 Decision item 3) is the one
-    permitted place for a direct ``pre-commit run`` invocation — it
-    proves the gate configuration on the exact version Fullsend runs —
-    so its commands are excluded from the wrapper-entrypoint contract
-    and pinned by their own, stricter tests.
+    No workflow file invokes ``pre-commit run`` directly: the
+    ``gate-rehearsal`` job (ADR-0005 Decision item 3) runs
+    ``scripts/rehearse_gate.py`` instead, and that script owns the two
+    runs and every environment guard. The guards themselves are unit
+    tested in ``scripts/test_rehearse_gate.py``.
     """
 
     _GATE_REHEARSAL_JOB = "gate-rehearsal"
@@ -1514,25 +1537,9 @@ class CiWorkflowContractTests(unittest.TestCase):
     _FULLSEND_PIN_COMMAND = (
         "python3 scripts/lint.py --print-fullsend-pre-commit-version"
     )
-
-    # Guards the rehearsal step must carry (ADR-0005 Decision item 3):
-    # VCS denial, no default-branch ref, no Go/Node/uvx toolchain, an
-    # empty PRE_COMMIT_HOME, and a skip predicate on every log.
-    _REHEARSAL_COMMAND_TOKENS = (
-        "GIT_ALLOW_PROTOCOL=file",
-        "GIT_TERMINAL_PROMPT=0",
-        "git ls-remote",
-        "refs/heads/main",
-        "refs/remotes/origin/main",
-        "go",
-        "gofmt",
-        "node",
-        "npm",
-        "uvx",
-        "PRE_COMMIT_HOME",
-        "ls -A",
-        "Skipped",
-    )
+    _REHEARSAL_SCRIPT = "scripts/rehearse_gate.py"
+    _REHEARSAL_PYTHON = "$RUNNER_TEMP/gate-venv/bin/python3"
+    _REHEARSAL_PRE_COMMIT = "$RUNNER_TEMP/gate-venv/bin/pre-commit"
 
     # The base exports the pre-commit job must wire (ADR-0005
     # Base-aware validation). The select step's id is free; the
@@ -1561,51 +1568,29 @@ class CiWorkflowContractTests(unittest.TestCase):
         self.rehearsal_commands = _run_commands_joined(rehearsal)
         self.commands = _run_commands_joined(remaining)
 
-    def _rehearsal_direct_run_commands(self) -> list[str]:
-        """Return the joined commands of the rehearsal's direct-run step."""
-        groups = [
+    def _rehearsal_steps(self) -> list[list[str]]:
+        """Return the joined ``run:`` steps of the rehearsal job."""
+        return [
             _join_continuations(group)
             for group in _run_commands_by_step(self.rehearsal_text)
         ]
-        direct_groups = [
-            group
-            for group in groups
-            if any(_has_direct_pre_commit_run(command) for command in group)
-        ]
-        # Exactly one step in gate-rehearsal invokes pre-commit run
-        # directly, as the Fullsend gate does.
-        self.assertEqual(1, len(direct_groups))
-        return direct_groups[0]
 
-    def _sanitize_workflow_value(self, value: str) -> str:
-        """Run the workflow's sanitize_workflow_value on *value* in bash."""
-        # The gate rehearsal runs the hooks under a minimal PATH that
-        # holds no bash, although the host has /bin/bash, so resolve
-        # the interpreter from PATH first, then from fixed locations.
-        # bash is required here, not optional: a missing bash must
-        # fail the test rather than silently skip it.
-        bash = host_tool.require_host_binary("bash")
-        commands = self._rehearsal_direct_run_commands()
-        start = commands.index("sanitize_workflow_value() {")
-        end = next(
-            index for index in range(start, len(commands)) if commands[index] == "}"
-        )
-        script = "\n".join(commands[start : end + 1])
-        script += '\nsanitize_workflow_value "$1"'
-        result = subprocess.run(
-            [bash, "-c", script, "sanitize_workflow_value", value],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout
+    def test_no_workflow_invokes_pre_commit_run_directly(self) -> None:
+        # No job in any workflow may invoke pre-commit run directly.
+        # The rehearsal script owns the only two runs, so the gate
+        # configuration can never be exercised by a second code path
+        # that skips the environment guards.
+        workflows = checker.REPO_ROOT / ".github" / "workflows"
+        offenders = []
+        for path in sorted(workflows.iterdir()):
+            if path.suffix not in (".yaml", ".yml"):
+                continue
+            text = path.read_text(encoding="utf-8")
+            for command in _direct_run_commands(text):
+                offenders.append(f"{path.name}: {command}")
+        self.assertEqual([], offenders)
 
-    def test_no_direct_pre_commit_run_invocation(self) -> None:
-        self.assertEqual(
-            [], _direct_runs_outside_job(self.text, self._GATE_REHEARSAL_JOB)
-        )
-
-    def test_line_continued_direct_run_outside_gate_rehearsal_fails(self) -> None:
+    def test_line_continued_direct_run_is_reported(self) -> None:
         # Regression test: a direct run split across continuation
         # lines used to evade the per-line check. The contract check
         # joins continuations, so the sneaky step is reported.
@@ -1619,63 +1604,43 @@ class CiWorkflowContractTests(unittest.TestCase):
             "          run -a\n"
             "  gate-rehearsal:\n"
             "    steps:\n"
-            "      - run: pre-commit run --all-files\n"
+            "      - run: python3 scripts/rehearse_gate.py\n"
         )
-        self.assertEqual(
-            ["pre-commit run -a"],
-            _direct_runs_outside_job(workflow, self._GATE_REHEARSAL_JOB),
+        self.assertEqual(["pre-commit run -a"], _direct_run_commands(workflow))
+
+    def test_folded_block_direct_run_is_reported(self) -> None:
+        # Regression test: a YAML folded scalar (`run: >`) joins its
+        # lines into one command, so a direct run split across them
+        # must be reported like a backslash continuation.
+        workflow = (
+            "jobs:\n"
+            "  pre-commit:\n"
+            "    steps:\n"
+            "      - name: Folded step\n"
+            "        run: >\n"
+            "          pre-commit\n"
+            "          run -a\n"
+            "  gate-rehearsal:\n"
+            "    steps:\n"
+            "      - run: python3 scripts/rehearse_gate.py\n"
         )
+        self.assertEqual(["pre-commit run -a"], _direct_run_commands(workflow))
 
-    def test_gate_rehearsal_direct_run_step_runs_twice(self) -> None:
-        # The one direct-run step holds exactly two runs: one in the
-        # job environment, one under env -i to catch hooks that read
-        # environment variables. The count covers every step form,
-        # including `- run:` items with no name, and counts every
-        # invocation, not just the lines that hold one.
-        direct_runs = _direct_runs_in_job(self.text, self._GATE_REHEARSAL_JOB)
-        self.assertEqual(2, len(_direct_run_invocations(direct_runs)))
-        under_env_i = [command for command in direct_runs if _runs_under_env_i(command)]
-        self.assertEqual(1, len(under_env_i))
-        # The other direct run must not run under env -i.
-        self.assertEqual(1, len(direct_runs) - len(under_env_i))
-        # pre-commit prints a passing hook's output only with --verbose,
-        # so the skip predicate can see an `OK (skipped=N)` unittest
-        # summary; --color=never keeps the saved log free of ANSI
-        # escapes. A future edit must not drop either flag.
-        for command in direct_runs:
-            with self.subTest(command=command):
-                self.assertIn("--verbose", command)
-                self.assertIn("--color=never", command)
-
-    def test_a_third_direct_run_step_is_counted(self) -> None:
+    def test_unnamed_step_direct_run_is_reported(self) -> None:
         # Regression test: GitHub also allows `- run:` steps with no
-        # name. Before the parser accepted that form, a third direct
-        # run added that way was not counted and the "exactly two"
-        # contract still passed.
+        # name. A direct run added that way must still be reported.
         workflow = (
             "jobs:\n"
             "  gate-rehearsal:\n"
             "    steps:\n"
-            "      - name: Rehearse the gate\n"
-            "        run: |\n"
-            "          env PATH=x pre-commit run --all-files\n"
-            "          env -i PATH=x pre-commit run --all-files\n"
+            "      - run: python3 scripts/rehearse_gate.py\n"
             "      - run: pre-commit run --all-files\n"
         )
-        self.assertEqual(
-            3,
-            len(
-                _direct_run_invocations(
-                    _direct_runs_in_job(workflow, self._GATE_REHEARSAL_JOB)
-                )
-            ),
-        )
+        self.assertEqual(["pre-commit run --all-files"], _direct_run_commands(workflow))
 
     def test_two_invocations_on_one_line_are_counted_separately(self) -> None:
         # Regression test: one line can hold several direct
-        # invocations. Before the count used every match, the line
-        # counted once and this workflow passed the "exactly two"
-        # contract with three invocations.
+        # invocations, and each one is reported.
         workflow = (
             "jobs:\n"
             "  gate-rehearsal:\n"
@@ -1683,64 +1648,55 @@ class CiWorkflowContractTests(unittest.TestCase):
             "      - name: Rehearse the gate\n"
             "        run: |\n"
             "          pre-commit run -a; pre-commit run -a\n"
-            "          env -i pre-commit run -a\n"
         )
-        direct_runs = _direct_runs_in_job(workflow, self._GATE_REHEARSAL_JOB)
-        # Two command lines hold the invocations...
-        self.assertEqual(2, len(direct_runs))
-        # ...but three invocations run, so the contract rejects it.
-        self.assertEqual(3, len(_direct_run_invocations(direct_runs)))
+        direct_runs = _direct_run_commands(workflow)
+        self.assertEqual(1, len(direct_runs))
+        self.assertEqual(2, len(_direct_run_invocations(direct_runs)))
 
-    def test_gate_rehearsal_direct_run_step_guards_each_run(self) -> None:
-        # Each direct run is bracketed: strict shell settings at the
-        # top, the environment probes and an empty-home check before
-        # it, and the skip predicate after it.
-        commands = self._rehearsal_direct_run_commands()
-        self.assertEqual("set -euo pipefail", commands[0])
-        verify = [
-            index
-            for index, command in enumerate(commands)
-            if command == "verify_gate_environment"
-        ]
-        empty_home = [
-            index
-            for index, command in enumerate(commands)
-            if command == 'require_empty_home "$home"'
-        ]
-        runs = [
-            index
-            for index, command in enumerate(commands)
-            if _has_direct_pre_commit_run(command)
-        ]
-        skip_checks = [
-            index
-            for index, command in enumerate(commands)
-            if command.startswith('fail_on_skip "')
-        ]
-        self.assertEqual(2, len(verify))
-        self.assertEqual(2, len(empty_home))
-        self.assertEqual(2, len(runs))
-        self.assertEqual(2, len(skip_checks))
-        for verify_at, home_at, run_at, skip_at in zip(
-            verify, empty_home, runs, skip_checks
-        ):
-            with self.subTest(run_index=run_at):
-                self.assertLess(verify_at, run_at)
-                self.assertLess(home_at, run_at)
-                self.assertLess(run_at, skip_at)
-                for token in (
-                    "HOME=",
-                    "LANG=C.UTF-8",
-                    "GIT_ALLOW_PROTOCOL=file",
-                    "GIT_TERMINAL_PROMPT=0",
-                ):
-                    self.assertIn(token, commands[run_at])
+    def test_gate_rehearsal_invokes_the_rehearsal_script_once(self) -> None:
+        invocations = _script_invocations(
+            self.rehearsal_commands, self._REHEARSAL_SCRIPT
+        )
+        self.assertEqual(1, len(invocations), invocations)
+        arguments = invocations[0]
+        self.assertEqual(self._REHEARSAL_PYTHON, arguments[0])
+        self.assertEqual([self._REHEARSAL_PYTHON], _flag_values(arguments, "--python"))
+        self.assertEqual(
+            [self._REHEARSAL_PRE_COMMIT], _flag_values(arguments, "--pre-commit")
+        )
 
-    def test_gate_rehearsal_command_text_includes_the_required_guards(self) -> None:
-        step_text = "\n".join(self._rehearsal_direct_run_commands())
-        for token in self._REHEARSAL_COMMAND_TOKENS:
-            with self.subTest(token=token):
-                self.assertIn(token, step_text)
+    def test_gate_rehearsal_has_one_rehearsal_run_step(self) -> None:
+        # Exactly one `run:` step in gate-rehearsal invokes the
+        # rehearsal script. The job's other steps install the pinned
+        # pre-commit and check the gate invariant; neither runs the
+        # gate.
+        rehearsal_steps = [
+            step
+            for step in self._rehearsal_steps()
+            if _script_invocations(step, self._REHEARSAL_SCRIPT)
+        ]
+        self.assertEqual(1, len(rehearsal_steps))
+
+    def test_a_command_that_only_echoes_the_script_path_does_not_satisfy(
+        self,
+    ) -> None:
+        # A `run:` command that merely prints the script path is not a
+        # rehearsal invocation: the executable, the script argument, and
+        # the flags must be command arguments.
+        workflow = (
+            "jobs:\n"
+            "  gate-rehearsal:\n"
+            "    steps:\n"
+            "      - name: Print the path\n"
+            "        run: echo scripts/rehearse_gate.py\n"
+            "      - name: Print the path from python\n"
+            "        run: python3 -c 'print(\"scripts/rehearse_gate.py\")'\n"
+        )
+        job, _rest = _split_job(workflow, self._GATE_REHEARSAL_JOB)
+        self.assertEqual(
+            [],
+            _script_invocations(_run_commands_joined(job), self._REHEARSAL_SCRIPT),
+        )
 
     def test_gate_rehearsal_does_not_read_the_ci_configuration(self) -> None:
         # Merge skew: the rehearsal must pass when
@@ -1770,122 +1726,6 @@ class CiWorkflowContractTests(unittest.TestCase):
                 for command in self.rehearsal_commands
             )
         )
-
-    def test_gate_rehearsal_probes_the_pre_commit_hooks_repository(self) -> None:
-        # ADR-0005 amendment: the ls-remote probe names
-        # pre-commit/pre-commit-hooks, the repository the gate once
-        # cloned. The deny rule establishes the condition; the probe
-        # only confirms that the deny rule is active.
-        commands = self._rehearsal_direct_run_commands()
-        self.assertTrue(
-            any(
-                "git ls-remote" in command
-                and "https://github.com/pre-commit/pre-commit-hooks" in command
-                for command in commands
-            ),
-            "the rehearsal must probe git ls-remote against "
-            "https://github.com/pre-commit/pre-commit-hooks",
-        )
-
-    def test_gate_rehearsal_positive_controls_prove_local_git_and_pypi(self) -> None:
-        # ADR-0005 amendment: denial covers network transports only,
-        # so each run carries positive controls. A file:// clone
-        # proves local Git operates; a --no-deps pip download of
-        # iniconfig proves PyPI access operates.
-        commands = self._rehearsal_direct_run_commands()
-        self.assertTrue(
-            any(
-                all(token in command for token in ("git clone", "file://"))
-                for command in commands
-            ),
-            "the rehearsal must clone a file:// repository as a positive control",
-        )
-        self.assertTrue(
-            any(
-                all(
-                    token in command
-                    for token in ("pip download", "--no-deps", "iniconfig")
-                )
-                for command in commands
-            ),
-            "the rehearsal must download iniconfig from PyPI as a positive control",
-        )
-
-    def test_gate_rehearsal_skip_check_records_and_limits_allowed_skips(self) -> None:
-        # ADR-0005 amendment: the rehearsal records each skipped hook
-        # with its skip reason, then fails unless every skipped hook
-        # is check-toml or check-xml reporting no files to check. The
-        # exception list is closed: a new hook needs a tracked
-        # matching file or an amendment. The reason is asserted as
-        # "no files to check" because pre-commit prints it inside the
-        # "(...)Skipped" marker: a literal-marker grep and a parsed
-        # reason check both name it, so either form satisfies the
-        # contract.
-        commands = self._rehearsal_direct_run_commands()
-        self.assertTrue(
-            any("grep" in command and "Skipped" in command for command in commands),
-            "the skip check must grep the run log to record each skipped hook",
-        )
-        step_text = "\n".join(commands)
-        for token in ("check-toml", "check-xml", "no files to check"):
-            with self.subTest(token=token):
-                self.assertIn(token, step_text)
-
-    def test_gate_rehearsal_sanitizes_repository_data_in_echoes(self) -> None:
-        # Hook ids, skip reasons, and raw log lines are repository
-        # data. An echo must pass each value through
-        # sanitize_workflow_value before it produces a workflow command
-        # or a log line: a raw %0A, %0D, or newline in the value could
-        # forge runner output.
-        commands = self._rehearsal_direct_run_commands()
-        self.assertIn(
-            "sanitize_workflow_value() {",
-            commands,
-            "the rehearsal must define sanitize_workflow_value()",
-        )
-        for variable in ("hook", "reason", "line"):
-            with self.subTest(variable=variable):
-                self.assertTrue(
-                    any(
-                        command.startswith("echo ")
-                        and f'$(sanitize_workflow_value "${variable}")' in command
-                        for command in commands
-                    ),
-                    f'no echo passes "${variable}" through sanitize_workflow_value',
-                )
-        unsafe = []
-        for command in commands:
-            if not command.startswith("echo "):
-                continue
-            # Strip each sanitized wrapper first; a hook, reason, or
-            # line reference that remains reaches the echo raw, even
-            # on a line that also sanitizes another value.
-            remainder = re.sub(r'\$\(sanitize_workflow_value "[^"]*"\)', "", command)
-            if re.search(r"\$\{?(hook|reason|line)\}?", remainder):
-                unsafe.append(command)
-        self.assertEqual(
-            [],
-            unsafe,
-            "an echo interpolates hook, reason, or line without "
-            "sanitize_workflow_value",
-        )
-
-    def test_sanitize_workflow_value_escapes_and_strips_in_bash(self) -> None:
-        # The function text comes from the workflow and bash runs it,
-        # so the test proves the sanitizer the rehearsal ships, not a
-        # copy. The percent case must escape %, so the runner cannot
-        # decode %0A or %0D. The newline case must leave no raw line
-        # break. The long value must be capped.
-        percent = self._sanitize_workflow_value("evil%0A::error::x")
-        self.assertIn("%25", percent)
-        self.assertEqual("evil%250A::error::x", percent)
-        self.assertNotIn("\n", percent)
-        self.assertNotIn("\r", percent)
-        newline = self._sanitize_workflow_value("first\nsecond\rthird\t::error::y")
-        self.assertEqual("firstsecondthird::error::y", newline)
-        self.assertNotIn("\n", newline)
-        self.assertNotIn("\r", newline)
-        self.assertEqual(200, len(self._sanitize_workflow_value("a" * 250)))
 
     def test_pre_commit_job_sets_up_go_before_installing_pre_commit(self) -> None:
         # ADR-0005 Decision item 5: scripts/lint.py runs the Go hooks
