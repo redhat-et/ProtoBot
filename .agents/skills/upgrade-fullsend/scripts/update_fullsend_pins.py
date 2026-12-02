@@ -611,7 +611,12 @@ def update_workflow_file(
 
 
 def _has_fullsend_context(text: str, match_start: int) -> bool:
-    """Return True if match_start is preceded by Fullsend context on the same or preceding line."""
+    """Return True if match_start is preceded by Fullsend context on the same or preceding line.
+
+    Requires the nearest preceding Fullsend reference in the window to have no
+    intervening inline pins or sentence boundaries between the context mention
+    and the candidate pin.
+    """
     line_start = text.rfind("\n", 0, match_start)
     if line_start == -1:
         window_start = 0
@@ -619,7 +624,14 @@ def _has_fullsend_context(text: str, match_start: int) -> bool:
         prev_line_start = text.rfind("\n", 0, line_start)
         window_start = 0 if prev_line_start == -1 else prev_line_start + 1
     window = text[window_start:match_start]
-    return bool(DOC_INLINE_CONTEXT_PATTERN.search(window))
+    matches = list(DOC_INLINE_CONTEXT_PATTERN.finditer(window))
+    if not matches:
+        return False
+    last_context = matches[-1]
+    between = window[last_context.end() :]
+    if DOC_INLINE_SHA_PATTERN.search(between):
+        return False
+    return not bool(re.search(r"(?<!\be\.g)(?<!\bi\.e)(?:[.!?]\s|[.!?]$)", between))
 
 
 def update_doc_file(
