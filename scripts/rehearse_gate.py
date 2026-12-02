@@ -127,9 +127,11 @@ FORBIDDEN_PATH_TOOLS: tuple[str, ...] = ("go", "gofmt", "node", "npm", "uvx")
 # The minimal PATH directory names. A plain interpreter keeps the
 # directory in the rehearsal work root; a virtual environment keeps it
 # inside the environment, so the ``python3`` symlink stays in it (see
-# ``minimal_bin_directory``).
+# ``minimal_bin_directory``). The virtual-environment directory is
+# unique per rehearsal, so a pre-existing directory is never reused or
+# removed.
 MINIMAL_BIN_DIRECTORY_NAME = "bin"
-GATE_BIN_DIRECTORY_NAME = "gate-bin"
+GATE_BIN_DIRECTORY_PREFIX = "gate-bin."
 
 # The marker file at a virtual environment root, two directories above
 # its ``bin/python3``. CPython reads it to find the environment's
@@ -143,7 +145,12 @@ PRE_COMMIT_HOOKS_REPOSITORY = "https://github.com/pre-commit/pre-commit-hooks"
 
 # The closed skip exception list (ADR-0005, Rehearsal): only these two
 # hooks may skip, and only because no tracked file matches them. A new
-# hook needs a tracked matching file or an amendment.
+# hook needs a tracked matching file or an amendment. The entries are
+# hook ids, and the skip predicate sees the display ``name`` pre-commit
+# prints. Names equal ids for these two hooks in the gate configuration,
+# and a unit test fails if that stops holding. The script is
+# standard-library only, so it does not parse YAML to resolve a display
+# name to an id; a differing name fails closed as a disallowed hook.
 ALLOWED_SKIP_HOOKS = frozenset({"check-toml", "check-xml"})
 ALLOWED_SKIP_REASON = "no files to check"
 
@@ -183,15 +190,19 @@ REPOSITORY_REDIRECT_VARIABLES: tuple[str, ...] = (
 )
 
 # Git also reads configuration-injection variables before any file or
-# command-line setting. GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM name an
-# alternate configuration file, GIT_CONFIG_NOSYSTEM decides whether the
+# command-line setting. GIT_CONFIG names one configuration file,
+# GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM name an alternate global or
+# system configuration file, GIT_CONFIG_NOSYSTEM decides whether the
 # system file is read at all, and GIT_CONFIG_PARAMETERS and the
 # GIT_CONFIG_COUNT family inject settings without a file. A caller's
-# global configuration can then supply ``core.hooksPath``, and a
-# ``post-checkout`` hook runs during ``prepare_copy``. The set is closed:
-# a test compares it, so a new name must be added here. The family form
-# is matched by prefix below, because its suffix is a number.
+# configuration can then supply ``core.hooksPath``, and a
+# ``post-checkout`` hook runs during ``prepare_copy``; it can also
+# redirect the copy's setup writes (``mirror_origin_remote`` and
+# ``neutralize_copy_configuration``) at a caller-named file. The set is
+# closed: a test compares it, so a new name must be added here. The
+# family form is matched by prefix below, because its suffix is a number.
 GIT_CONFIGURATION_VARIABLES: tuple[str, ...] = (
+    "GIT_CONFIG",
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_SYSTEM",
     "GIT_CONFIG_NOSYSTEM",
@@ -278,6 +289,12 @@ MAX_LOG_VALUE_CHARS = 200
 # A skipped hook prints one line: <hook>....(<reason>)Skipped.
 _SKIPPED_LINE_PATTERN = re.compile(r"([^.]+)\.+\((.*)\)Skipped")
 
+# A pytest summary reports a positive skip count followed by a comma or
+# a space: ``2 skipped in 0.04s`` and ``1 skipped, 5 passed``. A zero
+# count is not a skipped test, and the unittest form ``(skipped=N)`` is
+# matched separately.
+_PYTEST_SKIP_PATTERN = re.compile(r"\b[1-9]\d* skipped(?:,|\s|$)")
+
 _SEED_USER_EMAIL = "gate-rehearsal@example.com"
 _SEED_USER_NAME = "Gate rehearsal"
 
@@ -347,10 +364,15 @@ def skipped_test_lines(lines: list[str]) -> list[str]:
     """Return every line that reports a skipped test.
 
     pre-commit exits 0 when a test skips, so the exit code is not
-    evidence. unittest prints ``OK (skipped=N)`` and pytest prints
-    ``N skipped``.
+    evidence. unittest prints ``OK (skipped=N)`` and pytest prints a
+    positive count followed by a comma or a space, for example
+    ``2 skipped in 0.04s`` and ``1 skipped, 5 passed``.
     """
-    return [line for line in lines if "skipped=" in line or "skipped " in line]
+    return [
+        line
+        for line in lines
+        if "skipped=" in line or _PYTEST_SKIP_PATTERN.search(line) is not None
+    ]
 
 
 def fail_on_skip(log_path: Path) -> None:
@@ -565,16 +587,19 @@ def _run(
     *environment* or from this process. When *setup_home* is given, the
     command runs as a setup command: after the strip,
     ``SETUP_CONFIGURATION_ENVIRONMENT`` names empty global and system
-    files and *setup_home* replaces ``HOME``. A setup command that names
-    no *environment* also keeps this process's PATH, so it resolves the
-    host git while staying free of an injected hook path or caller
-    configuration.
+    files, and *setup_home* replaces ``HOME`` and ``XDG_CONFIG_HOME``. The
+    latter matters because git reads ``$XDG_CONFIG_HOME/git/config``, so
+    a caller's ``core.excludesFile`` there could otherwise hide a file
+    from ``git add --all``. A setup command that names no *environment*
+    also keeps this process's PATH, so it resolves the host git while
+    staying free of an injected hook path or caller configuration.
     """
     base = os.environ if environment is None else environment
     command_environment = without_untrusted_variables(base)
     if setup_home is not None:
         command_environment.update(SETUP_CONFIGURATION_ENVIRONMENT)
         command_environment["HOME"] = str(setup_home)
+        command_environment["XDG_CONFIG_HOME"] = str(setup_home)
     return subprocess.run(
         argv,
         cwd=str(cwd),
@@ -614,6 +639,24 @@ def _require_git(repo_root: Path, *args: str, hooks_directory: Path) -> None:
 
 
 # ── Copy preparation ────────────────────────────────────────────
+
+
+def _require_work_root_outside_checkout(work_root: Path) -> None:
+    """Fail when the temporary work root is inside the checkout.
+
+    The rehearsal copies the checkout into *work_root*. If ``TMPDIR``
+    places *work_root* inside the checkout, the copy would recurse into
+    its own tree while it grows. The check resolves both paths first, so
+    a symlink or a relative ``TMPDIR`` cannot hide the overlap.
+    """
+    checkout = REPO_ROOT.resolve()
+    resolved = work_root.resolve()
+    if resolved == checkout or checkout in resolved.parents:
+        raise ConfigurationError(
+            f"the temporary work root {resolved} is inside the checkout "
+            f"{checkout}; set TMPDIR to a directory outside the checkout "
+            "so the copy does not recurse into itself"
+        )
 
 
 def copy_repository(source_root: Path, destination: Path) -> None:
@@ -778,8 +821,51 @@ def neutralize_copy_configuration(repo_root: Path, *, hooks_directory: Path) -> 
             )
 
 
+def stage_source_index_paths(
+    source_root: Path, destination: Path, *, hooks_directory: Path
+) -> None:
+    """Stage the copied content of every path the source tracks.
+
+    The copy's index is reset to the source ``HEAD``, so a path that the
+    source tracks in its index but not in ``HEAD`` -- an added or
+    force-added file, including one that ``.gitignore`` matches -- is
+    absent from the copy's index, and ``pre-commit run --all-files``
+    never sees it. The source index is authoritative, so every path it
+    lists and the copy holds is staged with ``--force``, which keeps a
+    tracked ignored file tracked. A path the source does not track keeps
+    normal ignore behaviour: the later ``git add --all`` does not stage
+    an untracked ignored file.
+    """
+    result = _git(source_root, "ls-files", "-z", hooks_directory=hooks_directory)
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise RehearsalError(
+            f"cannot list the tracked paths of {source_root}"
+            + (f": {detail}" if detail else "")
+        )
+    existing = [
+        path
+        for path in result.stdout.split("\0")
+        if path and os.path.lexists(destination / path)
+    ]
+    batch_size = 200
+    for start in range(0, len(existing), batch_size):
+        _require_git(
+            destination,
+            "add",
+            "--force",
+            "--",
+            *existing[start : start + batch_size],
+            hooks_directory=hooks_directory,
+        )
+
+
 def prepare_copy(
-    repo_root: Path, revision_sha: str | None, *, hooks_directory: Path
+    repo_root: Path,
+    revision_sha: str | None,
+    *,
+    hooks_directory: Path,
+    source_root: Path | None = None,
 ) -> None:
     """Check out a detached HEAD and remove the default-branch refs.
 
@@ -791,10 +877,12 @@ def prepare_copy(
     A revision rehearses exactly that committed tree, so untracked and
     ignored files that the copy inherited from the working tree are
     removed first. The default rehearses the working tree, so its new
-    files stay. Every file is then staged: ``pre-commit run --all-files``
-    lists tracked files only, and pre-commit stashes unstaged changes, so
-    staging makes a new hook file visible and lets the hooks read the
-    working tree instead of a stash of it.
+    files stay, and the source index's tracked paths are carried into
+    the copy's index: ``pre-commit run --all-files`` lists tracked files
+    only, so a path the source tracks but ``HEAD`` does not (an added or
+    force-added file, ignored files included) must be staged. Every
+    file is then staged: staging makes a new hook file visible and lets
+    the hooks read the working tree instead of a stash of it.
     """
     neutralize_copy_configuration(repo_root, hooks_directory=hooks_directory)
     if revision_sha is not None:
@@ -816,6 +904,12 @@ def prepare_copy(
             hooks_directory=hooks_directory,
         )
     _require_git(repo_root, "checkout", "--detach", hooks_directory=hooks_directory)
+    if revision_sha is None:
+        stage_source_index_paths(
+            repo_root if source_root is None else source_root,
+            repo_root,
+            hooks_directory=hooks_directory,
+        )
     _require_git(repo_root, "add", "--all", hooks_directory=hooks_directory)
     for ref in DEFAULT_BRANCH_REFS:
         if (
@@ -1001,12 +1095,15 @@ def minimal_bin_directory(work_root: Path, python3: Path) -> Path:
     The gate hooks run ``python3 scripts/...`` and need them: PyYAML is a
     pre-commit dependency. The minimal PATH directory therefore goes
     inside the environment when one is in use, so the symlink stays in
-    it. A plain interpreter has no environment to preserve, so the
-    directory stays in *work_root*.
+    it. The directory is unique per rehearsal, created with
+    ``tempfile.mkdtemp``: a fixed name could reuse a directory the
+    caller already held, and cleanup would then remove a directory the
+    rehearsal did not create. A plain interpreter has no environment to
+    preserve, so the directory stays in *work_root*.
     """
     venv_root = python3.parent.parent
     if (venv_root / VIRTUAL_ENVIRONMENT_MARKER_FILE).exists():
-        return venv_root / GATE_BIN_DIRECTORY_NAME
+        return Path(tempfile.mkdtemp(dir=venv_root, prefix=GATE_BIN_DIRECTORY_PREFIX))
     return work_root / MINIMAL_BIN_DIRECTORY_NAME
 
 
@@ -1100,10 +1197,10 @@ def _create_seed_repository(
     ``-c`` settings apply to the one command, so the control never
     writes a global or repository config. The hook-path setting also
     stops an inherited configuration from running a hook during the
-    seed commit. The commands carry the empty setup ``HOME`` and
-    ``SETUP_CONFIGURATION_ENVIRONMENT``, so the caller's global and
-    system configuration cannot supply a filter, hook, or transport
-    command either.
+    seed commit. The commands carry the empty setup ``HOME``,
+    ``XDG_CONFIG_HOME``, and ``SETUP_CONFIGURATION_ENVIRONMENT``, so the
+    caller's global, system, and XDG configuration cannot supply a
+    filter, hook, or transport command either.
     """
     fresh_directory(seed)
     (seed / "seed.txt").write_text("seed\n", encoding="utf-8")
@@ -1147,9 +1244,12 @@ def verify_positive_controls(
     Denial covers network transports only, so a ``file://`` clone must
     succeed, and the gate ``language: python`` hooks install their
     declared dependencies from PyPI, so a ``--no-deps`` download must
-    succeed. Both controls run under the restricted PATH.
-    *run_command* is injectable so the unit tests can prove the exact
-    commands without network access.
+    succeed. The download control passes ``--isolated``,
+    ``--no-cache-dir``, and an explicit PyPI index URL, so it proves
+    PyPI access rather than an inherited package source or cache; the
+    gate run's environment is unchanged. Both controls run under the
+    restricted PATH. *run_command* is injectable so the unit tests can
+    prove the exact commands without network access.
     """
     fresh_directory(control_root)
     seed = control_root / "seed" / "repository"
@@ -1185,6 +1285,10 @@ def verify_positive_controls(
             "-m",
             "pip",
             "download",
+            "--isolated",
+            "--no-cache-dir",
+            "--index-url",
+            "https://pypi.org/simple",
             "--no-deps",
             "--dest",
             str(download_target),
@@ -1353,6 +1457,7 @@ def _run_both_environments(
 
 def _rehearse(args: argparse.Namespace, work_root: Path) -> int:
     """Run the two rehearsals inside *work_root*."""
+    _require_work_root_outside_checkout(work_root)
     environment = dict(os.environ)
     hooks_directory = empty_hooks_directory(work_root)
     revision_sha = (
@@ -1366,7 +1471,12 @@ def _rehearse(args: argparse.Namespace, work_root: Path) -> int:
     copy_repository(REPO_ROOT, repository)
     materialize_git_directory(REPO_ROOT, repository, hooks_directory=hooks_directory)
     mirror_origin_remote(REPO_ROOT, repository, hooks_directory=hooks_directory)
-    prepare_copy(repository, revision_sha, hooks_directory=hooks_directory)
+    prepare_copy(
+        repository,
+        revision_sha,
+        hooks_directory=hooks_directory,
+        source_root=REPO_ROOT,
+    )
 
     minimal_bin = minimal_bin_directory(work_root, python3)
     try:

@@ -40,10 +40,16 @@ _IDENTITY = (
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """Run one git command in *repo* and fail the test on a non-zero exit."""
+    """Run one git command in *repo* and fail the test on a non-zero exit.
+
+    The command carries the script's own untrusted-variable strip, so a
+    caller's ``GIT_DIR`` or ``GIT_WORK_TREE`` cannot redirect a command
+    that names a temporary repository through ``cwd`` instead.
+    """
     return subprocess.run(
         ["git", *args],
         cwd=str(repo),
+        env=rehearsal.without_untrusted_variables(os.environ),
         capture_output=True,
         text=True,
         check=True,
@@ -55,6 +61,7 @@ def _git_result(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
         cwd=str(repo),
+        env=rehearsal.without_untrusted_variables(os.environ),
         capture_output=True,
         text=True,
         check=False,
@@ -225,6 +232,17 @@ class SkipPredicateTests(TemporaryDirectoryTestCase):
         self.assertIsNotNone(error)
         self.assertIn("A test was skipped", error)
 
+    def test_rejects_a_comma_separated_pytest_summary(self) -> None:
+        # pytest prints `1 skipped, 5 passed` when a skip and a pass
+        # share the summary line; the count precedes a comma, not a
+        # space.
+        error = self._fail_on_skip(["1 skipped, 5 passed in 0.04s"])
+        self.assertIsNotNone(error)
+        self.assertIn("A test was skipped", error)
+
+    def test_a_zero_pytest_skip_count_is_not_a_skipped_test(self) -> None:
+        self.assertIsNone(self._fail_on_skip(["5 passed, 0 skipped in 0.04s"]))
+
     def test_sanitizes_a_quoted_log_line(self) -> None:
         log = self.temporary_directory() / "gate-run.log"
         log.write_text("check-toml....(reason%0A)Skipped\n", encoding="utf-8")
@@ -354,6 +372,7 @@ class UntrustedVariableSetTests(unittest.TestCase):
     def test_the_configuration_injection_set_is_closed(self) -> None:
         self.assertEqual(
             (
+                "GIT_CONFIG",
                 "GIT_CONFIG_GLOBAL",
                 "GIT_CONFIG_SYSTEM",
                 "GIT_CONFIG_NOSYSTEM",
@@ -386,9 +405,10 @@ class UntrustedVariableSetTests(unittest.TestCase):
         for name in ("GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_12"):
             with self.subTest(name=name):
                 self.assertTrue(rehearsal.is_untrusted_variable(name))
-        for name in ("PATH", "GIT_CONFIG", "HOME"):
+        for name in ("PATH", "HOME"):
             with self.subTest(name=name):
                 self.assertFalse(rehearsal.is_untrusted_variable(name))
+        self.assertTrue(rehearsal.is_untrusted_variable("GIT_CONFIG"))
 
 
 class SetupConfigurationTests(TemporaryDirectoryTestCase):
@@ -471,10 +491,31 @@ class MinimalBinDirectoryTests(TemporaryDirectoryTestCase):
         (venv / rehearsal.VIRTUAL_ENVIRONMENT_MARKER_FILE).write_text(
             "home = /usr\n", encoding="utf-8"
         )
-        self.assertEqual(
-            venv / rehearsal.GATE_BIN_DIRECTORY_NAME,
-            rehearsal.minimal_bin_directory(root, python3),
+        minimal_bin = rehearsal.minimal_bin_directory(root, python3)
+        self.assertEqual(venv, minimal_bin.parent)
+        self.assertTrue(
+            minimal_bin.name.startswith(rehearsal.GATE_BIN_DIRECTORY_PREFIX),
+            minimal_bin.name,
         )
+        self.assertTrue(minimal_bin.is_dir())
+
+    def test_each_rehearsal_gets_a_unique_directory(self) -> None:
+        # A fixed name could reuse a directory the caller already held,
+        # and cleanup would then remove a directory the rehearsal did
+        # not create.
+        root = self.temporary_directory()
+        venv = root / "venv"
+        (venv / "bin").mkdir(parents=True)
+        python3 = venv / "bin" / "python3"
+        python3.write_text("", encoding="utf-8")
+        (venv / rehearsal.VIRTUAL_ENVIRONMENT_MARKER_FILE).write_text(
+            "home = /usr\n", encoding="utf-8"
+        )
+        first = rehearsal.minimal_bin_directory(root, python3)
+        second = rehearsal.minimal_bin_directory(root, python3)
+        self.assertNotEqual(first, second)
+        self.assertTrue(first.is_dir())
+        self.assertTrue(second.is_dir())
 
     def test_a_plain_interpreter_keeps_the_directory_in_the_work_root(self) -> None:
         root = self.temporary_directory()
@@ -502,7 +543,6 @@ class MinimalBinDirectoryTests(TemporaryDirectoryTestCase):
         self.assertEqual(0, created.returncode, created.stderr)
         python3 = venv / "bin" / "python3"
         minimal_bin = rehearsal.minimal_bin_directory(root, python3)
-        minimal_bin.mkdir()
         os.symlink(str(python3), str(minimal_bin / "python3"))
         result = subprocess.run(
             [
@@ -523,7 +563,7 @@ class ExternalGateBinCleanupTests(TemporaryDirectoryTestCase):
 
     def test_an_external_gate_bin_directory_is_removed(self) -> None:
         root = self.temporary_directory()
-        external = root / "venv" / rehearsal.GATE_BIN_DIRECTORY_NAME
+        external = root / "venv" / f"{rehearsal.GATE_BIN_DIRECTORY_PREFIX}abc"
         external.mkdir(parents=True)
         work_root = root / "work"
         work_root.mkdir()
@@ -535,10 +575,32 @@ class ExternalGateBinCleanupTests(TemporaryDirectoryTestCase):
         # whole, so cleanup leaves this directory to that removal.
         root = self.temporary_directory()
         work_root = root / "work"
-        minimal_bin = work_root / "venv" / rehearsal.GATE_BIN_DIRECTORY_NAME
+        minimal_bin = work_root / "venv" / f"{rehearsal.GATE_BIN_DIRECTORY_PREFIX}abc"
         minimal_bin.mkdir(parents=True)
         rehearsal.remove_external_gate_bin(minimal_bin, work_root)
         self.assertTrue(minimal_bin.exists())
+
+    def test_a_pre_existing_directory_is_not_selected_or_removed(self) -> None:
+        # A caller may already hold a `gate-bin` directory. The script
+        # creates a unique directory instead, so cleanup cannot delete
+        # the caller's directory.
+        root = self.temporary_directory()
+        venv = root / "venv"
+        (venv / "bin").mkdir(parents=True)
+        python3 = venv / "bin" / "python3"
+        python3.write_text("", encoding="utf-8")
+        (venv / rehearsal.VIRTUAL_ENVIRONMENT_MARKER_FILE).write_text(
+            "home = /usr\n", encoding="utf-8"
+        )
+        existing = venv / "gate-bin"
+        existing.mkdir()
+        sentinel = existing / "keep.txt"
+        sentinel.write_text("keep\n", encoding="utf-8")
+        minimal_bin = rehearsal.minimal_bin_directory(root, python3)
+        self.assertNotEqual(existing, minimal_bin)
+        rehearsal.remove_external_gate_bin(minimal_bin, work_root=root / "work")
+        self.assertFalse(minimal_bin.exists())
+        self.assertTrue(sentinel.exists())
 
 
 class EmptyDirectoryTests(TemporaryDirectoryTestCase):
@@ -747,6 +809,40 @@ class PrepareCopyTests(TemporaryDirectoryTestCase):
             ).returncode,
         )
 
+    def test_default_rehearsal_keeps_force_added_ignored_files(self) -> None:
+        # The copy's index is reset to HEAD, so a path the source tracks
+        # in its index but not in HEAD is missing unless the source
+        # index is carried across. A force-added ignored file must stay
+        # visible; a plain untracked ignored file must keep normal ignore
+        # behaviour.
+        root = self.temporary_directory()
+        source = root / "source"
+        source.mkdir()
+        _init_repository(source)
+        (source / ".gitignore").write_text("*.log\n", encoding="utf-8")
+        _git(source, "add", ".gitignore")
+        _git(source, *_IDENTITY, "commit", "--quiet", "--message", "ignore")
+        (source / "tracked.log").write_text("tracked\n", encoding="utf-8")
+        _git(source, "add", "--force", "tracked.log")
+        (source / "untracked.log").write_text("untracked\n", encoding="utf-8")
+
+        copy = root / "copy"
+        hooks_directory = self.setup_hooks()
+        rehearsal.copy_repository(source, copy)
+        rehearsal.materialize_git_directory(
+            source, copy, hooks_directory=hooks_directory
+        )
+        self.assertNotIn("tracked.log", _git(copy, "ls-files").stdout.splitlines())
+        rehearsal.prepare_copy(
+            copy,
+            None,
+            hooks_directory=hooks_directory,
+            source_root=source,
+        )
+        tracked = _git(copy, "ls-files").stdout.splitlines()
+        self.assertIn("tracked.log", tracked)
+        self.assertNotIn("untracked.log", tracked)
+
     def test_revision_rehearsal_drops_untracked_files(self) -> None:
         repo, head = self._repository()
         (repo / "untracked.txt").write_text("x\n", encoding="utf-8")
@@ -859,7 +955,9 @@ class SetupHazardTests(TemporaryDirectoryTestCase):
             source, copy, hooks_directory=hooks_directory
         )
         rehearsal.mirror_origin_remote(source, copy, hooks_directory=hooks_directory)
-        rehearsal.prepare_copy(copy, None, hooks_directory=hooks_directory)
+        rehearsal.prepare_copy(
+            copy, None, hooks_directory=hooks_directory, source_root=source
+        )
         return copy
 
     def _hook_configuration(self, root: Path, marker: Path) -> tuple[Path, Path]:
@@ -1097,6 +1195,59 @@ class SetupHazardTests(TemporaryDirectoryTestCase):
             self._prepare(source)
         self.assertFalse(marker.exists())
 
+    def test_git_config_does_not_reach_a_setup_command(self) -> None:
+        # GIT_CONFIG names one configuration file. If it reached a setup
+        # command, the copy's config writes (mirror_origin_remote and
+        # neutralize_copy_configuration) would target the caller's file.
+        root = self.temporary_directory()
+        caller_config = root / "caller-config"
+        caller_config.write_text("[core]\n\tbare = false\n", encoding="utf-8")
+        original = caller_config.read_bytes()
+        source, _head = self._source()
+        _git(source, "remote", "add", "origin", "https://example.invalid/source")
+        with mock.patch.dict(os.environ, {"GIT_CONFIG": str(caller_config)}):
+            self._prepare(source)
+        self.assertEqual(original, caller_config.read_bytes())
+
+    def test_an_xdg_excludes_file_does_not_hide_a_file_from_setup(self) -> None:
+        # git reads $XDG_CONFIG_HOME/git/config, so a caller's
+        # core.excludesFile there could hide a file from `git add --all`.
+        root = self.temporary_directory()
+        excludes = root / "excludes"
+        excludes.write_text("data.txt\n", encoding="utf-8")
+        xdg = root / "xdg"
+        (xdg / "git").mkdir(parents=True)
+        (xdg / "git" / "config").write_text(
+            f"[core]\n\texcludesFile = {excludes}\n", encoding="utf-8"
+        )
+        home = root / "control-home"
+        home.mkdir()
+        control = root / "control"
+        control.mkdir()
+        _init_repository(control)
+        (control / "data.txt").write_text("data\n", encoding="utf-8")
+        control_environment = rehearsal.without_untrusted_variables(
+            {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(xdg)}
+        )
+        result = subprocess.run(
+            ["git", "add", "--all"],
+            cwd=str(control),
+            env=control_environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertNotIn("data.txt", _git(control, "ls-files").stdout.splitlines())
+
+        source, _head = self._source()
+        (source / "data.txt").write_text("data\n", encoding="utf-8")
+        with mock.patch.dict(
+            os.environ, {"XDG_CONFIG_HOME": str(xdg), "HOME": str(home)}
+        ):
+            copy = self._prepare(source)
+        self.assertIn("data.txt", _git(copy, "ls-files").stdout.splitlines())
+
     def test_a_local_include_does_not_reach_the_copy(self) -> None:
         root = self.temporary_directory()
         marker = root / "hook-ran"
@@ -1279,6 +1430,10 @@ class PositiveControlCommandTests(TemporaryDirectoryTestCase):
                     "-m",
                     "pip",
                     "download",
+                    "--isolated",
+                    "--no-cache-dir",
+                    "--index-url",
+                    "https://pypi.org/simple",
                     "--no-deps",
                     "--dest",
                     str(root / "pypi"),
@@ -1359,7 +1514,15 @@ class CleanupTests(TemporaryDirectoryTestCase):
         (work_root / "copy").write_text("x", encoding="utf-8")
         return work_root
 
-    def _run_main_with(self, error: BaseException) -> None:
+    def _run_main_with(
+        self, error: BaseException, *, exit_code: int | None = None
+    ) -> None:
+        """Run ``main`` with *error* and assert the work root is removed.
+
+        The removal assertion runs after the expected exception is
+        handled, so every caller proves cleanup rather than skipping the
+        assertion when ``main`` re-raises.
+        """
         work_root = self._work_root()
         with (
             mock.patch.object(rehearsal, "_rehearse", side_effect=error),
@@ -1369,16 +1532,81 @@ class CleanupTests(TemporaryDirectoryTestCase):
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
-            rehearsal.main([])
+            if exit_code is None:
+                with self.assertRaises(type(error)):
+                    rehearsal.main([])
+            else:
+                self.assertEqual(exit_code, rehearsal.main([]))
         self.assertFalse(work_root.exists())
 
     def test_an_unexpected_error_removes_the_copy_and_reraises(self) -> None:
-        with self.assertRaises(OSError):
-            self._run_main_with(OSError("boom"))
+        self._run_main_with(OSError("boom"))
 
     def test_an_interrupt_removes_the_copy_and_reraises(self) -> None:
-        with self.assertRaises(KeyboardInterrupt):
-            self._run_main_with(KeyboardInterrupt())
+        self._run_main_with(KeyboardInterrupt())
+
+    def test_a_configuration_error_removes_the_copy_and_returns_two(self) -> None:
+        self._run_main_with(rehearsal.ConfigurationError("bad"), exit_code=2)
+
+
+class WorkRootLocationTests(TemporaryDirectoryTestCase):
+    """The rehearsal copy must not recurse into the checkout."""
+
+    def test_a_work_root_inside_the_checkout_is_a_configuration_error(self) -> None:
+        checkout = self.temporary_directory() / "checkout"
+        work_root = checkout / "tmp" / "rehearsal"
+        work_root.mkdir(parents=True)
+        with (
+            mock.patch.object(rehearsal, "REPO_ROOT", checkout),
+            self.assertRaises(rehearsal.ConfigurationError) as caught,
+        ):
+            rehearsal._require_work_root_outside_checkout(work_root)
+        message = str(caught.exception)
+        self.assertIn("inside the checkout", message)
+        self.assertIn("TMPDIR", message)
+
+    def test_a_work_root_outside_the_checkout_passes(self) -> None:
+        root = self.temporary_directory()
+        checkout = root / "checkout"
+        checkout.mkdir()
+        work_root = root / "tmp" / "rehearsal"
+        work_root.mkdir(parents=True)
+        with mock.patch.object(rehearsal, "REPO_ROOT", checkout):
+            rehearsal._require_work_root_outside_checkout(work_root)
+
+
+class AllowedSkipHookNameTests(unittest.TestCase):
+    """A display-name mismatch fails closed; this guards the assumption.
+
+    The skip predicate parses the display ``name`` that pre-commit
+    prints and compares it with the hook id in ``ALLOWED_SKIP_HOOKS``.
+    The rehearsal is standard-library only, so it does not parse YAML to
+    resolve a name to an id. The gate configuration sets each allowed
+    hook's name equal to its id; this test fails if that changes.
+    """
+
+    def _hook_names(self) -> dict[str, str]:
+        """Return the gate configuration's ``id`` to ``name`` mapping."""
+        text = (rehearsal.REPO_ROOT / ".pre-commit-config.yaml").read_text(
+            encoding="utf-8"
+        )
+        names: dict[str, str] = {}
+        current_id: str | None = None
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("- id:"):
+                current_id = stripped.split(":", 1)[1].strip().strip("\"'")
+            elif current_id is not None and stripped.startswith("name:"):
+                names[current_id] = stripped.split(":", 1)[1].strip().strip("\"'")
+                current_id = None
+        return names
+
+    def test_allowed_skip_names_equal_their_ids(self) -> None:
+        names = self._hook_names()
+        for hook in rehearsal.ALLOWED_SKIP_HOOKS:
+            with self.subTest(hook=hook):
+                self.assertIn(hook, names)
+                self.assertEqual(hook, names[hook])
 
 
 class VersionPinTests(unittest.TestCase):

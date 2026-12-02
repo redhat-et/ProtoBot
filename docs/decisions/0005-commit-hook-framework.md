@@ -900,12 +900,17 @@ A new hook in the gate configuration, `test-rehearse-gate`, runs
 `test-rehearse-gate` runs a `scripts/test_*.py` module, it is a
 repository-owned checker hook under `### Rehearsal` and provides its own
 negative fixture. `SkipPredicateTests.test_rejects_a_disallowed_hook`
-(`scripts/test_rehearse_gate.py:183`) supplies that negative fixture. It passes
+(`scripts/test_rehearse_gate.py:210`) supplies that negative fixture. It passes
 `ruff-check....(no files to check)Skipped` to `fail_on_skip`, expects
 `RehearsalError`, and asserts that the diagnostic contains `ruff-check` (from
 `Hook ruff-check was skipped`). `scripts/rehearse_gate.py` maps `RehearsalError`
-to exit 1. This amendment adds no row to the verified checker table. The test
-module covers the rehearsal contract: the skip predicate, environment
+to exit 1. The following row extends the verified checker table:
+
+| Hook | Test hook | Negative test | Expected diagnostic |
+| --- | --- | --- | --- |
+| `test-rehearse-gate` | itself | `scripts/test_rehearse_gate.py:210` | `ruff-check` |
+
+The test module covers the rehearsal contract: the skip predicate, environment
 constructors and probes, the two-run loop, positive-control commands,
 repository-redirect isolation, copy configuration, and cleanup.
 

@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -1146,7 +1147,10 @@ def _run_commands_by_step(text: str) -> list[list[str]]:
 
     Each ``run:`` key starts a new group holding that step's commands:
     the inline value, or every non-empty stripped line of the indented
-    block that follows. The key may be quoted or spaced
+    block that follows. A folded block scalar (``run: >``) joins its
+    equally indented lines into one command, as YAML folds them; a
+    literal block scalar (``run: |``) keeps one command per line. The
+    key may be quoted or spaced
     (``"run":``, ``'run':``, ``run :``) and the step may be a
     sequence item with no name (``- run:``). A block ends at the first
     non-blank line that is not indented deeper than the ``run`` key
@@ -1172,14 +1176,24 @@ def _run_commands_by_step(text: str) -> list[list[str]]:
         block_prefix = " " * (key.start(2) + 1)
         commands: list[str] = []
         if value[:1] in ("|", ">"):
+            folded = value[:1] == ">"
+            block: list[str] = []
             index += 1
             while index < len(lines):
                 block_line = lines[index]
                 if block_line.strip() and not block_line.startswith(block_prefix):
                     break
                 if block_line.strip():
-                    commands.append(block_line.strip())
+                    block.append(block_line.strip())
                 index += 1
+            # A folded scalar (`run: >`) joins its equally indented
+            # lines into one command, so a direct run split across them
+            # cannot evade the contract. A literal scalar (`run: |`)
+            # keeps one command per line.
+            if folded and block:
+                commands.append(" ".join(block))
+            else:
+                commands.extend(block)
         else:
             if value.strip():
                 commands.append(value.strip())
@@ -1259,6 +1273,44 @@ def _direct_run_invocations(commands: list[str]) -> list[str]:
         match
         for command in commands
         for match in _DIRECT_PRE_COMMIT_RUN.findall(command)
+    ]
+
+
+def _command_arguments(command: str) -> list[str]:
+    """Return the shell arguments of one ``run:`` command."""
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return command.split()
+
+
+def _script_invocations(commands: list[str], script: str) -> list[list[str]]:
+    """Return the argument lists that run *script* through ``python3``.
+
+    A command counts only when ``python3`` is the executable and *script*
+    is its first argument. The executable and the script are checked as
+    arguments, so a command that merely echoes or prints the path does
+    not satisfy a contract that requires the script to run.
+    """
+    invocations: list[list[str]] = []
+    for command in commands:
+        arguments = _command_arguments(command)
+        if len(arguments) < 2:
+            continue
+        if Path(arguments[0]).name != "python3":
+            continue
+        if arguments[1] != script:
+            continue
+        invocations.append(arguments)
+    return invocations
+
+
+def _flag_values(arguments: list[str], flag: str) -> list[str]:
+    """Return every value that *flag* carries in *arguments*."""
+    return [
+        arguments[index + 1]
+        for index, argument in enumerate(arguments)
+        if argument == flag and index + 1 < len(arguments)
     ]
 
 
@@ -1485,8 +1537,8 @@ class CiWorkflowContractTests(unittest.TestCase):
         "python3 scripts/lint.py --print-fullsend-pre-commit-version"
     )
     _REHEARSAL_SCRIPT = "scripts/rehearse_gate.py"
-    _REHEARSAL_PYTHON = '"$RUNNER_TEMP/gate-venv/bin/python3"'
-    _REHEARSAL_PRE_COMMIT = '"$RUNNER_TEMP/gate-venv/bin/pre-commit"'
+    _REHEARSAL_PYTHON = "$RUNNER_TEMP/gate-venv/bin/python3"
+    _REHEARSAL_PRE_COMMIT = "$RUNNER_TEMP/gate-venv/bin/pre-commit"
 
     # The base exports the pre-commit job must wire (ADR-0005
     # Base-aware validation). The select step's id is free; the
@@ -1555,6 +1607,24 @@ class CiWorkflowContractTests(unittest.TestCase):
         )
         self.assertEqual(["pre-commit run -a"], _direct_run_commands(workflow))
 
+    def test_folded_block_direct_run_is_reported(self) -> None:
+        # Regression test: a YAML folded scalar (`run: >`) joins its
+        # lines into one command, so a direct run split across them
+        # must be reported like a backslash continuation.
+        workflow = (
+            "jobs:\n"
+            "  pre-commit:\n"
+            "    steps:\n"
+            "      - name: Folded step\n"
+            "        run: >\n"
+            "          pre-commit\n"
+            "          run -a\n"
+            "  gate-rehearsal:\n"
+            "    steps:\n"
+            "      - run: python3 scripts/rehearse_gate.py\n"
+        )
+        self.assertEqual(["pre-commit run -a"], _direct_run_commands(workflow))
+
     def test_unnamed_step_direct_run_is_reported(self) -> None:
         # Regression test: GitHub also allows `- run:` steps with no
         # name. A direct run added that way must still be reported.
@@ -1583,14 +1653,16 @@ class CiWorkflowContractTests(unittest.TestCase):
         self.assertEqual(2, len(_direct_run_invocations(direct_runs)))
 
     def test_gate_rehearsal_invokes_the_rehearsal_script_once(self) -> None:
-        invocations = [
-            command
-            for command in self.rehearsal_commands
-            if self._REHEARSAL_SCRIPT in command
-        ]
+        invocations = _script_invocations(
+            self.rehearsal_commands, self._REHEARSAL_SCRIPT
+        )
         self.assertEqual(1, len(invocations), invocations)
-        self.assertIn(f"--python {self._REHEARSAL_PYTHON}", invocations[0])
-        self.assertIn(f"--pre-commit {self._REHEARSAL_PRE_COMMIT}", invocations[0])
+        arguments = invocations[0]
+        self.assertEqual(self._REHEARSAL_PYTHON, arguments[0])
+        self.assertEqual([self._REHEARSAL_PYTHON], _flag_values(arguments, "--python"))
+        self.assertEqual(
+            [self._REHEARSAL_PRE_COMMIT], _flag_values(arguments, "--pre-commit")
+        )
 
     def test_gate_rehearsal_has_one_rehearsal_run_step(self) -> None:
         # Exactly one `run:` step in gate-rehearsal invokes the
@@ -1600,9 +1672,30 @@ class CiWorkflowContractTests(unittest.TestCase):
         rehearsal_steps = [
             step
             for step in self._rehearsal_steps()
-            if any(self._REHEARSAL_SCRIPT in command for command in step)
+            if _script_invocations(step, self._REHEARSAL_SCRIPT)
         ]
         self.assertEqual(1, len(rehearsal_steps))
+
+    def test_a_command_that_only_echoes_the_script_path_does_not_satisfy(
+        self,
+    ) -> None:
+        # A `run:` command that merely prints the script path is not a
+        # rehearsal invocation: the executable, the script argument, and
+        # the flags must be command arguments.
+        workflow = (
+            "jobs:\n"
+            "  gate-rehearsal:\n"
+            "    steps:\n"
+            "      - name: Print the path\n"
+            "        run: echo scripts/rehearse_gate.py\n"
+            "      - name: Print the path from python\n"
+            "        run: python3 -c 'print(\"scripts/rehearse_gate.py\")'\n"
+        )
+        job, _rest = _split_job(workflow, self._GATE_REHEARSAL_JOB)
+        self.assertEqual(
+            [],
+            _script_invocations(_run_commands_joined(job), self._REHEARSAL_SCRIPT),
+        )
 
     def test_gate_rehearsal_does_not_read_the_ci_configuration(self) -> None:
         # Merge skew: the rehearsal must pass when
