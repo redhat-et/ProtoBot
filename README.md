@@ -63,6 +63,7 @@ component owns its native module and toolchain. The current Go components are
 organized as:
 
 ```text
+ci/                         # CI task definitions (Makefile and task runner)
 drafting-table/
   go.mod
   cmd/drafting-table-guard/ # shared harness guard
@@ -77,6 +78,7 @@ source-control-manager/
   internal/jobsite/         # Worker projection isolation and sandbox contract (#78, #79)
 validator/
   go.mod
+  cmd/split-gate/           # split gate and profile selection CLI
   cmd/validator/            # V2 specification validator CLI
   internal/cli/             # checkout path and comparison-base arguments
   internal/ears/            # EARS shape and single-shall validation
@@ -86,7 +88,8 @@ validator/
   internal/records/         # V2 requirement and interface structures
   internal/revision/        # Git revision reader for comparison-base records
   internal/specvalidation/  # record schema, identifier checks, relationship types, and reference resolution
-  internal/splitgate/       # always-running split gate and profile selection
+  internal/splitgate/       # always-running split gate and check-profile selection
+  internal/splitgatecli/    # split gate CLI argument handling
   internal/taxonomy/        # shared path taxonomy classifier
   internal/testtags/        # Gherkin @req:<ID> tag reference resolution
 wms/

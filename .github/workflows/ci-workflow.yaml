@@ -108,7 +108,7 @@ jobs:
         # run python3 with pyyaml and jsonschema installed.
         run: |
           export PATH="$RUNNER_TEMP/check-venv/bin:$PATH"
-          python3 scripts/lint.py --all-files --online-if-ci
+          make -f ci/Makefile lint
 
       - name: Run pre-commit gc
         # This step prunes ~/.cache/pre-commit, the same default cache
@@ -210,7 +210,48 @@ jobs:
         env:
           GITHUB_BASE_SHA: ${{ steps.base.outputs.merge_base }}
           PROTOBOT_VALIDATOR_BASE: ${{ steps.base.outputs.exact_base }}
-        run: python3 scripts/check_spec_validator.py
+        run: make -f ci/Makefile validate
+
+  # The always-running split gate and profile selection from the Check
+  # profiles section of ProtoBotV2.md. A mixed diff fails here. The
+  # selected profile is published for later profile-specific jobs.
+  split-gate:
+    name: Split gate and check profile
+    runs-on: ubuntu-latest
+    outputs:
+      profile: ${{ steps.profile.outputs.profile }}
+
+    steps:
+      - name: Checkout repository
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history so the comparison base resolves locally.
+          fetch-depth: 0
+
+      - name: Set up Go
+        # https://github.com/actions/setup-go
+        # zizmor: ignore[cache-poisoning]
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: validator/go.mod
+          cache-dependency-path: validator/go.sum
+
+      - name: Select the comparison base
+        id: base
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: python3 scripts/select_comparison_base.py
+
+      - name: Select the check profile
+        id: profile
+        env:
+          PROTOBOT_SPLIT_GATE_BASE: ${{ steps.base.outputs.exact_base || steps.base.outputs.merge_base }}
+        run: make -f ci/Makefile profile
 
   scm:
     name: Source Control Manager checks
@@ -292,9 +333,9 @@ jobs:
           cache-dependency-path: tests/gherkin/go.sum
 
       - name: Generate evidence report
-        run: |
-          python3 scripts/generate_evidence_report.py \
-            --out "$RUNNER_TEMP/evidence-report.json"
+        env:
+          EVIDENCE_REPORT: ${{ runner.temp }}/evidence-report.json
+        run: make -f ci/Makefile evidence
 
       - name: Upload evidence report
         if: always()
@@ -311,9 +352,9 @@ jobs:
   # pre-commit version the Fullsend sandbox runs. The matrix covers
   # both images item 3 names: ubuntu-24.04, the Fullsend runner_image,
   # and ubuntu-latest, with the same probes. The job runs the gate
-  # rehearsal from a copy of the checked-out tree and never reads
-  # .github/pre-commit-ci.yaml, so a branch that predates the cutover
-  # still passes.
+  # rehearsal from a copy of the checked-out tree and never reads the
+  # CI hook configuration, so a branch that predates the cutover still
+  # passes.
   gate-rehearsal:
     name: Gate rehearsal (${{ matrix.os }})
     strategy:
@@ -341,24 +382,18 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/gate-venv"
           "$RUNNER_TEMP/gate-venv/bin/pip" install "pre-commit==${version}"
 
-      - name: Check the gate invariant
-        # The venv has PyYAML because pre-commit depends on it. Every
-        # gate checker must have a companion test hook, so the gate
-        # rehearsal below exercises its negative fixture and expected
-        # diagnostic.
-        run: |
-          "$RUNNER_TEMP/gate-venv/bin/python3" scripts/check_gate_invariant.py
-
-      # The rehearsal step runs scripts/rehearse_gate.py, the same
-      # command a developer runs locally. No workflow file invokes
-      # `pre-commit run` directly: the script owns the two runs, the
-      # minimal PATH, the deny and positive-control probes, the empty
-      # PRE_COMMIT_HOME, and the skip predicate.
+      # The rehearsal task runs the gate invariant check, then
+      # scripts/rehearse_gate.py, the same commands a developer runs
+      # locally. No workflow file invokes `pre-commit run` directly:
+      # the script owns the two runs, the minimal PATH, the deny and
+      # positive-control probes, the empty PRE_COMMIT_HOME, and the
+      # skip predicate. The venv has PyYAML because pre-commit depends
+      # on it.
       - name: Rehearse the gate
         run: |
-          "$RUNNER_TEMP/gate-venv/bin/python3" scripts/rehearse_gate.py \
-            --python "$RUNNER_TEMP/gate-venv/bin/python3" \
-            --pre-commit "$RUNNER_TEMP/gate-venv/bin/pre-commit"
+          make -f ci/Makefile rehearse-gate \
+            GATE_PYTHON="$RUNNER_TEMP/gate-venv/bin/python3" \
+            GATE_PRE_COMMIT="$RUNNER_TEMP/gate-venv/bin/pre-commit"
 
 
   # This job provides a single status check for merge gates.
@@ -370,6 +405,7 @@ jobs:
       - discover-go-modules
       - go-module-checks
       - validator
+      - split-gate
       - scm
       - wms
       - evidence

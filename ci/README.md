@@ -1,0 +1,84 @@
+# CI tasks
+
+The `ci/` directory holds the repository check task definitions (`ci/Makefile`
+and `ci/run.py`). The workflow files under `.github/workflows/` are thin event
+bindings that delegate to these tasks. Run every target from the repository
+root:
+
+```text
+make -f ci/Makefile TARGET
+```
+
+## Targets
+
+| Target | Purpose |
+| --- | --- |
+| `help` | List the targets and environment variables. This is the default target. |
+| `classify` | Print changed paths grouped by taxonomy class. Exit 1 on a mixed diff. |
+| `profile` | Print the check profile and write `GITHUB_OUTPUT` when set. Exit 1 on a mixed diff. |
+| `lint` | Run `scripts/lint.py --all-files --online-if-ci`. |
+| `validate` | Run `scripts/check_spec_validator.py`. |
+| `test` | Run `scripts/run_gherkin_tests.py`. |
+| `evidence` | Run `scripts/generate_evidence_report.py`. |
+| `rehearse-gate` | Run `scripts/check_gate_invariant.py`, then `scripts/rehearse_gate.py`. |
+| `run-specification` | Run `lint` and `validate`. |
+| `run-implementation` | Run `lint`, `validate`, and `evidence`. |
+
+The `classify` and `profile` targets run the shared `split-gate` CLI
+(`validator/cmd/split-gate`). That CLI uses `validator/internal/taxonomy` and
+`validator/internal/splitgate` to group changed paths into Specification-class,
+Process-class, and Implementation-class paths and select the check profile.
+
+## Environment
+
+| Variable | Targets | Purpose | Default |
+| --- | --- | --- | --- |
+| `PROTOBOT_SPLIT_GATE_BASE` | `classify`, `profile` | Primary comparison base override. | Unset |
+| `GITHUB_BASE_SHA` | `classify`, `profile`, `lint`, `validate` | Fallback comparison base. | Unset |
+| `GHERKIN_REPORT` | `test` | Output path for `--out`. | Unset (stdout) |
+| `EVIDENCE_REPORT` | `evidence` | Output path for `--out`. | `evidence-report.json` |
+| `GATE_PYTHON` | `rehearse-gate` | Python executable for the check and rehearsal. | `python3` |
+| `GATE_PRE_COMMIT` | `rehearse-gate` | `pre-commit` executable for `rehearse_gate.py`. | `pre-commit` |
+| `PYTHON` | All except `help` | Python interpreter that runs `ci/run.py`. | `python3` |
+
+`PROTOBOT_SPLIT_GATE_BASE` overrides `GITHUB_BASE_SHA` for `classify` and
+`profile`. Outside CI, when both variables are unset, `classify` and `profile`
+use `scripts/git_base.py` to resolve a comparison base. When no comparison base
+resolves, both targets fail closed with exit status 2. They never compare a
+tree with itself silently.
+
+## Profiles
+
+The split gate evaluates changed paths before any check profile runs. A diff
+with both Specification-class and Implementation-class paths fails the split
+gate and selects no check profile. Process-class paths may accompany either
+class and require human review.
+
+| Check profile | Selected when | Target |
+| --- | --- | --- |
+| Specification | Diff has Specification-class and no Implementation-class paths. | `run-specification` |
+| Implementation | Diff has no Specification-class paths (including Process-class-only). | `run-implementation` |
+
+The specification profile skips the product suite by default. The
+implementation profile runs the full suite and produces the evidence report. The
+`evidence` task invokes the Gherkin runner (`scripts/run_gherkin_tests.py`)
+through `scripts/generate_evidence_report.py`.
+
+## Credential isolation
+
+The workflow sets `permissions: contents: read` at the workflow level. It uses
+no `secrets.*` references. Every checkout step sets
+`persist-credentials: false`. The `evidence` task and `test` task receive no
+token and no secret. Only the `pre-commit` job receives `GH_TOKEN`
+(`github.token`) so `zizmor` can run online audits.
+
+## Adding or changing a task
+
+1. Edit `ci/run.py` to implement the task and register it in `TASKS`.
+2. Edit `ci/Makefile` to add or update the target and `.PHONY` list.
+3. Add or update unit tests in `ci/test_run.py`.
+4. Update `ci/README.md` to document any new target or environment variable.
+5. Run `python3 ci/test_run.py`, `pre-commit run --files ...`, and
+   `python3 scripts/lint.py --files ...`.
+
+Any change to `.github/workflows/` requires human review.

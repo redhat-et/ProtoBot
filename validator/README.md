@@ -42,8 +42,24 @@ process plus implementation. Like the validator revision reader, a base
 that resolves to the target checkout `HEAD` commit is rejected by
 default as a self-comparison, naming it the equivalent of
 `revision.self_comparison`; a caller can opt in with
-`Options.AllowSelfComparison`. It has no CLI wiring yet; downstream
-workflow integration is tracked separately (#380, #382).
+`Options.AllowSelfComparison`.
+
+`cmd/split-gate` exposes the split gate as a CLI. It reads the changed
+paths between the merge base of `--base` and `HEAD` at `--target` (with
+optional `--allow-self-comparison`), or classifies paths given with
+`--paths` directly without combining `--target` or `--base`. It writes one
+JSON object (`mixed`, `profile`, and `paths` grouped by
+Specification-class, Process-class, and Implementation-class) on standard
+output and exits with status 0 on a non-mixed diff. A mixed diff writes the
+JSON object, reports the failure on standard error, and exits with status 1.
+Usage and Git-read errors exit with status 2.
+
+```text
+split-gate --target PATH --base REF [--allow-self-comparison]
+split-gate --paths PATH [--paths PATH ...]
+split-gate --help
+split-gate -h
+```
 
 `validator` reads requirement and interface YAML records from
 `spec/requirements/` and `spec/interfaces/` in the target checkout. Missing
