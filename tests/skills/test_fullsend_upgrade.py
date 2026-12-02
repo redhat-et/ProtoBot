@@ -673,6 +673,26 @@ class FullsendPinUpdaterTests(unittest.TestCase):
             updater.discover_targets(self.root, explicit=None, kind="doc"),
         )
 
+    def test_doc_discovery_excludes_architecture_decision_records(self) -> None:
+        adr_path = self.root / "docs" / "decisions" / "0001-example.md"
+        adr_path.parent.mkdir(parents=True)
+        adr_path.write_text("decision record\n", encoding="utf-8")
+        doc_path = self.root / "docs" / "architecture.md"
+        doc_path.write_text("architecture doc\n", encoding="utf-8")
+
+        discovered = updater.discover_targets(self.root, explicit=None, kind="doc")
+        self.assertEqual([doc_path], discovered)
+
+        with self.assertRaisesRegex(
+            updater.UpdateError,
+            "cannot rewrite architecture decision records under docs/decisions/",
+        ):
+            updater.discover_targets(
+                self.root,
+                explicit=[str(adr_path.relative_to(self.root))],
+                kind="doc",
+            )
+
     def test_update_doc_file_ignores_non_fullsend_blob_urls(self) -> None:
         sha = "e" * 40
         doc_path = self.root / "docs" / "architecture.md"
@@ -686,6 +706,40 @@ class FullsendPinUpdaterTests(unittest.TestCase):
         plan = updater.update_doc_file(doc_path, "v1.2.3", "f" * 40)
 
         self.assertIsNone(plan)
+
+    def test_update_doc_file_ignores_non_fullsend_inline_pins(self) -> None:
+        sha = "e" * 40
+        doc_path = self.root / "docs" / "architecture.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_text(
+            "Call `some-org/other-tool/.github/workflows/reusable.yml` at\n"
+            f"`{sha}` (v1.0.0), using its supported matrix input.\n"
+            f"Another tool pin on same line: `{sha}` (v1.0.0) without context.\n",
+            encoding="utf-8",
+        )
+
+        plan = updater.update_doc_file(doc_path, "v1.2.3", "f" * 40)
+
+        self.assertIsNone(plan)
+
+    def test_update_doc_file_resyncs_same_line_fullsend_inline_pin(self) -> None:
+        sha = "e" * 40
+        workflow_sha = "f" * 40
+        doc_path = self.root / "docs" / "architecture.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_text(
+            f"Reference `fullsend-ai/fullsend` pin `{sha}` (v1.0.0).\n",
+            encoding="utf-8",
+        )
+
+        plan = updater.update_doc_file(doc_path, "v1.2.3", workflow_sha)
+
+        self.assertIsNotNone(plan)
+        assert plan is not None
+        self.assertIn(
+            f"Reference `fullsend-ai/fullsend` pin `{workflow_sha}` (v1.2.3).\n",
+            plan.updated.decode("utf-8"),
+        )
 
     def test_doc_directory_symlink_cannot_escape_repository_root(self) -> None:
         with tempfile.TemporaryDirectory(dir=self.root.parent) as outside_directory:
