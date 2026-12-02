@@ -45,6 +45,9 @@ _FAILING_TEST_STATUSES = frozenset({"failed"})
 _SKIPPED_TEST_STATUSES = frozenset({"skipped", "pending"})
 _INCOMPLETE_TEST_STATUSES = frozenset({"ambiguous", "undefined"})
 _MISSING_TEST_STATUS = "missing"
+_NULL_SCALARS = frozenset({"null", "Null", "NULL", "~"})
+_GIT_TIMEOUT_SECONDS = 30
+_GHERKIN_TIMEOUT_SECONDS = 120
 
 
 class EvidenceError(RuntimeError):
@@ -70,37 +73,56 @@ def _top_level_scalar(text: str, field: str) -> str | None:
     return None
 
 
+def _strip_comment(value: str) -> str:
+    """Return *value* without a trailing comment and without outer spaces."""
+    comment = re.search(r"\s+#", value)
+    if comment is not None:
+        value = value[: comment.start()]
+    return value.strip()
+
+
+def _quoted_scalar(value: str) -> str:
+    """Return the content of one quoted YAML scalar at the start of *value*.
+
+    A backslash in a double-quoted value escapes the next character. Two single
+    quotes in a single-quoted value produce one quote.
+    """
+    quote = value[0]
+    chars: list[str] = []
+    index = 1
+    while index < len(value):
+        char = value[index]
+        if quote == '"' and char == "\\" and index + 1 < len(value):
+            chars.append(value[index + 1])
+            index += 2
+            continue
+        if char == quote:
+            if quote == "'" and index + 1 < len(value) and value[index + 1] == "'":
+                chars.append("'")
+                index += 2
+                continue
+            return "".join(chars).strip()
+        chars.append(char)
+        index += 1
+    return ""
+
+
 def _yaml_scalar(value: str) -> str:
-    """Return one YAML scalar, dropping comments outside quoted values."""
+    """Return one YAML scalar, dropping comments outside quoted values.
+
+    Explicit YAML null forms ``null``, ``Null``, ``NULL``, and ``~`` return as
+    absent. The reader is deliberately narrow and does not resolve every YAML
+    null spelling, for example the ``!!null`` tag.
+    """
     value = value.strip()
     if not value or value.startswith("#"):
         return ""
 
     if value[0] in "\"'":
-        quote = value[0]
-        chars: list[str] = []
-        index = 1
-        while index < len(value):
-            char = value[index]
-            if quote == '"' and char == "\\" and index + 1 < len(value):
-                chars.append(value[index + 1])
-                index += 2
-                continue
-            if char == quote:
-                if quote == "'" and index + 1 < len(value) and value[index + 1] == "'":
-                    chars.append("'")
-                    index += 2
-                    continue
-                return "".join(chars).strip()
-            chars.append(char)
-            index += 1
-        return ""
+        return _quoted_scalar(value)
 
-    comment = re.search(r"\s+#", value)
-    if comment is not None:
-        value = value[: comment.start()]
-    value = value.strip()
-    if value in {"null", "Null", "NULL", "~"}:
+    value = _strip_comment(value)
+    if value in _NULL_SCALARS:
         return ""
     return value
 
@@ -179,28 +201,50 @@ def _input_pathspecs(repo_root: Path, features: str) -> list[str]:
     return pathspecs
 
 
-def _reject_ignored_inputs(repo_root: Path, features: str) -> None:
-    """Reject ignored files under the inputs that collection reads from disk."""
+def _run_git(
+    repo_root: Path,
+    args: list[str],
+    action: str,
+) -> subprocess.CompletedProcess[str]:
+    """Run a local git command and translate faults to EvidenceError.
+
+    ``action`` must read as the phrase in ``cannot <action>``. The function
+    translates launch, decode, and timeout faults only. A non-zero exit status
+    returns to the caller as ``CompletedProcess`` and does not raise.
+    """
     try:
-        completed = subprocess.run(
-            [
-                "git",
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--",
-                *_input_pathspecs(repo_root, features),
-            ],
+        return subprocess.run(
+            ["git", *args],
             cwd=str(repo_root),
             capture_output=True,
             encoding="utf-8",
             errors="replace",
             check=False,
-            timeout=30,
+            timeout=_GIT_TIMEOUT_SECONDS,
         )
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        raise EvidenceError(f"cannot {action}: {exc}") from exc
+
+
+def _reject_ignored_inputs(repo_root: Path, features: str) -> None:
+    """Reject ignored files under the inputs that collection reads from disk."""
+    try:
+        pathspecs = _input_pathspecs(repo_root, features)
+    except (OSError, UnicodeError) as exc:
         raise EvidenceError(f"cannot inspect ignored inputs: {exc}") from exc
+
+    completed = _run_git(
+        repo_root,
+        [
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+            *pathspecs,
+        ],
+        "inspect ignored inputs",
+    )
 
     ignored = completed.stdout.strip()
     if completed.returncode != 0:
@@ -221,36 +265,18 @@ def read_commit_sha(repo_root: Path, features: str = "features") -> str:
     Running against a dirty worktree would attribute working-tree results to
     the committed ``HEAD``, so dirty tracked or untracked inputs are rejected.
     """
-    try:
-        completed = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=str(repo_root),
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=30,
-        )
-    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
-        raise EvidenceError(f"cannot read commit SHA: {exc}") from exc
+    completed = _run_git(repo_root, ["rev-parse", "HEAD"], "read commit SHA")
 
     sha = completed.stdout.strip().lower()
     if completed.returncode != 0 or not _SHA_RE.fullmatch(sha):
         detail = completed.stderr.strip() or completed.stdout.strip()
         raise EvidenceError(f"cannot read commit SHA{': ' + detail if detail else ''}")
 
-    try:
-        status = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=all"],
-            cwd=str(repo_root),
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=30,
-        )
-    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
-        raise EvidenceError(f"cannot inspect working tree: {exc}") from exc
+    status = _run_git(
+        repo_root,
+        ["status", "--porcelain", "--untracked-files=all"],
+        "inspect working tree",
+    )
 
     if status.returncode != 0:
         detail = status.stderr.strip() or status.stdout.strip()
@@ -337,7 +363,7 @@ def collect_associations(
                 encoding="utf-8",
                 errors="replace",
                 check=False,
-                timeout=120,
+                timeout=_GHERKIN_TIMEOUT_SECONDS,
             )
         except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
             return [], {
