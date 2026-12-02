@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,40 @@ FUNCTION_NESTED_IMPORT_SCRIPT_SOURCE = (
     "    import yaml\n"
     "    return 0\n"
 )
+SCANNING_SCRIPT_SOURCE = (
+    "from __future__ import annotations\n"
+    "from pathlib import Path\n"
+    "def scan() -> list[Path]:\n"
+    "    scripts_dir = Path(__file__).resolve().parent\n"
+    '    return sorted(scripts_dir.glob("*.py"))\n'
+)
+REPO_RELATIVE_SCANNING_SCRIPT_SOURCE = (
+    "from __future__ import annotations\n"
+    "from pathlib import Path\n"
+    'SCRIPTS = Path("scripts")\n'
+    "def scan() -> list[Path]:\n"
+    '    return sorted(SCRIPTS.glob("*.py"))\n'
+)
+OUTSIDE_SCANNING_SCRIPT_SOURCE = (
+    "from __future__ import annotations\n"
+    "from pathlib import Path\n"
+    "def scan() -> list[Path]:\n"
+    '    docs = Path(__file__).resolve().parent.parent / "docs"\n'
+    '    return sorted(docs.glob("*.md"))\n'
+)
+
+
+def scanner_hook(files: str | None = None) -> str:
+    """Return one system hook running ``scripts/test_scanner.py``."""
+    block = (
+        "      - id: test-scanner\n"
+        "        entry: python3 scripts/test_scanner.py\n"
+        "        language: system\n"
+        "        pass_filenames: false\n"
+    )
+    if files is None:
+        return block
+    return block + f"        files: '{files}'\n"
 
 
 def gate_config(*hook_blocks: str) -> str:
@@ -928,6 +963,55 @@ class CheckConfigTests(unittest.TestCase):
         self.assertIn("check-widget", diagnostics[0])
         self.assertIn("scripts/test_check_widget.py", diagnostics[0])
 
+    def test_hook_files_pattern_must_cover_globbed_scripts(self) -> None:
+        """Reject a files regex that misses a script the entry globs."""
+        self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
+        self.write_script("scripts/test_scanner.py", SCANNING_SCRIPT_SOURCE)
+        self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("test-scanner", diagnostics[0])
+        self.assertIn("scripts/test_scanner.py", diagnostics[0])
+        self.assertIn('"*.py"', diagnostics[0])
+
+    def test_hook_files_pattern_covering_globbed_scripts_passes(self) -> None:
+        """Accept a files regex that matches every script the entry globs."""
+        self.write_config(gate_config(scanner_hook(r"^scripts/[^/]+\.py$")))
+        self.write_script("scripts/test_scanner.py", SCANNING_SCRIPT_SOURCE)
+        self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_hook_without_files_pattern_covers_every_script(self) -> None:
+        """Treat a missing files key as matching every path."""
+        self.write_config(gate_config(scanner_hook()))
+        self.write_script("scripts/test_scanner.py", SCANNING_SCRIPT_SOURCE)
+        self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_repo_relative_scripts_alias_is_detected(self) -> None:
+        """Detect a glob through an alias bound to ``Path("scripts")``."""
+        self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
+        self.write_script(
+            "scripts/test_scanner.py", REPO_RELATIVE_SCANNING_SCRIPT_SOURCE
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("test-scanner", diagnostics[0])
+        self.assertIn("scripts/test_scanner.py", diagnostics[0])
+
+    def test_scan_outside_scripts_is_ignored(self) -> None:
+        """Ignore a glob of a directory outside ``scripts/``."""
+        self.write_config(gate_config(scanner_hook(r"^docs/decisions/.*\.md$")))
+        self.write_script("scripts/test_scanner.py", OUTSIDE_SCANNING_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
     def test_missing_config_file_fails(self) -> None:
         """Reject a gate configuration file that does not exist."""
         report = self.run_checker()
@@ -1004,6 +1088,19 @@ class RepositoryConfigTests(unittest.TestCase):
         report = checker.check_config(checker.REPO_ROOT / checker.DEFAULT_CONFIG_NAME)
 
         self.assertEqual([], report.diagnostics)
+
+    def test_repository_lint_wrapper_scan_is_detected(self) -> None:
+        """The gate's own directory scan must be visible to the invariant.
+
+        If detection stopped recognizing the real ``test_lint.py`` glob,
+        the files-trigger rule would pass vacuously.
+        """
+        source = (REPO_ROOT / "scripts" / "test_lint.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+
+        scans = checker._scripts_scan_patterns(tree, "scripts/test_lint.py")
+
+        self.assertIn(("scripts", "*.py"), scans)
 
 
 if __name__ == "__main__":

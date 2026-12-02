@@ -1104,3 +1104,45 @@ commit that passed the gate on the default branch.
 Updated documents are `docs/architecture/git-integration.md`
 ([Gates and labels](../architecture/git-integration.md#gates-and-labels)),
 `ci/README.md`, `validator/README.md`, and this ADR.
+
+## Amendment (December 2026, #687)
+
+**[Amended December 2026, #687]**
+
+On 2026-12-02, `scripts/check_gate_invariant.py` gained a hook
+`files:` trigger invariant. The checker parses every hook whose entry
+runs a `python` or `python3` script under `scripts/`, detects a
+`glob`/`rglob` call whose receiver resolves to a directory under
+`scripts/`, and requires the hook's `files:` regex to match every file
+that glob selects. A hook without a `files:` key matches every path, so
+it satisfies the invariant without a check.
+
+The rule closes the bypass that issue #673 corrected by hand. The
+`test-lint-wrapper` gate hook runs `scripts/test_lint.py`, which globs
+`scripts/*.py` to prove that no script invokes a bare shell
+interpreter. Its `files:` regex listed a hand-maintained subset of
+script names, so a change to an unlisted script (for example
+`scripts/test_select_comparison_base.py`) skipped the proof locally and
+in agent sandboxes while the hook still passed. The regex lived in a
+different file from the glob, so review could not keep them aligned;
+the rehearsal now checks the alignment deterministically.
+
+Detection is deliberately scoped to globs of directories under
+`scripts/`. A repository-wide `rglob` (`scripts/test_rehearse_gate.py`
+uses one to snapshot a worktree) and a glob of `docs/decisions/*.md`
+(`scripts/test_check_adr_amendments.py` reads the decision records) do
+not claim that the hook must run for every repository file, so the rule
+ignores them. Only a constant glob pattern is evaluated; a computed
+pattern is ignored rather than guessed at.
+
+The negative fixture is
+`CheckConfigTests.test_hook_files_pattern_must_cover_globbed_scripts`
+(`scripts/test_check_gate_invariant.py:966`). It declares a hook whose
+entry globs `scripts/*.py` while its `files:` regex names one script,
+and asserts one diagnostic naming the hook and the mismatched files.
+
+Affected files are `scripts/check_gate_invariant.py`,
+`scripts/test_check_gate_invariant.py`, and this record. No document
+under `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
+describes the gate invariant's hook triggers. Therefore, no
+architecture document changes accompany this amendment.
