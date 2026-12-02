@@ -32,8 +32,9 @@ B: Reference checks sections of ProtoBotV2.md (#377). It computes the
 merge base of a comparison base and `HEAD`, reads the paths that changed
 between that merge base and `HEAD` with rename detection disabled,
 covering both sides of the comparison, classifies them with
-`taxonomy.Evaluate`, and reports the gate failure on a diff containing
-both Specification-class and Implementation-class paths. Otherwise it
+`taxonomy.Evaluate`, and reports a Mixed diff -- one containing both
+Specification-class and Implementation-class paths -- which the caller
+(for example, a CI workflow) must fail the validation job for. Otherwise it
 deterministically selects the specification profile for a diff with any
 Specification-class paths, or the implementation profile for a diff with
 none, including a diff that is process-only (such as docs-only) or
