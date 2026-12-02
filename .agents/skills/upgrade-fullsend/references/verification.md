@@ -163,6 +163,8 @@ Prepare a structured PR description that includes:
   identity, not behavioral compatibility.
 - **Workflow synchronization:** the generated workflow changes and each
   reviewed downstream addition retained.
+- **Doc synchronization:** confirmation that the pin updater's `--check`
+  reports no stale Fullsend commit SHA or release tag references in `docs/`.
 - **Repository settings:** approved setting names and actions, without
   plaintext secret values.
 - **Verification:** the selected-release config audit and lint when either
