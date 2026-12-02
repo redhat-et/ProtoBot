@@ -21,6 +21,8 @@ make -f ci/Makefile TARGET
 | `test` | Run `scripts/run_gherkin_tests.py`. |
 | `evidence` | Run `scripts/generate_evidence_report.py`. |
 | `rehearse-gate` | Run `scripts/check_gate_invariant.py`, then `scripts/rehearse_gate.py`. |
+| `go-module` | Run the shared checks for the module named by `PROTOBOT_GO_MODULE`. |
+| `aggregate` | Evaluate the `ci-success` aggregate gate from `NEEDS_JSON` and the profile. |
 | `run-specification` | Run `lint` and `validate`. |
 | `run-implementation` | Run `lint`, `validate`, and `evidence`. |
 
@@ -39,6 +41,11 @@ Process-class, and Implementation-class paths and select the check profile.
 | `EVIDENCE_REPORT` | `evidence` | Output path for `--out`. | `evidence-report.json` |
 | `GATE_PYTHON` | `rehearse-gate` | Python executable for the check and rehearsal. | `python3` |
 | `GATE_PRE_COMMIT` | `rehearse-gate` | `pre-commit` executable for `rehearse_gate.py`. | `pre-commit` |
+| `PROTOBOT_GO_MODULE` | `go-module` | Module directory for the shared Go checks. | Required |
+| `PROFILE` | `aggregate` | Check profile from the `split-gate` job output. | Unset |
+| `REF` | `aggregate` | Workflow ref, for the default-branch check. | Unset |
+| `DEFAULT_BRANCH` | `aggregate` | Repository default branch name. | Unset |
+| `NEEDS_JSON` | `aggregate` | JSON object from `${{ toJSON(needs) }}`. | Required |
 | `PYTHON` | All except `help` | Python interpreter that runs `ci/run.py`. | `python3` |
 
 `PROTOBOT_SPLIT_GATE_BASE` overrides `GITHUB_BASE_SHA` for `classify` and
@@ -54,23 +61,30 @@ with both Specification-class and Implementation-class paths fails the split
 gate and selects no check profile. Process-class paths may accompany either
 class and require human review.
 
-| Check profile | Selected when | Target |
+| Check profile | Selected when | Jobs |
 | --- | --- | --- |
-| Specification | Diff has Specification-class and no Implementation-class paths. | `run-specification` |
-| Implementation | Diff has no Specification-class paths (including Process-class-only). | `run-implementation` |
+| Specification | Diff has Specification-class and no Implementation-class paths. | `pre-commit`, `split-gate`, `validator`, and `gate-rehearsal`; skips `discover-go-modules`, `go-module-checks`, `scm`, `wms`, and `evidence`. |
+| Implementation | Diff has no Specification-class paths (including Process-class-only). | All jobs. |
 
-The specification profile skips the product suite by default. The
-implementation profile runs the full suite and produces the evidence report. The
-`evidence` task invokes the Gherkin runner (`scripts/run_gherkin_tests.py`)
-through `scripts/generate_evidence_report.py`.
+The `validator` runs in both profiles because it checks test-tag references. The
+split gate already prevents Specification-class paths in the implementation
+profile. The specification profile skips the product suite. The implementation
+profile runs the full suite and produces the evidence report.
+
+The `evidence` task is the CI wiring for the Gherkin runner
+(`scripts/run_gherkin_tests.py`) through `scripts/generate_evidence_report.py`.
+No separate `test` job duplicates the suite. The `ci-success` job uses the
+`aggregate` task to accept the expected profile skips. It still fails on a
+failed, cancelled, or unexpectedly skipped job, and the default branch requires
+every job.
 
 ## Credential isolation
 
 The workflow sets `permissions: contents: read` at the workflow level. It uses
 no `secrets.*` references. Every checkout step sets
-`persist-credentials: false`. The `evidence` task and `test` task receive no
-token and no secret. Only the `pre-commit` job receives `GH_TOKEN`
-(`github.token`) so `zizmor` can run online audits.
+`persist-credentials: false`. The `evidence` task receives no token and no
+secret. Only the `pre-commit` job receives `GH_TOKEN` (`github.token`) so
+`zizmor` can run online audits.
 
 ## Adding or changing a task
 

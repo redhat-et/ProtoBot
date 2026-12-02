@@ -121,6 +121,8 @@ jobs:
   # the tree instead, so a new module needs no edit here.
   discover-go-modules:
     name: Discover Go modules
+    needs: split-gate
+    if: needs.split-gate.outputs.profile == 'implementation' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     outputs:
       modules: ${{ steps.discover.outputs.modules }}
@@ -144,7 +146,8 @@ jobs:
 
   go-module-checks:
     name: Go module checks (${{ matrix.module }})
-    needs: discover-go-modules
+    needs: [split-gate, discover-go-modules]
+    if: needs.discover-go-modules.result == 'success' && (needs.split-gate.outputs.profile == 'implementation' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     strategy:
       fail-fast: false
       matrix:
@@ -159,12 +162,28 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
-      - name: Run shared Go module checks
-        # actionlint rejects the $/ form and zizmor prefers it. Keep
-        # the local path and the ignore below.
-        uses: ./.github/actions/check-go-module # zizmor: ignore[self-repository]
+      - name: Set up Go
+        # https://github.com/actions/setup-go
+        # zizmor: ignore[cache-poisoning]
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          module-path: ${{ matrix.module }}
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache: ${{ hashFiles(format('{0}/go.sum', matrix.module)) != '' }}
+          cache-dependency-path: ${{ format('{0}/go.sum', matrix.module) }}
+
+      - name: Install golangci-lint
+        # Install the pinned linter for the module check. The task runs
+        # lint itself, so the action does not run it here.
+        # https://github.com/golangci/golangci-lint-action
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          install-only: true
+
+      - name: Run shared Go module checks
+        env:
+          PROTOBOT_GO_MODULE: ${{ matrix.module }}
+        run: make -f ci/Makefile go-module
 
   validator:
     name: V2 specification validator
@@ -255,6 +274,8 @@ jobs:
 
   scm:
     name: Source Control Manager checks
+    needs: split-gate
+    if: needs.split-gate.outputs.profile == 'implementation' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
 
     steps:
@@ -286,6 +307,8 @@ jobs:
 
   wms:
     name: WMS validation and in-memory adapter checks
+    needs: split-gate
+    if: needs.split-gate.outputs.profile == 'implementation' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
 
     steps:
@@ -313,6 +336,8 @@ jobs:
 
   evidence:
     name: Requirement evidence report
+    needs: split-gate
+    if: needs.split-gate.outputs.profile == 'implementation' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
 
     steps:
@@ -396,7 +421,11 @@ jobs:
             GATE_PRE_COMMIT="$RUNNER_TEMP/gate-venv/bin/pre-commit"
 
 
-  # This job provides a single status check for merge gates.
+  # This job provides a single status check for merge gates. The
+  # specification profile skips the implementation-only jobs, so the
+  # aggregate task accepts those expected skips. It still fails on a
+  # failed, cancelled, or unexpectedly skipped job, and the default
+  # branch always requires every job.
   ci-success:
     name: CI Workflow - Success
     if: always()
@@ -412,14 +441,16 @@ jobs:
       - gate-rehearsal
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Check all jobs
         env:
-          RESULTS: "${{ join(needs.*.result, ' ') }}"
-        run: |
-          for result in $RESULTS; do
-            if [[ "$result" != "success" ]]; then
-              echo "::error::One or more required jobs failed, were cancelled, or were skipped"
-              exit 1
-            fi
-          done
-          echo "All required jobs succeeded"
+          PROFILE: ${{ needs.split-gate.outputs.profile }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: make -f ci/Makefile aggregate

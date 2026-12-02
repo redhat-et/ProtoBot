@@ -133,3 +133,15 @@ repos:
         language: system
         pass_filenames: false
         files: ^(\.github/workflows/ci-workflow\.yaml|ci/test_workflow_isolation\.py)$
+      - id: test-ci-go-module
+        name: test-ci-go-module
+        entry: python3 ci/test_go_module.py
+        language: system
+        pass_filenames: false
+        files: ^ci/(go_module|test_go_module)\.py$
+      - id: test-ci-aggregate
+        name: test-ci-aggregate
+        entry: python3 ci/test_aggregate.py
+        language: system
+        pass_filenames: false
+        files: ^ci/(aggregate|test_aggregate)\.py$

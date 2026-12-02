@@ -496,5 +496,88 @@ class RehearseGateTests(unittest.TestCase):
         self.assertEqual(1, run.call_count)
 
 
+class GoModuleTaskTests(unittest.TestCase):
+    def test_requires_the_module_variable(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with patch.object(task_runner.go_module, "run_checks") as run_checks:
+            code = task_runner.main(
+                ["go-module"], environ={}, stdout=stdout, stderr=stderr
+            )
+
+        self.assertEqual(2, code)
+        self.assertIn("PROTOBOT_GO_MODULE is required", stderr.getvalue())
+        run_checks.assert_not_called()
+
+    def test_delegates_to_the_module_checks(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with patch.object(
+            task_runner.go_module, "run_checks", return_value=0
+        ) as run_checks:
+            code = task_runner.main(
+                ["go-module"],
+                environ={"PROTOBOT_GO_MODULE": "validator"},
+                stdout=stdout,
+                stderr=stderr,
+            )
+
+        self.assertEqual(0, code)
+        self.assertEqual(
+            (task_runner.REPO_ROOT, "validator"), run_checks.call_args.args
+        )
+        self.assertIs(stdout, run_checks.call_args.kwargs["stdout"])
+        self.assertIs(stderr, run_checks.call_args.kwargs["stderr"])
+
+    def test_maps_module_input_errors_to_exit_2(self) -> None:
+        stderr = io.StringIO()
+        with patch.object(
+            task_runner.go_module,
+            "run_checks",
+            side_effect=task_runner.go_module.ModuleError("bad module"),
+        ):
+            code = task_runner.main(
+                ["go-module"],
+                environ={"PROTOBOT_GO_MODULE": "../bad"},
+                stdout=io.StringIO(),
+                stderr=stderr,
+            )
+
+        self.assertEqual(2, code)
+        self.assertIn("bad module", stderr.getvalue())
+
+
+class AggregateTaskTests(unittest.TestCase):
+    def test_delegates_to_the_aggregate_module(self) -> None:
+        stdout = io.StringIO()
+        environ = {"NEEDS_JSON": "{}"}
+        with patch.object(
+            task_runner.aggregate, "evaluate", return_value=0
+        ) as evaluate:
+            code = task_runner.main(
+                ["aggregate"], environ=environ, stdout=stdout, stderr=io.StringIO()
+            )
+
+        self.assertEqual(0, code)
+        self.assertEqual((environ, stdout), evaluate.call_args.args)
+
+    def test_maps_configuration_errors_to_exit_2(self) -> None:
+        stderr = io.StringIO()
+        with patch.object(
+            task_runner.aggregate,
+            "evaluate",
+            side_effect=task_runner.aggregate.AggregateError("bad config"),
+        ):
+            code = task_runner.main(
+                ["aggregate"],
+                environ={},
+                stdout=io.StringIO(),
+                stderr=stderr,
+            )
+
+        self.assertEqual(2, code)
+        self.assertIn("bad config", stderr.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

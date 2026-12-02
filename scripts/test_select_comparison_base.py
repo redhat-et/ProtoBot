@@ -344,6 +344,7 @@ class WorkflowBindingTests(unittest.TestCase):
         needs = matrix_job["needs"]
         needs_list = [needs] if isinstance(needs, str) else needs
         self.assertIn("discover-go-modules", needs_list)
+        self.assertIn("split-gate", needs_list)
         matrix = matrix_job["strategy"]["matrix"]
         self.assertEqual({"module"}, set(matrix))
         self.assertEqual(
@@ -351,16 +352,24 @@ class WorkflowBindingTests(unittest.TestCase):
             matrix["module"],
         )
         self.assertNotIn("continue-on-error", matrix_job)
-        self.assertNotIn("if", matrix_job)
+        self.assertIn("needs.discover-go-modules.result == 'success'", matrix_job["if"])
         action_steps = [
             step
             for step in matrix_job["steps"]
             if step.get("uses") == "./.github/actions/check-go-module"
         ]
-        self.assertEqual(1, len(action_steps), "expected one module check step")
-        action_step = action_steps[0]
-        self.assertNotIn("continue-on-error", action_step)
-        self.assertEqual("${{ matrix.module }}", action_step["with"]["module-path"])
+        self.assertEqual([], action_steps, "the composite action must be removed")
+        go_module_steps = [
+            step
+            for step in matrix_job["steps"]
+            if "make -f ci/Makefile go-module" in step.get("run", "")
+        ]
+        self.assertEqual(1, len(go_module_steps), "expected one module check step")
+        go_module_step = go_module_steps[0]
+        self.assertNotIn("continue-on-error", go_module_step)
+        self.assertEqual(
+            "${{ matrix.module }}", go_module_step["env"]["PROTOBOT_GO_MODULE"]
+        )
         for job_name, job in jobs.items():
             for step in job.get("steps", []):
                 value = (step.get("with") or {}).get("module-path")

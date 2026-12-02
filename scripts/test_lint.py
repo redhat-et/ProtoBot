@@ -1530,6 +1530,10 @@ class CiWorkflowContractTests(unittest.TestCase):
     _VALIDATOR_JOB = "validator"
     _EVIDENCE_JOB = "evidence"
     _SPLIT_GATE_JOB = "split-gate"
+    _DISCOVER_JOB = "discover-go-modules"
+    _GO_MODULE_CHECKS_JOB = "go-module-checks"
+    _SCM_JOB = "scm"
+    _WMS_JOB = "wms"
     _CI_SUCCESS_JOB = "ci-success"
     _FULLSEND_PIN_COMMAND = (
         "python3 scripts/lint.py --print-fullsend-pre-commit-version"
@@ -1537,6 +1541,11 @@ class CiWorkflowContractTests(unittest.TestCase):
     _LINT_TASK = "make -f ci/Makefile lint"
     _REHEARSAL_PYTHON = "$RUNNER_TEMP/gate-venv/bin/python3"
     _REHEARSAL_PRE_COMMIT = "$RUNNER_TEMP/gate-venv/bin/pre-commit"
+    _PROFILE_CONDITION = (
+        "needs.split-gate.outputs.profile == 'implementation' || "
+        "github.ref == format('refs/heads/{0}', "
+        "github.event.repository.default_branch)"
+    )
 
     # The base exports the pre-commit job must wire (ADR-0005
     # Base-aware validation). The select step's id is free; the
@@ -1909,6 +1918,58 @@ class CiWorkflowContractTests(unittest.TestCase):
             r"PROTOBOT_SPLIT_GATE_BASE: \$\{\{ steps\.base\.outputs\."
             r"exact_base \|\| steps\.base\.outputs\.merge_base \}\}",
         )
+
+    def test_go_module_checks_invokes_the_ci_go_module_task(self) -> None:
+        invocations = _make_task_invocations(
+            _job_commands(self.text, self._GO_MODULE_CHECKS_JOB), "go-module"
+        )
+        self.assertEqual(1, len(invocations), invocations)
+
+    def test_go_module_checks_no_longer_uses_the_composite_action(self) -> None:
+        job_text = _split_job(self.text, self._GO_MODULE_CHECKS_JOB)[0]
+        self.assertNotIn("./.github/actions/check-go-module", job_text)
+
+    def test_implementation_jobs_carry_the_profile_condition(self) -> None:
+        for job in (
+            self._DISCOVER_JOB,
+            self._GO_MODULE_CHECKS_JOB,
+            self._SCM_JOB,
+            self._WMS_JOB,
+            self._EVIDENCE_JOB,
+        ):
+            with self.subTest(job=job):
+                job_text = _without_yaml_comments(_split_job(self.text, job)[0])
+                self.assertIn(self._PROFILE_CONDITION, job_text)
+
+    def test_always_running_jobs_have_no_profile_condition(self) -> None:
+        for job in (
+            self._PRE_COMMIT_JOB,
+            self._VALIDATOR_JOB,
+            self._SPLIT_GATE_JOB,
+            self._GATE_REHEARSAL_JOB,
+        ):
+            with self.subTest(job=job):
+                job_text = _split_job(self.text, job)[0]
+                self.assertNotIn("needs.split-gate.outputs.profile", job_text)
+
+    def test_ci_success_invokes_the_ci_aggregate_task(self) -> None:
+        invocations = _make_task_invocations(
+            _job_commands(self.text, self._CI_SUCCESS_JOB), "aggregate"
+        )
+        self.assertEqual(1, len(invocations), invocations)
+
+    def test_ci_success_passes_the_aggregate_inputs(self) -> None:
+        job_text = _without_yaml_comments(
+            _split_job(self.text, self._CI_SUCCESS_JOB)[0]
+        )
+        for binding in (
+            "PROFILE: ${{ needs.split-gate.outputs.profile }}",
+            "REF: ${{ github.ref }}",
+            "DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}",
+            "NEEDS_JSON: ${{ toJSON(needs) }}",
+        ):
+            with self.subTest(binding=binding):
+                self.assertIn(binding, job_text)
 
     def test_evidence_upload_keeps_if_always(self) -> None:
         # The upload step is the last step in the evidence job, so the

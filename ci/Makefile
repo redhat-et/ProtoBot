@@ -13,8 +13,13 @@ export GHERKIN_REPORT
 export EVIDENCE_REPORT
 export GATE_PYTHON
 export GATE_PRE_COMMIT
+export PROTOBOT_GO_MODULE
+export PROFILE
+export REF
+export DEFAULT_BRANCH
+export NEEDS_JSON
 
-.PHONY: help classify profile lint validate test evidence rehearse-gate run-specification run-implementation
+.PHONY: help classify profile lint validate test evidence rehearse-gate go-module aggregate run-specification run-implementation
 
 help:
 	@printf '%s\n' \
@@ -27,12 +32,16 @@ help:
 	  '  make -f ci/Makefile test                Run scripts/run_gherkin_tests.py' \
 	  '  make -f ci/Makefile evidence            Run scripts/generate_evidence_report.py' \
 	  '  make -f ci/Makefile rehearse-gate       Check the gate invariant, then rehearse the gate' \
+	  '  make -f ci/Makefile go-module           Run the shared Go module checks' \
+	  '  make -f ci/Makefile aggregate           Evaluate the ci-success aggregate gate' \
 	  '  make -f ci/Makefile run-specification   Run lint and validate' \
 	  '  make -f ci/Makefile run-implementation  Run lint, validate, and evidence' \
 	  '' \
 	  'Environment: PROTOBOT_SPLIT_GATE_BASE or GITHUB_BASE_SHA (profile, classify);' \
 	  'GHERKIN_REPORT (test); EVIDENCE_REPORT (evidence);' \
-	  'GATE_PYTHON and GATE_PRE_COMMIT (rehearse-gate).'
+	  'GATE_PYTHON and GATE_PRE_COMMIT (rehearse-gate);' \
+	  'PROTOBOT_GO_MODULE (go-module);' \
+	  'PROFILE, REF, DEFAULT_BRANCH, NEEDS_JSON (aggregate).'
 
 classify:
 	@$(PYTHON) ci/run.py classify
@@ -54,6 +63,12 @@ evidence:
 
 rehearse-gate:
 	@$(PYTHON) ci/run.py rehearse-gate
+
+go-module:
+	@$(PYTHON) ci/run.py go-module
+
+aggregate:
+	@$(PYTHON) ci/run.py aggregate
 
 run-specification: lint validate
 

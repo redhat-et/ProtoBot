@@ -975,3 +975,12 @@ The task reference is `ci/README.md`.
 No document under `docs/architecture/`, `docs/architecture.md`, or
 `docs/vision.md` changes, because this amendment only records the selected
 task-runner location.
+
+## Amendment (December 2026, #380 job list)
+
+**[Amended December 2026]**
+
+The job list in the December 2026 (#380) amendment also includes
+`go-module-checks`, which calls the `go-module` task. The `ci-success` job
+calls the `aggregate` task and accepts the expected specification-profile
+skips.

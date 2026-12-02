@@ -41,6 +41,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from ci import aggregate, go_module
 from scripts import git_base
 from scripts.ci import ci_is_enabled
 
@@ -282,6 +283,31 @@ def rehearse_gate(environ, stdout, stderr) -> int:
     )
 
 
+def go_module_task(environ, stdout, stderr) -> int:
+    """Run the shared checks for the requested Go module."""
+    module = environ.get("PROTOBOT_GO_MODULE", "").strip()
+    if not module:
+        raise TaskError("PROTOBOT_GO_MODULE is required")
+    try:
+        return go_module.run_checks(
+            REPO_ROOT,
+            module,
+            stdout=stdout,
+            stderr=stderr,
+        )
+    except go_module.ModuleError as error:
+        raise TaskError(str(error)) from error
+
+
+def aggregate_task(environ, stdout, stderr) -> int:
+    """Evaluate the ci-success aggregate gate."""
+    del stderr
+    try:
+        return aggregate.evaluate(environ, stdout)
+    except aggregate.AggregateError as error:
+        raise TaskError(str(error)) from error
+
+
 TASKS: dict[str, Callable] = {
     "classify": classify,
     "profile": profile,
@@ -290,6 +316,8 @@ TASKS: dict[str, Callable] = {
     "test": test,
     "evidence": evidence,
     "rehearse-gate": rehearse_gate,
+    "go-module": go_module_task,
+    "aggregate": aggregate_task,
 }
 
 
