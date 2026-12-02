@@ -71,6 +71,9 @@ DOC_INLINE_SHA_PATTERN = re.compile(
     r"(?P<tag>v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"
     r"(?P<after>[ \t]*\))"
 )
+DOC_INLINE_CONTEXT_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_.-])fullsend-ai/fullsend(?![A-Za-z0-9_.-])"
+)
 
 NETWORK_READ_DEADLINE_SECONDS = 30
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -279,7 +282,15 @@ def discover_targets(
     root: Path, explicit: Sequence[str] | None, kind: str
 ) -> list[Path]:
     if explicit:
-        return sorted({resolve_target(root, value) for value in explicit})
+        targets = sorted({resolve_target(root, value) for value in explicit})
+        if kind == "doc":
+            decisions_directory = (root / "docs" / "decisions").resolve()
+            for target in targets:
+                if target.resolve().is_relative_to(decisions_directory):
+                    raise UpdateError(
+                        f"cannot rewrite architecture decision records under docs/decisions/: {target}"
+                    )
+        return targets
 
     if kind == "harness":
         directory = root / ".fullsend" / "harness"
@@ -307,12 +318,16 @@ def discover_targets(
             f"target directory escapes repository root: {directory}"
         ) from exc
     glob = resolved_directory.rglob if recursive else resolved_directory.glob
+    decisions_directory = (resolved_directory / "decisions").resolve()
     return sorted(
         {
             resolve_target(root, str(path))
             for pattern in patterns
             for path in glob(pattern)
             if path.is_file()
+            and not (
+                kind == "doc" and path.resolve().is_relative_to(decisions_directory)
+            )
         }
     )
 
@@ -595,6 +610,18 @@ def update_workflow_file(
     return FilePlan(path, original, updated_text.encode("utf-8"), tuple(replacements))
 
 
+def _has_fullsend_context(text: str, match_start: int) -> bool:
+    """Return True if match_start is preceded by Fullsend context on the same or preceding line."""
+    line_start = text.rfind("\n", 0, match_start)
+    if line_start == -1:
+        window_start = 0
+    else:
+        prev_line_start = text.rfind("\n", 0, line_start)
+        window_start = 0 if prev_line_start == -1 else prev_line_start + 1
+    window = text[window_start:match_start]
+    return bool(DOC_INLINE_CONTEXT_PATTERN.search(window))
+
+
 def update_doc_file(
     path: Path,
     version: str,
@@ -605,7 +632,8 @@ def update_doc_file(
     Matches two forms: ``fullsend-ai/fullsend`` blob permalinks, whose commit
     SHA segment is replaced in isolation, and inline code-span commit SHAs
     immediately followed by a parenthesized release tag (for example
-    `` `<sha>` (vX.Y.Z) ``), whose SHA and tag are both replaced together.
+    `` `<sha>` (vX.Y.Z) ``) when preceded by a Fullsend reference on the same
+    or preceding line, whose SHA and tag are both replaced together.
     A doc with no matching references is left untouched; docs are optional.
     """
     original, text = read_utf8(path)
@@ -622,6 +650,8 @@ def update_doc_file(
         replacements.append(Replacement(path, old, new))
 
     for match in reversed(list(DOC_INLINE_SHA_PATTERN.finditer(updated_text))):
+        if not _has_fullsend_context(updated_text, match.start()):
+            continue
         if (
             match.group("sha").lower() == workflow_sha.lower()
             and match.group("tag") == version
