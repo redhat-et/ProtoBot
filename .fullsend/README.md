@@ -35,8 +35,9 @@ for the branch-sync pre-script in issue #549.
 A local `pre_script` replaces the base value instead of chaining, so a new
 pre-script must run the base script itself. Fullsend fetches the base
 `pre_script` from the pinned tag. The `#sha256=` fragment covers the harness
-YAML only, not the script. Pinning the inherited script content is tracked in
-[issue #646](https://github.com/redhat-et/ProtoBot/issues/646).
+YAML only, not the script. Inherited base `pre_script`/`post_script`
+dependencies are pinned via `.fullsend/lock.yaml` and verified by
+`scripts/check_harness_integrity.py`.
 
 ## Version pin
 

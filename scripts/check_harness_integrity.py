@@ -48,10 +48,16 @@ RESPONSE_READ_CHUNK_BYTES = 64 * 1024
 _BASE_KEY_CANDIDATE = re.compile(r"^(?P<key>base|\"base\"|'base')(?=[: \t]|$)")
 _BASE_ENTRY = re.compile(r"base:[ \t]*(?P<value>.*)")
 _PINNED_BASE_URL = re.compile(
+    r"(?P<base_dir>https://raw\.githubusercontent\.com/fullsend-ai/agents/"
+    r"(?P<version>v[0-9]+\.[0-9]+\.[0-9]+"
+    r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)/)"
+    r"(?P<path>[^?#]+)#sha256=(?P<sha256>[0-9a-f]{64})"
+)
+_PINNED_DEP_URL = re.compile(
     r"https://raw\.githubusercontent\.com/fullsend-ai/agents/"
     r"v[0-9]+\.[0-9]+\.[0-9]+"
     r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?/"
-    r"(?P<path>[^?#]+)#sha256=(?P<sha256>[0-9a-f]{64})"
+    r"(?P<path>[^?#]+)"
 )
 _SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 _TOP_LEVEL_KEY_CANDIDATE = re.compile(
@@ -102,6 +108,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 class PinnedBase:
     fetch_url: str
     expected_sha256: str
+    base_dir: str = ""
 
 
 def parse_pinned_base(value: str) -> PinnedBase:
@@ -125,6 +132,7 @@ def parse_pinned_base(value: str) -> PinnedBase:
     return PinnedBase(
         fetch_url=value[: value.rfind("#")],
         expected_sha256=match.group("sha256"),
+        base_dir=match.group("base_dir"),
     )
 
 
@@ -258,6 +266,21 @@ def load_lock_file(repo_root: Path = REPO_ROOT) -> dict | None:
     return data
 
 
+def _is_safe_locked_dep_url(url: object) -> bool:
+    """Return whether url is a well-formed agents repository raw HTTPS URL."""
+    if not isinstance(url, str):
+        return False
+    match = _PINNED_DEP_URL.fullmatch(url)
+    if match is None:
+        return False
+    path = match.group("path")
+    segments = path.split("/")
+    return not any(
+        segment in {"", ".", ".."} or _SAFE_PATH_SEGMENT.fullmatch(segment) is None
+        for segment in segments
+    )
+
+
 def check_harness_lock_coverage(path: Path, lock_data: dict | None) -> list[str]:
     """Require a fresh lock entry pinning each inherited base script.
 
@@ -313,9 +336,7 @@ def check_harness_lock_coverage(path: Path, lock_data: dict | None) -> list[str]
         pinned_base = load_pinned_base(path)
     except HarnessIntegrityError:
         pinned_base = None
-    base_dir = None
-    if pinned_base is not None:
-        base_dir = pinned_base.fetch_url.rsplit("/", 2)[0] + "/"
+    base_dir = pinned_base.base_dir if pinned_base is not None else None
 
     diagnostics: list[str] = []
     for field in inherited:
@@ -336,12 +357,12 @@ def check_harness_lock_coverage(path: Path, lock_data: dict | None) -> list[str]
             )
 
         dep_url = dep.get("url")
-        if not isinstance(dep_url, str) or not dep_url.startswith("https://"):
+        if not _is_safe_locked_dep_url(dep_url):
             diagnostics.append(
                 f"{display_path}: {lock_display} entry for {harness_name!r} field "
                 f"{field!r} has no pinned HTTPS URL"
             )
-        elif base_dir is not None and not dep_url.startswith(base_dir):
+        elif base_dir is not None and not str(dep_url).startswith(base_dir):
             diagnostics.append(
                 f"{display_path}: {lock_display} field {field!r} is pinned to a "
                 f"URL outside the base version {display_path} pins; run "
@@ -453,6 +474,10 @@ def check_harness_lock_online(path: Path, lock_data: dict | None) -> list[str]:
     """
     if lock_data is None:
         return []
+    try:
+        load_pinned_base(path)
+    except HarnessIntegrityError:
+        return []
     inherited = inherited_script_fields(path)
     if not inherited:
         return []
@@ -475,6 +500,8 @@ def check_harness_lock_online(path: Path, lock_data: dict | None) -> list[str]:
             continue
         url, expected_sha256 = dep.get("url"), dep.get("sha256")
         if not isinstance(url, str) or not isinstance(expected_sha256, str):
+            continue
+        if not _is_safe_locked_dep_url(url):
             continue
         for diagnostic in _fetch_and_verify_sha256(url, expected_sha256):
             diagnostics.append(f"{display_path}: {field}: {diagnostic}")
@@ -548,10 +575,11 @@ def check_harness_files(
     if lock_error is not None:
         diagnostics.append(lock_error)
     for path in sorted(files):
-        diagnostics.extend(check_harness_file(path, online=online))
+        harness_diagnostics = check_harness_file(path, online=online)
+        diagnostics.extend(harness_diagnostics)
         lock_diagnostics = check_harness_lock_coverage(path, lock_data)
         diagnostics.extend(lock_diagnostics)
-        if online and not lock_diagnostics:
+        if online and not harness_diagnostics and not lock_diagnostics:
             diagnostics.extend(check_harness_lock_online(path, lock_data))
     return diagnostics
 

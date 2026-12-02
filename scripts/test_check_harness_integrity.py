@@ -761,6 +761,38 @@ class HarnessLockCoverageTests(unittest.TestCase):
 
         self.assertEqual([], checker.check_harness_lock_coverage(path, lock_data))
 
+    def test_coverage_accepts_nested_base_path(self) -> None:
+        """Accept a harness whose pinned base URL is nested multiple directories deep."""
+        nested_base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v0.57.1/"
+            "nested/dir/harness/code.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(f'base: "{nested_base}"\n')
+        lock_data = self.fresh_lock_data()
+
+        self.assertEqual([], checker.check_harness_lock_coverage(path, lock_data))
+
+    def test_coverage_rejects_unsafe_or_non_agents_dependency_url(self) -> None:
+        """Reject locked dependency URLs pointing outside fullsend-ai/agents or with unsafe paths."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+        invalid_urls = (
+            "https://evil.com/scripts/pre-code.sh",
+            "http://raw.githubusercontent.com/fullsend-ai/agents/v0.57.1/scripts/pre-code.sh",
+            "https://raw.githubusercontent.com/other-org/agents/v0.57.1/scripts/pre-code.sh",
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v0.57.1/../pre-code.sh",
+        )
+        for url in invalid_urls:
+            with self.subTest(url=url):
+                lock_data = self.fresh_lock_data()
+                lock_data["harnesses"]["code"]["dependencies"][0]["url"] = url
+                diagnostics = checker.check_harness_lock_coverage(path, lock_data)
+                self.assertTrue(
+                    any(
+                        "has no pinned HTTPS URL" in diagnostic
+                        for diagnostic in diagnostics
+                    )
+                )
+
     def test_lock_online_reports_hash_mismatch(self) -> None:
         """Fetch each inherited script and report a mismatch against its pin."""
         path = self.write_harness(f'base: "{self.base}"\n')
@@ -819,6 +851,30 @@ class HarnessLockCoverageTests(unittest.TestCase):
             )
 
         self.assertEqual([], diagnostics)
+        build_opener.assert_not_called()
+
+    def test_lock_online_skips_when_pinned_base_invalid(self) -> None:
+        """Skip online fetches when the harness base entry is invalid."""
+        path = self.write_harness('base: "https://invalid"\n')
+        lock_data = self.fresh_lock_data()
+
+        with patch.object(checker.urllib.request, "build_opener") as build_opener:
+            diagnostics = checker.check_harness_lock_online(path, lock_data)
+
+        self.assertEqual([], diagnostics)
+        build_opener.assert_not_called()
+
+    def test_check_harness_files_skips_lock_online_when_harness_invalid(self) -> None:
+        """Skip lock online fetches when harness has base diagnostics."""
+        path = self.write_harness('base: "https://invalid"\n')
+        lock_data = self.fresh_lock_data()
+
+        with patch.object(checker.urllib.request, "build_opener") as build_opener:
+            diagnostics = checker.check_harness_files(
+                [path], online=True, lock_data=lock_data
+            )
+
+        self.assertTrue(any("base must be an HTTPS" in d for d in diagnostics))
         build_opener.assert_not_called()
 
     def test_cli_fails_when_lock_entry_missing(self) -> None:
