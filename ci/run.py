@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -262,11 +263,21 @@ def evidence(environ, stdout, stderr) -> int:
     )
 
 
+def _resolve_executable(value: str) -> str:
+    """Return the PATH-resolved executable, or the original value."""
+    found = shutil.which(value)
+    return found if found is not None else value
+
+
 def rehearse_gate(environ, stdout, stderr) -> int:
     """Check the gate invariant, then rehearse the gate."""
     del stdout, stderr
-    gate_python = environ.get("GATE_PYTHON", "").strip() or "python3"
-    gate_pre_commit = environ.get("GATE_PRE_COMMIT", "").strip() or "pre-commit"
+    gate_python = _resolve_executable(
+        environ.get("GATE_PYTHON", "").strip() or "python3"
+    )
+    gate_pre_commit = _resolve_executable(
+        environ.get("GATE_PRE_COMMIT", "").strip() or "pre-commit"
+    )
     invariant = _run_command([gate_python, "scripts/check_gate_invariant.py"], environ)
     if invariant != 0:
         return invariant

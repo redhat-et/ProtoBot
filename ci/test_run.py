@@ -467,8 +467,18 @@ class RehearseGateTests(unittest.TestCase):
             commands,
         )
 
-    def test_defaults_to_python3_and_pre_commit(self) -> None:
-        with patch.object(task_runner.subprocess, "run", return_value=_result()) as run:
+    def test_defaults_resolve_python3_and_pre_commit_through_path(self) -> None:
+        with (
+            patch.object(task_runner.subprocess, "run", return_value=_result()) as run,
+            patch.object(
+                task_runner.shutil,
+                "which",
+                side_effect=lambda name: {
+                    "python3": "/usr/bin/python3",
+                    "pre-commit": "/usr/bin/pre-commit",
+                }[name],
+            ),
+        ):
             task_runner.main(
                 ["rehearse-gate"],
                 environ={},
@@ -477,9 +487,52 @@ class RehearseGateTests(unittest.TestCase):
             )
 
         commands = [call.args[0] for call in run.call_args_list]
-        self.assertEqual(["python3", "scripts/check_gate_invariant.py"], commands[0])
-        self.assertEqual("python3", commands[1][0])
-        self.assertIn("pre-commit", commands[1])
+        self.assertEqual(
+            ["/usr/bin/python3", "scripts/check_gate_invariant.py"], commands[0]
+        )
+        self.assertEqual(
+            [
+                "/usr/bin/python3",
+                "scripts/rehearse_gate.py",
+                "--python",
+                "/usr/bin/python3",
+                "--pre-commit",
+                "/usr/bin/pre-commit",
+            ],
+            commands[1],
+        )
+
+    def test_keeps_explicit_absolute_tool_paths(self) -> None:
+        with (
+            patch.object(task_runner.subprocess, "run", return_value=_result()) as run,
+            patch.object(
+                task_runner.shutil,
+                "which",
+                side_effect=lambda value: value,
+            ),
+        ):
+            task_runner.main(
+                ["rehearse-gate"],
+                environ={
+                    "GATE_PYTHON": "/gate/python3",
+                    "GATE_PRE_COMMIT": "/gate/pre-commit",
+                },
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(
+            [
+                "/gate/python3",
+                "scripts/rehearse_gate.py",
+                "--python",
+                "/gate/python3",
+                "--pre-commit",
+                "/gate/pre-commit",
+            ],
+            commands[1],
+        )
 
     def test_invariant_failure_stops_before_the_rehearsal(self) -> None:
         with patch.object(
