@@ -268,10 +268,14 @@ SETUP_CONFIGURATION_ENVIRONMENT: Mapping[str, str] = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
 
-# Unicode categories that can break a log line. Cc holds the C0 and C1
-# control characters; Zl and Zp hold U+2028 and U+2029, the line and
-# paragraph separators that some readers treat as line breaks.
-REMOVED_CHARACTER_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
+# Unicode categories that can break or spoof a log line. Cc holds the C0
+# and C1 control characters; Zl and Zp hold U+2028 and U+2029, the line
+# and paragraph separators that some readers treat as line breaks. Cf
+# holds the format characters: the bidi overrides U+202A-U+202E and
+# U+2066-U+2069 and the zero-width U+200B-U+200D can reorder or hide
+# console text. Cs holds lone surrogates and Co holds private-use
+# characters, both of which a terminal may render unpredictably.
+REMOVED_CHARACTER_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Zl", "Zp"})
 
 
 DEFAULT_BRANCH_REFS: tuple[str, ...] = (
@@ -330,10 +334,13 @@ def sanitize_log_value(value: str) -> str:
 
     The sanitizer escapes ``%`` as ``%25``, so the runner cannot decode
     ``%0A`` or ``%0D`` in repository data into a line break. It removes
-    control characters and the line and paragraph separators U+2028 and
-    U+2029, and it caps the value at 200 characters. Every hook id, skip
-    reason, and quoted raw log line passes through here before it reaches
-    the runner.
+    control, separator, and format characters: control characters and
+    the line and paragraph separators U+2028 and U+2029 break a line, and
+    format characters, the bidi overrides and zero-width sequences among
+    them, can spoof or hide console text. It also removes lone surrogates
+    and private-use characters, and it caps the value at 200 characters.
+    Every hook id, skip reason, and quoted raw log line passes through
+    here before it reaches the runner.
     """
     escaped = value.replace("%", "%25")
     cleaned = "".join(

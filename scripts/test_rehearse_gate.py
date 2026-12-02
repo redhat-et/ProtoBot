@@ -148,6 +148,24 @@ class SanitizerTests(unittest.TestCase):
             "firstsecond", rehearsal.sanitize_log_value("first\u2029second")
         )
 
+    def test_removes_the_bidi_override_u202e(self) -> None:
+        self.assertEqual("safeevil", rehearsal.sanitize_log_value("safe\u202eevil"))
+
+    def test_removes_the_zero_width_characters_u200b_and_u200d(self) -> None:
+        self.assertEqual(
+            "zerowidthtext",
+            rehearsal.sanitize_log_value("zero\u200bwidth\u200dtext"),
+        )
+
+    def test_removes_lone_surrogates_and_private_use_characters(self) -> None:
+        # A lone surrogate has no UTF-8 encoding, so it reaches the
+        # sanitizer only through an escape. A private-use character has
+        # a defined code point but no agreed glyph.
+        self.assertEqual(
+            "abc",
+            rehearsal.sanitize_log_value("a\ud800b\ue000c"),
+        )
+
 
 class SkipLineParsingTests(unittest.TestCase):
     def test_parses_a_hook_and_reason(self) -> None:
@@ -1587,6 +1605,28 @@ class CleanupTests(TemporaryDirectoryTestCase):
 
     def test_a_configuration_error_removes_the_copy_and_returns_two(self) -> None:
         self._run_main_with(rehearsal.ConfigurationError("bad"), exit_code=2)
+
+    def test_a_rehearsal_error_keeps_the_copy_and_returns_one(self) -> None:
+        work_root = self._work_root()
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(
+                rehearsal,
+                "_rehearse",
+                side_effect=rehearsal.RehearsalError("gate failed"),
+            ),
+            mock.patch.object(
+                rehearsal.tempfile, "mkdtemp", return_value=str(work_root)
+            ),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            self.assertEqual(1, rehearsal.main([]))
+        self.assertTrue(work_root.exists())
+        self.assertIn(f"Rehearsal copy kept at: {work_root}", stderr.getvalue())
+        self.assertIn("ERROR: gate failed", stderr.getvalue())
+        self.assertIn("::error::gate failed", stdout.getvalue())
 
 
 class WorkRootLocationTests(TemporaryDirectoryTestCase):
