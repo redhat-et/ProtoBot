@@ -109,7 +109,7 @@ repos:
         name: zizmor
         description: "Find security issues in GitHub Actions CI/CD setups"
         language: python
-        additional_dependencies: ["zizmor==1.33.0"]
+        additional_dependencies: ["zizmor==1.33.1"]
         types: [yaml]
         files: (^|/)(\.github/(workflows/[^/]+|dependabot|pre-commit-ci)\.ya?ml|action\.ya?ml|\.pre-commit-(config|hooks)\.ya?ml)$
         require_serial: true
