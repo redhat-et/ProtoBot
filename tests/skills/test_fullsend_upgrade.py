@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import importlib
 import io
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -756,6 +757,31 @@ class FullsendLockRefreshTests(unittest.TestCase):
         self.assertIn("already match the target release", out)
         self.assertIn("Refreshed .fullsend/lock.yaml.", out)
         run.assert_called_once()
+
+    def test_real_fullsend_binary_lock_offline_validation(self) -> None:
+        """Verify the real fullsend binary (if installed) validates the repo lock schema."""
+        fullsend_bin = shutil.which("fullsend")
+        if not fullsend_bin:
+            self.skipTest("fullsend binary not installed")
+
+        repo_root = Path(__file__).resolve().parents[2]
+        result = subprocess.run(
+            [
+                fullsend_bin,
+                "lock",
+                "--all",
+                "--offline",
+                "--fullsend-dir",
+                str(repo_root / ".fullsend"),
+            ],
+            cwd=repo_root,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+        )
+        self.assertEqual(0, result.returncode, f"fullsend lock failed: {result.stderr}")
+        self.assertIn("All 5 harnesses already up to date", result.stdout)
 
 
 class FullsendSetupPreviewTests(unittest.TestCase):
