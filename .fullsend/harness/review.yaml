@@ -9,10 +9,11 @@ timeout_minutes: 45
 env:
     sandbox:
         TIMEOUT_SECONDS: "2700"
-        # Restate the upstream default plus .fullsend/. env keys replace
-        # wholesale under base: composition, so listing only the addition
-        # would drop the default prefixes (harness/, .github/, ...).
-        # .fullsend/ is a path prefix covering config.yaml and harness/.
-        REVIEW_PROTECTED_PATHS: &review_protected_paths ".claude/,.cursor/,.pi/,.gitattributes,.github/,.pre-commit-config.yaml,AGENTS.md,CLAUDE.md,CODEOWNERS,.agents/,.fullsend/,ci/"  # yamllint disable-line rule:line-length
+        # Calibrate protected paths for ProtoBot plus .fullsend/. env keys
+        # replace wholesale under base: composition, so listing only the
+        # addition would drop the desired prefixes (.opencode/, opencode.json,
+        # .github/, ...). .fullsend/ is a path prefix covering config.yaml
+        # and harness/.
+        REVIEW_PROTECTED_PATHS: &review_protected_paths ".claude/,.cursor/,.pi/,.gitattributes,.github/,.pre-commit-config.yaml,AGENTS.md,CLAUDE.md,CODEOWNERS,.agents/,.fullsend/,ci/,.opencode/,opencode.json"  # yamllint disable-line rule:line-length
     runner:
         REVIEW_PROTECTED_PATHS: *review_protected_paths
