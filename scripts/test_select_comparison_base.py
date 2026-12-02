@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import io
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -15,8 +14,10 @@ from unittest.mock import patch
 import yaml
 
 if __package__:
+    from scripts import host_tool
     from scripts import select_comparison_base as selector
 else:
+    import host_tool
     import select_comparison_base as selector
 
 
@@ -377,12 +378,9 @@ class WorkflowBindingTests(unittest.TestCase):
         # The gate rehearsal runs the hooks under a minimal PATH that
         # holds no bash, although the host has /bin/bash, so resolve
         # the interpreter from PATH first, then from fixed locations.
-        candidates = (shutil.which("bash"), "/bin/bash", "/usr/bin/bash")
-        bash = next(
-            (path for path in candidates if path and os.path.isfile(path)), None
-        )
-        if bash is None:
-            self.skipTest("bash is not available")
+        # bash is required here, not optional: a missing bash must
+        # fail the test rather than silently skip it.
+        bash = host_tool.require_host_binary("bash")
         subprocess.run(
             [bash, "-c", step["run"]],
             cwd=root,
