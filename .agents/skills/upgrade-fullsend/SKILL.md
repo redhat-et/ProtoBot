@@ -39,8 +39,9 @@ changes:
   `docs/` — workflow-file blob permalinks (under `/.github/workflows/`) and
   backtick-SHA-plus-`(vX.Y.Z)` pairs, as in `docs/architecture/ProtoBotV2.md`
   Appendix C — to the same resolved values as the workflow pins above.
-  Non-workflow source permalinks (such as `/internal/...` with line-range
-  anchors) are excluded. Repositories without such references are unaffected.
+  Repositories without these references are unaffected. Non-workflow source
+  permalinks (such as `/internal/...` with line-range anchors) are excluded
+  from automatic rewriting to prevent stale line anchors and require manual audit.
 - `.fullsend/lock.yaml`, by running `fullsend lock --all --update` after the
   pin files are written.
 
@@ -170,15 +171,13 @@ timing.
 
 ## Step 4: Apply approved repository settings
 
-Apply only individually approved setting rows for the same explicit target.
-Use the [settings application and readback
-procedure](references/github-setup.md#applying-approved-settings).
-Keep secret values out of chat, command arguments, logs, and committed files;
-use an approved private file outside the worktree or an interactive local
-prompt. Never bulk-import or delete settings solely because workflow
-references changed. Verify variables by value and secrets by presence/update
-metadata only. Stop on a failed write rather than taking an unapproved
-fallback.
+Apply only individually approved setting rows for the same explicit target
+per the [settings application and readback
+procedure](references/github-setup.md#applying-approved-settings). Keep secrets
+out of chat, arguments, logs, and committed files; use an approved private
+file or local prompt. Never bulk-import or delete settings solely because
+workflow references changed. Verify variables by value and secrets by
+presence/update metadata only. Stop on a failed write.
 
 ## Step 5: Update repository pins
 
@@ -214,6 +213,11 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
 These invocations also resync the same commit/tag in `*.md` files under
 `docs/`, when present, keeping docs like `docs/architecture/ProtoBotV2.md`
 Appendix C current; `--check` reports stale doc references like any other pin.
+The updater synchronizes Fullsend workflow blob permalinks (under
+`/.github/workflows/`) and inline workflow pin references; non-workflow source
+permalinks (such as `/internal/...` with line-range anchors) are deliberately not
+rewritten automatically because line anchors shift across releases, and should
+be audited manually.
 
 Pass `--harness-file`, `--workflow-file`, or `--doc-file` only for
 non-default paths. Default discovery confines files to `--root` and rejects
