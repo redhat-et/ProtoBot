@@ -160,6 +160,24 @@ Every harness-integrity mode, including `--online` and the pre-commit hook
 path, needs PyYAML. Run it through the repository's gate environment when the
 local interpreter does not provide PyYAML.
 
+## Audit documentation for workflow parameter drift
+
+The pin updater's `--check` verifies commit SHA and release tag pins only;
+it cannot detect prose references to removed, modified, or added workflow
+parameters (such as `install_mode` in `docs/architecture/ProtoBotV2.md`
+Appendix C).
+
+When upgrading Fullsend, perform a manual verification of workflow-related
+prose and tables in governed documents under `docs/`:
+
+1. Compare reusable workflow inputs across releases (under
+   `fullsend-ai/fullsend/.github/workflows/reusable-*.yml`) to identify
+   added, removed, or modified parameters.
+2. Cross-check specification documents under `docs/` that describe
+   workflow inputs or coordinator execution contracts against that diff.
+3. Update any parameter descriptions, matrix inputs, or invocation examples
+   to match the target release contract.
+
 ## PR description
 
 Prepare a structured PR description that includes:
@@ -174,7 +192,9 @@ Prepare a structured PR description that includes:
 - **Workflow synchronization:** the generated workflow changes and each
   reviewed downstream addition retained.
 - **Doc synchronization:** confirmation that the pin updater's `--check`
-  reports no stale Fullsend commit SHA or release tag references in `docs/`.
+  reports no stale Fullsend commit SHA or release tag references in `docs/`,
+  and confirmation that documentation was manually checked for parameter-level
+  workflow changes.
 - **Repository settings:** approved setting names and actions, without
   plaintext secret values.
 - **Verification:** the selected-release config audit and lint when either
