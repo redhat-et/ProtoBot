@@ -899,6 +899,80 @@ class FullsendPinUpdaterTests(unittest.TestCase):
         recheck_plan = updater.update_doc_file(doc_path, "v1.2.3", workflow_sha)
         self.assertIsNone(recheck_plan)
 
+    def test_update_doc_file_leaves_preceding_unrelated_inline_pin_on_same_line_unchanged(
+        self,
+    ) -> None:
+        fullsend_old_sha = (
+            "3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74"  # pragma: allowlist secret
+        )
+        unrelated_sha = "e" * 40
+        workflow_sha = "f" * 40
+        doc_path = self.root / "docs" / "architecture.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_text(
+            f"Reference `fullsend-ai/fullsend`: unrelated-tool `{unrelated_sha}` (v2.0.0) "
+            "before calling `fullsend-ai/fullsend/.github/workflows/reusable-dispatch.yml` at "
+            f"`{fullsend_old_sha}` (v0.45.0).\n",
+            encoding="utf-8",
+        )
+
+        plan = updater.update_doc_file(doc_path, "v1.2.3", workflow_sha)
+
+        self.assertIsNotNone(plan)
+        assert plan is not None
+        updated = plan.updated.decode("utf-8")
+        self.assertIn(f"`{workflow_sha}` (v1.2.3)", updated)
+        self.assertIn(f"`{unrelated_sha}` (v2.0.0)", updated)
+        self.assertNotIn(fullsend_old_sha, updated)
+
+        # When the Fullsend pin is already current, the unrelated pin produces no plan:
+        doc_path.write_text(updated, encoding="utf-8")
+        recheck_plan = updater.update_doc_file(doc_path, "v1.2.3", workflow_sha)
+        self.assertIsNone(recheck_plan)
+
+    def test_update_doc_file_disambiguates_preceding_unrelated_pin_by_lineage(
+        self,
+    ) -> None:
+        fullsend_old_sha = (
+            "3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74"  # pragma: allowlist secret
+        )
+        unrelated_sha = "e" * 40
+        workflow_sha = "f" * 40
+        doc_path = self.root / "docs" / "architecture.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_text(
+            f"Call `fullsend-ai/fullsend` with unrelated-tool `{unrelated_sha}` (v2.0.0) "
+            f"and workflow pin `{fullsend_old_sha}` (v0.45.0).\n",
+            encoding="utf-8",
+        )
+
+        plan = updater.update_doc_file(
+            doc_path, "v1.2.3", workflow_sha, known_shas={fullsend_old_sha}
+        )
+
+        self.assertIsNotNone(plan)
+        assert plan is not None
+        updated = plan.updated.decode("utf-8")
+        self.assertIn(f"`{workflow_sha}` (v1.2.3)", updated)
+        self.assertIn(f"`{unrelated_sha}` (v2.0.0)", updated)
+        self.assertNotIn(fullsend_old_sha, updated)
+
+    def test_update_doc_file_skips_ambiguous_multiple_pins_in_same_context(
+        self,
+    ) -> None:
+        sha1 = "a" * 40
+        sha2 = "b" * 40
+        workflow_sha = "f" * 40
+        doc_path = self.root / "docs" / "architecture.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_text(
+            f"Reference `fullsend-ai/fullsend`: tool `{sha1}` (v1.0.0) and package `{sha2}` (v2.0.0).\n",
+            encoding="utf-8",
+        )
+
+        plan = updater.update_doc_file(doc_path, "v1.2.3", workflow_sha)
+        self.assertIsNone(plan)
+
     def test_doc_directory_symlink_cannot_escape_repository_root(self) -> None:
         with tempfile.TemporaryDirectory(dir=self.root.parent) as outside_directory:
             outside_file = Path(outside_directory) / "notes.md"

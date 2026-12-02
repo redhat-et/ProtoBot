@@ -396,12 +396,43 @@ def update_workflow_file(
     return FilePlan(path, original, updated_text.encode("utf-8"), tuple(replacements))
 
 
-def _has_fullsend_context(text: str, match_start: int) -> bool:
+def _discover_known_shas(path: Path, text: str) -> set[str]:
+    """Discover known Fullsend workflow commit SHAs from doc blob URLs and repo workflows."""
+    shas: set[str] = set()
+    for match in DOC_BLOB_SHA_PATTERN.finditer(text):
+        shas.add(match.group("sha").lower())
+    try:
+        current = path.parent.resolve()
+        for _ in range(5):
+            workflows_dir = current / ".github" / "workflows"
+            if workflows_dir.is_dir():
+                for wf in workflows_dir.glob("*.y*ml"):
+                    try:
+                        _, wf_text = read_utf8(wf)
+                        for match in WORKFLOW_PIN_PATTERN.finditer(wf_text):
+                            shas.add(match.group("sha").lower())
+                    except OSError:
+                        pass
+                break
+            if current.parent == current:
+                break
+            current = current.parent
+    except OSError:
+        pass
+    return shas
+
+
+def _has_fullsend_context(
+    text: str,
+    match_start: int,
+    known_shas: set[str] | None = None,
+) -> bool:
     """Return True if match_start is preceded by Fullsend context on the same or preceding line.
 
-    Requires the nearest preceding Fullsend reference in the window to have no
-    intervening inline pins or sentence boundaries between the context mention
-    and the candidate pin.
+    Disambiguates candidate pins in the contextual window by:
+    - Requiring preceding Fullsend context with no intervening sentence boundaries.
+    - If multiple candidate pins exist in the window, resolving by known Fullsend
+      workflow commit lineage, closer context mentions, or explicit unrelated-tool markers.
     """
     line_start = text.rfind("\n", 0, match_start)
     if line_start == -1:
@@ -409,21 +440,96 @@ def _has_fullsend_context(text: str, match_start: int) -> bool:
     else:
         prev_line_start = text.rfind("\n", 0, line_start)
         window_start = 0 if prev_line_start == -1 else prev_line_start + 1
-    window = text[window_start:match_start]
-    matches = list(DOC_INLINE_CONTEXT_PATTERN.finditer(window))
-    if not matches:
+
+    line_end = text.find("\n", match_start)
+    window_end = len(text) if line_end == -1 else line_end
+
+    window_before_match = text[window_start:match_start]
+    context_matches = list(DOC_INLINE_CONTEXT_PATTERN.finditer(window_before_match))
+    if not context_matches:
         return False
-    last_context = matches[-1]
-    between = window[last_context.end() :]
-    if DOC_INLINE_SHA_PATTERN.search(between):
+
+    last_context = context_matches[-1]
+    between = text[last_context.end() : match_start]
+    if bool(re.search(r"(?<!\be\.g)(?<!\bi\.e)(?:[.!?]\s|[.!?]$)", between)):
         return False
-    return not bool(re.search(r"(?<!\be\.g)(?<!\bi\.e)(?:[.!?]\s|[.!?]$)", between))
+
+    window_text = text[window_start:window_end]
+    pins_in_window = list(DOC_INLINE_SHA_PATTERN.finditer(window_text))
+    if len(pins_in_window) <= 1:
+        return True
+
+    # Multiple candidate pins exist in the contextual window. Disambiguate.
+    cand_offset = match_start - window_start
+    cand_pin = next((p for p in pins_in_window if p.start() == cand_offset), None)
+    cand_sha = cand_pin.group("sha").lower() if cand_pin else None
+
+    # 1. Closer context check: if another Fullsend context mention appears after
+    # this candidate and is closer to a subsequent candidate pin, this candidate
+    # is not the target of the earlier context.
+    for other_pin in pins_in_window:
+        if other_pin.start() <= cand_offset:
+            continue
+        between_cand_and_other = window_text[cand_offset : other_pin.start()]
+        other_contexts = list(
+            DOC_INLINE_CONTEXT_PATTERN.finditer(between_cand_and_other)
+        )
+        if other_contexts:
+            closer_context = other_contexts[-1]
+            dist_to_other = other_pin.start() - (cand_offset + closer_context.end())
+            dist_to_cand = cand_offset - last_context.end()
+            between_other = window_text[
+                cand_offset + closer_context.end() : other_pin.start()
+            ]
+            if (
+                not bool(
+                    re.search(
+                        r"(?<!\be\.g)(?<!\bi\.e)(?:[.!?]\s|[.!?]$)", between_other
+                    )
+                )
+                and dist_to_other <= dist_to_cand
+            ):
+                return False
+
+    # 2. Known SHA lineage check: if known Fullsend SHAs are available,
+    # prefer candidates matching known SHAs.
+    if known_shas and cand_sha:
+        other_shas = {p.group("sha").lower() for p in pins_in_window if p != cand_pin}
+        cand_in_known = cand_sha in known_shas
+        any_other_in_known = any(s in known_shas for s in other_shas)
+        if cand_in_known and not any_other_in_known:
+            return True
+        if not cand_in_known and any_other_in_known:
+            return False
+
+    # 3. Content heuristics: inspect immediate preceding text for unrelated vs Fullsend markers.
+    unrelated_pattern = re.compile(
+        r"\b(unrelated(?:[- ]tool)?|other[- ]tool|third[- ]party|external[- ]tool)\b",
+        re.IGNORECASE,
+    )
+    if cand_pin:
+        cand_prefix = window_text[max(0, cand_pin.start() - 60) : cand_pin.start()]
+        if unrelated_pattern.search(cand_prefix):
+            return False
+
+        other_prefixes = [
+            window_text[max(0, p.start() - 60) : p.start()]
+            for p in pins_in_window
+            if p != cand_pin
+        ]
+        if all(unrelated_pattern.search(pref) for pref in other_prefixes):
+            return True
+
+    # 4. If multiple candidates remain ambiguous after all disambiguation steps,
+    # skip to avoid silent corruption.
+    return False
 
 
 def update_doc_file(
     path: Path,
     version: str,
     workflow_sha: str,
+    known_shas: Sequence[str] | set[str] | None = None,
 ) -> FilePlan | None:
     """Resync Fullsend reusable-workflow commit/tag references in a doc.
 
@@ -449,9 +555,22 @@ def update_doc_file(
         updated_text = updated_text[:start] + new + updated_text[end:]
         replacements.append(Replacement(path, old, new))
 
-    for match in reversed(list(DOC_INLINE_SHA_PATTERN.finditer(updated_text))):
-        if not _has_fullsend_context(updated_text, match.start()):
-            continue
+    discovered_shas = _discover_known_shas(path, text)
+    effective_known_shas = (
+        {s.lower() for s in known_shas} | discovered_shas
+        if known_shas is not None
+        else discovered_shas
+    )
+
+    inline_matches = list(DOC_INLINE_SHA_PATTERN.finditer(updated_text))
+    valid_matches: list[re.Match[str]] = []
+    for match in inline_matches:
+        if _has_fullsend_context(
+            updated_text, match.start(), known_shas=effective_known_shas
+        ):
+            valid_matches.append(match)
+
+    for match in reversed(valid_matches):
         if (
             match.group("sha").lower() == workflow_sha.lower()
             and match.group("tag") == version
@@ -590,14 +709,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
         workflow_sha = resolve_workflow_sha(version, args.timeout)
+        known_workflow_shas: set[str] = set()
         for path in workflow_files:
             plan = update_workflow_file(path, version, workflow_sha)
             if plan is not None:
                 plans.append(plan)
+            try:
+                _, text = read_utf8(path)
+                for match in WORKFLOW_PIN_PATTERN.finditer(text):
+                    known_workflow_shas.add(match.group("sha").lower())
+            except OSError:
+                pass
 
         doc_files = discover_targets(root, args.doc_file, "doc")
         for path in doc_files:
-            plan = update_doc_file(path, version, workflow_sha)
+            plan = update_doc_file(
+                path, version, workflow_sha, known_shas=known_workflow_shas
+            )
             if plan is not None:
                 plans.append(plan)
     except (OSError, UpdateError) as exc:
