@@ -70,7 +70,11 @@ def require_host_binary(name: str, candidates: tuple[str, ...] | None = None) ->
     """
     resolved = resolve_host_binary(name, candidates)
     if resolved is None:
-        fallback = candidates or (f"/bin/{name}", f"/usr/bin/{name}")
+        fallback = (
+            candidates
+            if candidates is not None
+            else (f"/bin/{name}", f"/usr/bin/{name}")
+        )
         searched = ", ".join(fallback)
         raise RuntimeError(
             f"{name!r} is required but was not found via shutil.which() "
