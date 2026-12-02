@@ -19,7 +19,7 @@ export REF
 export DEFAULT_BRANCH
 export NEEDS_JSON
 
-.PHONY: help classify profile lint validate test evidence rehearse-gate go-module aggregate run-specification run-implementation
+.PHONY: help classify profile lint validate test evidence rehearse-gate discover go-module aggregate run-specification run-implementation
 
 help:
 	@printf '%s\n' \
@@ -32,6 +32,7 @@ help:
 	  '  make -f ci/Makefile test                Run scripts/run_gherkin_tests.py' \
 	  '  make -f ci/Makefile evidence            Run scripts/generate_evidence_report.py' \
 	  '  make -f ci/Makefile rehearse-gate       Check the gate invariant, then rehearse the gate' \
+	  '  make -f ci/Makefile discover            Discover the Go module matrix' \
 	  '  make -f ci/Makefile go-module           Run the shared Go module checks' \
 	  '  make -f ci/Makefile aggregate           Evaluate the ci-success aggregate gate' \
 	  '  make -f ci/Makefile run-specification   Run lint and validate' \
@@ -63,6 +64,9 @@ evidence:
 
 rehearse-gate:
 	@$(PYTHON) ci/run.py rehearse-gate
+
+discover:
+	@$(PYTHON) ci/run.py discover
 
 go-module:
 	@$(PYTHON) ci/run.py go-module

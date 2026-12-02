@@ -31,14 +31,13 @@
 # Vendored files must stay byte-for-byte identical to upstream:
 # never run gofmt on them; `GOWORK=off go mod vendor` in validator/
 # recreates them. The bare command fails in workspace mode because
-# go.work includes ./validator. The shared composite action's "Check
-# formatting" step (.github/actions/check-go-module/action.yaml)
+# go.work includes ./validator. The `ci/go_module.py` formatting step
 # excludes vendor/ directories, so pristine upstream formatting does
 # not fail CI. Formatting fixers below exclude validator/vendor/
 # individually, keeping secret scans and size checks unfiltered. The
-# same composite action's "Verify vendor directory consistency" step
-# mechanically enforces that the tree stays byte-for-byte identical to
-# `GOWORK=off go mod vendor`.
+# `ci/go_module.py` vendor-consistency check mechanically enforces
+# that the tree stays byte-for-byte identical to `GOWORK=off go mod
+# vendor`.
 
 # Completely exclude certain files from checks
 # exclude: |

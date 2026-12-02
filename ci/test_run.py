@@ -496,6 +496,78 @@ class RehearseGateTests(unittest.TestCase):
         self.assertEqual(1, run.call_count)
 
 
+class DiscoverTaskTests(unittest.TestCase):
+    def test_writes_the_modules_line_to_stdout(self) -> None:
+        stdout = io.StringIO()
+        with patch.object(
+            task_runner.subprocess,
+            "run",
+            return_value=_result(stdout='["validator","wms"]\n'),
+        ):
+            code = task_runner.main(
+                ["discover"], environ={}, stdout=stdout, stderr=io.StringIO()
+            )
+
+        self.assertEqual(0, code)
+        self.assertEqual('modules=["validator","wms"]\n', stdout.getvalue())
+
+    def test_writes_the_modules_line_to_github_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "github-output"
+            stdout = io.StringIO()
+            with patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_result(stdout='["validator"]\n'),
+            ):
+                code = task_runner.main(
+                    ["discover"],
+                    environ={"GITHUB_OUTPUT": str(output)},
+                    stdout=stdout,
+                    stderr=io.StringIO(),
+                )
+
+            self.assertEqual(0, code)
+            self.assertEqual("", stdout.getvalue())
+            self.assertEqual('modules=["validator"]\n', output.read_text())
+
+    def test_propagates_a_script_failure(self) -> None:
+        stderr = io.StringIO()
+        with patch.object(
+            task_runner.subprocess,
+            "run",
+            return_value=_result(returncode=1, stderr="no modules found\n"),
+        ):
+            code = task_runner.main(
+                ["discover"],
+                environ={},
+                stdout=io.StringIO(),
+                stderr=stderr,
+            )
+
+        self.assertEqual(1, code)
+        self.assertIn("no modules found", stderr.getvalue())
+
+    def test_failed_output_write_exits_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "missing" / "github-output"
+            stderr = io.StringIO()
+            with patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_result(stdout='["validator"]\n'),
+            ):
+                code = task_runner.main(
+                    ["discover"],
+                    environ={"GITHUB_OUTPUT": str(output)},
+                    stdout=io.StringIO(),
+                    stderr=stderr,
+                )
+
+        self.assertEqual(2, code)
+        self.assertIn("cannot write", stderr.getvalue())
+
+
 class GoModuleTaskTests(unittest.TestCase):
     def test_requires_the_module_variable(self) -> None:
         stdout = io.StringIO()

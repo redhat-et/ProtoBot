@@ -299,6 +299,33 @@ def go_module_task(environ, stdout, stderr) -> int:
         raise TaskError(str(error)) from error
 
 
+def discover(environ, stdout, stderr) -> int:
+    """Discover Go modules and publish the JSON matrix output."""
+    result = subprocess.run(
+        [sys.executable, "scripts/discover_go_modules.py"],
+        cwd=str(REPO_ROOT),
+        env=dict(environ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.stderr:
+        stderr.write(result.stderr)
+    if result.returncode != 0:
+        return result.returncode
+    line = f"modules={result.stdout.strip()}\n"
+    destination = environ.get("GITHUB_OUTPUT", "").strip()
+    if destination:
+        try:
+            with open(destination, "a", encoding="utf-8") as handle:
+                handle.write(line)
+        except OSError as error:
+            raise TaskError(f"cannot write {destination}: {error}") from error
+    else:
+        stdout.write(line)
+    return 0
+
+
 def aggregate_task(environ, stdout, stderr) -> int:
     """Evaluate the ci-success aggregate gate."""
     del stderr
@@ -316,6 +343,7 @@ TASKS: dict[str, Callable] = {
     "test": test,
     "evidence": evidence,
     "rehearse-gate": rehearse_gate,
+    "discover": discover,
     "go-module": go_module_task,
     "aggregate": aggregate_task,
 }

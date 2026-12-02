@@ -1919,6 +1919,12 @@ class CiWorkflowContractTests(unittest.TestCase):
             r"exact_base \|\| steps\.base\.outputs\.merge_base \}\}",
         )
 
+    def test_discover_go_modules_invokes_the_ci_discover_task(self) -> None:
+        invocations = _make_task_invocations(
+            _job_commands(self.text, self._DISCOVER_JOB), "discover"
+        )
+        self.assertEqual(1, len(invocations), invocations)
+
     def test_go_module_checks_invokes_the_ci_go_module_task(self) -> None:
         invocations = _make_task_invocations(
             _job_commands(self.text, self._GO_MODULE_CHECKS_JOB), "go-module"
@@ -1933,8 +1939,6 @@ class CiWorkflowContractTests(unittest.TestCase):
         for job in (
             self._DISCOVER_JOB,
             self._GO_MODULE_CHECKS_JOB,
-            self._SCM_JOB,
-            self._WMS_JOB,
             self._EVIDENCE_JOB,
         ):
             with self.subTest(job=job):
@@ -1947,6 +1951,8 @@ class CiWorkflowContractTests(unittest.TestCase):
             self._VALIDATOR_JOB,
             self._SPLIT_GATE_JOB,
             self._GATE_REHEARSAL_JOB,
+            self._SCM_JOB,
+            self._WMS_JOB,
         ):
             with self.subTest(job=job):
                 job_text = _split_job(self.text, job)[0]

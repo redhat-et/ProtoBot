@@ -54,6 +54,17 @@ class AggregateTests(unittest.TestCase):
         self.assertIn("::error::", stdout)
         self.assertIn("validator was skipped", stdout)
 
+    def test_specification_profile_rejects_skipped_scm_or_wms(self) -> None:
+        for job in ("scm", "wms"):
+            with self.subTest(job=job):
+                skipped = {name: "skipped" for name in aggregate.IMPLEMENTATION_ONLY}
+                skipped[job] = "skipped"
+                code, stdout = _evaluate(_environ("specification", **skipped))
+
+                self.assertEqual(1, code)
+                self.assertIn("::error::", stdout)
+                self.assertIn(f"{job} was skipped", stdout)
+
     def test_implementation_profile_requires_all_jobs(self) -> None:
         code, stdout = _evaluate(_environ("implementation"))
 

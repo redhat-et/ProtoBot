@@ -135,14 +135,8 @@ jobs:
           persist-credentials: false
 
       - name: Discover Go modules
-        # scripts/discover_go_modules.py prints one JSON array and
-        # exits 1 when it finds no module, because GitHub Actions
-        # rejects an empty matrix. The assignment propagates that
-        # exit status; a substitution inside printf would hide it.
         id: discover
-        run: |
-          modules="$(python3 scripts/discover_go_modules.py)"
-          printf 'modules=%s\n' "$modules" >> "$GITHUB_OUTPUT"
+        run: make -f ci/Makefile discover
 
   go-module-checks:
     name: Go module checks (${{ matrix.module }})
@@ -274,8 +268,6 @@ jobs:
 
   scm:
     name: Source Control Manager checks
-    needs: split-gate
-    if: needs.split-gate.outputs.profile == 'implementation' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
 
     steps:
@@ -307,8 +299,6 @@ jobs:
 
   wms:
     name: WMS validation and in-memory adapter checks
-    needs: split-gate
-    if: needs.split-gate.outputs.profile == 'implementation' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
 
     steps:

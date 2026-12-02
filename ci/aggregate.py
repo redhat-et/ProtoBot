@@ -26,12 +26,12 @@ ALWAYS_REQUIRED = (
     "split-gate",
     "validator",
     "gate-rehearsal",
+    "scm",
+    "wms",
 )
 IMPLEMENTATION_ONLY = (
     "discover-go-modules",
     "go-module-checks",
-    "scm",
-    "wms",
     "evidence",
 )
 ALL_JOBS = ALWAYS_REQUIRED + IMPLEMENTATION_ONLY

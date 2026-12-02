@@ -14,12 +14,8 @@ from unittest.mock import patch
 import yaml
 
 if __package__:
-    from scripts import discover_go_modules as discovery
-    from scripts import host_tool
     from scripts import select_comparison_base as selector
 else:
-    import discover_go_modules as discovery
-    import host_tool
     import select_comparison_base as selector
 
 
@@ -271,17 +267,11 @@ class WorkflowBindingTests(unittest.TestCase):
     WORKFLOW = (
         Path(__file__).resolve().parent.parent / ".github/workflows/ci-workflow.yaml"
     )
-    ACTION = (
-        Path(__file__).resolve().parent.parent
-        / ".github/actions/check-go-module/action.yaml"
-    )
 
     def setUp(self) -> None:
         self.workflow = yaml.safe_load(self.WORKFLOW.read_text(encoding="utf-8"))
         self.job = self.workflow["jobs"]["validator"]
         self.steps = self.job["steps"]
-        self.action = yaml.safe_load(self.ACTION.read_text(encoding="utf-8"))
-        self.action_steps = self.action["runs"]["steps"]
 
     def _step(self, name: str) -> dict:
         matches = [step for step in self.steps if step.get("name") == name]
@@ -290,11 +280,6 @@ class WorkflowBindingTests(unittest.TestCase):
 
     def _job_step(self, job: dict, name: str) -> dict:
         matches = [step for step in job["steps"] if step.get("name") == name]
-        self.assertEqual(1, len(matches), f"expected one {name!r} step")
-        return matches[0]
-
-    def _action_step(self, name: str) -> dict:
-        matches = [step for step in self.action_steps if step.get("name") == name]
         self.assertEqual(1, len(matches), f"expected one {name!r} step")
         return matches[0]
 
@@ -339,7 +324,7 @@ class WorkflowBindingTests(unittest.TestCase):
             discovery_job["outputs"]["modules"],
         )
         discover_run = self._job_step(discovery_job, "Discover Go modules")["run"]
-        self.assertIn("python3 scripts/discover_go_modules.py", discover_run)
+        self.assertEqual("make -f ci/Makefile discover", discover_run.strip())
         matrix_job = jobs["go-module-checks"]
         needs = matrix_job["needs"]
         needs_list = [needs] if isinstance(needs, str) else needs
@@ -381,150 +366,6 @@ class WorkflowBindingTests(unittest.TestCase):
                             "a literal module-path would freeze the module list",
                         )
 
-    def test_action_checks_formatting(self) -> None:
-        step = self._action_step("Check formatting")
-        self.assertIn("gofmt -l", step["run"])
-        self.assertEqual("${{ inputs.module-path }}", step["working-directory"])
-
-    def test_action_formatting_check_excludes_vendor(self) -> None:
-        run = self._action_step("Check formatting")["run"]
-        self.assertIn("-not -path '*/vendor/*'", run)
-        self.assertNotIn("gofmt -l .", run)
-
-    def test_action_lints_the_module(self) -> None:
-        lint = self._action_step("Run golangci-lint")
-        self.assertEqual("${{ inputs.module-path }}", lint["with"]["working-directory"])
-        self.assertEqual("off", lint["env"]["GOWORK"])
-
-    def test_action_runs_go_commands_with_gowork_off(self) -> None:
-        for name, command in (
-            ("Download module dependencies", "go mod download"),
-            ("Run vet", "go vet ./..."),
-            ("Run tests", "go test -v ./..."),
-        ):
-            with self.subTest(step=name):
-                step = self._action_step(name)
-                self.assertEqual(command, step["run"].strip())
-                self.assertEqual("off", step["env"]["GOWORK"])
-                self.assertEqual("${{ inputs.module-path }}", step["working-directory"])
-
-    def test_action_verifies_vendor_directory_consistency(self) -> None:
-        step = self._action_step("Verify vendor directory consistency")
-        self.assertEqual(
-            "hashFiles(format('{0}/vendor/**', inputs.module-path)) != ''",
-            step["if"],
-        )
-        self.assertIn("go mod vendor", step["run"])
-        self.assertIn("git diff --exit-code vendor/", step["run"])
-        self.assertIn("git status --porcelain -- vendor/", step["run"])
-        self.assertIn("exit 1", step["run"])
-        self.assertEqual("off", step["env"]["GOWORK"])
-        self.assertEqual("${{ inputs.module-path }}", step["working-directory"])
-
-    def test_action_wires_the_module_cache(self) -> None:
-        self._action_step("Resolve module cache inputs")
-        setup = self._action_step("Set up Go")
-        self.assertEqual(
-            "${{ steps.module.outputs.go-sum != '' }}", setup["with"]["cache"]
-        )
-        self.assertEqual(
-            "${{ steps.module.outputs.go-sum }}",
-            setup["with"]["cache-dependency-path"],
-        )
-
-    def _run_module_cache_step(self, root: Path, module_path: str) -> str:
-        step = self._action_step("Resolve module cache inputs")
-        output_path = root / "github-output"
-        # The gate rehearsal runs the hooks under a minimal PATH that
-        # holds no bash, although the host has /bin/bash, so resolve
-        # the interpreter from PATH first, then from fixed locations.
-        # bash is required here, not optional: a missing bash must
-        # fail the test rather than silently skip it.
-        bash = host_tool.require_host_binary("bash")
-        subprocess.run(
-            [bash, "-c", step["run"]],
-            cwd=root,
-            env={
-                **os.environ,
-                "MODULE_PATH": module_path,
-                "GITHUB_OUTPUT": str(output_path),
-            },
-            check=True,
-            text=True,
-        )
-        return output_path.read_text(encoding="utf-8")
-
-    def test_module_cache_step_publishes_the_go_sum_path(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            module = root / "module-with-sum"
-            module.mkdir()
-            (module / "go.sum").write_text("", encoding="utf-8")
-            self.assertEqual(
-                "go-sum=module-with-sum/go.sum\n",
-                self._run_module_cache_step(root, "module-with-sum"),
-            )
-
-    def test_module_cache_step_publishes_an_empty_value_without_go_sum(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "module-without-sum").mkdir()
-            self.assertEqual(
-                "go-sum=\n",
-                self._run_module_cache_step(root, "module-without-sum"),
-            )
-
-    def _run_action_step(
-        self, step: dict, module_path: str, root: Path
-    ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [host_tool.require_host_binary("bash"), "-e", "-c", step["run"]],
-            cwd=root,
-            env={**os.environ, "MODULE_PATH": module_path},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-    def test_action_validates_the_module_path(self) -> None:
-        """The first action step rejects a path that could forge output."""
-        self.assertEqual("Validate the module path", self.action_steps[0]["name"])
-        step = self._action_step("Validate the module path")
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for module_path in (
-                "wms",
-                "tests/gherkin",
-                ".",
-                "tools/demo+extra",
-                "a b",
-                "café",
-            ):
-                with self.subTest(module_path=module_path):
-                    result = self._run_action_step(step, module_path, root)
-                    self.assertEqual(0, result.returncode, result.stderr)
-                    self.assertEqual("", result.stderr)
-            for module_path in ("wms\ngo-sum=forged", "/abs/path", "../x"):
-                with self.subTest(module_path=module_path):
-                    result = self._run_action_step(step, module_path, root)
-                    self.assertEqual(1, result.returncode)
-                    self.assertIn(
-                        "::error::Invalid module path",
-                        result.stdout + result.stderr,
-                    )
-
-    def test_every_discovered_module_passes_the_path_validation(self) -> None:
-        """Discovery and the action must accept the same module names."""
-        step = self._action_step("Validate the module path")
-        modules = discovery.discover_modules()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for module_path in modules:
-                with self.subTest(module_path=module_path):
-                    result = self._run_action_step(step, module_path, root)
-                    self.assertEqual(0, result.returncode, result.stderr)
-                    self.assertEqual("", result.stderr)
-
     def test_steps_run_in_dependency_order(self) -> None:
         order = [
             "Set up Go",
@@ -532,18 +373,6 @@ class WorkflowBindingTests(unittest.TestCase):
             "Run the V2 specification validator",
         ]
         names = [step.get("name") for step in self.steps]
-        positions = [names.index(name) for name in order]
-        self.assertEqual(sorted(positions), positions)
-
-    def test_action_module_steps_run_in_order(self) -> None:
-        order = [
-            "Download module dependencies",
-            "Check formatting",
-            "Run golangci-lint",
-            "Run vet",
-            "Run tests",
-        ]
-        names = [step.get("name") for step in self.action_steps]
         positions = [names.index(name) for name in order]
         self.assertEqual(sorted(positions), positions)
 

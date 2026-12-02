@@ -21,6 +21,7 @@ make -f ci/Makefile TARGET
 | `test` | Run `scripts/run_gherkin_tests.py`. |
 | `evidence` | Run `scripts/generate_evidence_report.py`. |
 | `rehearse-gate` | Run `scripts/check_gate_invariant.py`, then `scripts/rehearse_gate.py`. |
+| `discover` | Run `scripts/discover_go_modules.py` and publish the module matrix. |
 | `go-module` | Run the shared checks for the module named by `PROTOBOT_GO_MODULE`. |
 | `aggregate` | Evaluate the `ci-success` aggregate gate from `NEEDS_JSON` and the profile. |
 | `run-specification` | Run `lint` and `validate`. |
@@ -63,13 +64,15 @@ class and require human review.
 
 | Check profile | Selected when | Jobs |
 | --- | --- | --- |
-| Specification | Diff has Specification-class and no Implementation-class paths. | `pre-commit`, `split-gate`, `validator`, and `gate-rehearsal`; skips `discover-go-modules`, `go-module-checks`, `scm`, `wms`, and `evidence`. |
+| Specification | Diff has Specification-class and no Implementation-class paths. | `pre-commit`, `split-gate`, `validator`, `gate-rehearsal`, `scm`, and `wms`; skips `discover-go-modules`, `go-module-checks`, and `evidence`. |
 | Implementation | Diff has no Specification-class paths (including Process-class-only). | All jobs. |
 
 The `validator` runs in both profiles because it checks test-tag references. The
 split gate already prevents Specification-class paths in the implementation
 profile. The specification profile skips the product suite. The implementation
-profile runs the full suite and produces the evidence report.
+profile runs the full suite and produces the evidence report. The `scm` and
+`wms` jobs stay always-running because issues #391 and #393 leave those legacy
+jobs unchanged.
 
 The `evidence` task is the CI wiring for the Gherkin runner
 (`scripts/run_gherkin_tests.py`) through `scripts/generate_evidence_report.py`.
