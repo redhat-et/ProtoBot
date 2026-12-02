@@ -99,7 +99,10 @@ def _yaml_scalar(value: str) -> str:
     comment = re.search(r"\s+#", value)
     if comment is not None:
         value = value[: comment.start()]
-    return value.strip()
+    value = value.strip()
+    if value in {"null", "Null", "NULL", "~"}:
+        return ""
+    return value
 
 
 def discover_active_requirements(requirements_dir: Path) -> list[str]:
@@ -191,11 +194,12 @@ def _reject_ignored_inputs(repo_root: Path, features: str) -> None:
             ],
             cwd=str(repo_root),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=30,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         raise EvidenceError(f"cannot inspect ignored inputs: {exc}") from exc
 
     ignored = completed.stdout.strip()
@@ -222,11 +226,12 @@ def read_commit_sha(repo_root: Path, features: str = "features") -> str:
             ["git", "rev-parse", "HEAD"],
             cwd=str(repo_root),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=30,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         raise EvidenceError(f"cannot read commit SHA: {exc}") from exc
 
     sha = completed.stdout.strip().lower()
@@ -239,11 +244,12 @@ def read_commit_sha(repo_root: Path, features: str = "features") -> str:
             ["git", "status", "--porcelain", "--untracked-files=all"],
             cwd=str(repo_root),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=30,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         raise EvidenceError(f"cannot inspect working tree: {exc}") from exc
 
     if status.returncode != 0:
@@ -328,10 +334,12 @@ def collect_associations(
                 ],
                 cwd=str(repo_root),
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
+                timeout=120,
             )
-        except OSError as exc:
+        except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
             return [], {
                 "status": INCOMPLETE,
                 "exit_code": None,

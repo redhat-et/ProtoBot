@@ -226,6 +226,7 @@ jobs:
   evidence:
     name: Requirement evidence report
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
