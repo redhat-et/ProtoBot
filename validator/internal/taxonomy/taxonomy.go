@@ -2,7 +2,7 @@
 // Specification, Process, and Implementation classes defined by Appendix A
 // of ProtoBotV2.md, as extended by ADR-0004 (docs/** is Process-class).
 // The taxonomy is defined once here and shared by every V2 check that
-// depends on it: split gating, check-profile selection, and auto-merge
+// depends on it: split gating, profile selection, and auto-merge
 // protections.
 package taxonomy
 
