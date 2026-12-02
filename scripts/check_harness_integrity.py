@@ -5,6 +5,13 @@ By default this checks local ``.fullsend/harness/*.yaml`` and
 ``.fullsend/harness/*.yml`` entries without network access. Pass ``--online``
 to fetch each pinned raw file and compare its exact response bytes with the
 recorded SHA-256 digest, or ``--online-if-ci`` to do so only when ``CI=true``.
+
+When a harness overlay does not set its own ``pre_script``/``post_script``,
+the inherited base script applies, but the harness's ``#sha256=`` fragment
+covers only the composed YAML, not that separate script file (issue #646).
+This module also requires a fresh ``.fullsend/lock.yaml`` entry pinning each
+such inherited script, mirroring the pin fullsend's own ``checkLockedHash``
+enforces at run time.
 """
 
 from __future__ import annotations
@@ -21,8 +28,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 
+try:
+    import yaml
+except ImportError:  # pragma: no cover - PyYAML is a declared hook dependency
+    yaml = None
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS_DIRECTORY = Path(".fullsend") / "harness"
+LOCK_FILE_PATH = Path(".fullsend") / "lock.yaml"
+# Base script fields a harness overlay can inherit from its pinned base
+# instead of setting locally. Mirrors the field names fullsend's own
+# resolveBaseScripts records in lock.yaml (internal/harness/compose.go).
+INHERITABLE_SCRIPT_FIELDS = ("pre_script", "post_script")
 NETWORK_TIMEOUT_SECONDS = 10
 NETWORK_READ_DEADLINE_SECONDS = 30
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -37,10 +54,18 @@ _PINNED_BASE_URL = re.compile(
     r"(?P<path>[^?#]+)#sha256=(?P<sha256>[0-9a-f]{64})"
 )
 _SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+_TOP_LEVEL_KEY_CANDIDATE = re.compile(
+    r"^(?P<key>[A-Za-z_][A-Za-z0-9_]*)[ \t]*:(?=[ \t]|$)"
+)
+_LOCK_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 class HarnessIntegrityError(ValueError):
     """A harness file does not have one safe, pinned base URL."""
+
+
+class LockFileError(ValueError):
+    """.fullsend/lock.yaml exists but cannot be read, parsed, or used."""
 
 
 class _ResponseTooLargeError(ValueError):
@@ -180,6 +205,152 @@ def _display_path(path: Path) -> str:
         return path.as_posix()
 
 
+def _top_level_keys(content: str) -> set[str]:
+    """Return the set of column-0 YAML mapping keys in content."""
+    keys: set[str] = set()
+    for line in content.splitlines():
+        match = _TOP_LEVEL_KEY_CANDIDATE.match(line)
+        if match is not None:
+            keys.add(match.group("key"))
+    return keys
+
+
+def inherited_script_fields(path: Path) -> list[str]:
+    """Return base script fields this harness overlay does not set itself.
+
+    A harness overlay that declares its own ``pre_script``/``post_script``
+    replaces the base value instead of chaining to it (see
+    ``.fullsend/README.md``), so only fields absent here fall through to the
+    pinned base and need a lock entry.
+    """
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return []
+    local_keys = _top_level_keys(content)
+    return [field for field in INHERITABLE_SCRIPT_FIELDS if field not in local_keys]
+
+
+def load_lock_file(repo_root: Path = REPO_ROOT) -> dict | None:
+    """Load .fullsend/lock.yaml. Returns None when the file does not exist."""
+    path = repo_root / LOCK_FILE_PATH
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError) as error:
+        raise LockFileError(
+            f"cannot read {LOCK_FILE_PATH.as_posix()} ({type(error).__name__})"
+        ) from None
+
+    if yaml is None:
+        raise LockFileError(f"PyYAML is required to parse {LOCK_FILE_PATH.as_posix()}")
+
+    try:
+        data = yaml.safe_load(content)
+    except yaml.YAMLError as error:
+        raise LockFileError(
+            f"{LOCK_FILE_PATH.as_posix()} is not valid YAML: {error}"
+        ) from None
+
+    if not isinstance(data, dict):
+        raise LockFileError(f"{LOCK_FILE_PATH.as_posix()} must contain a YAML mapping")
+    return data
+
+
+def check_harness_lock_coverage(path: Path, lock_data: dict | None) -> list[str]:
+    """Require a fresh lock entry pinning each inherited base script.
+
+    fullsend's own ``checkLockedHash`` (internal/harness/compose.go) already
+    enforces a locked pre_script/post_script hash at run time once
+    .fullsend/lock.yaml pins it; this is the repo-hygiene check ensuring
+    that pin exists and stays current with the harness overlay.
+    """
+    display_path = _display_path(path)
+    inherited = inherited_script_fields(path)
+    if not inherited:
+        return []
+
+    harness_name = path.stem
+    lock_display = LOCK_FILE_PATH.as_posix()
+    fields = ", ".join(inherited)
+
+    if lock_data is None:
+        diagnostic = (
+            f"{display_path}: inherits base {fields} with no {lock_display}; "
+            f"run 'fullsend lock {harness_name}' to pin it"
+        )
+        return [diagnostic]
+
+    harnesses = lock_data.get("harnesses")
+    entry = harnesses.get(harness_name) if isinstance(harnesses, dict) else None
+    if not isinstance(entry, dict):
+        diagnostic = (
+            f"{display_path}: {lock_display} has no entry for harness "
+            f"{harness_name!r}; run 'fullsend lock {harness_name}' to add one"
+        )
+        return [diagnostic]
+
+    try:
+        current_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as error:
+        return [f"{display_path}: cannot read harness file ({type(error).__name__})"]
+
+    if entry.get("sha256") != current_hash:
+        diagnostic = (
+            f"{display_path}: {lock_display} entry for {harness_name!r} is stale; "
+            f"run 'fullsend lock --update {harness_name}' to refresh it"
+        )
+        return [diagnostic]
+
+    dependencies = entry.get("dependencies")
+    dep_list = dependencies if isinstance(dependencies, list) else []
+    locked_by_field = {
+        dep.get("field"): dep for dep in dep_list if isinstance(dep, dict)
+    }
+
+    try:
+        pinned_base = load_pinned_base(path)
+    except HarnessIntegrityError:
+        pinned_base = None
+    base_dir = None
+    if pinned_base is not None:
+        base_dir = pinned_base.fetch_url.rsplit("/", 2)[0] + "/"
+
+    diagnostics: list[str] = []
+    for field in inherited:
+        dep = locked_by_field.get(field)
+        if dep is None:
+            diagnostics.append(
+                f"{display_path}: {lock_display} entry for {harness_name!r} does "
+                f"not pin inherited {field}; run "
+                f"'fullsend lock --update {harness_name}' to pin it"
+            )
+            continue
+
+        dep_sha256 = dep.get("sha256")
+        if not isinstance(dep_sha256, str) or not _LOCK_SHA256.fullmatch(dep_sha256):
+            diagnostics.append(
+                f"{display_path}: {lock_display} entry for {harness_name!r} field "
+                f"{field!r} has an invalid sha256"
+            )
+
+        dep_url = dep.get("url")
+        if not isinstance(dep_url, str) or not dep_url.startswith("https://"):
+            diagnostics.append(
+                f"{display_path}: {lock_display} entry for {harness_name!r} field "
+                f"{field!r} has no pinned HTTPS URL"
+            )
+        elif base_dir is not None and not dep_url.startswith(base_dir):
+            diagnostics.append(
+                f"{display_path}: {lock_display} field {field!r} is pinned to a "
+                f"URL outside the base version {display_path} pins; run "
+                f"'fullsend lock --update {harness_name}' to re-pin it"
+            )
+
+    return diagnostics
+
+
 def _set_response_socket_timeout(response: object, timeout: float) -> None:
     """Keep each body read within the smaller per-operation/total timeout."""
     response_stream = getattr(response, "fp", None)
@@ -236,6 +407,80 @@ def _response_url(response: object) -> str | None:
     return url if isinstance(url, str) else None
 
 
+def _fetch_and_verify_sha256(url: str, expected_sha256: str) -> list[str]:
+    """Fetch url and return a diagnostic if its SHA-256 does not match.
+
+    Shares the redirect/size/deadline handling ``check_harness_file`` applies
+    to the pinned base URL, applied here to a locked script URL from
+    .fullsend/lock.yaml.
+    """
+    try:
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        with opener.open(url, timeout=NETWORK_TIMEOUT_SECONDS) as response:
+            response_url = _response_url(response)
+            if response_url != url:
+                raise _UnexpectedRedirectError(
+                    "final response URL is missing or differs from pinned URL"
+                )
+            content = _read_response_content(response)
+    except _UnexpectedRedirectError as error:
+        return [str(error)]
+    except _ResponseTooLargeError as error:
+        return [str(error)]
+    except _ResponseReadDeadlineError as error:
+        return [str(error)]
+    except TimeoutError:
+        return ["timed out while fetching pinned URL"]
+    except (OSError, http.client.HTTPException):
+        return ["failed to fetch pinned URL"]
+
+    actual_sha256 = hashlib.sha256(content).hexdigest()
+    if actual_sha256 != expected_sha256:
+        diagnostic = (
+            f"SHA-256 mismatch for pinned URL (expected {expected_sha256}, "
+            f"got {actual_sha256})"
+        )
+        return [diagnostic]
+    return []
+
+
+def check_harness_lock_online(path: Path, lock_data: dict | None) -> list[str]:
+    """Verify each inherited, locked script's exact bytes against its pin.
+
+    Only called once ``check_harness_lock_coverage`` finds no structural
+    diagnostics, so the lock entry and dependency shape are already known
+    good.
+    """
+    if lock_data is None:
+        return []
+    inherited = inherited_script_fields(path)
+    if not inherited:
+        return []
+
+    harnesses = lock_data.get("harnesses")
+    entry = harnesses.get(path.stem) if isinstance(harnesses, dict) else None
+    if not isinstance(entry, dict):
+        return []
+    dependencies = entry.get("dependencies")
+    dep_list = dependencies if isinstance(dependencies, list) else []
+    locked_by_field = {
+        dep.get("field"): dep for dep in dep_list if isinstance(dep, dict)
+    }
+
+    display_path = _display_path(path)
+    diagnostics: list[str] = []
+    for field in inherited:
+        dep = locked_by_field.get(field)
+        if not isinstance(dep, dict):
+            continue
+        url, expected_sha256 = dep.get("url"), dep.get("sha256")
+        if not isinstance(url, str) or not isinstance(expected_sha256, str):
+            continue
+        for diagnostic in _fetch_and_verify_sha256(url, expected_sha256):
+            diagnostics.append(f"{display_path}: {field}: {diagnostic}")
+    return diagnostics
+
+
 def check_harness_file(path: Path, online: bool = False) -> list[str]:
     """Return file-specific diagnostics for one harness file."""
     display_path = _display_path(path)
@@ -286,11 +531,28 @@ def discover_harness_files(repo_root: Path = REPO_ROOT) -> list[Path]:
     return sorted((*directory.glob("*.yaml"), *directory.glob("*.yml")))
 
 
-def check_harness_files(files: Iterable[Path], online: bool = False) -> list[str]:
-    """Validate each harness file and collect all diagnostics."""
+def check_harness_files(
+    files: Iterable[Path],
+    online: bool = False,
+    lock_data: dict | None = None,
+    lock_error: str | None = None,
+) -> list[str]:
+    """Validate each harness file and collect all diagnostics.
+
+    lock_error, when set, reports a problem loading .fullsend/lock.yaml once
+    rather than once per harness file; lock_data stays None in that case, so
+    per-file lock-coverage diagnostics still fire (treating the lock as
+    absent), rather than silently skipping lock enforcement.
+    """
     diagnostics: list[str] = []
+    if lock_error is not None:
+        diagnostics.append(lock_error)
     for path in sorted(files):
         diagnostics.extend(check_harness_file(path, online=online))
+        lock_diagnostics = check_harness_lock_coverage(path, lock_data)
+        diagnostics.extend(lock_diagnostics)
+        if online and not lock_diagnostics:
+            diagnostics.extend(check_harness_lock_online(path, lock_data))
     return diagnostics
 
 
@@ -341,7 +603,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    diagnostics = check_harness_files(files, online=online)
+    lock_data: dict | None = None
+    lock_error: str | None = None
+    try:
+        lock_data = load_lock_file(REPO_ROOT)
+    except LockFileError as error:
+        lock_error = str(error)
+
+    diagnostics = check_harness_files(
+        files, online=online, lock_data=lock_data, lock_error=lock_error
+    )
     if diagnostics:
         for diagnostic in diagnostics:
             print(f"ERROR: {diagnostic}", file=sys.stderr)

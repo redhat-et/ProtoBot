@@ -101,10 +101,13 @@ repos:
         always_run: true
       - id: harness-integrity
         name: harness-integrity
-        entry: python3 scripts/check_harness_integrity.py --online-if-ci
-        language: system
+        entry: python scripts/check_harness_integrity.py --online-if-ci
+        language: python
+        # Parses .fullsend/lock.yaml (issue #646).
+        additional_dependencies:
+          - pyyaml==6.0.4
         pass_filenames: false
-        files: ^\.fullsend/harness/[^/]+\.ya?ml$
+        files: ^\.fullsend/(harness/[^/]+\.ya?ml|lock\.yaml)$
       - id: zizmor
         name: zizmor
         description: "Find security issues in GitHub Actions CI/CD setups"
