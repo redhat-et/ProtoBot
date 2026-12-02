@@ -300,6 +300,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(check_validator_fixtures|test_check_validator_fixtures)\.py$
+      - id: test-evidence-report
+        name: test-evidence-report
+        entry: python3 scripts/test_generate_evidence_report.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(generate_evidence_report|test_generate_evidence_report)\.py$
       - id: test-git-base
         name: test-git-base
         entry: python3 scripts/test_git_base.py

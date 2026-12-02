@@ -5,8 +5,9 @@ requirements and extracts their `@req:<ID>` associations and recorded
 execution status, as described in
 [`docs/architecture/ProtoBotV2.md`][protobotv2] ("Tests and requirement
 evidence report", Appendix B). (ADR-0004 records V2 adoption and Open
-Question 1.) It is local tooling: no `.github/workflows/` file invokes
-it yet (see issues #379 and #380).
+Question 1.) The CI `evidence` job invokes the runner through
+`scripts/generate_evidence_report.py`; thinner workflow task separation
+remains issue #380.
 
 [protobotv2]: ../../docs/architecture/ProtoBotV2.md
 
@@ -30,8 +31,8 @@ it yet (see issues #379 and #380).
   `validator/internal/testtags`.
 - A tag referencing a retired requirement ID is valid historical evidence; it
   is still extracted and reported like any other association. Whether it
-  satisfies an _active_ requirement is an evidence-report concern (issue
-  #379), not an extraction concern.
+  satisfies an _active_ requirement is an evidence-report concern, not an
+  extraction concern.
 
 See [`features/cli_validate.feature`](features/cli_validate.feature) for a
 worked example tagged `@req:REQ-CLI-00001`.
@@ -117,23 +118,25 @@ report, while `cmd/extract-req-tags` walks feature files, parses Cucumber
 JSON, and joins associations deterministically: sorted file traversal,
 de-duplicated tag IDs, and a stable sort (`sort.SliceStable`) on the combined
 output, so re-running against the same inputs reproduces the same JSON
-byte-for-byte. Note that Scenario Outline example rows share the outline's
-scenario name and are indistinguishable until the evidence report work in
-issue #379.
+byte-for-byte.
 
-This report is the extraction half described in `ProtoBotV2.md`; building
-the per-ID evidence report at an exact commit SHA from it is tracked in
-issue #379.
+This report is the extraction half described in `ProtoBotV2.md`. The
+per-ID evidence report at an exact commit SHA joins it with the active
+requirement records.
 
-### Known limitations (deferred to #379)
+### Known limitations
 
 - `status: "missing"` currently conflates a feature with no test execution
-  report with one that ran but produced no scenarios for its URI.
-  Distinguishing untested gaps from missing reports is tracked in issue #379.
+  report with one that ran but produced no scenarios for its URI. The
+  evidence generator distinguishes a missing report (incomplete collection)
+  from a missing association: a requirement with only missing associations is
+  `untested`, while missing associations mixed with collected results make it
+  `incomplete`. The extraction report alone does not make that distinction.
 - Requirement joins operate at feature-URI granularity. Scenarios filtered
   out by `--tags` do not appear in the execution report and are omitted from
-  the associations rather than reported as missing; per-scenario coverage
-  tracking is deferred to issue #379.
+  the associations rather than reported as missing.
+- Scenario Outline example rows share the outline's scenario name, so their
+  evidence entries are not individually distinguishable.
 
 ## Python wrapper script
 
@@ -146,6 +149,48 @@ python3 scripts/run_gherkin_tests.py [--features <path>] [--out <path>]
 It runs the suite, writes a temporary execution report, runs tag extraction
 against that report, writes the deterministic requirement-association JSON
 to stdout (or `--out`), and propagates the test runner's exit code.
+
+## Per-ID evidence report
+
+`scripts/generate_evidence_report.py` joins the association report with the
+active records under `spec/requirements/` and writes one report for the exact
+`HEAD` commit. The checkout must be clean: tracked or untracked changes would
+otherwise attribute working-tree results to the committed SHA, so the
+generator reports an incomplete collection instead of running the suite.
+
+```sh
+python3 scripts/generate_evidence_report.py \
+  [--features <path>] [--repo-root <path>] [--out <path>]
+```
+
+The default output is `evidence-report.json` at the repository root; it is
+derived CI output and not committed. The report records the commit SHA, the
+collection status, a summary, and one entry per active requirement. Each
+requirement status is `passing`, `failing`, `skipped`, `untested`, or
+`incomplete`, with the associated collected scenario results beneath it.
+Retired requirements and tests tagged only to retired or unknown IDs do not
+satisfy an active requirement.
+
+When a requirement has both failed and missing associations, `failing` takes
+precedence over `missing`. Otherwise a requirement with only missing
+associations is `untested`, and missing associations mixed with collected
+non-failing results make it `incomplete`. A requirement cannot be `passing`
+unless every associated scenario collected from the selected `--features`
+input was collected and passed. Features excluded by that selection are
+outside the report's passing guarantee.
+
+Collection is `complete` when a valid association report is produced, even
+when the test runner exits non-zero for failing scenarios. A missing or
+malformed association report, an unreadable requirement record, or a failure
+to read the exact commit SHA makes the report `incomplete`; every listed
+requirement is then also `incomplete`. Incomplete evidence never counts as
+passing. An association with an execution status but no scenario is malformed
+and makes collection `incomplete`; only the producer's `status: "missing"`
+placeholder may omit the scenario.
+
+The CI `evidence` job generates the report and uploads it as an artifact on
+every run, including when tests fail. The upload uses `if: always()` so a
+missing artifact itself remains detectable as incomplete evidence.
 
 ## Module layout
 

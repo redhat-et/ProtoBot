@@ -10,3 +10,4 @@ tests/lint/fixtures/linttest_*.go
 tests/lint/fixtures/lint_wrapper_*
 wms/linttest_*.go
 __pycache__/
+/evidence-report.json
