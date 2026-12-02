@@ -86,7 +86,7 @@ validator/
   internal/records/         # V2 requirement and interface structures
   internal/revision/        # Git revision reader for comparison-base records
   internal/specvalidation/  # record schema, identifier checks, relationship types, and reference resolution
-  internal/splitgate/       # always-running split gate and check-profile selection
+  internal/splitgate/       # always-running split gate and profile selection
   internal/taxonomy/        # shared path taxonomy classifier
   internal/testtags/        # Gherkin @req:<ID> tag reference resolution
 wms/
