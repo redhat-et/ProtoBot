@@ -272,32 +272,25 @@ def _resolve_executable(value: str, environ: Mapping[str, str]) -> str:
 def rehearse_gate(environ, stdout, stderr) -> int:
     """Check the gate invariant, then rehearse the gate."""
     del stdout, stderr
-    gate_python = _resolve_executable(
-        environ.get("GATE_PYTHON", "").strip() or "python3", environ
-    )
-    gate_pre_commit = _resolve_executable(
-        environ.get("GATE_PRE_COMMIT", "").strip() or "pre-commit", environ
-    )
+    python_override = environ.get("GATE_PYTHON", "").strip()
+    pre_commit_override = environ.get("GATE_PRE_COMMIT", "").strip()
+    gate_python = _resolve_executable(python_override or "python3", environ)
+    gate_pre_commit = _resolve_executable(pre_commit_override or "pre-commit", environ)
     invariant = _run_command([gate_python, "scripts/check_gate_invariant.py"], environ)
     if invariant != 0:
         return invariant
-    return _run_command(
-        [
-            gate_python,
-            "scripts/rehearse_gate.py",
-            "--python",
-            gate_python,
-            "--pre-commit",
-            gate_pre_commit,
-        ],
-        environ,
-    )
+    command = [gate_python, "scripts/rehearse_gate.py"]
+    if python_override or pre_commit_override:
+        command.extend(["--pre-commit", gate_pre_commit])
+    if python_override:
+        command.extend(["--python", gate_python])
+    return _run_command(command, environ)
 
 
 def go_module_task(environ, stdout, stderr) -> int:
     """Run the shared checks for the requested Go module."""
-    module = environ.get("PROTOBOT_GO_MODULE", "").strip()
-    if not module:
+    module = environ.get("PROTOBOT_GO_MODULE", "")
+    if not module.strip():
         raise TaskError("PROTOBOT_GO_MODULE is required")
     try:
         return go_module.run_checks(
@@ -305,6 +298,7 @@ def go_module_task(environ, stdout, stderr) -> int:
             module,
             stdout=stdout,
             stderr=stderr,
+            environ=environ,
         )
     except go_module.ModuleError as error:
         raise TaskError(str(error)) from error

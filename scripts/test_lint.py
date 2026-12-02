@@ -1277,34 +1277,79 @@ def _direct_run_invocations(commands: list[str]) -> list[str]:
     ]
 
 
+_SHELL_SEPARATORS = frozenset((";", "&&", "||", "|", "&"))
+
+
+def _task_invocation(arguments: list[str], target: str) -> list[str] | None:
+    """Return *arguments* when they run *target* through ``ci/Makefile``."""
+    make_at = None
+    for index, argument in enumerate(arguments):
+        if argument == "make":
+            make_at = index
+            break
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argument) is None:
+            return None
+    if make_at is None:
+        return None
+    rest = arguments[make_at + 1 :]
+    if rest[:3] != ["-f", "ci/Makefile", target]:
+        return None
+    return arguments
+
+
 def _make_task_invocations(commands: list[str], target: str) -> list[list[str]]:
     """Return the arguments that run *target* through ``ci/Makefile``.
 
-    The ``make`` token may be first or follow environment assignments
-    (``FOO=bar make ...``). The ``-f ci/Makefile <target>`` sequence
-    must be the leading make arguments, so a command that merely echoes
-    or prints the task does not count.
+    Each command is split into shell command segments, so a compound
+    command counts every invocation. The ``make`` token may be first or
+    follow environment assignments (``FOO=bar make ...``). The
+    ``-f ci/Makefile <target>`` sequence must be the leading make
+    arguments, so a command that merely echoes or prints the task does
+    not count.
     """
     invocations: list[list[str]] = []
     for command in commands:
         try:
-            arguments = shlex.split(command)
+            lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            tokens = list(lexer)
         except ValueError:
             continue
-        make_at = None
-        for index, argument in enumerate(arguments):
-            if argument == "make":
-                make_at = index
-                break
-            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argument) is None:
-                break
-        if make_at is None:
-            continue
-        rest = arguments[make_at + 1 :]
-        if rest[:3] != ["-f", "ci/Makefile", target]:
-            continue
-        invocations.append(arguments)
+        segments: list[list[str]] = [[]]
+        for token in tokens:
+            if token in _SHELL_SEPARATORS:
+                segments.append([])
+            else:
+                segments[-1].append(token)
+        for segment in segments:
+            invocation = _task_invocation(segment, target)
+            if invocation is not None:
+                invocations.append(invocation)
     return invocations
+
+
+class MakeTaskInvocationTests(unittest.TestCase):
+    def test_leading_environment_assignment_is_one_invocation(self) -> None:
+        invocations = _make_task_invocations(
+            ["FOO=bar make -f ci/Makefile rehearse-gate"], "rehearse-gate"
+        )
+        self.assertEqual(
+            [["FOO=bar", "make", "-f", "ci/Makefile", "rehearse-gate"]],
+            invocations,
+        )
+
+    def test_compound_command_counts_each_invocation(self) -> None:
+        invocations = _make_task_invocations(
+            ["make -f ci/Makefile rehearse-gate ; make -f ci/Makefile rehearse-gate"],
+            "rehearse-gate",
+        )
+        self.assertEqual(2, len(invocations))
+
+    def test_quoted_separator_does_not_split(self) -> None:
+        invocations = _make_task_invocations(
+            ['make -f ci/Makefile rehearse-gate "a;b"'], "rehearse-gate"
+        )
+        self.assertEqual(1, len(invocations))
 
 
 class DirectPreCommitRunMatcherTests(unittest.TestCase):

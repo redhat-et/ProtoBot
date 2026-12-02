@@ -459,10 +459,10 @@ class RehearseGateTests(unittest.TestCase):
                 [
                     "/gate/python3",
                     "scripts/rehearse_gate.py",
-                    "--python",
-                    "/gate/python3",
                     "--pre-commit",
                     "/gate/pre-commit",
+                    "--python",
+                    "/gate/python3",
                 ],
             ],
             commands,
@@ -492,14 +492,7 @@ class RehearseGateTests(unittest.TestCase):
             ["/usr/bin/python3", "scripts/check_gate_invariant.py"], commands[0]
         )
         self.assertEqual(
-            [
-                "/usr/bin/python3",
-                "scripts/rehearse_gate.py",
-                "--python",
-                "/usr/bin/python3",
-                "--pre-commit",
-                "/usr/bin/pre-commit",
-            ],
+            ["/usr/bin/python3", "scripts/rehearse_gate.py"],
             commands[1],
         )
 
@@ -537,14 +530,7 @@ class RehearseGateTests(unittest.TestCase):
             commands[0],
         )
         self.assertEqual(
-            [
-                str(task_bin / "python3"),
-                "scripts/rehearse_gate.py",
-                "--python",
-                str(task_bin / "python3"),
-                "--pre-commit",
-                str(task_bin / "pre-commit"),
-            ],
+            [str(task_bin / "python3"), "scripts/rehearse_gate.py"],
             commands[1],
         )
 
@@ -572,8 +558,35 @@ class RehearseGateTests(unittest.TestCase):
             [
                 "/gate/python3",
                 "scripts/rehearse_gate.py",
+                "--pre-commit",
+                "/gate/pre-commit",
                 "--python",
                 "/gate/python3",
+            ],
+            commands[1],
+        )
+
+    def test_forwards_only_the_pre_commit_override(self) -> None:
+        with (
+            patch.object(task_runner.subprocess, "run", return_value=_result()) as run,
+            patch.object(
+                task_runner.shutil,
+                "which",
+                side_effect=lambda value, path=None: value,
+            ),
+        ):
+            task_runner.main(
+                ["rehearse-gate"],
+                environ={"GATE_PRE_COMMIT": "/gate/pre-commit"},
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(
+            [
+                "python3",
+                "scripts/rehearse_gate.py",
                 "--pre-commit",
                 "/gate/pre-commit",
             ],
@@ -699,6 +712,26 @@ class GoModuleTaskTests(unittest.TestCase):
         )
         self.assertIs(stdout, run_checks.call_args.kwargs["stdout"])
         self.assertIs(stderr, run_checks.call_args.kwargs["stderr"])
+        self.assertEqual(
+            {"PROTOBOT_GO_MODULE": "validator"},
+            run_checks.call_args.kwargs["environ"],
+        )
+
+    def test_preserves_module_whitespace(self) -> None:
+        with patch.object(
+            task_runner.go_module, "run_checks", return_value=0
+        ) as run_checks:
+            code = task_runner.main(
+                ["go-module"],
+                environ={"PROTOBOT_GO_MODULE": "validator "},
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+        self.assertEqual(0, code)
+        self.assertEqual(
+            (task_runner.REPO_ROOT, "validator "), run_checks.call_args.args
+        )
 
     def test_maps_module_input_errors_to_exit_2(self) -> None:
         stderr = io.StringIO()

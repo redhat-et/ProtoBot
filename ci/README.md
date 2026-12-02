@@ -40,8 +40,8 @@ Process-class, and Implementation-class paths and select the check profile.
 | `GITHUB_BASE_SHA` | `classify`, `profile`, `lint`, `validate` | Fallback comparison base. | Unset |
 | `GHERKIN_REPORT` | `test` | Output path for `--out`. | Unset (stdout) |
 | `EVIDENCE_REPORT` | `evidence` | Output path for `--out`. | `evidence-report.json` |
-| `GATE_PYTHON` | `rehearse-gate` | Python executable for the check and rehearsal. | `python3` |
-| `GATE_PRE_COMMIT` | `rehearse-gate` | `pre-commit` executable for `rehearse_gate.py`. | `pre-commit` |
+| `GATE_PYTHON` | `rehearse-gate` | Python executable for the invariant check and the `--python` override. | Unset |
+| `GATE_PRE_COMMIT` | `rehearse-gate` | `pre-commit` executable for the `--pre-commit` override. | Unset |
 | `PROTOBOT_GO_MODULE` | `go-module` | Module directory for the shared Go checks. | Required |
 | `PROFILE` | `aggregate` | Check profile from the `split-gate` job output. | Unset |
 | `REF` | `aggregate` | Workflow ref, for the default-branch check. | Unset |
@@ -54,6 +54,11 @@ Process-class, and Implementation-class paths and select the check profile.
 use `scripts/git_base.py` to resolve a comparison base. When no comparison base
 resolves, both targets fail closed with exit status 2. They never compare a
 tree with itself silently.
+
+`GATE_PYTHON` and `GATE_PRE_COMMIT` are unset by default. The `rehearse-gate`
+task then runs the invariant check with the resolved `python3` and lets
+`scripts/rehearse_gate.py` build its pinned virtual environment. Set one or
+both variables to use an existing toolchain.
 
 ## Profiles
 
