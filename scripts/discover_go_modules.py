@@ -19,11 +19,12 @@ rejects an empty matrix.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePosixPath
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -108,8 +109,10 @@ def _invalid_directory(modules: Iterable[str]) -> str | None:
     )
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Print the discovered modules as one JSON array."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.parse_args(argv)
     try:
         modules = discover_modules()
     except FileNotFoundError:

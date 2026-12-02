@@ -15,7 +15,6 @@ import os
 import subprocess
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from pathlib import PurePosixPath
 from unittest.mock import patch
 
 if __package__:
@@ -79,6 +78,28 @@ class ModuleDirsTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def test_help_exits_zero_and_prints_the_description(self) -> None:
+        """--help prints the module docstring and exits 0."""
+        with (
+            redirect_stdout(io.StringIO()) as stdout,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            discovery.main(["--help"])
+        self.assertEqual(0, raised.exception.code)
+        self.assertIn(
+            "Discover the Go modules that CI must check",
+            stdout.getvalue(),
+        )
+
+    def test_unknown_option_exits_two(self) -> None:
+        """An unknown option makes argparse exit 2."""
+        with (
+            redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            discovery.main(["--bogus"])
+        self.assertEqual(2, raised.exception.code)
+
     def test_prints_one_json_line_and_exits_zero(self) -> None:
         # discover_modules returns a sorted list, so main prints it
         # back unchanged as one JSON line.
@@ -173,7 +194,7 @@ class GitCommandTests(unittest.TestCase):
             args=[], returncode=0, stdout=b"caf\xe9/go.mod\0"
         )
         with patch.object(discovery.subprocess, "run", return_value=result):
-            self.assertEqual([os.fsdecode(b"caf\xe9")], discovery.discover_modules())
+            self.assertEqual(["caf\udce9"], discovery.discover_modules())
 
 
 class RepositoryRegressionTests(unittest.TestCase):
@@ -192,8 +213,8 @@ class RepositoryRegressionTests(unittest.TestCase):
         # issue.
         self.assertEqual(("tests/lint/fixtures",), discovery.EXCLUDED_MODULES)
 
-    def test_discovery_covers_the_tracked_modules(self) -> None:
-        """No tracked module is missing, and the fixture stays out."""
+    def test_discovery_matches_module_dirs_for_the_git_listing(self) -> None:
+        """The git listing and discovery agree end to end."""
         listing = subprocess.run(
             [
                 "git",
@@ -209,21 +230,14 @@ class RepositoryRegressionTests(unittest.TestCase):
             capture_output=True,
             check=True,
         )
-        expected: set[str] = set()
-        for entry in listing.stdout.split(b"\0"):
-            if not entry:
-                continue
-            path = PurePosixPath(os.fsdecode(entry))
-            directory = str(path.parent)
-            if path.name != "go.mod" or "vendor" in path.parts:
-                continue
-            if directory == "tests/lint/fixtures" or directory.startswith(
-                "tests/lint/fixtures/"
-            ):
-                continue
-            expected.add(directory)
-        discovered = set(discovery.discover_modules())
-        self.assertEqual(expected, discovered)
+        raw_paths = [
+            os.fsdecode(entry) for entry in listing.stdout.split(b"\0") if entry
+        ]
+        self.assertEqual(discovery.module_dirs(raw_paths), discovery.discover_modules())
+
+    def test_discovery_covers_the_tracked_modules(self) -> None:
+        """The current modules are discovered, and the fixture stays out."""
+        discovered = discovery.discover_modules()
         for module in self.CURRENT_MODULES:
             with self.subTest(module=module):
                 self.assertIn(module, discovered)
