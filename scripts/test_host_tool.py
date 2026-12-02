@@ -89,6 +89,19 @@ class RequireHostBinaryTests(unittest.TestCase):
             host_tool.require_host_binary("nonexistent_binary")
         self.assertIn("nonexistent_binary", str(ctx.exception))
 
+    def test_require_host_binary_with_empty_candidates_does_not_mention_default_fallbacks(
+        self,
+    ) -> None:
+        with (
+            patch("shutil.which", return_value=None),
+            patch("os.path.isfile", return_value=False),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            host_tool.require_host_binary("x", candidates=())
+        message = str(ctx.exception)
+        self.assertNotIn("/bin/x", message)
+        self.assertNotIn("/usr/bin/x", message)
+
 
 if __name__ == "__main__":
     unittest.main()
