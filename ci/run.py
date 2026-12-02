@@ -263,9 +263,9 @@ def evidence(environ, stdout, stderr) -> int:
     )
 
 
-def _resolve_executable(value: str) -> str:
+def _resolve_executable(value: str, environ: Mapping[str, str]) -> str:
     """Return the PATH-resolved executable, or the original value."""
-    found = shutil.which(value)
+    found = shutil.which(value, path=environ.get("PATH", os.defpath))
     return found if found is not None else value
 
 
@@ -273,10 +273,10 @@ def rehearse_gate(environ, stdout, stderr) -> int:
     """Check the gate invariant, then rehearse the gate."""
     del stdout, stderr
     gate_python = _resolve_executable(
-        environ.get("GATE_PYTHON", "").strip() or "python3"
+        environ.get("GATE_PYTHON", "").strip() or "python3", environ
     )
     gate_pre_commit = _resolve_executable(
-        environ.get("GATE_PRE_COMMIT", "").strip() or "pre-commit"
+        environ.get("GATE_PRE_COMMIT", "").strip() or "pre-commit", environ
     )
     invariant = _run_command([gate_python, "scripts/check_gate_invariant.py"], environ)
     if invariant != 0:

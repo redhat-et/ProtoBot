@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -473,7 +474,7 @@ class RehearseGateTests(unittest.TestCase):
             patch.object(
                 task_runner.shutil,
                 "which",
-                side_effect=lambda name: {
+                side_effect=lambda name, path=None: {
                     "python3": "/usr/bin/python3",
                     "pre-commit": "/usr/bin/pre-commit",
                 }[name],
@@ -502,13 +503,58 @@ class RehearseGateTests(unittest.TestCase):
             commands[1],
         )
 
+    def test_resolves_tools_from_the_supplied_environment_path(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as host_tmp,
+            tempfile.TemporaryDirectory() as task_tmp,
+        ):
+            host_bin = Path(host_tmp) / "bin"
+            task_bin = Path(task_tmp) / "bin"
+            host_bin.mkdir()
+            task_bin.mkdir()
+            for directory in (host_bin, task_bin):
+                for name in ("python3", "pre-commit"):
+                    executable = directory / name
+                    executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    executable.chmod(0o755)
+
+            with (
+                patch.object(
+                    task_runner.subprocess, "run", return_value=_result()
+                ) as run,
+                patch.dict(os.environ, {"PATH": str(host_bin)}),
+            ):
+                task_runner.main(
+                    ["rehearse-gate"],
+                    environ={"PATH": str(task_bin)},
+                    stdout=io.StringIO(),
+                    stderr=io.StringIO(),
+                )
+
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(
+            [str(task_bin / "python3"), "scripts/check_gate_invariant.py"],
+            commands[0],
+        )
+        self.assertEqual(
+            [
+                str(task_bin / "python3"),
+                "scripts/rehearse_gate.py",
+                "--python",
+                str(task_bin / "python3"),
+                "--pre-commit",
+                str(task_bin / "pre-commit"),
+            ],
+            commands[1],
+        )
+
     def test_keeps_explicit_absolute_tool_paths(self) -> None:
         with (
             patch.object(task_runner.subprocess, "run", return_value=_result()) as run,
             patch.object(
                 task_runner.shutil,
                 "which",
-                side_effect=lambda value: value,
+                side_effect=lambda value, path=None: value,
             ),
         ):
             task_runner.main(
