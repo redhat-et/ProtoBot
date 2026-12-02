@@ -87,9 +87,14 @@ class RequireHostBinaryTests(unittest.TestCase):
             self.assertRaises(RuntimeError) as ctx,
         ):
             host_tool.require_host_binary("nonexistent_binary")
-        self.assertIn("nonexistent_binary", str(ctx.exception))
+        message = str(ctx.exception)
+        self.assertIn("nonexistent_binary", message)
+        self.assertIn(
+            "searched PATH and: /bin/nonexistent_binary, /usr/bin/nonexistent_binary",
+            message,
+        )
 
-    def test_require_host_binary_with_empty_candidates_does_not_mention_default_fallbacks(
+    def test_require_host_binary_with_empty_candidates_reports_path_only(
         self,
     ) -> None:
         with (
@@ -99,8 +104,23 @@ class RequireHostBinaryTests(unittest.TestCase):
         ):
             host_tool.require_host_binary("x", candidates=())
         message = str(ctx.exception)
+        self.assertIn("searched PATH only", message)
         self.assertNotIn("/bin/x", message)
         self.assertNotIn("/usr/bin/x", message)
+        self.assertNotIn("standard system locations", message)
+
+    def test_require_host_binary_with_custom_candidates_does_not_claim_standard_locations(
+        self,
+    ) -> None:
+        with (
+            patch("shutil.which", return_value=None),
+            patch("os.path.isfile", return_value=False),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            host_tool.require_host_binary("x", candidates=("/opt/x",))
+        message = str(ctx.exception)
+        self.assertIn("searched PATH and: /opt/x", message)
+        self.assertNotIn("standard system locations", message)
 
 
 if __name__ == "__main__":

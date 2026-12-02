@@ -269,7 +269,7 @@ repos:
         entry: python3 scripts/test_lint.py
         language: system
         pass_filenames: false
-        files: ^(scripts/(lint|test_lint|ci|test_ci|host_tool|test_host_tool)\.py|\.github/workflows/ci-workflow\.yaml|\.fullsend/harness/[^/]+\.ya?ml)$
+        files: ^(scripts/[^/]+\.py|\.github/workflows/ci-workflow\.yaml|\.fullsend/harness/[^/]+\.ya?ml)$
       - id: test-rehearse-gate
         name: test-rehearse-gate
         entry: python3 scripts/test_rehearse_gate.py
@@ -323,7 +323,7 @@ repos:
         entry: python3 scripts/test_host_tool.py
         language: system
         pass_filenames: false
-        files: ^scripts/(host_tool|test_host_tool|test_lint|test_select_comparison_base)\.py$
+        files: ^scripts/(host_tool|test_host_tool)\.py$
       - id: test-ci
         name: test-ci
         entry: python3 scripts/test_ci.py
@@ -360,4 +360,4 @@ repos:
         additional_dependencies:
           - pyyaml==6.0.4
         pass_filenames: false
-        files: ^(scripts/(select_comparison_base|test_select_comparison_base|host_tool|test_host_tool)\.py|\.github/workflows/ci-workflow\.yaml|\.github/actions/[^/]+/action\.ya?ml)$
+        files: ^(scripts/(select_comparison_base|test_select_comparison_base|host_tool)\.py|\.github/workflows/ci-workflow\.yaml|\.github/actions/[^/]+/action\.ya?ml)$

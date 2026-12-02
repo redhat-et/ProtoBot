@@ -1995,15 +1995,41 @@ _BARE_SUBPROCESS_SCAN_EXCLUDED_MODULES = frozenset(
 )
 
 
-def _is_subprocess_module_call(node: ast.Call) -> bool:
-    """Return True when *node* calls subprocess.<run|call|...>(...)."""
+def _collect_subprocess_aliases(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """Return (module_aliases, func_aliases) for subprocess calls in *tree*.
+
+    Collects module-level aliases from ``import subprocess [as X]`` and
+    direct execution function imports from ``from subprocess import run [as R]``.
+    """
+    module_aliases: set[str] = {"subprocess"}
+    func_aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "subprocess":
+                    module_aliases.add(alias.asname or "subprocess")
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            for alias in node.names:
+                if alias.name == "*":
+                    func_aliases.update(_SUBPROCESS_CALL_METHODS)
+                elif alias.name in _SUBPROCESS_CALL_METHODS:
+                    func_aliases.add(alias.asname or alias.name)
+    return module_aliases, func_aliases
+
+
+def _is_subprocess_call(
+    node: ast.Call, module_aliases: set[str], func_aliases: set[str]
+) -> bool:
+    """Return True when *node* calls a subprocess execution function."""
     func = node.func
-    return (
+    if (
         isinstance(func, ast.Attribute)
         and func.attr in _SUBPROCESS_CALL_METHODS
         and isinstance(func.value, ast.Name)
-        and func.value.id == "subprocess"
-    )
+        and func.value.id in module_aliases
+    ):
+        return True
+    return bool(isinstance(func, ast.Name) and func.id in func_aliases)
 
 
 def _subprocess_argv_node(node: ast.Call) -> ast.expr | None:
@@ -2032,9 +2058,12 @@ def _bare_shell_interpreter_violations(path: Path) -> list[str]:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     except SyntaxError:
         return []
+    module_aliases, func_aliases = _collect_subprocess_aliases(tree)
     violations = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not _is_subprocess_module_call(node):
+        if not isinstance(node, ast.Call) or not _is_subprocess_call(
+            node, module_aliases, func_aliases
+        ):
             continue
         argv = _subprocess_argv_node(node)
         if not isinstance(argv, (ast.List, ast.Tuple)) or not argv.elts:
@@ -2092,6 +2121,35 @@ class BareSubprocessShellInvocationTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "fixture_with_bare_bash.py"
+            fixture.write_text(fixture_source, encoding="utf-8")
+            violations = _bare_shell_interpreter_violations(fixture)
+        self.assertEqual(1, len(violations))
+        self.assertIn("bash", violations[0])
+
+    def test_scan_detects_aliased_module_subprocess_call(self) -> None:
+        fixture_source = "import subprocess as sp\nsp.run(['bash', '-c', 'echo hi'])\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fixture_with_aliased_module.py"
+            fixture.write_text(fixture_source, encoding="utf-8")
+            violations = _bare_shell_interpreter_violations(fixture)
+        self.assertEqual(1, len(violations))
+        self.assertIn("bash", violations[0])
+
+    def test_scan_detects_direct_import_subprocess_call(self) -> None:
+        fixture_source = "from subprocess import run\nrun(['bash', '-c', 'echo hi'])\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fixture_with_direct_import.py"
+            fixture.write_text(fixture_source, encoding="utf-8")
+            violations = _bare_shell_interpreter_violations(fixture)
+        self.assertEqual(1, len(violations))
+        self.assertIn("bash", violations[0])
+
+    def test_scan_detects_aliased_direct_import_subprocess_call(self) -> None:
+        fixture_source = (
+            "from subprocess import run as sp_run\nsp_run(['bash', '-c', 'echo hi'])\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fixture_with_aliased_direct_import.py"
             fixture.write_text(fixture_source, encoding="utf-8")
             violations = _bare_shell_interpreter_violations(fixture)
         self.assertEqual(1, len(violations))

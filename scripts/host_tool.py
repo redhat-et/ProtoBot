@@ -38,6 +38,11 @@ import os
 import shutil
 
 
+def _default_candidates(name: str) -> tuple[str, ...]:
+    """Return the standard system fallback locations for *name*."""
+    return (f"/bin/{name}", f"/usr/bin/{name}")
+
+
 def resolve_host_binary(
     name: str, candidates: tuple[str, ...] | None = None
 ) -> str | None:
@@ -53,9 +58,8 @@ def resolve_host_binary(
     returned, so a stale or non-existent path is skipped in favor of
     the next candidate.
     """
-    if candidates is None:
-        candidates = (f"/bin/{name}", f"/usr/bin/{name}")
-    search = (shutil.which(name), *candidates)
+    search_candidates = _default_candidates(name) if candidates is None else candidates
+    search = (shutil.which(name), *search_candidates)
     return next((path for path in search if path and os.path.isfile(path)), None)
 
 
@@ -70,15 +74,15 @@ def require_host_binary(name: str, candidates: tuple[str, ...] | None = None) ->
     """
     resolved = resolve_host_binary(name, candidates)
     if resolved is None:
-        fallback = (
-            candidates
-            if candidates is not None
-            else (f"/bin/{name}", f"/usr/bin/{name}")
+        search_candidates = (
+            _default_candidates(name) if candidates is None else candidates
         )
-        searched = ", ".join(fallback)
+        if search_candidates:
+            searched = f"searched PATH and: {', '.join(search_candidates)}"
+        else:
+            searched = "searched PATH only"
         raise RuntimeError(
-            f"{name!r} is required but was not found via shutil.which() "
-            f"or the standard system locations ({searched}); "
+            f"{name!r} is required but was not found ({searched}); "
             f"PATH={os.environ.get('PATH', '')!r}"
         )
     return resolved
