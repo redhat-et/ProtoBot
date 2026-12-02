@@ -34,10 +34,11 @@
    them, except per Rule 2, when required and
    user-authorized.
 
-2. **Defer CI integration for new modules.** When introducing a new
+2. **New modules receive CI checks.** When introducing a new
    Go module, package, or tool, implement code, local tests,
-   and module configs (`go.mod`, `.golangci.yml`), but do not
-   create or modify [`.github/workflows/ci-workflow.yaml`][ci-workflow]
+   and module configs (`go.mod`, `.golangci.yml`); discovery adds
+   it to CI automatically, so do not create or modify
+   [`.github/workflows/ci-workflow.yaml`][ci-workflow]
    — reserved for manual human pull requests.
 
 [ci-workflow]: .github/workflows/ci-workflow.yaml
@@ -75,8 +76,8 @@ README, or entry in a future governed scope, these rules apply.
 Review agents enforce them reflexively on PRs creating, modifying,
 or consolidating entries within `AGENTS.md` itself.
 
-1. **Read all sibling entries first.** Read every other entry in the
-   list or governed collection before drafting or revising one.
+1. **Read all sibling entries first.** Read every other entry
+   before drafting or revising one.
 
 2. **Reuse established terminology.** Match sibling entries' terms for
    the same concepts. An undeclared alias for a term used in the
