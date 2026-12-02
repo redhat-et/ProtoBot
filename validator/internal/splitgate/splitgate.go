@@ -3,11 +3,11 @@
 // "Appendix B: Reference checks" sections of ProtoBotV2.md. It reads the
 // paths that changed between the merge base of a comparison base and HEAD,
 // classifies them with the shared path taxonomy (internal/taxonomy), and
-// either reports the gate failure -- a diff containing both
-// Specification-class and Implementation-class paths -- or deterministically
-// selects the specification or implementation profile. Process-class paths
-// may accompany either class and never cause the gate failure or affect
-// profile selection.
+// either reports a Mixed diff -- one containing both Specification-class
+// and Implementation-class paths, which the caller must fail the
+// validation job for -- or deterministically selects the specification
+// or implementation profile. Process-class paths may accompany either
+// class and never cause a Mixed diff or affect profile selection.
 //
 // The package is deterministic and network-free, like the rest of the
 // validator: ChangedPaths only invokes local Git commands against the given
@@ -25,8 +25,8 @@ import (
 
 // Profile identifies which downstream check profile a diff selects. The
 // zero value is not a valid profile; it appears only on a Decision whose
-// Mixed field is true, where the split gate fails and no profile is
-// selected.
+// Mixed field is true, where the caller must fail the validation job and
+// no profile is selected.
 type Profile string
 
 const (
@@ -56,9 +56,10 @@ type Options struct {
 // the split gate.
 type Decision struct {
 	// Mixed is true when the diff contains both Specification-class and
-	// Implementation-class paths. The split gate fails immediately in
-	// that case, before any profile-specific check runs, and Profile is
-	// the zero value: a diff that fails the gate selects no profile.
+	// Implementation-class paths. The caller must fail the validation
+	// job immediately in that case, before any profile-specific check
+	// runs, and Profile is the zero value: a diff with Mixed true
+	// selects no profile.
 	Mixed bool
 	// Profile is the deterministically selected check profile. It is set
 	// only when Mixed is false.
@@ -66,8 +67,9 @@ type Decision struct {
 }
 
 // Decide evaluates paths with the shared taxonomy (taxonomy.Evaluate) and
-// returns the split gate decision: immediate failure for a Mixed diff, or
-// the deterministically selected profile.
+// returns the split gate decision: Decision.Mixed true for a Mixed diff,
+// which the caller must fail the validation job for immediately, or the
+// deterministically selected profile.
 //
 // Callers must supply paths read with rename detection disabled over the
 // merge-base diff, covering both sides of the comparison -- see
