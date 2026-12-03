@@ -1,9 +1,23 @@
 #!/usr/bin/env python3
 """Evaluate the ``ci-success`` aggregate gate.
 
-The ``aggregate`` task in ``ci/Makefile`` runs this module from the
-``ci-success`` job. It reads the job results, the selected check
-profile, and the workflow ref from the environment.
+The ``ci-success`` job checks out a trusted revision of ``ci/`` (the
+comparison base, or the default-branch copy), and the ``aggregate`` task
+in ``ci/Makefile`` runs this module from that trusted checkout. It
+reads the job results, the selected check profile, and the workflow ref
+from the environment. A pull request therefore cannot change the logic
+that judges it.
+
+The trusted checkout's ``ALL_JOBS`` is authoritative. A job present in
+``NEEDS_JSON`` that is not in ``ALL_JOBS`` is an unrecognized member.
+The aggregate accepts an unrecognized member only when its ``result``
+is ``success``, or ``skipped`` when the current ``expected_skips(...)``
+set is non-empty. A failed, cancelled, or otherwise non-success
+unrecognized member fails the aggregate. A member named in ``ALL_JOBS``
+but missing from ``NEEDS_JSON`` stays a hard ``AggregateError``. This
+lets a pull request add a job to the ``needs`` list and to ``ALL_JOBS``
+in one diff without fail-open: the base evaluator requires the newcomer
+to pass, and the next base revision knows it.
 
 The specification profile skips the implementation-only jobs. The
 aggregate accepts those skips and still rejects a failed, cancelled, or
@@ -53,8 +67,14 @@ class AggregateError(Exception):
     """The aggregate inputs are incomplete or inconsistent."""
 
 
-def parse_needs(raw: str) -> dict[str, str]:
-    """Return each job's result, or raise ``AggregateError``."""
+def parse_needs(raw: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Return recognized and unrecognized job results.
+
+    The first mapping holds the results for the jobs in ``ALL_JOBS``.
+    The second holds the results for any other jobs in ``NEEDS_JSON``,
+    keyed by job name. Raise ``AggregateError`` on incomplete or
+    inconsistent input.
+    """
     if not raw.strip():
         raise AggregateError("NEEDS_JSON is required")
     try:
@@ -63,16 +83,22 @@ def parse_needs(raw: str) -> dict[str, str]:
         raise AggregateError(f"NEEDS_JSON is not valid JSON: {error}") from error
     if not isinstance(document, dict):
         raise AggregateError("NEEDS_JSON must be a JSON object")
-    results: dict[str, str] = {}
-    for job in ALL_JOBS:
-        entry = document.get(job)
+    for job, entry in document.items():
         if not isinstance(entry, dict):
-            raise AggregateError(f"required job {job!r} is missing from NEEDS_JSON")
+            raise AggregateError(f"job {job!r} in NEEDS_JSON is not an object")
         result = entry.get("result")
         if not isinstance(result, str):
             raise AggregateError(f"job {job!r} has no result")
-        results[job] = result
-    return results
+    results: dict[str, str] = {}
+    for job in ALL_JOBS:
+        entry = document.get(job)
+        if entry is None:
+            raise AggregateError(f"required job {job!r} is missing from NEEDS_JSON")
+        results[job] = entry["result"]
+    unrecognized = {
+        job: entry["result"] for job, entry in document.items() if job not in ALL_JOBS
+    }
+    return results, unrecognized
 
 
 def expected_skips(
@@ -108,7 +134,7 @@ def evaluate(
     """Evaluate the aggregate gate and return 0 or 1."""
     env = os.environ if environ is None else environ
     out = sys.stdout if stdout is None else stdout
-    results = parse_needs(env.get("NEEDS_JSON", ""))
+    results, unrecognized = parse_needs(env.get("NEEDS_JSON", ""))
     profile = env.get("PROFILE", "").strip()
     ref = env.get("REF", "").strip()
     default_branch = env.get("DEFAULT_BRANCH", "").strip()
@@ -128,6 +154,20 @@ def evaluate(
             continue
         print(line, file=out)
         failures.append(f"{job} was {result}")
+
+    for job in sorted(unrecognized):
+        result = unrecognized[job]
+        line = f"{job}: {result} (not in trusted membership)"
+        if result == "success":
+            print(line, file=out)
+            continue
+        if result == "skipped" and skips:
+            print(
+                f"{job}: skipped (not in trusted membership; skip permitted)", file=out
+            )
+            continue
+        print(line, file=out)
+        failures.append(f"{job} was {result} (not in trusted membership)")
 
     if failures:
         print("::error::" + "; ".join(failures), file=out)

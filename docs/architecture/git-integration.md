@@ -790,12 +790,14 @@ such as `[skip ci]`, does not run the workflow. The aggregate gate then
 never reports, and the pull request stays pending. Push a commit
 without the skip instruction.
 
-Do not configure any individual job as a required status check. Add new
-jobs to the aggregate gate instead: list the job in the `ci-success`
-`needs` sequence in `.github/workflows/ci-workflow.yaml` and in the
-aggregate membership in `ci/aggregate.py`. A newly required individual
-check can leave in-flight pull requests pending because they do not run
-that check.
+Do not configure any individual job as a required status check. Add a new
+job to the aggregate gate instead. List the job in both the `ci-success`
+`needs` sequence in `.github/workflows/ci-workflow.yaml` and the
+aggregate membership in `ci/aggregate.py`. Land both edits in one pull
+request. Under the membership handshake, the base evaluator requires the
+newcomer job to pass until a later base revision names it. A newly
+required individual check can leave in-flight pull requests pending
+because they do not run that check.
 
 The aggregate gate runs on every pull request that targets `main`,
 every merge-group run, and every default-branch run, regardless of the
@@ -809,10 +811,39 @@ implementation profile and on default-branch runs, it requires every
 member job to report `success`. A failed, cancelled, or unexpectedly
 skipped member job fails the aggregate gate.
 
-The `ci-success` job runs the aggregate from the pull request
-checkout, so a change to `ci/` runs its own new logic. Human review of
-`ci/` changes is the control. The gate does not enforce its own logic
-against a modification in the same pull request.
+The `ci-success` job checks out a trusted revision into a separate path
+and runs the aggregate task from that checkout. It resolves the trusted
+revision from the event inputs in order:
+
+1. The `pull_request` base SHA.
+2. The `merge_group` base SHA.
+3. The `workflow_dispatch` `base_sha` input.
+4. The pushed commit (`github.sha`) for a `push` event, including a tag
+   push.
+
+The job fails closed with an error annotation when no trusted revision
+resolves. It also fails closed when the trusted checkout or the
+aggregate task cannot run.
+
+The trusted copy of `ci/aggregate.py` enforces its own aggregate
+membership. A job in `NEEDS_JSON` that the trusted membership omits is
+an unrecognized member. The aggregate task accepts an unrecognized
+member only when it reports `success`, or `skipped` when the check
+profile or event permits expected skips. A failed, cancelled, or
+otherwise non-success unrecognized member fails the aggregate gate. A
+member job that the trusted membership names but `NEEDS_JSON` omits
+causes an error.
+
+This membership handshake lets one pull request add a job to both
+`needs` and `ci/aggregate.py`. The base evaluator requires the newcomer
+to pass until a later base revision names it. Two limits remain outside
+this trusted-revision control. First, the trusted evaluator consumes the
+`split-gate` job's `profile` output, so profile selection remains a
+process-class `ci/` change under human review. Second, the trusted
+checkout does not cover `.github/workflows/ci-workflow.yaml`, because a
+`pull_request` run uses the workflow definition from the pull request's
+merge commit. Human review of `.github/workflows/` changes remains the
+control for that surface.
 
 Changing branch protection settings requires admin permission. A human
 applies these settings as a template-instantiation step. If a
