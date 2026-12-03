@@ -654,14 +654,17 @@ report is a view of the Finding Ledger.
 
 ### Gates and labels
 
-- CI runs the comparison-based gate (`pre-commit`, `validator`, and
-  `split-gate`) on these events:
+- CI runs the comparison-based gate (`pre-commit` and `validator`) on
+  these events:
   - Pull requests that target `main`.
   - Merge groups.
   - `workflow_dispatch` runs, including a dispatch on a tag ref, because
     the operator supplies the required `base_sha`.
-  - Pushes, except pushes to `gh-readonly-queue/**`, `agent/**`, tag
-    pushes, and a push that creates a non-default branch.
+  - Pushes, including tag pushes, except pushes to `gh-readonly-queue/**`,
+    `agent/**`, and a push that creates a non-default branch.
+- The `split-gate` job runs on the same events except tag pushes. It
+  skips a tag push because a release-to-release diff is a mixed diff by
+  construction, and the split gate cannot classify it.
 - An `agent/**` branch exists to back a pull request, and CI validates
   that pull request, so a push run on `agent/**` is redundant.
 - The `V2 specification validator` job (`validator`) selects the
@@ -696,10 +699,30 @@ report is a view of the Finding Ledger.
   - A push that creates a non-default branch has `push.before` set to
     the zero SHA, so it has no previous tip. The comparison-based gate
     does not run. The pull request run validates the branch.
-  - A tag push has no comparison base, so the comparison-based gate does
-    not run. The build, evidence, and gate-rehearsal jobs still run.
-    The tag run does not certify the gate. A release tag must point at
-    a commit that passed the gate on `main`.
+  - On a tag push, CI runs the comparison-based gate (`pre-commit` and
+    `validator`), along with the build, `evidence`, and `gate-rehearsal`
+    jobs. The `split-gate` job still skips a tag push because a
+    release-to-release diff is a mixed diff by construction, and the
+    split gate cannot classify it.
+    - A release tag (`v<major>.<minor>.<patch>`) uses the highest
+      ancestor release tag by version order as its comparison base.
+      `scripts/select_comparison_base.py` returns that commit as the
+      exact base for both the validator and the baseline ratchet.
+    - When no previous release tag exists, the gate uses the
+      default-branch bootstrap base. If the tagged commit is on the
+      default branch, the comparison base is the previous default-branch
+      tip (`HEAD^1`). Otherwise, it is the merge base with the default
+      branch.
+    - A non-release tag uses the default-branch bootstrap base.
+    - Base selection fails closed when a previous release tag cannot
+      resolve, or when release tags exist but none is an ancestor of
+      the tagged commit. It also fails closed when the selected base
+      equals the tagged commit, or when the default-branch bootstrap
+      base cannot resolve.
+    - The tag run certifies approved text and baselines against the
+      prior release. CI no longer relies on the assumption that a
+      release tag points at a commit that passed the gate on the default
+      branch.
   - An unrecognized event, or a missing base, fails closed and names the
     missing input.
 - Path ownership in CI rejects a change that edits files outside

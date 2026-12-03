@@ -88,13 +88,35 @@ No separate `test` job duplicates the suite. The `ci-success` job uses the
 failed, cancelled, or unexpectedly skipped job, and the default branch requires
 every job.
 
-A `push` to a tag or to a new non-default branch has no comparison base. The
-`pre-commit`, `validator`, and `split-gate` jobs skip on such a push. The
+A `push` that creates a non-default branch has no comparison base. The
+`pre-commit`, `validator`, and `split-gate` jobs skip on that push. The
 `aggregate` task accepts those skips and requires every other job. A failed
 gate job still fails. A `workflow_dispatch` run, including a dispatch on a tag
 ref, always runs the comparison-based gate, because the operator supplies
 `base_sha`. The selected check profile then decides which implementation-only
-jobs run. The default branch requires every job.
+jobs run, and the default branch requires every job.
+
+A `push` to a tag runs the comparison-based gate (`pre-commit` and
+`validator`), plus the build, `evidence`, and `gate-rehearsal` jobs. The
+`split-gate` job still skips a tag push because a release-to-release diff is a
+mixed diff by construction, and the split gate cannot classify it. The
+`aggregate` task accepts only that `split-gate` skip on a tag push and requires
+every other job.
+
+For a release tag (`v<major>.<minor>.<patch>`), base selection picks the
+highest ancestor release tag by version order. Both the validator and the
+baseline ratchet use that commit as their exact comparison base. When no
+previous release tag exists, or for a non-release tag, it uses the
+default-branch bootstrap. That bootstrap uses `HEAD^1` when the tagged commit
+is on the default branch, or the merge base with the default branch otherwise.
+It fails closed when a previous release tag cannot resolve, or when release
+tags exist but none is an ancestor of the tagged commit. It also fails closed
+when the selected base equals the tagged commit, or when the bootstrap base
+cannot resolve.
+
+The tag run certifies approved text and baselines against the prior release. CI
+no longer relies on the assumption that the tag points at a commit that passed
+the gate on the default branch.
 
 ## Required status check
 

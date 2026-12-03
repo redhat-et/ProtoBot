@@ -302,8 +302,13 @@ through `scripts/check_spec_validator.py`:
 - A `workflow_dispatch` run uses the required `base_sha` input, reduced
   to its merge base with `HEAD`. A base that equals the checked-out
   commit fails closed.
-- A tag push or a push that creates a non-default branch has no
-  comparison base, so the comparison-based gate does not run.
+- A tag push runs the comparison-based gate. A release tag
+  (`v<major>.<minor>.<patch>`) uses the highest ancestor release tag by
+  version order as the comparison base. If no previous release tag
+  exists, it uses the default-branch bootstrap base. A non-release tag
+  uses the default-branch bootstrap base.
+- A push that creates a non-default branch has no comparison base, so the
+  comparison-based gate does not run.
 
 A default-branch push fails when the previous commit is unavailable. Any
 diagnostic fails the `validator` job.

@@ -9,9 +9,18 @@ change. ``GITHUB_EVENT_NAME`` selects the input to use:
 ``merge_group``
     ``MERGE_GROUP_BASE_SHA``.
 ``push``
-    ``PUSH_BEFORE_SHA``. A tag ref fails closed. A push to the default
-    branch uses the exact previous tip. Any other branch uses the merge
-    base with ``HEAD``.
+    ``PUSH_BEFORE_SHA``. A push to the default branch uses the exact
+    previous tip. Any other branch uses the merge base with ``HEAD``.
+    A push to a tag ref (``refs/tags/...``) selects a release base
+    instead: a release tag is ``v<major>.<minor>.<patch>``. The highest
+    release tag by version order that is an ancestor of ``HEAD`` becomes
+    the base (the pushed tag is excluded). A non-release tag, or a
+    release tag with no previous release tag, uses the default-branch
+    bootstrap base: ``HEAD^1`` when ``HEAD`` is an ancestor of (or equal
+    to) ``origin/<default_branch>``, otherwise the merge base of ``HEAD``
+    and ``origin/<default_branch>``. The tag base is returned as both
+    ``merge_base`` and ``exact_base``. Remote tags are fetched only
+    when no local release tag exists.
 ``workflow_dispatch``
     ``WORKFLOW_DISPATCH_BASE_SHA``, reduced to the merge base with
     ``HEAD``.
@@ -22,11 +31,13 @@ change. ``GITHUB_EVENT_NAME`` selects the input to use:
 ``exact_base``
     The exact comparison revision. Used for a push to the default branch, where
     the previous tip is compared directly, so a history rewrite cannot hide
-    approved text behind an earlier merge base.
+    approved text behind an earlier merge base. A tag push returns the same
+    selected commit as both ``exact_base`` and ``merge_base``.
 
 Each event base is validated and reduced to ``git merge-base <base> HEAD``,
 except for the default-branch push, which uses the exact previous tip and
-fails when git cannot provide that commit. Any other or missing event fails
+fails when git cannot provide that commit, and a tag push, which selects its
+comparison commit directly. Any other or missing event fails
 closed and names ``GITHUB_EVENT_NAME``. A missing required base is an error.
 A selected base that equals ``HEAD`` fails closed for every event, never a
 silent self-comparison.
@@ -46,7 +57,8 @@ Inputs come from the environment:
 ``WORKFLOW_DISPATCH_BASE_SHA``
     The required ``base_sha`` input for a ``workflow_dispatch`` run.
 ``GITHUB_REF``
-    Checked-out ref, used to tell a default-branch push from another push.
+    Checked-out ref, used to tell a default-branch push from another push,
+    and a tag push from a branch push.
 ``GITHUB_OUTPUT``
     When set, the step outputs are appended to that file. Otherwise they are
     written to standard output.
@@ -73,6 +85,8 @@ OUTPUT_KEYS = ("merge_base", "exact_base")
 SHA_PATTERN = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 # Conservative branch-name check before a name becomes a git revision.
 BRANCH_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+# Release tags are v<major>.<minor>.<patch>.
+RELEASE_TAG_PATTERN = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 
 
 @dataclass(frozen=True)
@@ -166,6 +180,89 @@ def _merge_base(repo: Path, label: str, base: str) -> Selection:
     return Selection(merge_base=merge_base)
 
 
+def _list_release_tags(repo: Path) -> list[str]:
+    """Return the local release tags, highest version first."""
+    result = _git(repo, "tag", "--list", "v[0-9]*", "--sort=-v:refname")
+    if result.returncode != 0:
+        detail = result.stderr.strip()
+        raise SelectionError(f"git tag --list failed: {detail}")
+    return [
+        line.strip()
+        for line in result.stdout.splitlines()
+        if RELEASE_TAG_PATTERN.fullmatch(line.strip())
+    ]
+
+
+def _tag_commit(repo: Path, tag: str) -> str:
+    """Return the commit *tag* resolves to, else raise ``SelectionError``."""
+    result = _git(repo, "rev-parse", f"{tag}^{{commit}}")
+    sha = result.stdout.strip()
+    if result.returncode != 0 or not SHA_PATTERN.fullmatch(sha):
+        raise SelectionError(
+            f"release tag {tag} does not resolve to a commit; "
+            "the previous tag cannot be resolved"
+        )
+    return sha
+
+
+def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
+    result = _git(repo, "merge-base", "--is-ancestor", ancestor, descendant)
+    return result.returncode == 0
+
+
+def _bootstrap_base(repo: Path, default_branch: str) -> Selection:
+    """Return the default-branch bootstrap base for a tag without a predecessor."""
+    ref = f"origin/{default_branch}"
+    if not _resolves(repo, ref):
+        raise SelectionError(
+            f"{ref} is not present in this checkout; "
+            "the release tag has no comparison base"
+        )
+    if _is_ancestor(repo, "HEAD", ref):
+        result = _git(repo, "rev-parse", "HEAD^1")
+        base = result.stdout.strip()
+        if result.returncode != 0 or not SHA_PATTERN.fullmatch(base):
+            raise SelectionError(
+                f"HEAD is the root commit; {ref} has no previous "
+                "default-branch tip to compare against"
+            )
+        return Selection(exact_base=base, merge_base=base)
+    result = _git(repo, "merge-base", "HEAD", ref)
+    base = result.stdout.strip()
+    if result.returncode != 0:
+        detail = result.stderr.strip()
+        raise SelectionError(f"git merge-base HEAD {ref} failed: {detail}")
+    if not base:
+        raise SelectionError(
+            f"git merge-base found no common ancestor for HEAD and {ref}"
+        )
+    return Selection(exact_base=base, merge_base=base)
+
+
+def _tag_push_selection(repo: Path, ref: str, default_branch: str) -> Selection:
+    """Return the comparison base for a push to a tag ref."""
+    current_tag = ref[len("refs/tags/") :]
+    if not RELEASE_TAG_PATTERN.fullmatch(current_tag):
+        return _bootstrap_base(repo, default_branch)
+    tags = _list_release_tags(repo)
+    if not tags:
+        # No local release tags at all; one fetch attempt, then re-list.
+        # A fetch failure is not itself an error.
+        _git(repo, "fetch", "--tags", "--force", "origin")
+        tags = _list_release_tags(repo)
+    candidates = [tag for tag in tags if tag != current_tag]
+    for tag in candidates:
+        commit = _tag_commit(repo, tag)
+        if _is_ancestor(repo, commit, "HEAD"):
+            return Selection(exact_base=commit, merge_base=commit)
+    if candidates:
+        raise SelectionError(
+            "release tags exist but none is an ancestor of HEAD: "
+            + ", ".join(candidates)
+        )
+    return _bootstrap_base(repo, default_branch)
+
+
 def _require_event_base(environ: dict[str, str], label: str, event: str) -> str:
     """Return the event base for *label*, else fail closed naming the input."""
     base = environ.get(label, "").strip()
@@ -205,7 +302,8 @@ def select(environ: dict[str, str], repo: Path) -> Selection:
         ref = environ.get("GITHUB_REF", "").strip()
         before = environ.get("PUSH_BEFORE_SHA", "").strip()
         if ref.startswith("refs/tags/"):
-            raise SelectionError(f"push to tag ref {ref!r} has no comparison base")
+            selection = _tag_push_selection(repo, ref, default_branch)
+            return _reject_self_comparison(repo, selection, ref)
         if not before or before == ZERO_SHA:
             raise SelectionError(
                 "PUSH_BEFORE_SHA is required for a push event "

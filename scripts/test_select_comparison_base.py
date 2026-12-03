@@ -33,11 +33,16 @@ def _git(repo: Path, *args: str) -> str:
 def _make_repo(root: Path) -> tuple[Path, str, str]:
     """Create a repo on ``main`` with an ``origin/main`` remote-tracking ref.
 
-    Returns the repo path, the previous tip, and ``HEAD``.
+    The ``origin`` remote is a local bare repo with no tags, so a
+    ``git fetch --tags`` is a hermetic no-op. Returns the repo path, the
+    previous tip, and ``HEAD``.
     """
+    remote = root / "origin.git"
+    _git(root, "init", "-q", "--bare", remote)
     repo = root / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "remote", "add", "origin", str(remote))
     _git(repo, "config", "user.email", "test@example.com")
     _git(repo, "config", "user.name", "Test")
     _git(repo, "config", "commit.gpgsign", "false")
@@ -171,17 +176,233 @@ class SelectTests(unittest.TestCase):
         )
         self.assertEqual(selector.Selection(merge_base=self.previous), selection)
 
-    def test_tag_push_fails_closed(self) -> None:
-        with self.assertRaises(selector.SelectionError):
-            selector.select(
-                {
-                    "GITHUB_EVENT_NAME": "push",
-                    "GITHUB_REF": "refs/tags/v1.0.0",
-                    "PUSH_BEFORE_SHA": self.previous,
-                    "DEFAULT_BRANCH": "main",
-                },
-                self.repo,
-            )
+    def _tag_env(self, ref: str) -> dict[str, str]:
+        return {
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_REF": ref,
+            "DEFAULT_BRANCH": "main",
+        }
+
+    def _add_commit(self, name: str) -> str:
+        (self.repo / "README.md").write_text(f"{name}\n")
+        _git(self.repo, "commit", "-q", "-am", name)
+        return _git(self.repo, "rev-parse", "HEAD")
+
+    def test_tag_push_uses_previous_release_tag_as_base(self) -> None:
+        _git(self.repo, "tag", "v1.0.0", self.previous)
+        _git(self.repo, "tag", "v1.1.0", self.head)
+        selection = selector.select(self._tag_env("refs/tags/v1.1.0"), self.repo)
+        self.assertEqual(
+            selector.Selection(exact_base=self.previous, merge_base=self.previous),
+            selection,
+        )
+
+    def test_tag_push_version_sort_picks_highest_ancestor(self) -> None:
+        second = self.head
+        third = self._add_commit("third")
+        fourth = self._add_commit("fourth")
+        _git(self.repo, "tag", "v1.0.0", self.previous)
+        _git(self.repo, "tag", "v1.1.0", second)
+        _git(self.repo, "tag", "v1.9.0", second)
+        _git(self.repo, "tag", "v1.10.0", third)
+        _git(self.repo, "checkout", "-q", "-b", "diverged", self.previous)
+        (self.repo / "diverged.txt").write_text("diverged\n")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "diverged")
+        diverged = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "tag", "v2.0.0", diverged)
+        _git(self.repo, "checkout", "-q", "main")
+        self.assertEqual(fourth, _git(self.repo, "rev-parse", "HEAD"))
+        _git(self.repo, "tag", "v1.11.0", fourth)
+
+        selection = selector.select(self._tag_env("refs/tags/v1.11.0"), self.repo)
+
+        # A lexical sort would rank v1.9.0 above v1.10.0 and pick the
+        # second commit; the version sort picks v1.10.0 (third).
+        self.assertEqual(
+            selector.Selection(exact_base=third, merge_base=third), selection
+        )
+
+    def test_tag_push_annotated_and_lightweight_tags_share_the_commit_base(
+        self,
+    ) -> None:
+        third = self._add_commit("third")
+        # Light-weight tag at the first commit, annotated tag at the
+        # second (self.head): the annotated tag must win on version
+        # order and resolve to its commit.
+        _git(self.repo, "tag", "v1.0.0", self.previous)
+        _git(self.repo, "tag", "-a", "v1.1.0", "-m", "v1.1.0", self.head)
+        _git(self.repo, "tag", "v1.2.0", third)
+
+        selection = selector.select(self._tag_env("refs/tags/v1.2.0"), self.repo)
+
+        self.assertEqual(
+            selector.Selection(exact_base=self.head, merge_base=self.head),
+            selection,
+        )
+        self.assertEqual(self.head, selector._tag_commit(self.repo, "v1.1.0"))
+
+    def test_tag_push_without_release_tags_bootstraps_previous_tip_on_main(
+        self,
+    ) -> None:
+        _git(self.repo, "update-ref", "refs/remotes/origin/main", self.head)
+        # No local release tags at all, so the selector fetches once
+        # (a no-op against the local bare origin) and re-lists.
+        fetches: list[tuple[str, ...]] = []
+        real_git = selector._git
+
+        def spy(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+            fetches.append(args)
+            return real_git(repo, *args)
+
+        with patch.object(selector, "_git", side_effect=spy):
+            selection = selector.select(self._tag_env("refs/tags/v1.0.0"), self.repo)
+
+        self.assertIn(("fetch", "--tags", "--force", "origin"), fetches)
+        self.assertEqual(
+            selector.Selection(exact_base=self.previous, merge_base=self.previous),
+            selection,
+        )
+
+    def test_tag_push_with_only_the_pushed_tag_skips_the_fetch(self) -> None:
+        _git(self.repo, "update-ref", "refs/remotes/origin/main", self.head)
+        # The pushed tag is the only local release tag; the fetch must
+        # be skipped because a local release tag list exists.
+        _git(self.repo, "tag", "v1.0.0", self.head)
+        fetches: list[tuple[str, ...]] = []
+        real_git = selector._git
+
+        def spy(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+            fetches.append(args)
+            return real_git(repo, *args)
+
+        with patch.object(selector, "_git", side_effect=spy):
+            selection = selector.select(self._tag_env("refs/tags/v1.0.0"), self.repo)
+
+        self.assertNotIn(("fetch", "--tags", "--force", "origin"), fetches)
+        self.assertEqual(
+            selector.Selection(exact_base=self.previous, merge_base=self.previous),
+            selection,
+        )
+
+    def test_tag_push_on_a_commit_not_on_main_bootstraps_merge_base(self) -> None:
+        _git(self.repo, "checkout", "-q", "-b", "side")
+        (self.repo / "side.txt").write_text("side\n")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "side")
+        side = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "tag", "v1.0.0", side)
+        # origin/main still points at the first commit, so the merge
+        # base with HEAD is the first commit, not HEAD^1 (second).
+
+        selection = selector.select(self._tag_env("refs/tags/v1.0.0"), self.repo)
+
+        self.assertEqual(
+            selector.Selection(exact_base=self.previous, merge_base=self.previous),
+            selection,
+        )
+
+    def test_tag_push_without_release_tags_and_without_default_branch_ref_fails(
+        self,
+    ) -> None:
+        _git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        _git(self.repo, "update-ref", "-d", "refs/remotes/origin/trunk")
+        _git(self.repo, "tag", "v1.0.0", self.head)
+
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(self._tag_env("refs/tags/v1.0.0"), self.repo)
+
+        self.assertIn("origin/main", str(raised.exception))
+
+    def test_tag_push_bootstrap_at_a_root_commit_fails(self) -> None:
+        root = Path(self._tmp.name)
+        remote = root / "single-origin.git"
+        _git(root, "init", "-q", "--bare", remote)
+        repo = root / "single"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.email", "test@example.com")
+        _git(repo, "config", "user.name", "Test")
+        _git(repo, "config", "commit.gpgsign", "false")
+        (repo / "README.md").write_text("only\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "only")
+        _git(repo, "remote", "add", "origin", str(remote))
+        _git(
+            repo,
+            "update-ref",
+            "refs/remotes/origin/main",
+            _git(repo, "rev-parse", "HEAD"),
+        )
+        _git(repo, "tag", "v1.0.0", "HEAD")
+
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(self._tag_env("refs/tags/v1.0.0"), repo)
+
+        self.assertIn("root commit", str(raised.exception))
+
+    def test_tag_push_without_an_ancestor_release_tag_fails(self) -> None:
+        _git(self.repo, "checkout", "-q", "-b", "diverged")
+        (self.repo / "diverged.txt").write_text("diverged\n")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "diverged")
+        diverged = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "tag", "v1.0.0", diverged)
+        _git(self.repo, "checkout", "-q", "main")
+        _git(self.repo, "tag", "v1.1.0", self.head)
+
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(self._tag_env("refs/tags/v1.1.0"), self.repo)
+
+        self.assertIn("v1.0.0", str(raised.exception))
+
+    def test_tag_push_with_an_unresolvable_release_tag_fails(self) -> None:
+        tree = _git(self.repo, "rev-parse", "HEAD^{tree}")
+        _git(self.repo, "update-ref", "refs/tags/v2.0.0", tree)
+        _git(self.repo, "tag", "v1.0.0", self.previous)
+        _git(self.repo, "tag", "v1.1.0", self.head)
+
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(self._tag_env("refs/tags/v1.1.0"), self.repo)
+
+        self.assertIn("v2.0.0", str(raised.exception))
+
+    def test_tag_push_retagging_the_same_commit_fails(self) -> None:
+        _git(self.repo, "tag", "v1.0.0", self.head)
+        _git(self.repo, "tag", "v1.1.0", self.head)
+
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(self._tag_env("refs/tags/v1.1.0"), self.repo)
+
+        self.assertIn("must differ from HEAD", str(raised.exception))
+
+    def test_non_release_tag_uses_the_bootstrap_base(self) -> None:
+        _git(self.repo, "update-ref", "refs/remotes/origin/main", self.head)
+        _git(self.repo, "tag", "v1.0.0", self.head)
+        _git(self.repo, "tag", "nightly", self.head)
+
+        selection = selector.select(self._tag_env("refs/tags/nightly"), self.repo)
+
+        # The release tag is an ancestor of HEAD but must be bypassed;
+        # the bootstrap base (HEAD^1) is expected instead.
+        self.assertEqual(
+            selector.Selection(exact_base=self.previous, merge_base=self.previous),
+            selection,
+        )
+
+    def test_prerelease_tag_is_treated_as_a_non_release_tag(self) -> None:
+        _git(self.repo, "update-ref", "refs/remotes/origin/main", self.head)
+        _git(self.repo, "tag", "v1.0.0", self.head)
+        _git(self.repo, "tag", "v1.0.0-rc.1", self.head)
+
+        selection = selector.select(self._tag_env("refs/tags/v1.0.0-rc.1"), self.repo)
+
+        # The release tag is an ancestor of HEAD but must be bypassed;
+        # the bootstrap base (HEAD^1) is expected instead.
+        self.assertEqual(
+            selector.Selection(exact_base=self.previous, merge_base=self.previous),
+            selection,
+        )
 
     def test_new_non_default_branch_push_with_zero_before_fails_closed(self) -> None:
         # The workflow skips the gate for a new branch push, and the
@@ -587,26 +808,92 @@ class WorkflowBindingTests(unittest.TestCase):
 
     def test_gate_jobs_share_the_comparison_gate_condition(self) -> None:
         condition = self.workflow["jobs"]["pre-commit"]["if"]
-        for name in ("pre-commit", "validator", "split-gate"):
-            with self.subTest(job=name):
-                self.assertEqual(condition, self.workflow["jobs"][name]["if"])
+        self.assertEqual(condition, self.workflow["jobs"]["validator"]["if"])
+        split_gate = self.workflow["jobs"]["split-gate"]["if"]
+        self.assertNotEqual(condition, split_gate)
+        self.assertIn("ref_type == 'tag'", split_gate)
+
+    def _comparison_gate_runs(self, event: dict[str, str]) -> bool:
+        """Evaluate the parsed ``&comparison_gate_runs`` condition for *event*.
+
+        Translates the literal YAML ``if`` string into a Python expression
+        and evaluates it. A YAML edit the translator cannot handle raises
+        and fails the test.
+        """
+        condition = self.workflow["jobs"]["pre-commit"]["if"].strip()
+        expr = condition.replace(
+            "format('refs/heads/{0}', github.event.repository.default_branch)",
+            "default_ref",
+        )
+        expr = expr.replace("!(", "not (")
+        expr = expr.replace(" && ", " and ").replace(" || ", " or ")
+        for name, bare in (
+            ("github.ref_type", "ref_type"),
+            ("github.event.repository.default_branch", "default_branch"),
+            ("github.event_name", "event_name"),
+            ("github.event.before", "before"),
+            ("github.ref", "ref"),
+        ):
+            expr = expr.replace(name, bare)
+        result = eval(
+            expr,
+            {"__builtins__": {}},
+            {
+                **event,
+                "default_ref": f"refs/heads/{event['default_branch']}",
+            },
+        )
+        return bool(result)
 
     def test_comparison_gate_condition_skips_only_pushes_without_a_base(self) -> None:
-        condition = self.workflow["jobs"]["pre-commit"]["if"]
-        for needle in (
-            "github.event_name == 'push'",
-            "github.ref_type == 'tag'",
-            "github.event.before == '0000000000000000000000000000000000000000'",
-            "github.ref != format(",
-        ):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, condition)
-        # A workflow_dispatch on a tag keeps the gate: the tag clause
-        # is limited to push events.
-        self.assertIn(
-            "github.event_name == 'push' && (github.ref_type == 'tag'",
+        condition = self.workflow["jobs"]["pre-commit"]["if"].strip()
+        self.assertEqual(
+            "!(github.event_name == 'push' && github.ref_type == 'branch' && "
+            "github.event.before == '0000000000000000000000000000000000000000' && "
+            "github.ref != format("
+            "'refs/heads/{0}', github.event.repository.default_branch))",
             condition,
         )
+        self.assertEqual(condition, self.workflow["jobs"]["validator"]["if"].strip())
+        # A tag push runs the comparison gate; the split gate keeps
+        # skipping it. Only a push that creates a non-default branch
+        # skips the comparison gate.
+        self.assertNotIn("github.ref_type == 'tag'", condition)
+        self.assertIn(
+            "github.ref_type == 'tag'",
+            self.workflow["jobs"]["split-gate"]["if"],
+        )
+
+    def test_comparison_gate_condition_events(self) -> None:
+        zeros = "0" * 40
+        base = {
+            "event_name": "push",
+            "ref_type": "branch",
+            "before": zeros,
+            "ref": "refs/heads/feature",
+            "default_branch": "main",
+        }
+        cases = [
+            ("tag push", {**base, "ref_type": "tag", "ref": "refs/tags/v1.0.0"}, True),
+            (
+                "default-branch push",
+                {**base, "before": "a" * 40, "ref": "refs/heads/main"},
+                True,
+            ),
+            (
+                "default-branch creation push",
+                {**base, "ref": "refs/heads/main"},
+                True,
+            ),
+            ("existing-branch push", {**base, "before": "a" * 40}, True),
+            ("pull_request", {**base, "event_name": "pull_request"}, True),
+            ("merge_group", {**base, "event_name": "merge_group"}, True),
+            ("workflow_dispatch", {**base, "event_name": "workflow_dispatch"}, True),
+            ("new non-default branch push", base, False),
+        ]
+        for label, event, expected in cases:
+            with self.subTest(event=label):
+                self.assertIs(expected, self._comparison_gate_runs(event))
 
     def test_select_steps_bind_workflow_dispatch_base_sha(self) -> None:
         for name in ("pre-commit", "validator", "split-gate"):
