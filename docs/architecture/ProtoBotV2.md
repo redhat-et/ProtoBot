@@ -1267,6 +1267,11 @@ contains:
   commit subjects/bodies; squash merge explicitly uses PR-title/PR-body message
   sources, with the same non-closing rule for human edits
   ([Completion and closure](#completion-and-closure));
+- branch protection on the default branch: a required pull request
+  and a single required status check named `CI Workflow - Success`,
+  applied by a human with admin permission
+  ([Branch protection
+  settings](git-integration.md#branch-protection-settings));
 - an empty `Vision.md` and `Architecture.md`.
 
 It does not contain a sample specification set. Sample content is a separate

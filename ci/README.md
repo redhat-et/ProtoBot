@@ -86,6 +86,13 @@ No separate `test` job duplicates the suite. The `ci-success` job uses the
 failed, cancelled, or unexpectedly skipped job, and the default branch requires
 every job.
 
+## Required status check
+
+The `ci-success` aggregate gate uses the display name `CI Workflow - Success`.
+Configure `CI Workflow - Success` as the single required status check on the
+default branch. Do not configure any individual job as a required status check.
+See [Branch protection settings][branch-protection] for the full settings.
+
 ## Credential isolation
 
 The workflow sets `permissions: contents: read` at the workflow level. It uses
@@ -104,3 +111,5 @@ secret. Only the `pre-commit` job receives `GH_TOKEN` (`github.token`) so
    `python3 scripts/lint.py --files ...`.
 
 Any change to `.github/workflows/` requires human review.
+
+[branch-protection]: ../docs/architecture/git-integration.md#branch-protection-settings

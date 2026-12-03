@@ -668,12 +668,98 @@ report is a view of the Finding Ledger.
   requirement text immutability against the comparison base.
 - Path ownership in CI rejects a change that edits files outside
   the owning component's paths.
-- Branch protection on the default branch requires the pull
-  request.
+- Branch protection on the default branch requires a pull request
+  before merging, the approvals configured for
+  `repository.review_mode`, and `CI Workflow - Success` as the single
+  required status check ([Branch protection
+  settings](#branch-protection-settings)).
 
 No ProtoBot-specific labels are created or required. Approval is
 the merge, governed by branch protection, CODEOWNERS, and required
 reviews ([Multi-player mode](overview.md#multi-player-mode)).
+
+### Branch protection settings
+
+Configure the default branch with a repository ruleset. Where the host
+offers only a branch protection rule, use it with the equivalent
+settings. GitHub offers other options; this contract does not require
+them.
+
+- **Require a pull request before merging.** No user or agent may push
+  directly to the default branch
+  ([Every change arrives by pull
+  request](#every-change-arrives-by-pull-request)).
+- **Configure the approvals for `repository.review_mode`.** The project
+  declares the intended mode and the host enforces the configured
+  approvals: single-player mode requires no reviewer; multi-player and
+  Web modes require a reviewer and CODEOWNERS approval
+  ([Multi-player mode](overview.md#multi-player-mode),
+  [Ceremony in each mode](#ceremony-in-each-mode)).
+  CODEOWNERS approval applies only to paths that have a code owner, so
+  the operator must define and verify code owners for every path that a
+  pull request can change.
+- **Dismiss stale approvals.** In multi-player and Web modes, select
+  "Dismiss stale pull request approvals when new commits are pushed".
+  An approval of an earlier diff cannot then satisfy review of a new
+  commit.
+- **Require `CI Workflow - Success` as the single required status
+  check.** The workflow job ID in `.github/workflows/ci-workflow.yaml`
+  is `ci-success`. The required status check uses its display name
+  `CI Workflow - Success`.
+  Set the expected source of the check to the GitHub Actions app, so a
+  writer cannot satisfy the check with a same-named commit status.
+- **Require branches to be up to date before merging.** Enable strict
+  required status checks, so an old green run is not merge evidence
+  for a newer base.
+- **Require merge queue.** Require the merge queue, so the gate
+  evaluates the combined candidate. A merge-group run uses the same
+  aggregate gate and the same required status check.
+- **Apply the settings to every actor.** Add no bypass actor to the
+  ruleset, or select "Do not allow bypassing the above settings" on a
+  branch protection rule. GitHub exempts administrators, and roles with
+  the bypass permission, by default.
+
+GitHub does not enforce that the user who merges also reviewed the pull
+request, and a repository ruleset cannot limit merges to the reviewer
+group. A branch protection rule can limit pushes to the reviewer group,
+and a merge is a push to the default branch. Without that limit, review
+discipline enforces the rule: a reviewer merges, and a reviewer does not
+merge a pull request they did not review.
+
+A pull request whose head commit message contains a skip instruction,
+such as `[skip ci]`, does not run the workflow. The aggregate gate then
+never reports, and the pull request stays pending. Push a commit
+without the skip instruction.
+
+Do not configure any individual job as a required status check. Add new
+jobs to the aggregate gate instead: list the job in the `ci-success`
+`needs` sequence in `.github/workflows/ci-workflow.yaml` and in the
+aggregate membership in `ci/aggregate.py`. A newly required individual
+check can leave in-flight pull requests pending because they do not run
+that check.
+
+The aggregate gate runs on every pull request that targets `main`,
+every merge-group run, and every default-branch run, regardless of the
+selected check profile. The workflow binds the `pull_request` trigger to
+`main`. A project whose default branch has another name needs a
+reviewed workflow change. It requires every member job to report
+`success`, except for skips that the selected check profile requires. In
+the specification profile, it accepts skips only for
+`discover-go-modules`, `go-module-checks`, and `evidence`. In the
+implementation profile and on default-branch runs, it requires every
+member job to report `success`. A failed, cancelled, or unexpectedly
+skipped member job fails the aggregate gate.
+
+The `ci-success` job runs the aggregate from the pull request
+checkout, so a change to `ci/` runs its own new logic. Human review of
+`ci/` changes is the control. The gate does not enforce its own logic
+against a modification in the same pull request.
+
+Changing branch protection settings requires admin permission. A human
+applies these settings as a template-instantiation step. If a
+repository lacks these settings, an unreviewed push or a run with a
+skipped member job can reach the default branch. Without these
+settings, branch protection does not hold.
 
 ### Updating a pull request
 
