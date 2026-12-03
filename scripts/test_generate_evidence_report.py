@@ -589,14 +589,16 @@ class CollectionTests(unittest.TestCase):
                     root, "features"
                 )
 
-        self.assertEqual([], associations)
-        self.assertEqual("incomplete", collection["status"])
+            self.assertEqual([], associations)
+            self.assertEqual("incomplete", collection["status"])
 
-        child_pid = int(pid_path.read_text())
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline and _pid_alive(child_pid):
-            time.sleep(0.05)
-        self.assertFalse(_pid_alive(child_pid), "child process survived the timeout")
+            child_pid = int(pid_path.read_text())
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and _pid_alive(child_pid):
+                time.sleep(0.05)
+            self.assertFalse(
+                _pid_alive(child_pid), "child process survived the timeout"
+            )
 
     def test_invalid_utf8_wrapper_output_is_decoded_with_replacement(self) -> None:
         valid = json.dumps([_association("REQ-A-00001", "passed", "passes")])
