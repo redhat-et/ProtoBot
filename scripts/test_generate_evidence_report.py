@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 if __package__:
@@ -529,6 +530,13 @@ class CollectionTests(unittest.TestCase):
         self.assertIn("cannot run Gherkin tests", collection["error"])
         getpgid.assert_called_once_with(4242)
         killpg.assert_called_once_with(4242, generator.signal.SIGKILL)
+        self.assertEqual(2, process.communicate.call_count)
+        first_call, second_call = process.communicate.call_args_list
+        self.assertEqual(120, first_call.kwargs.get("timeout"))
+        self.assertEqual(
+            generator._POST_KILL_TIMEOUT_SECONDS,
+            second_call.kwargs.get("timeout"),
+        )
 
     def test_wrapper_timeout_falls_back_to_single_kill_when_group_signal_denied(
         self,
@@ -558,6 +566,52 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual("incomplete", collection["status"])
                 self.assertIn("cannot run Gherkin tests", collection["error"])
                 process.kill.assert_called_once()
+                self.assertEqual(2, process.communicate.call_count)
+                first_call, second_call = process.communicate.call_args_list
+                self.assertEqual(120, first_call.kwargs.get("timeout"))
+                self.assertEqual(
+                    generator._POST_KILL_TIMEOUT_SECONDS,
+                    second_call.kwargs.get("timeout"),
+                )
+
+    def test_wrapper_timeout_descendant_pipe_hang_completes_within_bound(
+        self,
+    ) -> None:
+        stdout_pipe = MagicMock()
+        stderr_pipe = MagicMock()
+        process = self._fake_process(
+            pid=4242,
+            stdout=stdout_pipe,
+            stderr=stderr_pipe,
+        )
+
+        def fake_communicate(*args: Any, **kwargs: Any) -> tuple[str, str]:
+            if process.communicate.call_count == 1:
+                raise subprocess.TimeoutExpired("wrapper", kwargs["timeout"])
+            self.assertEqual(
+                generator._POST_KILL_TIMEOUT_SECONDS, kwargs.get("timeout")
+            )
+            raise subprocess.TimeoutExpired("wrapper", kwargs["timeout"])
+
+        process.communicate.side_effect = fake_communicate
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(generator.subprocess, "Popen", return_value=process),
+            patch.object(generator.os, "getpgid", return_value=4242),
+            patch.object(generator.os, "killpg", side_effect=PermissionError("denied")),
+        ):
+            associations, collection = generator.collect_associations(
+                Path(tmp), "features"
+            )
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("cannot run Gherkin tests", collection["error"])
+        process.kill.assert_called_once()
+        self.assertEqual(2, process.communicate.call_count)
+        stdout_pipe.close.assert_called_once()
+        stderr_pipe.close.assert_called_once()
 
     def test_slow_wrapper_is_killed_at_the_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

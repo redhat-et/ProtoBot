@@ -50,6 +50,7 @@ _MISSING_TEST_STATUS = "missing"
 _NULL_SCALARS = frozenset({"null", "Null", "NULL", "~"})
 _GIT_TIMEOUT_SECONDS = 30
 _GHERKIN_TIMEOUT_SECONDS = 120
+_POST_KILL_TIMEOUT_SECONDS = 5
 
 # ``start_new_session`` and process-group signalling are POSIX-only. On other
 # platforms, a timeout terminates only the wrapper process itself.
@@ -343,6 +344,7 @@ def _run_wrapper(
     argv: list[str],
     repo_root: Path,
     timeout: float,
+    post_kill_timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run the Gherkin wrapper, killing its process group on timeout.
 
@@ -355,6 +357,9 @@ def _run_wrapper(
     terminate the whole group instead of only the wrapper (POSIX only; see
     ``_SUPPORTS_PROCESS_GROUPS``).
     """
+    if post_kill_timeout is None:
+        post_kill_timeout = _POST_KILL_TIMEOUT_SECONDS
+
     with subprocess.Popen(
         argv,
         cwd=str(repo_root),
@@ -379,7 +384,26 @@ def _run_wrapper(
                     proc.kill()
             else:
                 proc.kill()
-            stdout, stderr = proc.communicate()
+            try:
+                stdout, stderr = proc.communicate(timeout=post_kill_timeout)
+            except subprocess.TimeoutExpired as exc:
+                # Descendants may still be holding the output pipes open
+                # after a single-process kill. Close the pipe descriptors
+                # so the reader does not hang indefinitely.
+                for pipe in (proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except OSError:
+                            pass
+                if isinstance(exc.output, bytes):
+                    stdout = exc.output.decode("utf-8", errors="replace")
+                else:
+                    stdout = exc.output or ""
+                if isinstance(exc.stderr, bytes):
+                    stderr = exc.stderr.decode("utf-8", errors="replace")
+                else:
+                    stderr = exc.stderr or ""
             raise subprocess.TimeoutExpired(
                 argv, timeout, output=stdout, stderr=stderr
             ) from None
