@@ -340,21 +340,37 @@ def _read_association_report(path: Path) -> list[dict[str, Any]]:
     return associations
 
 
+def _kill_process_group(proc: subprocess.Popen[Any]) -> None:
+    """Terminate the process group, falling back to a single-process kill."""
+    if _SUPPORTS_PROCESS_GROUPS:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except OSError:
+            # The group is already gone, this host's sandboxing
+            # denies process-group signals outright, or any other
+            # OS error occurred. Fall back to the single-process
+            # kill so the wrapper itself is still reaped even
+            # though descendants may survive.
+            proc.kill()
+    else:
+        proc.kill()
+
+
 def _run_wrapper(
     argv: list[str],
     repo_root: Path,
     timeout: float,
     post_kill_timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run the Gherkin wrapper, killing its process group on timeout.
+    """Run the Gherkin wrapper, killing its process group on timeout or interrupt.
 
     ``run_gherkin_tests.py`` starts ``go run`` descendants of its own, and
     ``go run`` itself starts the compiled binary as a further descendant.
     ``subprocess.run``'s timeout handling signals only the direct child, so a
     timed-out collection can leave those descendants running on the host
     until the job ends. Starting the wrapper in a new session puts it and
-    every descendant it spawns in one process group, so a timeout can
-    terminate the whole group instead of only the wrapper (POSIX only; see
+    every descendant it spawns in one process group, so a timeout or interrupt
+    can terminate the whole group instead of only the wrapper (POSIX only; see
     ``_SUPPORTS_PROCESS_GROUPS``).
     """
     if post_kill_timeout is None:
@@ -372,18 +388,7 @@ def _run_wrapper(
         try:
             stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            if _SUPPORTS_PROCESS_GROUPS:
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                except OSError:
-                    # The group is already gone, this host's sandboxing
-                    # denies process-group signals outright, or any other
-                    # OS error occurred. Fall back to the single-process
-                    # kill so the wrapper itself is still reaped even
-                    # though descendants may survive.
-                    proc.kill()
-            else:
-                proc.kill()
+            _kill_process_group(proc)
             try:
                 stdout, stderr = proc.communicate(timeout=post_kill_timeout)
             except subprocess.TimeoutExpired as exc:
@@ -407,6 +412,10 @@ def _run_wrapper(
             raise subprocess.TimeoutExpired(
                 argv, timeout, output=stdout, stderr=stderr
             ) from None
+        except BaseException:
+            _kill_process_group(proc)
+            proc.wait()
+            raise
         return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 

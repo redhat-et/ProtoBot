@@ -651,6 +651,26 @@ class CollectionTests(unittest.TestCase):
             second_call.kwargs.get("timeout"),
         )
 
+    def test_wrapper_keyboard_interrupt_kills_process_group_and_reaps_wrapper(
+        self,
+    ) -> None:
+        process = self._fake_process(pid=4242)
+        process.communicate.side_effect = KeyboardInterrupt
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(generator.subprocess, "Popen", return_value=process),
+            patch.object(generator.os, "getpgid", return_value=4242) as getpgid,
+            patch.object(generator.os, "killpg") as killpg,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            generator.collect_associations(Path(tmp), "features")
+
+        getpgid.assert_called_once_with(4242)
+        killpg.assert_called_once_with(4242, generator.signal.SIGKILL)
+        process.wait.assert_called_once()
+        self.assertEqual(1, process.communicate.call_count)
+        self.assertEqual(120, process.communicate.call_args.kwargs.get("timeout"))
+
     def test_slow_wrapper_is_killed_at_the_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
