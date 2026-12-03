@@ -4,18 +4,18 @@
 
 `fullsend github setup <owner/repo> --dry-run` is used for discovery under the
 [upstream data trust boundary](../SKILL.md#upstream-data-trust-boundary).
-The command returns before GitHub writes, and its output lists the files it
-would commit plus their byte sizes. It does not print the file contents or a
-unified diff.
+It returns before GitHub writes; its output lists proposed files and byte
+sizes, not contents or a diff.
 
-The helper reconstructs repository-managed workflow files from the embedded
-scaffold at the exact release tag reported by the active CLI. It currently
-maps:
+The helper reconstructs managed workflow files from the embedded scaffold at
+the active CLI's release tag. It maps:
 
 - `internal/scaffold/fullsend-repo/templates/shim-per-repo.yaml` becomes
   `.github/workflows/fullsend.yaml`.
 - `internal/scaffold/fullsend-repo/.github/workflows/prioritize.yml` becomes
   `.github/workflows/prioritize.yml`.
+- `internal/scaffold/fullsend-repo/templates/fork-pr-per-repo.yaml` becomes
+  `.github/workflows/fullsend-fork-pr.yaml`.
 
 The workflow templates receive the release commit SHA, release tag comment,
 the `per-repo` install mode, and the compiled-in runner image. The helper reads
@@ -24,10 +24,9 @@ source, rather than assigning formatting rules to version ranges. It verifies
 the reconstructed byte count against the CLI dry-run output before printing
 a diff.
 
-The `upgrade-fullsend` skill first checks the installed CLI against the
-selected release and upgrades or isolates it when necessary. The CLI,
-reconstructed templates, harness hashes, and workflow pins use the same
-selected release rather than a fixed version in this skill.
+The `upgrade-fullsend` skill first checks the installed CLI and upgrades or
+isolates it when necessary. The CLI, reconstructed templates, harness hashes,
+and workflow pins use one selected release, not a fixed version.
 
 Unsupported generated paths, rendering rules, or dry-run output contracts stop
 the upgrade, as do reconstructed byte-count mismatches. Inspect the tagged setup

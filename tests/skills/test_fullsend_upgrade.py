@@ -697,6 +697,7 @@ class FullsendSetupPreviewTests(unittest.TestCase):
         output = (
             "Would commit: .github/workflows/fullsend.yaml (1 bytes)\n"
             "Would commit: .github/workflows/prioritize.yml (1 bytes)\n"
+            "Would commit: .github/workflows/fullsend-fork-pr.yaml (1 bytes)\n"
             "Would set repository variables:\n\n"
             "Would set 2 repository secrets:\n"
             "  DEPLOY_TOKEN"
@@ -787,6 +788,7 @@ class FullsendSetupPreviewTests(unittest.TestCase):
         output = (
             "Would commit: .github/workflows/fullsend.yaml (120 bytes)\n"
             "Would commit: .github/workflows/prioritize.yml (240 bytes)\n"
+            "Would commit: .github/workflows/fullsend-fork-pr.yaml (360 bytes)\n"
             "Would set repository variables:\n"
             "  SERVICE_URL = https://example.invalid/api\n\n"
             "  TIMEOUT_SECONDS = 30\n\n"
@@ -812,6 +814,9 @@ class FullsendSetupPreviewTests(unittest.TestCase):
             [
                 setup_preview.PlannedFile(".github/workflows/fullsend.yaml", 120),
                 setup_preview.PlannedFile(".github/workflows/prioritize.yml", 240),
+                setup_preview.PlannedFile(
+                    ".github/workflows/fullsend-fork-pr.yaml", 360
+                ),
             ],
             files,
         )
@@ -993,9 +998,10 @@ class FullsendSetupPreviewTests(unittest.TestCase):
 
         self.assertEqual(" # ", separator)
 
-    def test_render_generated_files_for_both_templates(self) -> None:
+    def test_render_generated_files_for_each_template(self) -> None:
         dispatch_target = ".github/workflows/fullsend.yaml"
         prioritize_target = ".github/workflows/prioritize.yml"
+        stub_target = ".github/workflows/fullsend-fork-pr.yaml"
         dispatch_template = (
             b"uses: __REUSABLE_DISPATCH__\n"
             b"ref: __FULLSEND_AI_REF__\n"
@@ -1007,6 +1013,9 @@ class FullsendSetupPreviewTests(unittest.TestCase):
             b"ref: __FULLSEND_AI_REF__\n"
             b"runner: __GH_RUNNER__\n"
         )
+        stub_template = (
+            b"name: fullsend-fork-pr\nref: __FULLSEND_AI_REF__\nrunner: __GH_RUNNER__\n"
+        )
         version = "v1.2.3"
         workflow_sha = "a" * 40
         ref = f"{workflow_sha} # {version}"
@@ -1014,7 +1023,7 @@ class FullsendSetupPreviewTests(unittest.TestCase):
         with patch.object(
             setup_preview,
             "fetch_bytes",
-            side_effect=[dispatch_template, prioritize_template],
+            side_effect=[dispatch_template, prioritize_template, stub_template],
         ):
             dispatch = setup_preview.render_generated_file(
                 dispatch_target,
@@ -1026,6 +1035,14 @@ class FullsendSetupPreviewTests(unittest.TestCase):
             )
             prioritize = setup_preview.render_generated_file(
                 prioritize_target,
+                version,
+                workflow_sha,
+                "ubuntu-latest",
+                " # ",
+                timeout=5.0,
+            )
+            stub = setup_preview.render_generated_file(
+                stub_target,
                 version,
                 workflow_sha,
                 "ubuntu-latest",
@@ -1048,8 +1065,14 @@ class FullsendSetupPreviewTests(unittest.TestCase):
             f"ref: {ref}\n"
             "runner: ubuntu-latest\n"
         ).encode("utf-8")
+        expected_stub = (
+            setup_preview.managed_header(stub_target) + "name: fullsend-fork-pr\n"
+            f"ref: {ref}\n"
+            "runner: ubuntu-latest\n"
+        ).encode("utf-8")
         self.assertEqual(expected_dispatch, dispatch)
         self.assertEqual(expected_prioritize, prioritize)
+        self.assertEqual(expected_stub, stub)
 
     def test_preview_rejects_reconstructed_byte_count_mismatch(self) -> None:
         generated = b"generated"

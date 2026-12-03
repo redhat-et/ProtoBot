@@ -17,8 +17,8 @@ not invoke this skill. When upgrading another repository, do not copy this
 skill into that repository's `.agents/skills/`.
 
 Use this skill to upgrade the Fullsend CLI and a repository's Fullsend
-integration to a selected release. Every upgrade synchronizes both generated
-workflow files and every discovered integrity pin to that release. The bundled
+integration to a selected release. Every upgrade synchronizes every generated
+workflow file and every discovered integrity pin to that release. The bundled
 pin updater changes only:
 
 - `base:` URLs in `.fullsend/harness/*.yaml` or `.yml`, using the SHA-256 of
@@ -150,7 +150,7 @@ python3 "$FULLSEND_SKILL_DIR/scripts/show_fullsend_setup_diff.py" \
 ```
 
 The helper invokes `fullsend github setup <target> --dry-run`, reconstructs
-both upstream-generated workflow files for the selected release, verifies
+every upstream-generated workflow file for the selected release, verifies
 their byte counts, and prints the raw output, complete unified diff, and
 settings report. Never invoke setup without `--dry-run`. It reconstructs
 upstream templates only. Review the complete current-versus-generated diff,
@@ -159,9 +159,9 @@ addition unless its removal is explicitly approved; never silently delete
 local behavior. See the [workflow synchronization
 contract](references/github-setup.md#generated-workflow-synchronization) for
 ProtoBot's `stop-fix` job and dispatch customizations. Do not apply ProtoBot's
-dispatch rules verbatim to another repository. Both generated workflow files
+dispatch rules verbatim to another repository. Every generated workflow file
 and the complete set of integrity pins are required upgrade changes.
-Synchronize both workflows to the selected-release content while retaining
+Synchronize every workflow to the selected-release content while retaining
 reviewed local additions.
 
 Review repository settings separately. Follow
