@@ -947,3 +947,40 @@ Affected files are `AGENTS.md` (local rehearsal requirement when editing
 under `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
 describes the gate rehearsal or the rehearsal `PATH`. Therefore, no
 architecture document changes accompany this amendment.
+
+## Amendment (December 2026, #380)
+
+**[Amended December 2026, #380]**
+
+Issue #380 establishes thin GitHub workflow bindings and selects `ci/Makefile`
+as the task runner and `ci/run.py` as the task entry point.
+
+The December 2026 (#671) amendment expected `scripts/rehearse_gate.py` to move
+to the `ci/` location when issue #380 landed. Instead,
+`scripts/rehearse_gate.py` and `scripts/test_rehearse_gate.py` stay in
+`scripts/`. The `rehearse-gate` task in `ci/Makefile` and `ci/run.py` runs
+`scripts/check_gate_invariant.py`, then `scripts/rehearse_gate.py`. That design
+keeps the rehearsal code path identical for CI and developers.
+
+In `.github/workflows/ci-workflow.yaml`, the `gate-rehearsal` job now calls
+`make -f ci/Makefile rehearse-gate` instead of running the scripts directly. The
+`pre-commit`, `validator`, and `evidence` jobs also call `ci/` tasks (`lint`,
+`validate`, and `evidence`). The `split-gate` job calls `make -f ci/Makefile
+profile`.
+
+Rationale: Keeping the rehearsal script in `scripts/` avoids moving an existing
+gate-checked module and its tests while delegating workflow execution to `ci/`.
+The task reference is `ci/README.md`.
+
+No document under `docs/architecture/`, `docs/architecture.md`, or
+`docs/vision.md` changes, because this amendment only records the selected
+task-runner location.
+
+## Amendment (December 2026, #380 job list)
+
+**[Amended December 2026]**
+
+The job list in the December 2026 (#380) amendment also includes
+`go-module-checks`, which calls the `go-module` task. The `ci-success` job
+calls the `aggregate` task and accepts the expected specification-profile
+skips.

@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""Run one repository CI task.
+
+The ``ci/Makefile`` targets delegate here so the workflow files stay
+thin event bindings. Every task runs from the repository root and uses
+only the Python standard library plus repository modules.
+
+Tasks:
+
+``classify``
+    Print the changed paths grouped by taxonomy class.
+``profile``
+    Print the selected check profile and write it to ``$GITHUB_OUTPUT``
+    when that variable is set. Fail on a mixed diff.
+``lint``, ``validate``, ``test``, ``evidence``
+    Run the existing repository scripts with the current interpreter.
+``rehearse-gate``
+    Run the gate invariant check, then the gate rehearsal.
+
+``profile`` and ``classify`` read the comparison base from
+``PROTOBOT_SPLIT_GATE_BASE``, then ``GITHUB_BASE_SHA``. Outside CI,
+they fall back to ``scripts.git_base.resolve_comparison_base``. They
+fail closed when no base resolves; they never compare a tree with
+itself silently.
+
+The test and evidence tasks receive no credential from this module.
+They inherit only the environment the caller supplies, which the
+workflow keeps free of repository secrets and coordinator tokens.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from ci import aggregate, go_module
+from scripts import git_base
+from scripts.ci import ci_is_enabled
+
+SPLIT_GATE_BASE_ENV = "PROTOBOT_SPLIT_GATE_BASE"
+GITHUB_BASE_ENV = "GITHUB_BASE_SHA"
+CLASSES = ("specification", "process", "implementation")
+SPLIT_GATE_PACKAGE = "./cmd/split-gate"
+VALIDATOR_MODULE = REPO_ROOT / "validator"
+
+
+class TaskError(Exception):
+    """A configuration or environment problem that prevents a task."""
+
+
+def comparison_base(environ: Mapping[str, str] | None = None) -> str:
+    """Return the comparison base for the split gate, or raise.
+
+    The explicit split-gate override wins, then the workflow's
+    ``GITHUB_BASE_SHA``. Outside CI the shared resolver supplies a
+    default. Nothing resolving is a failure: a silent self-comparison
+    would select the implementation profile regardless of the diff.
+    """
+    env = os.environ if environ is None else environ
+    for name in (SPLIT_GATE_BASE_ENV, GITHUB_BASE_ENV):
+        value = env.get(name, "").strip()
+        if value:
+            return value
+    if not ci_is_enabled(env):
+        base, _is_head = git_base.resolve_comparison_base(REPO_ROOT, env=dict(env))
+        if base:
+            return base
+    raise TaskError(
+        "no comparison base resolved; set "
+        f"{SPLIT_GATE_BASE_ENV} or {GITHUB_BASE_ENV}, or run outside CI "
+        "where a default branch resolves"
+    )
+
+
+def is_self_comparison(base: str) -> bool:
+    """Return whether *base* resolves to the same commit as HEAD."""
+    base_commit = git_base.git_commit_sha(REPO_ROOT, base)
+    head_commit = git_base.git_commit_sha(REPO_ROOT, "HEAD")
+    return base_commit is not None and base_commit == head_commit
+
+
+def split_gate_command(base: str) -> list[str]:
+    """Return the split-gate command for *base*."""
+    command = [
+        "go",
+        "run",
+        "-mod=vendor",
+        SPLIT_GATE_PACKAGE,
+        "--target",
+        str(REPO_ROOT),
+        "--base",
+        base,
+    ]
+    if is_self_comparison(base):
+        command.append("--allow-self-comparison")
+    return command
+
+
+def _run_split_gate(
+    base: str, environ: Mapping[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run the split-gate CLI and capture its JSON output."""
+    env = dict(environ)
+    env["GOWORK"] = "off"
+    return subprocess.run(
+        split_gate_command(base),
+        cwd=str(VALIDATOR_MODULE),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _run_command(command: list[str], environ: Mapping[str, str]) -> int:
+    """Run one task command in the repository root and return its status."""
+    return subprocess.run(
+        command,
+        cwd=str(REPO_ROOT),
+        env=dict(environ),
+        check=False,
+    ).returncode
+
+
+def _forward_diagnostics(stderr, result: subprocess.CompletedProcess[str]) -> None:
+    """Forward the split-gate diagnostic stream."""
+    if result.stderr:
+        stderr.write(result.stderr)
+
+
+def _failure_detail(result: subprocess.CompletedProcess[str]) -> str:
+    """Return the split-gate stderr text, or its exit status."""
+    detail = result.stderr.strip()
+    if detail:
+        return detail
+    return f"split-gate exited with status {result.returncode}"
+
+
+def _decode(result: subprocess.CompletedProcess[str]) -> dict:
+    """Decode the split-gate JSON object or raise.
+
+    ``go run`` maps a child exit 2 to exit 1, so the JSON document is
+    the authority for the mixed-diff decision. Invalid output names the
+    split-gate diagnostic stream so the caller sees the real failure.
+    A failed process with no stdout is a usage or Git error, not a JSON
+    decode error, so report its diagnostic directly.
+    """
+    if result.returncode != 0 and not result.stdout.strip():
+        raise TaskError(_failure_detail(result))
+    try:
+        document = json.loads(result.stdout)
+    except (json.JSONDecodeError, TypeError) as error:
+        raise TaskError(
+            f"cannot decode split-gate output: {error}: {_failure_detail(result)}"
+        ) from error
+    if not isinstance(document, dict):
+        raise TaskError(
+            f"split-gate output is not a JSON object: {_failure_detail(result)}"
+        )
+    if not isinstance(document.get("paths"), Mapping):
+        raise TaskError(
+            f"split-gate output paths is not a mapping: {_failure_detail(result)}"
+        )
+    return document
+
+
+def format_classification(document: Mapping) -> str:
+    """Return the classification grouped by taxonomy class."""
+    lines: list[str] = []
+    paths = document["paths"]
+    for class_name in CLASSES:
+        lines.append(f"{class_name}:")
+        for path in paths.get(class_name, []):
+            lines.append(f"  {path}")
+    return "\n".join(lines) + "\n"
+
+
+def classify(environ, stdout, stderr) -> int:
+    """Print the changed paths grouped by taxonomy class."""
+    base = comparison_base(environ)
+    result = _run_split_gate(base, environ)
+    _forward_diagnostics(stderr, result)
+    document = _decode(result)
+    stdout.write(format_classification(document))
+    if document.get("mixed"):
+        return 1
+    if result.returncode != 0:
+        raise TaskError(f"split-gate failed: {_failure_detail(result)}")
+    return 0
+
+
+def profile(environ, stdout, stderr) -> int:
+    """Print and publish the selected check profile."""
+    base = comparison_base(environ)
+    result = _run_split_gate(base, environ)
+    _forward_diagnostics(stderr, result)
+    document = _decode(result)
+    if document.get("mixed"):
+        stdout.write(format_classification(document))
+        return 1
+    if result.returncode != 0:
+        raise TaskError(f"split-gate failed: {_failure_detail(result)}")
+    value = document.get("profile", "")
+    line = f"profile={value}\n"
+    stdout.write(line)
+    destination = environ.get("GITHUB_OUTPUT", "").strip()
+    if destination:
+        try:
+            with open(destination, "a", encoding="utf-8") as handle:
+                handle.write(line)
+        except OSError as error:
+            stderr.write(f"ci/run.py: cannot write {destination}: {error}\n")
+            return 2
+    return 0
+
+
+def lint(environ, stdout, stderr) -> int:
+    """Run the repository lint wrapper over the CI configuration."""
+    del stdout, stderr
+    return _run_command(
+        [sys.executable, "scripts/lint.py", "--all-files", "--online-if-ci"],
+        environ,
+    )
+
+
+def validate(environ, stdout, stderr) -> int:
+    """Run the V2 specification validator."""
+    del stdout, stderr
+    return _run_command([sys.executable, "scripts/check_spec_validator.py"], environ)
+
+
+def test(environ, stdout, stderr) -> int:
+    """Run the Gherkin suite and optional association report."""
+    del stdout, stderr
+    command = [sys.executable, "scripts/run_gherkin_tests.py"]
+    report = environ.get("GHERKIN_REPORT", "").strip()
+    if report:
+        command.extend(["--out", report])
+    return _run_command(command, environ)
+
+
+def evidence(environ, stdout, stderr) -> int:
+    """Generate the requirement evidence report."""
+    del stdout, stderr
+    destination = environ.get("EVIDENCE_REPORT", "").strip() or "evidence-report.json"
+    return _run_command(
+        [
+            sys.executable,
+            "scripts/generate_evidence_report.py",
+            "--out",
+            destination,
+        ],
+        environ,
+    )
+
+
+def _resolve_executable(value: str, environ: Mapping[str, str]) -> str:
+    """Return the PATH-resolved executable, or the original value."""
+    found = shutil.which(value, path=environ.get("PATH", os.defpath))
+    return found if found is not None else value
+
+
+def rehearse_gate(environ, stdout, stderr) -> int:
+    """Check the gate invariant, then rehearse the gate."""
+    del stdout, stderr
+    python_override = environ.get("GATE_PYTHON", "").strip()
+    pre_commit_override = environ.get("GATE_PRE_COMMIT", "").strip()
+    gate_python = _resolve_executable(python_override or "python3", environ)
+    gate_pre_commit = _resolve_executable(pre_commit_override or "pre-commit", environ)
+    invariant = _run_command([gate_python, "scripts/check_gate_invariant.py"], environ)
+    if invariant != 0:
+        return invariant
+    command = [gate_python, "scripts/rehearse_gate.py"]
+    if python_override or pre_commit_override:
+        command.extend(["--pre-commit", gate_pre_commit])
+    if python_override:
+        command.extend(["--python", gate_python])
+    return _run_command(command, environ)
+
+
+def go_module_task(environ, stdout, stderr) -> int:
+    """Run the shared checks for the requested Go module."""
+    module = environ.get("PROTOBOT_GO_MODULE", "")
+    if not module.strip():
+        raise TaskError("PROTOBOT_GO_MODULE is required")
+    try:
+        return go_module.run_checks(
+            REPO_ROOT,
+            module,
+            stdout=stdout,
+            stderr=stderr,
+            environ=environ,
+        )
+    except go_module.ModuleError as error:
+        raise TaskError(str(error)) from error
+
+
+def discover(environ, stdout, stderr) -> int:
+    """Discover Go modules and publish the JSON matrix output."""
+    result = subprocess.run(
+        [sys.executable, "scripts/discover_go_modules.py"],
+        cwd=str(REPO_ROOT),
+        env=dict(environ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.stderr:
+        stderr.write(result.stderr)
+    if result.returncode != 0:
+        return result.returncode
+    line = f"modules={result.stdout.strip()}\n"
+    destination = environ.get("GITHUB_OUTPUT", "").strip()
+    if destination:
+        try:
+            with open(destination, "a", encoding="utf-8") as handle:
+                handle.write(line)
+        except OSError as error:
+            raise TaskError(f"cannot write {destination}: {error}") from error
+    else:
+        stdout.write(line)
+    return 0
+
+
+def aggregate_task(environ, stdout, stderr) -> int:
+    """Evaluate the ci-success aggregate gate."""
+    del stderr
+    try:
+        return aggregate.evaluate(environ, stdout)
+    except aggregate.AggregateError as error:
+        raise TaskError(str(error)) from error
+
+
+TASKS: dict[str, Callable] = {
+    "classify": classify,
+    "profile": profile,
+    "lint": lint,
+    "validate": validate,
+    "test": test,
+    "evidence": evidence,
+    "rehearse-gate": rehearse_gate,
+    "discover": discover,
+    "go-module": go_module_task,
+    "aggregate": aggregate_task,
+}
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    environ: Mapping[str, str] | None = None,
+    stdout=None,
+    stderr=None,
+) -> int:
+    """Run one task named by the first argument and return its status."""
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    env = dict(os.environ) if environ is None else environ
+    out = sys.stdout if stdout is None else stdout
+    err = sys.stderr if stderr is None else stderr
+
+    if not arguments:
+        err.write("ci/run.py: task name is required\n")
+        return 2
+    task_name = arguments[0]
+    task = TASKS.get(task_name)
+    if task is None:
+        err.write(f"ci/run.py: unknown task {task_name!r}\n")
+        return 2
+    if len(arguments) > 1:
+        err.write("ci/run.py: unexpected arguments: " + " ".join(arguments[1:]) + "\n")
+        return 2
+    try:
+        return task(env, out, err)
+    except TaskError as error:
+        err.write(f"ci/run.py: {error}\n")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -5,15 +5,13 @@ requirements and extracts their `@req:<ID>` associations and recorded
 execution status, as described in
 [`docs/architecture/ProtoBotV2.md`][protobotv2] ("Tests and requirement
 evidence report", Appendix B). (ADR-0004 records V2 adoption and Open
-Question 1.) CI runs the shared Go module checks for this module:
-`gofmt`, `golangci-lint`, `go vet`, and unit tests.
-`scripts/discover_go_modules.py` discovers every Go module in the tree
-except the `tests/lint/fixtures` test data, and the `go-module-checks`
-matrix job in `.github/workflows/ci-workflow.yaml` runs those checks for
-each one. A new module needs no edit to that workflow file for the shared
-checks (issue #628). The CI `evidence` job invokes the runner through
-`scripts/generate_evidence_report.py`; thinner workflow task separation
-remains issue #380.
+Question 1.) `scripts/discover_go_modules.py` discovers every Go module in
+the tree except the `tests/lint/fixtures` test data, and the
+`go-module-checks` matrix job in `.github/workflows/ci-workflow.yaml` runs
+the shared checks for each one. A new module needs no edit to that workflow
+file for the shared checks (issue #628). The CI `evidence` job invokes the
+runner through the `ci/` evidence task and
+`scripts/generate_evidence_report.py`. `ci/README.md` documents the tasks.
 
 [protobotv2]: ../../docs/architecture/ProtoBotV2.md
 

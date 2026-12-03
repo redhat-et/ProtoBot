@@ -1277,42 +1277,79 @@ def _direct_run_invocations(commands: list[str]) -> list[str]:
     ]
 
 
-def _command_arguments(command: str) -> list[str]:
-    """Return the shell arguments of one ``run:`` command."""
-    try:
-        return shlex.split(command)
-    except ValueError:
-        return command.split()
+_SHELL_SEPARATORS = frozenset((";", "&&", "||", "|", "&"))
 
 
-def _script_invocations(commands: list[str], script: str) -> list[list[str]]:
-    """Return the argument lists that run *script* through ``python3``.
+def _task_invocation(arguments: list[str], target: str) -> list[str] | None:
+    """Return *arguments* when they run *target* through ``ci/Makefile``."""
+    make_at = None
+    for index, argument in enumerate(arguments):
+        if argument == "make":
+            make_at = index
+            break
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argument) is None:
+            return None
+    if make_at is None:
+        return None
+    rest = arguments[make_at + 1 :]
+    if rest[:3] != ["-f", "ci/Makefile", target]:
+        return None
+    return arguments
 
-    A command counts only when ``python3`` is the executable and *script*
-    is its first argument. The executable and the script are checked as
-    arguments, so a command that merely echoes or prints the path does
-    not satisfy a contract that requires the script to run.
+
+def _make_task_invocations(commands: list[str], target: str) -> list[list[str]]:
+    """Return the arguments that run *target* through ``ci/Makefile``.
+
+    Each command is split into shell command segments, so a compound
+    command counts every invocation. The ``make`` token may be first or
+    follow environment assignments (``FOO=bar make ...``). The
+    ``-f ci/Makefile <target>`` sequence must be the leading make
+    arguments, so a command that merely echoes or prints the task does
+    not count.
     """
     invocations: list[list[str]] = []
     for command in commands:
-        arguments = _command_arguments(command)
-        if len(arguments) < 2:
+        try:
+            lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+        except ValueError:
             continue
-        if Path(arguments[0]).name != "python3":
-            continue
-        if arguments[1] != script:
-            continue
-        invocations.append(arguments)
+        segments: list[list[str]] = [[]]
+        for token in tokens:
+            if token in _SHELL_SEPARATORS:
+                segments.append([])
+            else:
+                segments[-1].append(token)
+        for segment in segments:
+            invocation = _task_invocation(segment, target)
+            if invocation is not None:
+                invocations.append(invocation)
     return invocations
 
 
-def _flag_values(arguments: list[str], flag: str) -> list[str]:
-    """Return every value that *flag* carries in *arguments*."""
-    return [
-        arguments[index + 1]
-        for index, argument in enumerate(arguments)
-        if argument == flag and index + 1 < len(arguments)
-    ]
+class MakeTaskInvocationTests(unittest.TestCase):
+    def test_leading_environment_assignment_is_one_invocation(self) -> None:
+        invocations = _make_task_invocations(
+            ["FOO=bar make -f ci/Makefile rehearse-gate"], "rehearse-gate"
+        )
+        self.assertEqual(
+            [["FOO=bar", "make", "-f", "ci/Makefile", "rehearse-gate"]],
+            invocations,
+        )
+
+    def test_compound_command_counts_each_invocation(self) -> None:
+        invocations = _make_task_invocations(
+            ["make -f ci/Makefile rehearse-gate ; make -f ci/Makefile rehearse-gate"],
+            "rehearse-gate",
+        )
+        self.assertEqual(2, len(invocations))
+
+    def test_quoted_separator_does_not_split(self) -> None:
+        invocations = _make_task_invocations(
+            ['make -f ci/Makefile rehearse-gate "a;b"'], "rehearse-gate"
+        )
+        self.assertEqual(1, len(invocations))
 
 
 class DirectPreCommitRunMatcherTests(unittest.TestCase):
@@ -1520,26 +1557,40 @@ class SplitJobTests(unittest.TestCase):
 
 
 class CiWorkflowContractTests(unittest.TestCase):
-    """The CI pre-commit job uses the wrapper as its lint entrypoint.
+    """The CI workflow binds its jobs to the ``ci/`` task layer.
 
     Every assertion inspects the executed ``run:`` command lines, not
     the raw file text, so comments and step names cannot satisfy it.
     No workflow file invokes ``pre-commit run`` directly: the
-    ``gate-rehearsal`` job (ADR-0005 Decision item 3) runs
-    ``scripts/rehearse_gate.py`` instead, and that script owns the two
-    runs and every environment guard. The guards themselves are unit
-    tested in ``scripts/test_rehearse_gate.py``.
+    ``gate-rehearsal`` job (ADR-0005 Decision item 3) runs the
+    ``ci/`` rehearsal task instead, and that task runs
+    ``scripts/rehearse_gate.py``, which owns the two runs and every
+    environment guard. The guards themselves are unit tested in
+    ``scripts/test_rehearse_gate.py``; the task invocation is unit
+    tested in ``ci/test_run.py``.
     """
 
     _GATE_REHEARSAL_JOB = "gate-rehearsal"
     _PRE_COMMIT_JOB = "pre-commit"
+    _VALIDATOR_JOB = "validator"
+    _EVIDENCE_JOB = "evidence"
+    _SPLIT_GATE_JOB = "split-gate"
+    _DISCOVER_JOB = "discover-go-modules"
+    _GO_MODULE_CHECKS_JOB = "go-module-checks"
+    _SCM_JOB = "scm"
+    _WMS_JOB = "wms"
     _CI_SUCCESS_JOB = "ci-success"
     _FULLSEND_PIN_COMMAND = (
         "python3 scripts/lint.py --print-fullsend-pre-commit-version"
     )
-    _REHEARSAL_SCRIPT = "scripts/rehearse_gate.py"
+    _LINT_TASK = "make -f ci/Makefile lint"
     _REHEARSAL_PYTHON = "$RUNNER_TEMP/gate-venv/bin/python3"
     _REHEARSAL_PRE_COMMIT = "$RUNNER_TEMP/gate-venv/bin/pre-commit"
+    _PROFILE_CONDITION = (
+        "needs.split-gate.outputs.profile == 'implementation' || "
+        "github.ref == format('refs/heads/{0}', "
+        "github.event.repository.default_branch)"
+    )
 
     # The base exports the pre-commit job must wire (ADR-0005
     # Base-aware validation). The select step's id is free; the
@@ -1574,6 +1625,12 @@ class CiWorkflowContractTests(unittest.TestCase):
             _join_continuations(group)
             for group in _run_commands_by_step(self.rehearsal_text)
         ]
+
+    def _step_text(self, job_id: str, step_name: str) -> str:
+        """Return the job text from *step_name* to the end of the job."""
+        job_text = _split_job(self.text, job_id)[0]
+        marker = f"name: {step_name}"
+        return job_text[job_text.index(marker) :]
 
     def test_no_workflow_invokes_pre_commit_run_directly(self) -> None:
         # No job in any workflow may invoke pre-commit run directly.
@@ -1653,49 +1710,44 @@ class CiWorkflowContractTests(unittest.TestCase):
         self.assertEqual(1, len(direct_runs))
         self.assertEqual(2, len(_direct_run_invocations(direct_runs)))
 
-    def test_gate_rehearsal_invokes_the_rehearsal_script_once(self) -> None:
-        invocations = _script_invocations(
-            self.rehearsal_commands, self._REHEARSAL_SCRIPT
-        )
+    def test_gate_rehearsal_invokes_the_ci_task_once(self) -> None:
+        # The job delegates the invariant check and the rehearsal to
+        # one ci/ task step, so the workflow cannot drift from the
+        # command developers run locally.
+        invocations = _make_task_invocations(self.rehearsal_commands, "rehearse-gate")
         self.assertEqual(1, len(invocations), invocations)
-        arguments = invocations[0]
-        self.assertEqual(self._REHEARSAL_PYTHON, arguments[0])
-        self.assertEqual([self._REHEARSAL_PYTHON], _flag_values(arguments, "--python"))
-        self.assertEqual(
-            [self._REHEARSAL_PRE_COMMIT], _flag_values(arguments, "--pre-commit")
-        )
+
+    def test_gate_rehearsal_passes_the_gate_tool_paths(self) -> None:
+        arguments = _make_task_invocations(self.rehearsal_commands, "rehearse-gate")[0]
+        self.assertIn(f"GATE_PYTHON={self._REHEARSAL_PYTHON}", arguments)
+        self.assertIn(f"GATE_PRE_COMMIT={self._REHEARSAL_PRE_COMMIT}", arguments)
 
     def test_gate_rehearsal_has_one_rehearsal_run_step(self) -> None:
-        # Exactly one `run:` step in gate-rehearsal invokes the
-        # rehearsal script. The job's other steps install the pinned
-        # pre-commit and check the gate invariant; neither runs the
-        # gate.
+        # Exactly one `run:` step in gate-rehearsal invokes the ci/
+        # rehearsal task. The job's other steps install the pinned
+        # pre-commit; that step does not run the gate.
         rehearsal_steps = [
             step
             for step in self._rehearsal_steps()
-            if _script_invocations(step, self._REHEARSAL_SCRIPT)
+            if _make_task_invocations(step, "rehearse-gate")
         ]
         self.assertEqual(1, len(rehearsal_steps))
 
-    def test_a_command_that_only_echoes_the_script_path_does_not_satisfy(
-        self,
-    ) -> None:
-        # A `run:` command that merely prints the script path is not a
-        # rehearsal invocation: the executable, the script argument, and
-        # the flags must be command arguments.
+    def test_a_command_that_only_echoes_the_task_does_not_satisfy(self) -> None:
+        # A `run:` command that merely prints the task name is not a
+        # rehearsal invocation: the make executable and its arguments
+        # must be command arguments.
         workflow = (
             "jobs:\n"
             "  gate-rehearsal:\n"
             "    steps:\n"
-            "      - name: Print the path\n"
-            "        run: echo scripts/rehearse_gate.py\n"
-            "      - name: Print the path from python\n"
-            "        run: python3 -c 'print(\"scripts/rehearse_gate.py\")'\n"
+            "      - name: Print the task\n"
+            "        run: echo make -f ci/Makefile rehearse-gate\n"
         )
         job, _rest = _split_job(workflow, self._GATE_REHEARSAL_JOB)
         self.assertEqual(
             [],
-            _script_invocations(_run_commands_joined(job), self._REHEARSAL_SCRIPT),
+            _make_task_invocations(_run_commands_joined(job), "rehearse-gate"),
         )
 
     def test_gate_rehearsal_does_not_read_the_ci_configuration(self) -> None:
@@ -1758,11 +1810,7 @@ class CiWorkflowContractTests(unittest.TestCase):
         # declaring the dependency, so the job installs both pins for
         # python3 (venv or equivalent) before scripts/lint.py runs.
         commands = _job_commands(self.text, self._PRE_COMMIT_JOB)
-        lint_at = next(
-            index
-            for index, command in enumerate(commands)
-            if command == "python3 scripts/lint.py --all-files --online-if-ci"
-        )
+        lint_at = commands.index(self._LINT_TASK)
         for pin in ("pyyaml==6.0.3", "jsonschema==4.25.1"):
             with self.subTest(pin=pin):
                 install_at = [
@@ -1790,7 +1838,7 @@ class CiWorkflowContractTests(unittest.TestCase):
         self.assertIn("python3 scripts/select_comparison_base.py", commands)
         self.assertLess(
             commands.index("python3 scripts/select_comparison_base.py"),
-            commands.index("python3 scripts/lint.py --all-files --online-if-ci"),
+            commands.index(self._LINT_TASK),
         )
         job_text = _without_yaml_comments(
             _split_job(self.text, self._PRE_COMMIT_JOB)[0]
@@ -1838,38 +1886,43 @@ class CiWorkflowContractTests(unittest.TestCase):
             with self.subTest(configuration=configuration):
                 self.assertIn(configuration, key)
 
-    def test_ci_success_needs_gate_rehearsal(self) -> None:
+    def test_ci_success_needs_gate_rehearsal_and_split_gate(self) -> None:
         job_text = _split_job(self.text, self._CI_SUCCESS_JOB)[0]
         self.assertIn("- gate-rehearsal", job_text)
+        self.assertIn("- split-gate", job_text)
         self.assertLess(
             job_text.index("needs:"),
             job_text.index("- gate-rehearsal"),
         )
-
-    def test_run_step_invokes_the_wrapper(self) -> None:
-        # Scoped to the pre-commit job: a wrapper command in another
-        # job must not satisfy this contract.
-        self.assertIn(
-            "python3 scripts/lint.py --all-files --online-if-ci",
-            _job_commands(self.text, self._PRE_COMMIT_JOB),
+        self.assertLess(
+            job_text.index("needs:"),
+            job_text.index("- split-gate"),
         )
 
-    def test_wrapper_command_in_another_job_does_not_satisfy_the_contract(self) -> None:
-        # Only the pre-commit job is checked, so the wrapper command
-        # in a different job cannot satisfy the contract above.
+    def test_run_step_invokes_the_ci_lint_task(self) -> None:
+        # Scoped to the pre-commit job: a lint task in another job must
+        # not satisfy this contract.
+        invocations = _make_task_invocations(
+            _job_commands(self.text, self._PRE_COMMIT_JOB), "lint"
+        )
+        self.assertEqual(1, len(invocations), invocations)
+
+    def test_lint_task_in_another_job_does_not_satisfy_the_contract(self) -> None:
+        # Only the pre-commit job is checked, so the lint task in a
+        # different job cannot satisfy the contract above.
         workflow = (
             "jobs:\n"
             "  other:\n"
             "    steps:\n"
-            "      - name: Run the wrapper\n"
-            "        run: python3 scripts/lint.py --all-files --online-if-ci\n"
+            "      - name: Run the lint task\n"
+            "        run: make -f ci/Makefile lint\n"
             "  pre-commit:\n"
             "    steps:\n"
-            "      - name: Not the wrapper\n"
-            "        run: echo no wrapper here\n"
+            "      - name: Not the lint task\n"
+            "        run: echo no lint task here\n"
         )
         self.assertNotIn(
-            "python3 scripts/lint.py --all-files --online-if-ci",
+            self._LINT_TASK,
             _job_commands(workflow, self._PRE_COMMIT_JOB),
         )
 
@@ -1882,6 +1935,98 @@ class CiWorkflowContractTests(unittest.TestCase):
 
     def test_pre_commit_gc_step_is_present(self) -> None:
         self.assertIn("pre-commit gc", self.commands)
+
+    def test_validator_job_invokes_the_ci_validate_task(self) -> None:
+        invocations = _make_task_invocations(
+            _job_commands(self.text, self._VALIDATOR_JOB), "validate"
+        )
+        self.assertEqual(1, len(invocations), invocations)
+
+    def test_evidence_job_invokes_the_ci_evidence_task(self) -> None:
+        invocations = _make_task_invocations(
+            _job_commands(self.text, self._EVIDENCE_JOB), "evidence"
+        )
+        self.assertEqual(1, len(invocations), invocations)
+
+    def test_split_gate_job_invokes_the_ci_profile_task(self) -> None:
+        invocations = _make_task_invocations(
+            _job_commands(self.text, self._SPLIT_GATE_JOB), "profile"
+        )
+        self.assertEqual(1, len(invocations), invocations)
+
+    def test_split_gate_job_binds_the_comparison_base(self) -> None:
+        job_text = _without_yaml_comments(
+            _split_job(self.text, self._SPLIT_GATE_JOB)[0]
+        )
+        self.assertRegex(
+            job_text,
+            r"PROTOBOT_SPLIT_GATE_BASE: \$\{\{ steps\.base\.outputs\."
+            r"exact_base \|\| steps\.base\.outputs\.merge_base \}\}",
+        )
+
+    def test_discover_go_modules_invokes_the_ci_discover_task(self) -> None:
+        invocations = _make_task_invocations(
+            _job_commands(self.text, self._DISCOVER_JOB), "discover"
+        )
+        self.assertEqual(1, len(invocations), invocations)
+
+    def test_go_module_checks_invokes_the_ci_go_module_task(self) -> None:
+        invocations = _make_task_invocations(
+            _job_commands(self.text, self._GO_MODULE_CHECKS_JOB), "go-module"
+        )
+        self.assertEqual(1, len(invocations), invocations)
+
+    def test_go_module_checks_no_longer_uses_the_composite_action(self) -> None:
+        job_text = _split_job(self.text, self._GO_MODULE_CHECKS_JOB)[0]
+        self.assertNotIn("./.github/actions/check-go-module", job_text)
+
+    def test_implementation_jobs_carry_the_profile_condition(self) -> None:
+        for job in (
+            self._DISCOVER_JOB,
+            self._GO_MODULE_CHECKS_JOB,
+            self._EVIDENCE_JOB,
+        ):
+            with self.subTest(job=job):
+                job_text = _without_yaml_comments(_split_job(self.text, job)[0])
+                self.assertIn(self._PROFILE_CONDITION, job_text)
+
+    def test_always_running_jobs_have_no_profile_condition(self) -> None:
+        for job in (
+            self._PRE_COMMIT_JOB,
+            self._VALIDATOR_JOB,
+            self._SPLIT_GATE_JOB,
+            self._GATE_REHEARSAL_JOB,
+            self._SCM_JOB,
+            self._WMS_JOB,
+        ):
+            with self.subTest(job=job):
+                job_text = _split_job(self.text, job)[0]
+                self.assertNotIn("needs.split-gate.outputs.profile", job_text)
+
+    def test_ci_success_invokes_the_ci_aggregate_task(self) -> None:
+        invocations = _make_task_invocations(
+            _job_commands(self.text, self._CI_SUCCESS_JOB), "aggregate"
+        )
+        self.assertEqual(1, len(invocations), invocations)
+
+    def test_ci_success_passes_the_aggregate_inputs(self) -> None:
+        job_text = _without_yaml_comments(
+            _split_job(self.text, self._CI_SUCCESS_JOB)[0]
+        )
+        for binding in (
+            "PROFILE: ${{ needs.split-gate.outputs.profile }}",
+            "REF: ${{ github.ref }}",
+            "DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}",
+            "NEEDS_JSON: ${{ toJSON(needs) }}",
+        ):
+            with self.subTest(binding=binding):
+                self.assertIn(binding, job_text)
+
+    def test_evidence_upload_keeps_if_always(self) -> None:
+        # The upload step is the last step in the evidence job, so the
+        # text from its name to the end of the job is scoped correctly.
+        step_text = self._step_text(self._EVIDENCE_JOB, "Upload evidence report")
+        self.assertIn("if: always()", step_text)
 
 
 class CheckScriptCliCompatibilityTests(unittest.TestCase):

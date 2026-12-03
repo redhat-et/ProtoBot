@@ -52,8 +52,9 @@ The copy's own hooks directory is removed and ``core.hooksPath``,
 ``core.fsmonitor``, and ``core.worktree`` are unset as a second line of
 defence.
 
-The script is expected to move to ``ci/`` when issue #380 (thin
-workflows) lands.
+The ``rehearse-gate`` task in ``ci/Makefile`` runs this script. The
+script stays in ``scripts/`` so the gate checks and their tests stay
+together.
 
 Usage::
 
