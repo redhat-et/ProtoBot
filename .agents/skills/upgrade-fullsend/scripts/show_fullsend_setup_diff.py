@@ -81,6 +81,13 @@ TEMPLATE_BY_TARGET: dict[str, tuple[str, str]] = {
     ),
 }
 
+# Managed paths that only exist in Fullsend releases at or above this version.
+# A target version older than the listed minimum never reports the path in
+# `fullsend github setup --dry-run`, so it must not be required there.
+MIN_VERSION_BY_TARGET: dict[str, str] = {
+    ".github/workflows/fullsend-fork-pr.yaml": "v0.58.0",
+}
+
 
 def run_command(
     command: Sequence[str],
@@ -195,8 +202,28 @@ def parse_setup_state(output: str) -> SetupState:
     return SetupState(variables, tuple(secrets))
 
 
+def _parse_release_tuple(version: str) -> tuple[int, int, int]:
+    match = re.match(r"v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)", version)
+    if match is None:
+        raise UpdateError(
+            f"cannot compare version {version!r}; expected vMAJOR.MINOR.PATCH"
+        )
+    return (
+        int(match.group("major")),
+        int(match.group("minor")),
+        int(match.group("patch")),
+    )
+
+
+def _supports_template(version: str, target_path: str) -> bool:
+    minimum = MIN_VERSION_BY_TARGET.get(target_path)
+    if minimum is None:
+        return True
+    return _parse_release_tuple(version) >= _parse_release_tuple(minimum)
+
+
 def run_setup_dry_run(
-    target: str, root: Path, timeout: float
+    target: str, root: Path, timeout: float, *, version: str
 ) -> tuple[str, list[PlannedFile], SetupState]:
     # Keep --dry-run in this literal command construction. Do not add a mode
     # that can call the mutating setup command.
@@ -222,7 +249,9 @@ def run_setup_dry_run(
             "the dry-run reported duplicate generated paths: "
             + ", ".join(sorted(duplicate_paths))
         )
-    expected_paths = set(TEMPLATE_BY_TARGET)
+    expected_paths = {
+        path for path in TEMPLATE_BY_TARGET if _supports_template(version, path)
+    }
     planned_paths = {item.path for item in planned_files}
     unsupported_paths = planned_paths - expected_paths
     if unsupported_paths:
@@ -562,7 +591,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{selected_version}"
             )
         dry_run_output, planned_files, state = run_setup_dry_run(
-            args.target, root, args.timeout
+            args.target, root, args.timeout, version=version
         )
         workflow_sha = resolve_workflow_sha(version, args.timeout)
         runner = resolve_runner(version, args.timeout)

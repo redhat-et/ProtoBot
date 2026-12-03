@@ -17,27 +17,27 @@ the active CLI's release tag. It maps:
 - `internal/scaffold/fullsend-repo/templates/fork-pr-per-repo.yaml` becomes
   `.github/workflows/fullsend-fork-pr.yaml`.
 
-The workflow templates receive the release commit SHA, release tag comment,
-the `per-repo` install mode, and the compiled-in runner image. The helper reads
-configuration and reference-comment formatting from the same release's
-source, rather than assigning formatting rules to version ranges. It verifies
-the reconstructed byte count against the CLI dry-run output before printing
-a diff.
+`fullsend.yaml` and `prioritize.yml` receive the release commit SHA, release
+tag comment, and runner image; `prioritize.yml` also gets the `per-repo`
+install mode. `fullsend-fork-pr.yaml`, added in v0.58.0, is a static stub
+with no placeholders; the helper requires it only at or above that version.
+Formatting and comment style come from the release source, not version
+ranges. The reconstructed byte count is checked against the dry-run output
+before printing a diff.
 
 The `upgrade-fullsend` skill first checks the installed CLI and upgrades or
 isolates it when necessary. The CLI, reconstructed templates, harness hashes,
 and workflow pins use one selected release, not a fixed version.
 
 Unsupported generated paths, rendering rules, or dry-run output contracts stop
-the upgrade, as do reconstructed byte-count mismatches. Inspect the tagged setup
-implementation, then make and review any needed renderer changes as repository
-changes with regression coverage before resuming. Never fall back to an older
-template, ignore a mismatch, or skip the report.
+the upgrade, as do byte-count mismatches. Inspect the tagged setup
+implementation, then make and review any needed renderer changes as
+repository changes with regression coverage before resuming. Never fall back
+to an older template, ignore a mismatch, or skip the report.
 
-Before reading local workflow content, the helper resolves each managed path
-under `--root` and rejects file or ancestor symlinks that escape that root.
-Missing local workflows and symlinks that remain inside the root can still be
-previewed.
+The helper resolves each managed path under `--root` and rejects symlinks
+escaping that root before reading local content; missing workflows and
+in-root symlinks can still be previewed.
 
 ## Generated workflow synchronization
 
@@ -70,8 +70,9 @@ ProtoBot-specific; do not apply the dispatch rules verbatim to other
 repositories. For any other target, inventory and preserve its own intended
 downstream behavior instead.
 
-For ProtoBot, `.github/workflows/prioritize.yml` has no downstream override.
-Inspect that file independently for every other target; do not assume the
+For ProtoBot, `.github/workflows/prioritize.yml` and
+`.github/workflows/fullsend-fork-pr.yaml` have no downstream override.
+Inspect those files independently for every other target; do not assume the
 ProtoBot state applies elsewhere.
 
 ## Settings report
