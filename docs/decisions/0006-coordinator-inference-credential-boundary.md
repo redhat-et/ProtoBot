@@ -1,0 +1,432 @@
+# ADR-0006: Coordinator Inference Credential Boundary and Mint Trust
+
+> Status: **Proposed** — December 2026
+
+This proposed record blocks adoption until maintainers resolve the gates in the
+[Consequences](#consequences) section.
+
+**Contents:**
+
+- [Context](#context)
+  - [Terminology](#terminology)
+- [Decision](#decision)
+  - [Inference credential mechanism](#inference-credential-mechanism)
+  - [Sandbox credential exclusions](#sandbox-credential-exclusions)
+  - [Mint trust and caller authorization](#mint-trust-and-caller-authorization)
+- [Verification](#verification)
+  - [Source inspection results](#source-inspection-results)
+  - [Maintainer verification procedure](#maintainer-verification-procedure)
+- [Consequences](#consequences)
+  - [Adoption gates](#adoption-gates)
+- [Related Documents](#related-documents)
+
+## Context
+
+[Issue #373][issue-373] requires selecting one inference credential mechanism
+and verifying hosted mint trust before coordinator adoption. The repository
+pins Fullsend v0.58.0 at commit `c34159a7bda2872758778b456b6fb9b9e211bd62` in
+[`.github/workflows/fullsend.yaml`](../../.github/workflows/fullsend.yaml).
+
+Appendix C ([ProtoBotV2.md][v2-appendix-c] and
+[architecture.md][arch-appendix-c]) still names the v0.45.0 commit
+`3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74` for the coordinator caller. This
+record inspects v0.58.0, which the repository currently pins. Before adoption,
+the maintainer must align the coordinator caller pin with the inspected commit
+or inspect the pinned version.
+
+[`.fullsend/config.yaml`](../../.fullsend/config.yaml) configures inference
+for this repository:
+
+```yaml
+inference:
+    project: it-gcp-octo-fullsend
+    wif_provider: projects/554959098399/locations/global/workloadIdentityPools/fullsend-inference/providers/gh-redhat-et-protobot
+```
+
+The V2 design's "Repository-owned coordinator and Fullsend integration"
+section ([ProtoBotV2.md][v2-coord-integration] and
+[architecture.md][arch-coord-integration]) states:
+
+> "No changes to mint configuration, hosting, roles, App permissions, or
+> Fullsend version are needed."
+
+The repository configuration routes existing agents through this Workload
+Identity Federation (WIF) provider. The live grant is pending the ADR-0006 IAM
+query. The coordinator adds no new principal. Any disposition on the
+repository inference route affects all agents that use it.
+
+Under the threat model, staged issue, pull request, run, and evidence text is
+untrusted data. Any repository writer can add or edit a branch workflow. Do not
+treat repository write access as equivalent to the coordinator's write GitHub
+App token.
+
+### Terminology
+
+- **Workload Identity Federation (WIF).** Google Cloud authentication that
+  exchanges an external OIDC token for Google Cloud credentials.
+- **Scoped WIF.** Fullsend's repository-bound WIF credential route
+  ([Fullsend ADR 0025][fullsend-adr-0025] tier 4, host files), in which
+  Fullsend delivers credential files into the agent sandbox.
+- **Inference gateway.** Fullsend's `inference.gateway` route
+  ([Fullsend ADR 0137][fullsend-adr-0137]), which routes model calls through
+  a separately operated gateway host. Appendix C previously called this option
+  "the proxied mechanism" and "the trusted-host proxy", and issue #373 calls
+  it "the trusted-host proxied inference call". This record uses "the
+  inference gateway" throughout.
+- **Vertex AI API.** The `aiplatform` API surface. Google's IAM role
+  reference lists this product as Agent Platform. This record uses "Vertex AI
+  API" for the API surface.
+
+## Decision
+
+### Inference credential mechanism
+
+1. **Select scoped WIF under the no-hosting-change constraint.** Fullsend
+   v0.58.0 supports a Vertex upstream through the `inference.gateway` route
+   ([Fullsend ADR 0137][fullsend-adr-0137] and the [Fullsend inference gateway
+   operator guide][fullsend-gateway-guide]). The inference gateway keeps the
+   provider credential on the gateway host and places only a placeholder in
+   the sandbox. It would satisfy the strict issue #373 criterion ("no
+   authority beyond invoking Google Vertex AI model endpoints") if the gateway
+   exposes only Vertex AI model endpoints and adds no other authority.
+   However, it requires a separately operated gateway host and changes the
+   model route to `gateway/<model>`. A gateway host is a hosting change, which
+   conflicts with the V2 design constraint quoted above. Because the WIF
+   provider is already configured, this adoption selects scoped WIF under
+   that constraint. If the maintainer authorizes a hosting change, the
+   inference gateway is the preferred security option. This record does not
+   authorize that change, and adopting an inference gateway requires a new
+   ADR. The inference gateway does not fix the mint caller-binding blocker,
+   because the GitHub App mint is separate from inference.
+
+2. **Record WIF binding and authority from source inspection.** At the pinned
+   Fullsend commit, `internal/dispatch/gcf/provisioner.go` sets the provider
+   attribute condition from `p.cfg.Repo` ([lines
+   1556-1570][provisioner-cond]), which binds
+   `assertion.repository == 'redhat-et/ProtoBot'` for this repository. The
+   repository provisioning path adds `roles/aiplatform.user` on project
+   `it-gcp-octo-fullsend` for the repository `principalSet` ([lines
+   1410-1416][provisioner-grant]). Because `SetProjectIAMBinding` is additive,
+   source inspection shows only the role that this provisioning path adds, not
+   the complete live role set. The live IAM query must show whether any other
+   roles exist.
+
+3. **Record role breadth and the unmet strict criterion.** The official Google
+   Cloud IAM reference ([Agent Platform roles][gcp-aiplatform-roles]) shows
+   that `roles/aiplatform.user` grants permissions in the `aiplatform`
+   namespace. It grants no GitHub authority. Its only permissions outside the
+   Vertex AI API are the read-only `resourcemanager.projects.get` and
+   `resourcemanager.projects.list`. Within the Vertex AI API, the role includes
+   `aiplatform.customJobs.create`, plus dataset, endpoint, model, pipeline,
+   notebook, and tuning permissions. Google documents
+   `aiplatform.customJobs.create` as highly privileged and warns on the
+   [Agent Platform access-control page][gcp-agent-platform-ac] that custom
+   training jobs can grant effective editor-level access to other activated
+   services. Maintainers must verify the execution service account and whether
+   the principal can select one. Therefore, the credential covers only the
+   Vertex AI API plus read-only project metadata, but it is broader than model
+   invocation. The strict issue #373 criterion ("no authority beyond invoking
+   Google Vertex AI model endpoints") is **not met**.
+
+### Sandbox credential exclusions
+
+1. **Record sandbox WIF delivery and its caveat.** Under scoped WIF, Fullsend
+   delivers the external-account credentials file and a short-lived OIDC token
+   file into the sandbox through `host_files`
+   ([`render.go`][render-hostfiles]). The OIDC token is a GitHub-issued
+   identity assertion for the GCP WIF provider audience. It is not a GitHub
+   provider token. Runner-only OIDC URL and auth-file variables stay on the
+   runner ([`run.go`][run-oidc-deny]). Under
+   [Fullsend ADR 0025][fullsend-adr-0025] tier 4, the security boundary is the
+   network policy rather than credential isolation, because the sandbox can
+   copy the credential files and use them until the OIDC token expires.
+
+2. **Exclude GitHub credentials from the sandbox.** Raw `GH_TOKEN` stays in
+   `env.runner`. Prohibited tokens (`GH_TOKEN`, `GITHUB_TOKEN`,
+   `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `PUSH_TOKEN`, and
+   `REVIEW_TOKEN`) must not appear in any `env.sandbox` key or value
+   ([`render.go`][render-env]). Because `env.sandbox` values are expanded, a
+   different key that expands a prohibited token is also prohibited. The
+   allowed GCP credential file must have `type: external_account`, a
+   `credential_source.file`, and no `service_account_impersonation_url`. The
+   coordinator harness must declare no provider or `api_servers` entry that
+   authenticates to GitHub (not only `github`, `github-ro`, and
+   `github-proxy`). The trusted pre-script specified by
+   [issue #367][issue-367] will strip host credentials before sandbox upload.
+
+### Mint trust and caller authorization
+
+1. **Record the mint caller-binding gap.** At the pinned Fullsend commit,
+   `internal/mintcore/claims.go` parses only `iss`, `aud`, `iat`, `exp`,
+   `repository`, `repository_owner`, and `job_workflow_ref` (`Claims` at
+   [lines 11-17][claims-struct]). `AuthorizeToken` ([lines
+   86-94][claims-auth]) and `ValidateWorkflowRef` ([lines
+   108-154][claims-validate]) require an enrolled repository, a non-empty
+   owner, and a matching `job_workflow_ref` host and basename. The mint does
+   not read caller `workflow_ref`, `workflow_sha`, `event_name`, `ref`, or
+   `job_workflow_sha`. The reusable workflow
+   ([`reusable-dispatch.yml`][reusable-dispatch]) accepts a caller-supplied
+   `matrix`, [skips `harness-dispatch`][reusable-skip] when `inputs.matrix`
+   is present, [checks out the caller repository][reusable-checkout] at the
+   event's checkout ref, and runs [`mint-token`][mint-token-action] (sending
+   [the token request body][mint-token-body] with default
+   [`level: write`][mint-token-level]) to [mint `matrix.role`][reusable-mint].
+   A same-repository branch workflow can therefore mint the `retro` write role
+   or any other enrolled role allowed by the mint's role allowlist. The
+   `retro` write role has `actions: read`, `contents: read`,
+   `pull_requests: write`, `issues: write`, and `metadata: read`. The attacker
+   can use the token directly, so the trusted post-script restriction does not
+   apply. Caller-side pre-mint caller-ref validation cannot prevent this
+   because the attacker controls the caller. This is an **unresolved adoption
+   blocker**. The known safe options are a server-side caller allowlist in the
+   hosted mint, a caller-ref check inside the pinned reusable workflow, a
+   protected environment with branch restrictions, repository rulesets, a
+   different mint path, or explicit maintainer risk acceptance. Do not treat
+   any option as sufficient without completing the live policy check.
+
+2. **Record the mint configuration surface and access boundary.** The mint
+   configuration surface (`PER_REPO_WIF_REPOS`, `WORKFLOW_HOST_REPOS`,
+   `ALLOWED_WORKFLOW_FILES`, `ROLE_APP_IDS`, `ALLOWED_ROLES`,
+   `CUSTOM_ROLE_PERMISSIONS`, and `MINT_GITHUB_API_URL`) exposes no caller
+   workflow-ref binding. Full configuration is readable only by mint operators
+   with GCP viewer access on the mint project. The `/v1/status` endpoint
+   reports roles, workflow host repositories, version, and commit to any
+   workflow that passes the mint's own OIDC policy.
+
+## Verification
+
+No live GCP or hosted mint command ran during this decision. Source inspection
+shows the code path. It cannot prove the live policy or the absence of other
+live bindings.
+
+### Source inspection results
+
+| Requirement | Method | Evidence | Status |
+| --- | --- | --- | --- |
+| WIF provider binds this repository | Source inspection | Attribute condition is set from `p.cfg.Repo` in [provisioner.go][provisioner-cond] | Code path only, live pending. |
+| Inference authority limited to the Vertex AI API plus project metadata | Source inspection plus Google IAM reference | Repository provisioning path adds `roles/aiplatform.user` in [provisioner.go][provisioner-grant]. Google IAM reference lists `aiplatform` permissions plus `resourcemanager.projects.get` and `resourcemanager.projects.list`. | Code path only, live pending. |
+| Inference authority limited to model invocation | Source inspection plus Google IAM reference | `roles/aiplatform.user` includes `aiplatform.customJobs.create` (high privilege) plus dataset, endpoint, model, pipeline, notebook, and tuning permissions. | Not met by inspected source; live IAM pending. |
+| Sandbox receives the WIF credential files | Source inspection | External-account credentials file and OIDC token file delivered via `host_files` in [render.go][render-hostfiles]. Runner OIDC variables blocked in [run.go][run-oidc-deny]. | Code path only, harness pending. |
+| No raw GitHub token in `env.sandbox` | Source inspection plus harness review | `GH_TOKEN` stays in `env.runner` in [render.go][render-env]. Harness and #367 pre-script review pending. | Code path only, harness pending. |
+| No GitHub provider or authenticated GitHub proxy | Harness review | Coordinator harness (#365) and pre-script (#367) not yet merged. | Pending #365. |
+| Mint caller binding | Source inspection plus live policy check | Mint requires an enrolled repository, a non-empty owner, and a matching `job_workflow_ref` host and basename in [claims.go][claims-validate]. Same-repository branch caller controls `matrix` and ref. | Not met by inspected source; live policy pending. |
+| Live IAM policy, WIF provider condition, and mint status | Maintainer queries | Live `gcloud`, Asset API, and `fullsend mint status` commands not run. | Pending operator. |
+
+### Maintainer verification procedure
+
+1. **Query live IAM policy and WIF provider configuration.** This step requires
+   `roles/iam.workloadIdentityPoolViewer`, `roles/browser`,
+   `roles/cloudasset.viewer`, and project IAM read access on
+   `it-gcp-octo-fullsend`. List every WIF provider in the
+   `fullsend-inference` pool and check each `attributeCondition` and
+   `attributeMapping`, not only `gh-redhat-et-protobot`. Run:
+
+   ```bash
+   gcloud auth login
+   gcloud projects get-iam-policy it-gcp-octo-fullsend \
+     --flatten="bindings[].members" \
+     --filter="bindings.members:principalSet://iam.googleapis.com/projects/554959098399/locations/global/workloadIdentityPools/fullsend-inference/attribute.repository/redhat-et/ProtoBot" \
+     --format="yaml(bindings)"
+   gcloud asset search-all-iam-policies \
+     --scope=projects/it-gcp-octo-fullsend \
+     --query="policy:principalSet://iam.googleapis.com/projects/554959098399/locations/global/workloadIdentityPools/fullsend-inference" \
+     --format="yaml"
+   ```
+
+   Repeat the search at each organization and folder scope that contains the
+   project, with `--scope=organizations/<ORG_ID>` or
+   `--scope=folders/<FOLDER_ID>`, when the operator has
+   `roles/cloudasset.viewer` there. The Asset API search covers searchable
+   asset types. Record the asset types checked and state the coverage limit.
+   Then run:
+
+   ```bash
+   gcloud asset analyze-iam-policy \
+     --project=it-gcp-octo-fullsend \
+     --identity="principalSet://iam.googleapis.com/projects/554959098399/locations/global/workloadIdentityPools/fullsend-inference/attribute.repository/redhat-et/ProtoBot" \
+     --format="yaml"
+   gcloud iam workload-identity-pools providers list \
+     --project=it-gcp-octo-fullsend \
+     --location=global \
+     --workload-identity-pool=fullsend-inference \
+     --format="yaml(name,attributeCondition,attributeMapping,oidc.allowedAudiences)"
+   gcloud iam workload-identity-pools providers describe gh-redhat-et-protobot \
+     --project=it-gcp-octo-fullsend \
+     --location=global \
+     --workload-identity-pool=fullsend-inference \
+     --format="yaml(attributeCondition,attributeMapping,oidc.allowedAudiences)"
+   ```
+
+   Expected results:
+
+   - The repository `principalSet` has only `roles/aiplatform.user`.
+   - No inherited, folder, organization, resource-level, pool-scoped, or
+     provider-scoped binding adds authority.
+   - The attribute condition equals
+     `assertion.repository == 'redhat-et/ProtoBot'`.
+   - Every provider in `fullsend-inference` has a checked `attributeCondition`
+     and `attributeMapping`.
+   - `oidc.allowedAudiences` includes `fullsend-mint`.
+   - An empty or incomplete result is not a pass, and all IAM conditions must
+     be recorded.
+
+2. **Query `roles/aiplatform.user` permissions.** Run:
+
+   ```bash
+   gcloud iam roles describe roles/aiplatform.user \
+     --format="yaml(includedPermissions)"
+   ```
+
+   Record the permission list. Confirm the `aiplatform.customJobs.create` risk
+   and inspect which service account custom jobs use and whether the principal
+   can select one.
+
+3. **Query mint status and configuration.** From an operator session with
+   `roles/cloudfunctions.viewer` and `roles/secretmanager.viewer`, run:
+
+   ```bash
+   fullsend mint status --project it-gcp-octo-fullsend --region us-central1
+   ```
+
+   Alternatively, from a GitHub Actions job in an enrolled repository with
+   `id-token: write`, run:
+
+   ```bash
+   fullsend mint status --mint-url "$FULLSEND_MINT_URL"
+   ```
+
+   The `--mint-url` variant reports roles, workflow host repositories,
+   version, and commit only. Record per-repo WIF repositories from the
+   `--project` mode output or the Cloud Run revision environment below.
+
+   Read the authoritative Cloud Run revision environment directly (requires
+   `roles/run.viewer`) and record the serving revision name:
+
+   ```bash
+   gcloud run revisions describe <serving-revision> \
+     --project=it-gcp-octo-fullsend \
+     --region=us-central1 \
+     --format="yaml(spec.containers[0].env)"
+   ```
+
+   Record the roles, per-repo WIF repositories, workflow host repositories,
+   version, and commit. Confirm whether the live commit equals the inspected
+   commit `c34159a7bda2872758778b456b6fb9b9e211bd62`, or re-inspect the live
+   version. A `"degraded"` status or a value of
+   `(default: fullsend-ai/fullsend)` is not a pass. Record
+   `ALLOWED_WORKFLOW_FILES`, `ALLOWED_ROLES`, `CUSTOM_ROLE_PERMISSIONS`,
+   `PER_REPO_WIF_REPOS`, and `WORKFLOW_HOST_REPOS` from that environment. Status
+   output alone cannot prove the absence of a caller binding. Confirm that no
+   configuration key binds the caller workflow ref.
+
+4. **Inspect the sandbox configuration after issues #365 and #367 land.**
+   Inspect `env.sandbox`, expanded `host_files` contents, `providers`,
+   `api_servers`, and the run's resolved `forge write:` line:
+   - Allowed: the Vertex WIF external-account file (must have
+     `type: external_account`, a `credential_source.file`, and no
+     `service_account_impersonation_url`) and the OIDC token file. If a
+     `service_account_impersonation_url` is present, reject the file or repeat
+     the IAM queries with the impersonated service account and record the
+     result.
+   - Prohibited: `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
+     `GITHUB_ENTERPRISE_TOKEN`, `PUSH_TOKEN`, or `REVIEW_TOKEN` in any
+     `env.sandbox` key or value (including a different key that expands a
+     prohibited token), any host file that contains a GitHub token, and any
+     provider or `api_servers` entry that authenticates to GitHub (not only
+     `github`, `github-ro`, and `github-proxy`).
+   - `env.runner` is allowed and does not reach the sandbox.
+
+5. **Run a live API boundary test.** With the WIF credential, confirm that
+   `aiplatform.endpoints.predict` succeeds. Confirm that
+   `resourcemanager.projects.list` succeeds today and record it as an allowed
+   exception. Confirm that a non-Vertex service such as Cloud Storage is
+   denied.
+
+6. **Record verification results.** Record all results in a dated amendment
+   block in this ADR using `**[Amended Month Year]**`, and in
+   [issue #373][issue-373]. Do not rewrite existing lines.
+
+## Consequences
+
+- **Adoption blocked on two independent gaps.** Coordinator adoption is
+  blocked until maintainers resolve both the `roles/aiplatform.user` role
+  breadth and the mint caller-binding gap.
+- **Inference gateway tradeoff.** The inference gateway remains the preferred
+  security option if a hosting change is authorized, but it does not fix the
+  mint caller-binding gap.
+- **Shared role breadth.** The inference WIF exposure is repository-wide and
+  pre-existing. Any repository writer can obtain the credential through a
+  branch workflow now. The adoption decision must accept or remove that
+  exposure.
+- **Mechanism changes.** Any future change to the inference credential
+  mechanism requires a new ADR.
+- **Follow-up issue.** Open a follow-up issue for a server-side caller
+  allowlist in the hosted mint.
+
+### Adoption gates
+
+1. Maintainer accepts or removes the broader `roles/aiplatform.user` scope,
+   including the `aiplatform.customJobs.create` risk.
+2. Maintainer resolves the mint caller-binding gap with a server-side control
+   or explicit risk acceptance.
+3. Maintainer aligns the coordinator caller pin in Appendix C with the
+   inspected v0.58.0 commit or inspects the pinned version.
+4. [Issue #365][issue-365] (coordinator harness) and [issue #367][issue-367]
+   (trusted pre-script) implement the WIF delivery and GitHub exclusions.
+5. Live IAM, WIF provider, role, and mint checks complete.
+6. Smoke test [issue #374][issue-374] completes, followed by smoke test
+   [issue #375][issue-375].
+
+## Related Documents
+
+- [ProtoBot V2 Design, Appendix C][v2-appendix-c]
+- [Architecture, Appendix C][arch-appendix-c]
+- [ADR-0004: Adopt ProtoBot V2](0004-adopt-protobot-v2.md)
+- [Fullsend ADR 0025: Provider Credential Delivery for Sandboxed
+  Agents][fullsend-adr-0025]
+- [Fullsend ADR 0137: Inference Gateway Credential Route][fullsend-adr-0137]
+- [Fullsend Inference Gateway Operator Guide][fullsend-gateway-guide]
+- [Google Cloud IAM: Agent Platform Roles][gcp-aiplatform-roles]
+- [Google Cloud Agent Platform: Access Control][gcp-agent-platform-ac]
+- [Issue #365][issue-365]
+- [Issue #367][issue-367]
+- [Issue #371][issue-371]
+- [Issue #373][issue-373]
+- [Issue #374][issue-374]
+- [Issue #375][issue-375]
+
+Note: The Appendix C `[mint-trust]` and sibling link definitions in
+[ProtoBotV2.md][v2-appendix-c] and [architecture.md][arch-appendix-c] still
+point to v0.45.0 (`3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74`). Adoption gate 3
+requires aligning them with v0.58.0 or re-inspecting the pinned version.
+
+[v2-coord-integration]: ../architecture/ProtoBotV2.md#repository-owned-coordinator-and-fullsend-integration
+[arch-coord-integration]: ../architecture.md#repository-owned-coordinator-and-fullsend-integration
+[v2-appendix-c]: ../architecture/ProtoBotV2.md#appendix-c-coordinator-execution-contract
+[arch-appendix-c]: ../architecture.md#appendix-c-coordinator-execution-contract
+[fullsend-adr-0025]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/docs/ADRs/0025-provider-credential-delivery-for-sandboxed-agents.md
+[fullsend-adr-0137]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/docs/ADRs/0137-inference-gateway-credential-route.md
+[fullsend-gateway-guide]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/docs/guides/infrastructure/inference-gateway-operator.md
+[provisioner-grant]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/dispatch/gcf/provisioner.go#L1410-L1416
+[provisioner-cond]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/dispatch/gcf/provisioner.go#L1556-L1570
+[render-env]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/agentnew/render.go#L161-L165
+[render-hostfiles]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/agentnew/render.go#L189-L196
+[run-oidc-deny]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/cli/run.go#L3669-L3678
+[claims-struct]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/mintcore/claims.go#L11-L17
+[claims-auth]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/mintcore/claims.go#L86-L94
+[claims-validate]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/mintcore/claims.go#L108-L154
+[mint-token-action]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/.github/actions/mint-token/action.yml
+[mint-token-level]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/.github/actions/mint-token/action.yml#L13-L19
+[mint-token-body]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/.github/actions/mint-token/action.yml#L59-L61
+[reusable-dispatch]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/.github/workflows/reusable-dispatch.yml
+[reusable-skip]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/.github/workflows/reusable-dispatch.yml#L2947
+[reusable-checkout]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/.github/workflows/reusable-dispatch.yml#L3180-L3185
+[reusable-mint]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/.github/workflows/reusable-dispatch.yml#L3235-L3241
+[gcp-aiplatform-roles]: https://docs.cloud.google.com/iam/docs/roles-permissions/aiplatform
+[gcp-agent-platform-ac]: https://docs.cloud.google.com/gemini-enterprise-agent-platform/machine-learning/general/access-control
+[issue-365]: https://github.com/redhat-et/ProtoBot/issues/365
+[issue-367]: https://github.com/redhat-et/ProtoBot/issues/367
+[issue-371]: https://github.com/redhat-et/ProtoBot/issues/371
+[issue-373]: https://github.com/redhat-et/ProtoBot/issues/373
+[issue-374]: https://github.com/redhat-et/ProtoBot/issues/374
+[issue-375]: https://github.com/redhat-et/ProtoBot/issues/375
