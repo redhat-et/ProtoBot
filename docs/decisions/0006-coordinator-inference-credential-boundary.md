@@ -229,7 +229,11 @@ live bindings.
      --format="yaml(bindings)"
    gcloud asset search-all-iam-policies \
      --scope=projects/it-gcp-octo-fullsend \
-     --query="policy:principalSet://iam.googleapis.com/projects/554959098399/locations/global/workloadIdentityPools/fullsend-inference" \
+     --query='policy:"principalSet://iam.googleapis.com/projects/554959098399/locations/global/workloadIdentityPools/fullsend-inference"' \
+     --format="yaml"
+   gcloud asset search-all-iam-policies \
+     --scope=projects/it-gcp-octo-fullsend \
+     --query='policy:"principal://iam.googleapis.com/projects/554959098399/locations/global/workloadIdentityPools/fullsend-inference"' \
      --format="yaml"
    gcloud asset search-all-iam-policies \
      --scope=projects/it-gcp-octo-fullsend \
@@ -241,12 +245,15 @@ live bindings.
      --format="yaml"
    ```
 
-   Repeat these `principalSet` and public-grant searches at each organization
-   and folder scope that contains the project, with
+   Repeat the `principalSet`, `principal://`, and public-grant searches
+   (keeping the quoted phrase form for `principalSet` and `principal://`) at
+   each organization and folder scope that contains the project, with
    `--scope=organizations/<ORG_ID>` or `--scope=folders/<FOLDER_ID>`, when
    the operator has `roles/cloudasset.viewer` there. The Asset API search
    covers searchable asset types. Record the asset types checked and state the
-   coverage limit. Then run:
+   coverage limit. Record the provider `attributeMapping` so the operator can
+   identify which `principal://` subjects a repository workflow can obtain.
+   Then run:
 
    ```bash
    gcloud asset analyze-iam-policy \
@@ -270,6 +277,10 @@ live bindings.
    - If the maintainer keeps `roles/aiplatform.user`, the repository
      `principalSet` has only that role. If the maintainer adopts a narrower
      role, the `principalSet` has only that narrower role.
+   - No `principal://` grant in the `fullsend-inference` pool adds authority
+     beyond the assessed role. Assess both `principalSet` and `principal://`
+     grants against the provider's `attributeMapping` and the subjects that
+     repository workflows can obtain.
    - No inherited, folder, organization, resource-level, pool-scoped, or
      provider-scoped binding adds authority.
    - No applicable public grant (`allUsers` or `allAuthenticatedUsers`) adds
