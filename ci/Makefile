@@ -17,6 +17,8 @@ export PROTOBOT_GO_MODULE
 export PROFILE
 export REF
 export DEFAULT_BRANCH
+export EVENT_NAME
+export BEFORE
 export NEEDS_JSON
 
 .PHONY: help classify profile lint validate test evidence rehearse-gate discover go-module aggregate run-specification run-implementation
@@ -42,7 +44,7 @@ help:
 	  'GHERKIN_REPORT (test); EVIDENCE_REPORT (evidence);' \
 	  'GATE_PYTHON and GATE_PRE_COMMIT (rehearse-gate);' \
 	  'PROTOBOT_GO_MODULE (go-module);' \
-	  'PROFILE, REF, DEFAULT_BRANCH, NEEDS_JSON (aggregate).'
+	  'PROFILE, REF, DEFAULT_BRANCH, EVENT_NAME, BEFORE, NEEDS_JSON (aggregate).'
 
 classify:
 	@$(PYTHON) ci/run.py classify

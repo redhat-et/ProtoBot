@@ -783,5 +783,15 @@ class AggregateTaskTests(unittest.TestCase):
         self.assertIn("bad config", stderr.getvalue())
 
 
+class MakeFileContractTests(unittest.TestCase):
+    def test_makefile_exports_the_aggregate_event_inputs(self) -> None:
+        # The aggregate task reads EVENT_NAME and BEFORE to accept
+        # the expected gate skips on a tag push and on a new
+        # non-default branch push.
+        text = (REPO_ROOT / "ci" / "Makefile").read_text(encoding="utf-8")
+        self.assertIn("export EVENT_NAME", text)
+        self.assertIn("export BEFORE", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,11 @@ on:  # yamllint disable-line rule:truthy
       - main
   merge_group:
   workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Commit SHA to use as the comparison base for the gate
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -24,6 +29,12 @@ permissions:
 jobs:
   pre-commit:
     name: Pre-commit checks
+    # The comparison-based gate does not run on a tag push or on a new
+    # non-default branch push. A tag has no comparison base. A new
+    # branch has no previous tip. A release tag must point at a
+    # commit that passed the gate on the default branch.
+    if: &comparison_gate_runs >-
+      !(github.event_name == 'push' && (github.ref_type == 'tag' || (github.event.before == '0000000000000000000000000000000000000000' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch))))
     runs-on: ubuntu-latest
 
     steps:
@@ -90,6 +101,7 @@ jobs:
           PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          WORKFLOW_DISPATCH_BASE_SHA: ${{ inputs.base_sha }}
         run: python3 scripts/select_comparison_base.py
 
       - name: Run pre-commit checks
@@ -101,8 +113,10 @@ jobs:
         env:
           GITHUB_BASE_SHA: ${{ steps.base.outputs.merge_base }}
           PROTOBOT_VALIDATOR_BASE: ${{ steps.base.outputs.exact_base }}
-          BASELINE_RATCHET_BASE_REF: ${{ steps.base.outputs.exact_base || steps.base.outputs.merge_base }}
           PRE_COMMIT_FROM_REF: ${{ steps.base.outputs.exact_base || steps.base.outputs.merge_base }}
+          # On a default-branch push the merge base is empty. The
+          # baseline ratchet then resolves the base from push.before.
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
         # The venv bin comes first on PATH so the language: system hooks
         # run python3 with pyyaml and jsonschema installed.
@@ -122,7 +136,11 @@ jobs:
   discover-go-modules:
     name: Discover Go modules
     needs: split-gate
-    if: needs.split-gate.outputs.profile == 'implementation' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: &implementation_job_runs >-
+      !cancelled() && (
+        (needs.split-gate.result == 'success' && (needs.split-gate.outputs.profile == 'implementation' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+        || (github.event_name == 'push' && (github.ref_type == 'tag' || (github.event.before == '0000000000000000000000000000000000000000' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch))))
+      )
     runs-on: ubuntu-latest
     outputs:
       modules: ${{ steps.discover.outputs.modules }}
@@ -141,7 +159,7 @@ jobs:
   go-module-checks:
     name: Go module checks (${{ matrix.module }})
     needs: [split-gate, discover-go-modules]
-    if: needs.discover-go-modules.result == 'success' && (needs.split-gate.outputs.profile == 'implementation' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    if: ${{ !cancelled() && needs.discover-go-modules.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -181,6 +199,9 @@ jobs:
 
   validator:
     name: V2 specification validator
+    # The comparison-based gate does not run on a tag push or on a
+    # new non-default branch push. See the anchor on pre-commit.
+    if: *comparison_gate_runs
     runs-on: ubuntu-latest
 
     steps:
@@ -203,12 +224,15 @@ jobs:
           cache: false
 
       # Requirement text is only approved once it reaches the default branch.
-      # A pull request or merge group run compares the candidate with the base
-      # branch. A push to the default branch compares with the exact previous
-      # tip, so edits to approved text fail even after a history rewrite; a
-      # push to any other branch compares with the approved default branch, so
-      # revising unapproved text on the branch is allowed. A base that the
-      # event requires but git cannot provide fails the step
+      # A pull request or merge group run compares the candidate with the
+      # approved base, and allows revisions before merge. A push to the
+      # default branch compares with the exact previous tip, so edits to
+      # approved text fail even after a history rewrite. A push to any
+      # other branch compares with the merge base of the previous branch
+      # tip, so a later push cannot revise text introduced in an earlier
+      # push. A tag push does not run this job. A new non-default branch
+      # push does not run this job either. A base that the event requires
+      # but git cannot provide fails the step
       # (scripts/select_comparison_base.py).
       - name: Select the comparison base
         id: base
@@ -217,6 +241,7 @@ jobs:
           PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          WORKFLOW_DISPATCH_BASE_SHA: ${{ inputs.base_sha }}
         run: python3 scripts/select_comparison_base.py
 
       - name: Run the V2 specification validator
@@ -225,11 +250,14 @@ jobs:
           PROTOBOT_VALIDATOR_BASE: ${{ steps.base.outputs.exact_base }}
         run: make -f ci/Makefile validate
 
-  # The always-running split gate and profile selection from the Check
-  # profiles section of ProtoBotV2.md. A mixed diff fails here. The
-  # selected profile is published for later profile-specific jobs.
+  # The split gate and profile selection from the Check profiles
+  # section of ProtoBotV2.md. A mixed diff fails here. The selected
+  # profile is published for later profile-specific jobs.
   split-gate:
     name: Split gate and check profile
+    # The comparison-based gate does not run on a tag push or on a
+    # new non-default branch push. See the anchor on pre-commit.
+    if: *comparison_gate_runs
     runs-on: ubuntu-latest
     outputs:
       profile: ${{ steps.profile.outputs.profile }}
@@ -258,6 +286,7 @@ jobs:
           PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          WORKFLOW_DISPATCH_BASE_SHA: ${{ inputs.base_sha }}
         run: python3 scripts/select_comparison_base.py
 
       - name: Select the check profile
@@ -327,7 +356,7 @@ jobs:
   evidence:
     name: Requirement evidence report
     needs: split-gate
-    if: needs.split-gate.outputs.profile == 'implementation' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: *implementation_job_runs
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -413,10 +442,11 @@ jobs:
 
 
   # This job provides a single status check for merge gates. The
-  # specification profile skips the implementation-only jobs, so the
-  # aggregate task accepts those expected skips. It still fails on a
-  # failed, cancelled, or unexpectedly skipped job, and the default
-  # branch always requires every job.
+  # specification profile skips the implementation-only jobs. A tag
+  # push and a new non-default branch push skip the comparison-based
+  # gate jobs. The aggregate task accepts those expected skips. It
+  # still fails on a failed, cancelled, or unexpectedly skipped job,
+  # and the default branch always requires every job.
   ci-success:
     name: CI Workflow - Success
     if: always()
@@ -440,6 +470,8 @@ jobs:
 
       - name: Check all jobs
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
           PROFILE: ${{ needs.split-gate.outputs.profile }}
           REF: ${{ github.ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

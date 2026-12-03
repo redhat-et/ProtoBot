@@ -29,29 +29,40 @@ Base file existence is checked case-insensitively with Unicode
 normalization so casing variations cannot bypass the ratchet on existing
 files.
 
-When the base baseline is resolved via HTTP fallback (such as shallow local
-checkouts without a local base ref), base file existence cannot be verified
-locally because git tree objects are unavailable. In CI environments this
-fails closed with an error diagnostic, preventing unverified suppressions from
-bypassing the ratchet. In local non-CI runs, suppression checks are skipped
-with a non-blocking warning to avoid blocking offline commits and developer
-workflows when base history is absent. To enforce suppression verification
-locally, pass an explicit ``--base-ref`` pointing to a valid local git ref.
+When no base resolves and ``CI=true``, the check fails closed before any
+suppression comparison runs. ``compare_baseline_suppressions`` also fails
+closed in CI when a caller passes no base git ref, which guards direct
+callers. In local non-CI runs, suppression checks are skipped with a
+non-blocking warning to avoid blocking offline commits and developer
+workflows when base history is absent. To enforce suppression
+verification locally, pass an explicit ``--base-ref`` pointing to a
+valid local git ref.
 
-Used as the ``baseline-ratchet`` local pre-commit hook (and via
-``scripts/lint.py``). Base content is loaded from the first existing git ref
-in this order: ``--base-ref``, ``BASELINE_RATCHET_BASE_REF``,
-``GITHUB_BASE_REF`` (as ``origin/<name>`` then ``<name>``), ``upstream/main``,
-``origin/main``, ``main``. When no candidate exists, the check fetches the
-file from GitHub (``GITHUB_REPOSITORY`` or the ``origin`` remote) so shallow
-CI checkouts still enforce the ratchet. In CI environments, unresolved refs or
-failed HTTP fetches cause the check to fail closed (exit 1). Offline local
-runs skip with a warning so the rest of ``pre-commit run -a`` can finish.
+Runs as the ``baseline-ratchet`` CI hook (``.github/pre-commit-ci.yaml``);
+it is not a local pre-commit hook. The comparison base derives from the
+GitHub event when ``CI=true`` (see ``scripts/ci.py``). ``GITHUB_EVENT_NAME`` selects
+the event base input: ``PULL_REQUEST_BASE_SHA`` for a ``pull_request``
+event, ``MERGE_GROUP_BASE_SHA`` for a ``merge_group`` event, and
+``PUSH_BEFORE_SHA`` for a ``push`` event. ``GITHUB_BASE_SHA`` applies to
+every event and carries the value the workflow derived from the event
+(``scripts/select_comparison_base.py`` supplies it). Under ``CI=true``
+the check ignores ``GITHUB_BASE_REF`` and the default-branch refs, and
+passes no default candidates, so a CI run compares against the event
+base only. Outside CI the candidates come from the ambient environment
+and include ``PRE_COMMIT_FROM_REF``, ``GITHUB_BASE_SHA``,
+``GITHUB_BASE_REF`` (as ``origin/<name>`` then ``<name>``), the event
+base selected by ``GITHUB_EVENT_NAME``, and the default-branch
+candidates (``upstream/main``, ``origin/main``, ``main``), so a local
+run needs no event payload. An explicit ``--base-ref`` always wins and
+is validated. Every automatic candidate is reduced to its merge base
+with ``HEAD``. When no base resolves and ``CI=true``, the check exits 1
+and names the event and the missing or unresolvable input. Outside CI
+the check exits 0 with a warning so the rest of ``pre-commit run -a``
+can finish.
 
 Ref safety (rejecting option-like and path-smuggling candidates) and the
-core git primitives (``git_commit_sha``, ``git_merge_base``,
-``is_shallow_repository``) are aliased from the shared
-``scripts/git_base.py`` helper, aligning with
+core git primitives (``git_commit_sha``, ``git_merge_base``) are aliased
+from the shared ``scripts/git_base.py`` helper, aligning with
 ``scripts/check_adr_amendments.py`` and
 ``scripts/check_spec_validator.py``. A local ``git_ref_exists`` wrapper
 is kept for patch compatibility.
@@ -60,15 +71,12 @@ is kept for patch compatibility.
 from __future__ import annotations
 
 import argparse
-import http.client
 import json
 import os
 import re
 import subprocess
 import sys
 import unicodedata
-import urllib.error
-import urllib.request
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -78,18 +86,32 @@ try:
 except ImportError:  # imported as ``scripts.<module>``
     from scripts import git_base
 
+try:
+    from ci import ci_is_enabled as _ci_is_enabled
+except ImportError:  # imported as ``scripts.<module>``
+    from scripts.ci import ci_is_enabled as _ci_is_enabled
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASELINE_RELATIVE_PATH = ".skillsaw-baseline.json"
 SKILLSAW_CONFIG_RELATIVE_PATH = ".skillsaw.yaml"
 AGENTS_MD_RELATIVE_PATH = "AGENTS.md"
 AGENTS_MD_LIMIT_KEY = "agents-md"
 CONTEXT_BUDGET_RULE_ID = "context-budget"
-DEFAULT_BASE_REF_CANDIDATES = git_base.DEFAULT_BASE_REF_CANDIDATES
-NETWORK_TIMEOUT_SECONDS = 10
-MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-_GITHUB_REPOSITORY = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
-_ORIGIN_GITHUB = re.compile(r"(?:github\.com[:/])(?P<repo>[^/]+/[^/]+?)(?:\.git)?$")
 _CONTROL_BYTES = re.compile(r"[\x00-\x1f\x7f]")
+# Event name -> the event base variable the CI path consults for it.
+# The authoritative event-to-variable mapping lives in
+# ``git_base.EVENT_BASE_ENV_VARS``.
+CI_EVENT_BASE_ENV_VARS = git_base.EVENT_BASE_ENV_VARS
+# Variables forwarded to ``git_base.resolve_comparison_base`` under CI.
+# Under CI the script withholds ``GITHUB_BASE_REF`` and the default
+# candidates because the shared helper would probe mutable branch tips.
+# ``GITHUB_BASE_SHA`` applies to every event and carries the value the
+# workflow derived from the event (``scripts/select_comparison_base.py``).
+CI_FORWARDED_ENV_VARS = (
+    "GITHUB_EVENT_NAME",
+    "GITHUB_BASE_SHA",
+    *CI_EVENT_BASE_ENV_VARS.values(),
+)
 
 
 def sanitize_log_string(value: str) -> str:
@@ -104,33 +126,12 @@ class BaselineRatchetError(ValueError):
     """The working-tree or base baseline cannot be compared."""
 
 
-class _UnexpectedRedirectError(ValueError):
-    """A redirect was rejected while fetching the base baseline."""
-
-
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Reject redirects before urllib can request their target URLs."""
-
-    def redirect_request(
-        self,
-        request: urllib.request.Request,
-        response: object,
-        code: int,
-        message: str,
-        headers: object,
-        new_url: str,
-    ) -> urllib.request.Request | None:
-        """Stop urllib from creating a request for a redirected URL."""
-        raise _UnexpectedRedirectError("redirect rejected while fetching baseline URL")
-
-
 # Shared with scripts/check_adr_amendments.py and
 # scripts/check_spec_validator.py via scripts/git_base.py, so the three
 # checks reject option-injecting and path-smuggling refs the same way.
 is_safe_ref = git_base.is_safe_git_ref
 git_commit_sha = git_base.git_commit_sha
 git_merge_base = git_base.git_merge_base
-is_shallow_repository = git_base.is_shallow_repository
 
 
 def git_ref_exists(repo_root: Path, ref: str) -> bool:
@@ -166,122 +167,52 @@ def git_show_file(repo_root: Path, ref: str, path: str) -> str | None:
 
 
 def is_ci_environment() -> bool:
-    """Return True when running in a CI or automation environment."""
-    return any(
-        os.environ.get(var, "").strip()
-        for var in ("CI", "GITHUB_ACTIONS", "GITHUB_BASE_REF", "GITHUB_REPOSITORY")
+    """Return True when running in a CI environment (``CI=true``)."""
+    return _ci_is_enabled()
+
+
+def build_ci_missing_base_message(repo_root: Path, environ: dict[str, str]) -> str:
+    """Return the diagnostic ``check_repo`` prints when CI resolves no base.
+
+    Wrapper over ``git_base.build_ci_missing_base_message`` with the
+    ratchet error prefix, so ``check_repo`` has one diagnostic builder.
+    """
+    return git_base.build_ci_missing_base_message(
+        "ERROR: baseline ratchet failed: ", repo_root, environ
     )
 
 
-def is_shallow_push_checkout(repo_root: Path) -> bool:
-    """Return True when running in CI on a shallow push checkout."""
-    if not is_ci_environment():
-        return False
-    if not is_shallow_repository(repo_root):
-        return False
-    return os.environ.get("GITHUB_EVENT_NAME", "").strip() == "push"
+def resolve_base_ref(
+    repo_root: Path,
+    explicit: str | None = None,
+    environ: dict[str, str] | None = None,
+) -> str | None:
+    """Return the ref whose merge base with ``HEAD`` is the base, or ``None``.
 
-
-def _candidate_base_refs(explicit: str | None = None) -> list[str]:
-    """Return de-duplicated base-ref candidates in resolution order."""
-    candidates: list[str] = []
-
-    def add(ref: str | None) -> None:
-        if ref and ref not in candidates:
-            candidates.append(ref)
-
-    add(explicit)
-    add(os.environ.get("BASELINE_RATCHET_BASE_REF", "").strip() or None)
-    github_base = os.environ.get("GITHUB_BASE_REF", "").strip()
-    if github_base:
-        add(f"origin/{github_base}")
-        add(github_base)
-    for ref in DEFAULT_BASE_REF_CANDIDATES:
-        add(ref)
-    return candidates
-
-
-def resolve_base_ref(repo_root: Path, explicit: str | None = None) -> str | None:
-    """Return the candidate ref to use as the base branch.
-
-    If an explicit ref is given and exists, return it. Otherwise, walk candidate
-    refs in priority order and return the first one whose
-    ``.skillsaw-baseline.json`` exists. If none has the file, return the first
-    candidate that names an existing commit (or ``None`` if none exist).
+    An explicit ref wins and is validated with :func:`git_ref_exists`;
+    it is returned as given, not reduced to a merge base. Under
+    ``CI=true`` the only candidates are ``GITHUB_BASE_SHA`` and the
+    event base selected by ``GITHUB_EVENT_NAME``, and
+    ``GITHUB_BASE_REF`` and the default-branch refs are withheld.
+    Outside CI the ambient environment supplies ``PRE_COMMIT_FROM_REF``,
+    ``GITHUB_BASE_SHA``, ``GITHUB_BASE_REF``, the event base, and the
+    default-branch candidates. Every automatic candidate is reduced to
+    its merge base with ``HEAD``. Returns ``None`` when nothing resolves.
     """
     if explicit is not None:
         return explicit if git_ref_exists(repo_root, explicit) else None
 
-    fallback: str | None = None
-    for ref in _candidate_base_refs():
-        if not git_ref_exists(repo_root, ref):
-            continue
-        if fallback is None:
-            fallback = ref
-        if git_show_file(repo_root, ref, BASELINE_RELATIVE_PATH) is not None:
-            return ref
-    return fallback
-
-
-def github_repository(repo_root: Path) -> str | None:
-    """Return ``owner/repo`` from ``GITHUB_REPOSITORY`` or the origin URL."""
-    env_repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
-    if env_repo and _GITHUB_REPOSITORY.fullmatch(env_repo):
-        return env_repo
-    result = _git(repo_root, "remote", "get-url", "origin")
-    if result.returncode != 0:
-        return None
-    match = _ORIGIN_GITHUB.search(result.stdout.strip())
-    if match is None:
-        return None
-    repo = match.group("repo").removesuffix(".git")
-    if not _GITHUB_REPOSITORY.fullmatch(repo):
-        return None
-    return repo
-
-
-def http_base_branch() -> str:
-    """Return the branch name used for the GitHub raw-file fallback."""
-    github_base = os.environ.get("GITHUB_BASE_REF", "").strip()
-    if github_base and is_safe_ref(github_base):
-        return github_base
-    return "main"
-
-
-def raw_baseline_url(repository: str, branch: str) -> str:
-    """Return the GitHub raw URL for the baseline file."""
-    return (
-        f"https://raw.githubusercontent.com/{repository}/"
-        f"{branch}/{BASELINE_RELATIVE_PATH}"
-    )
-
-
-def fetch_baseline_http(repository: str, branch: str) -> str | None:
-    """Fetch the baseline file from GitHub raw content.
-
-    Returns ``None`` on network, HTTP, redirect, size, or encoding errors so
-    the caller can skip or fail closed depending on the environment.
-    """
-    url = raw_baseline_url(repository, branch)
-    request = urllib.request.Request(url, method="GET")
-    try:
-        opener = urllib.request.build_opener(_NoRedirectHandler())
-        with opener.open(request, timeout=NETWORK_TIMEOUT_SECONDS) as response:
-            content = response.read(MAX_RESPONSE_BYTES + 1)
-    except (
-        urllib.error.URLError,
-        TimeoutError,
-        OSError,
-        http.client.HTTPException,
-        _UnexpectedRedirectError,
-    ):
-        return None
-    if len(content) > MAX_RESPONSE_BYTES:
-        return None
-    try:
-        return content.decode("utf-8")
-    except UnicodeError:
-        return None
+    env = os.environ if environ is None else environ
+    if _ci_is_enabled(env):
+        base_env = {name: env.get(name, "") for name in CI_FORWARDED_ENV_VARS}
+        base, _is_head = git_base.resolve_comparison_base(
+            repo_root,
+            env=base_env,
+            default_candidates=(),
+        )
+    else:
+        base, _is_head = git_base.resolve_comparison_base(repo_root, env=env)
+    return base
 
 
 def parse_baseline(raw: str, source: str) -> dict[str, Any]:
@@ -578,9 +509,9 @@ def compare_baseline_suppressions(
     normalization so casing variations (e.g. ``agents.md`` vs ``AGENTS.md``)
     cannot bypass the ratchet on existing files.
 
-    When *base_git_ref* is ``None`` (the base baseline was fetched over HTTP
-    without a resolvable local git ref), base-branch file existence cannot be
-    checked for new suppressions because git tree objects are unavailable. In
+    When *base_git_ref* is ``None`` (no local git ref is available for
+    the base baseline), base-branch file existence cannot be checked for
+    new suppressions because git tree objects are unavailable. In
     CI environments, this fails closed by returning an error diagnostic so
     shallow CI checkouts cannot bypass the ratchet. For offline local runs,
     the suppression check is skipped with a warning appended to *warnings* (if
@@ -813,12 +744,11 @@ def load_base_baseline(
 
     Returns ``None`` if no base source can be resolved. ``base_git_ref`` is
     the local git ref/commit the baseline was read from, usable with
-    :func:`git_path_exists_at_ref` to check base-branch file existence; it is
-    ``None`` when the baseline was instead fetched over HTTP, since that path
-    resolves no local git ref.
+    :func:`git_path_exists_at_ref` to check base-branch file existence.
 
     An explicit ``--base-ref`` that is missing or unsafe is an error, not a
-    skip. Auto-detection falling through git refs tries GitHub raw next.
+    skip. Auto-detection resolves the comparison base from the event
+    (in CI) or from the ambient environment (outside CI).
     """
     if explicit_ref is not None:
         if not is_safe_ref(explicit_ref):
@@ -847,15 +777,7 @@ def load_base_baseline(
             return source, {"violations": []}, target_ref
         return source, parse_baseline(raw, source), target_ref
 
-    repository = github_repository(repo_root)
-    if repository is None:
-        return None
-    branch = http_base_branch()
-    raw = fetch_baseline_http(repository, branch)
-    if raw is None:
-        return None
-    source = raw_baseline_url(repository, branch)
-    return source, parse_baseline(raw, source), None
+    return None
 
 
 def check_repo(repo_root: Path, base_ref: str | None = None) -> tuple[int, list[str]]:
@@ -872,25 +794,17 @@ def check_repo(repo_root: Path, base_ref: str | None = None) -> tuple[int, list[
     """
     try:
         head = load_working_tree_baseline(repo_root)
-        if base_ref is None and is_shallow_push_checkout(repo_root):
-            return 0, [
-                "WARNING: baseline ratchet skipped: shallow push checkout lacks base history."
-            ]
         loaded = load_base_baseline(repo_root, explicit_ref=base_ref)
     except BaselineRatchetError as error:
         return 1, [str(error)]
 
     if loaded is None:
-        tried = ", ".join(_candidate_base_refs())
+        environ = os.environ
         if is_ci_environment():
-            error = (
-                "ERROR: baseline ratchet failed: could not resolve a "
-                f"base-branch {BASELINE_RELATIVE_PATH} in CI (tried: {tried})"
-            )
-            return 1, [error]
+            return 1, [build_ci_missing_base_message(repo_root, environ)]
         warning = (
             "WARNING: baseline ratchet skipped: could not resolve a "
-            f"base-branch {BASELINE_RELATIVE_PATH} (tried: {tried})"
+            f"base-branch {BASELINE_RELATIVE_PATH}"
         )
         return 0, [warning]
 

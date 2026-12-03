@@ -1,22 +1,22 @@
 from __future__ import annotations
 
 import contextlib
-import http.client
 import io
 import json
 import os
 import subprocess
 import tempfile
 import unittest
-import urllib.request
 from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
 if __package__:
     from scripts import check_baseline_ratchet as checker
+    from scripts import git_base
 else:
     import check_baseline_ratchet as checker
+    import git_base
 
 
 def _ceiling(
@@ -57,10 +57,10 @@ def _baseline(*entries: dict[str, object]) -> dict[str, object]:
     return {"version": "1", "violations": list(entries)}
 
 
-def _init_git_repo(root: Path) -> None:
-    """Initialize a minimal git repository at *root* on branch ``main``."""
+def _init_git_repo(root: Path, branch: str = "main") -> None:
+    """Initialize a minimal git repository at *root* on *branch*."""
     for args in (
-        ["init", "-b", "main"],
+        ["init", "-b", branch],
         ["config", "user.email", "ratchet@example.com"],
         ["config", "user.name", "Ratchet Test"],
         ["config", "commit.gpgsign", "false"],
@@ -106,6 +106,30 @@ def _skillsaw_config(agents_md_limit: object) -> dict[str, object]:
             }
         }
     }
+
+
+def _clean_env(**overrides: str) -> dict[str, str]:
+    """Return ``os.environ`` without CI base-selection variables.
+
+    PATH and the rest of the ambient environment are kept so git can
+    run. *overrides* is applied last, so tests can opt back into the
+    variables they need. The event-base variables are stripped too:
+    the lint step exports ``PUSH_BEFORE_SHA``, which a push run then
+    inherits.
+    """
+    event_base_vars = (
+        *git_base.EVENT_BASE_ENV_VARS.values(),
+        "WORKFLOW_DISPATCH_BASE_SHA",
+    )
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("GITHUB_", "PRE_COMMIT_", "BASELINE_"))
+        and key != "CI"
+        and key not in event_base_vars
+    }
+    env.update(overrides)
+    return env
 
 
 class CompareCeilingsTests(unittest.TestCase):
@@ -1187,115 +1211,6 @@ class SanitizeLogStringTests(unittest.TestCase):
         )
 
 
-class GitHubSourceTests(unittest.TestCase):
-    def test_repository_from_env(self) -> None:
-        """Prefer GITHUB_REPOSITORY when it is a valid owner/repo."""
-        with patch.dict(
-            os.environ, {"GITHUB_REPOSITORY": "redhat-et/ProtoBot"}, clear=False
-        ):
-            self.assertEqual(
-                "redhat-et/ProtoBot",
-                checker.github_repository(Path("/tmp")),
-            )
-
-    def test_repository_from_origin_url(self) -> None:
-        """Parse owner/repo from an HTTPS origin remote."""
-        with (
-            patch.dict(os.environ, {"GITHUB_REPOSITORY": ""}, clear=False),
-            patch.object(
-                checker,
-                "_git",
-                return_value=subprocess.CompletedProcess(
-                    args=["git"],
-                    returncode=0,
-                    stdout="https://github.com/redhat-et/ProtoBot.git\n",
-                    stderr="",
-                ),
-            ),
-        ):
-            self.assertEqual(
-                "redhat-et/ProtoBot",
-                checker.github_repository(Path("/tmp")),
-            )
-
-    def test_http_base_branch_uses_github_base_ref(self) -> None:
-        """Use GITHUB_BASE_REF as the raw-file branch when it is a safe ref."""
-        with patch.dict(os.environ, {"GITHUB_BASE_REF": "release-1"}, clear=False):
-            self.assertEqual("release-1", checker.http_base_branch())
-
-    def test_fetch_baseline_http_returns_none_on_url_error(self) -> None:
-        """Treat network failures as a skip rather than a hard error."""
-        with patch.object(
-            checker.urllib.request,
-            "build_opener",
-        ) as mock_build_opener:
-            mock_opener = mock_build_opener.return_value
-            mock_opener.open.side_effect = checker.urllib.error.URLError("offline")
-            self.assertIsNone(checker.fetch_baseline_http("redhat-et/ProtoBot", "main"))
-
-    def test_fetch_baseline_http_uses_no_redirect_handler(self) -> None:
-        """Use _NoRedirectHandler in fetch_baseline_http to prevent redirects."""
-        with patch.object(
-            checker.urllib.request,
-            "build_opener",
-        ) as mock_build_opener:
-            mock_opener = mock_build_opener.return_value
-            mock_opener.open.side_effect = checker.urllib.error.URLError("offline")
-            checker.fetch_baseline_http("redhat-et/ProtoBot", "main")
-            self.assertTrue(mock_build_opener.called)
-            self.assertIsInstance(
-                mock_build_opener.call_args[0][0],
-                checker._NoRedirectHandler,
-            )
-
-    def test_fetch_baseline_http_returns_none_on_redirect(self) -> None:
-        """Return None when HTTP request encounters a redirect."""
-        with patch.object(
-            checker.urllib.request,
-            "build_opener",
-        ) as mock_build_opener:
-            mock_opener = mock_build_opener.return_value
-            mock_opener.open.side_effect = checker._UnexpectedRedirectError("redirect")
-            self.assertIsNone(checker.fetch_baseline_http("redhat-et/ProtoBot", "main"))
-
-    def test_fetch_baseline_http_returns_none_on_http_exception(self) -> None:
-        """Treat http.client.HTTPException as a fetch failure rather than a traceback."""
-        with patch.object(
-            checker.urllib.request,
-            "build_opener",
-        ) as mock_build_opener:
-            mock_opener = mock_build_opener.return_value
-            mock_opener.open.side_effect = http.client.BadStatusLine("corrupt")
-            self.assertIsNone(checker.fetch_baseline_http("redhat-et/ProtoBot", "main"))
-
-    def test_fetch_baseline_http_returns_none_on_incomplete_read(self) -> None:
-        """Treat http.client.IncompleteRead as a fetch failure rather than a traceback."""
-        with patch.object(
-            checker.urllib.request,
-            "build_opener",
-        ) as mock_build_opener:
-            mock_opener = mock_build_opener.return_value
-            mock_response = mock_opener.open.return_value.__enter__.return_value
-            mock_response.read.side_effect = http.client.IncompleteRead(b"partial")
-            self.assertIsNone(checker.fetch_baseline_http("redhat-et/ProtoBot", "main"))
-
-
-class NoRedirectHandlerTests(unittest.TestCase):
-    def test_redirect_request_raises_unexpected_redirect(self) -> None:
-        """Reject HTTP redirects with _UnexpectedRedirectError."""
-        handler = checker._NoRedirectHandler()
-        request = urllib.request.Request("https://raw.githubusercontent.com/test")
-        with self.assertRaises(checker._UnexpectedRedirectError):
-            handler.redirect_request(
-                request,
-                response=object(),
-                code=302,
-                message="Found",
-                headers=object(),
-                new_url="https://evil.example.com",
-            )
-
-
 class SafeRefTests(unittest.TestCase):
     def test_typical_refs_are_accepted(self) -> None:
         """Accept ordinary git ref names used as base-branch candidates."""
@@ -1318,112 +1233,329 @@ class SafeRefTests(unittest.TestCase):
                 self.assertFalse(checker.git_ref_exists(Path("/tmp"), ref))
 
 
-class CandidateRefTests(unittest.TestCase):
+class ResolveBaseRefTests(unittest.TestCase):
+    """Cover event-base (CI) and ambient-environment (local) resolution."""
+
     def setUp(self) -> None:
-        patcher = patch.dict(
-            os.environ,
-            {"GITHUB_BASE_REF": "", "BASELINE_RATCHET_BASE_REF": ""},
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        _init_git_repo(self.root)
+        self.first = _commit_file(self.root, "a.txt", "a")
+        self.second = _commit_file(self.root, "b.txt", "b")
+
+    def _git(self, *args: str) -> str:
+        """Run git in the scratch repository and return stdout."""
+        result = subprocess.run(
+            ["git", *args],
+            cwd=str(self.root),
+            capture_output=True,
+            text=True,
+            check=True,
         )
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        return result.stdout.strip()
 
-    def test_resolution_order_prefers_explicit_then_env(self) -> None:
-        """Prefer --base-ref, then the env override, then GITHUB_BASE_REF, then defaults."""
-        environ = {
-            "BASELINE_RATCHET_BASE_REF": "env-ref",
-            "GITHUB_BASE_REF": "gh-base",
+    def test_event_base_resolves_by_event_name_in_ci(self) -> None:
+        """Use the event base that GITHUB_EVENT_NAME selects under CI.
+
+        Each event base names the first commit, an ancestor of HEAD,
+        so its merge base with HEAD is itself.
+        """
+        cases = {
+            "pull_request": "PULL_REQUEST_BASE_SHA",
+            "merge_group": "MERGE_GROUP_BASE_SHA",
+            "push": "PUSH_BEFORE_SHA",
         }
-        with patch.dict(os.environ, environ, clear=False):
-            self.assertEqual(
-                [
-                    "explicit",
-                    "env-ref",
-                    "origin/gh-base",
-                    "gh-base",
-                    "upstream/main",
-                    "origin/main",
-                    "main",
-                ],
-                checker._candidate_base_refs("explicit"),
-            )
+        for event, env_var in cases.items():
+            with self.subTest(event=event):
+                env = {"CI": "true", "GITHUB_EVENT_NAME": event, env_var: self.first}
+                self.assertEqual(
+                    self.first, checker.resolve_base_ref(self.root, environ=env)
+                )
 
-    def test_blank_env_values_are_ignored(self) -> None:
-        """Skip empty environment overrides instead of inserting blanks."""
-        environ = {
-            "BASELINE_RATCHET_BASE_REF": "  ",
-            "GITHUB_BASE_REF": "",
+    def test_event_base_is_reduced_to_merge_base_with_head(self) -> None:
+        """Reduce a diverged event base to its merge base with HEAD.
+
+        The event base names the tip of ``main`` after ``main`` and
+        ``feature`` diverged. The comparison base must be the fork
+        point, not the tip, so records added on ``main`` after the
+        divergence do not enter the comparison.
+        """
+        self._git("checkout", "-q", "-b", "feature")
+        _commit_file(self.root, "d.txt", "d")
+        self._git("checkout", "-q", "main")
+        main_tip = _commit_file(self.root, "c.txt", "c")
+        self._git("checkout", "-q", "feature")
+
+        env = {
+            "CI": "true",
+            "GITHUB_EVENT_NAME": "pull_request",
+            "PULL_REQUEST_BASE_SHA": main_tip,
         }
-        with patch.dict(os.environ, environ, clear=False):
-            self.assertEqual(
-                ["upstream/main", "origin/main", "main"],
-                checker._candidate_base_refs(),
-            )
+        self.assertEqual(self.second, checker.resolve_base_ref(self.root, environ=env))
 
-    def test_candidate_ref_resolving_to_head_is_not_skipped(self) -> None:
-        """Do not skip candidate refs whose commit SHA matches HEAD."""
-        head_sha = "abc1234"
+    def test_ci_ignores_github_base_ref_and_default_candidates(self) -> None:
+        """Ignore GITHUB_BASE_REF and every default-branch ref under CI.
 
-        def fake_commit_sha(repo_root: Path, ref: str) -> str | None:
-            if ref in ("HEAD", "main"):
-                return head_sha
-            return None
+        ``main``, ``origin/main``, ``upstream/main``, and
+        ``refs/remotes/origin/HEAD`` all resolve, so honoring any of
+        them would return a base instead of nothing.
+        """
+        self._git("update-ref", "refs/remotes/origin/main", self.second)
+        self._git("update-ref", "refs/remotes/upstream/main", self.second)
+        self._git("update-ref", "refs/remotes/origin/HEAD", self.second)
 
-        with patch.object(checker, "git_commit_sha", side_effect=fake_commit_sha):
-            resolved = checker.resolve_base_ref(Path("/tmp"))
-            self.assertEqual("main", resolved)
+        env = {"CI": "true", "GITHUB_BASE_REF": "main"}
+        self.assertIsNone(checker.resolve_base_ref(self.root, environ=env))
 
-    def test_stale_first_candidate_without_baseline_is_skipped(self) -> None:
-        """Skip candidate refs that lack a baseline file when a later candidate has it."""
+    def test_ci_github_base_sha_resolves(self) -> None:
+        """Use GITHUB_BASE_SHA under CI; it applies to every event."""
+        env = {"CI": "true", "GITHUB_BASE_SHA": self.first}
+        self.assertEqual(self.first, checker.resolve_base_ref(self.root, environ=env))
 
-        def fake_git_ref_exists(repo_root: Path, ref: str) -> bool:
-            return ref in ("upstream/main", "origin/main")
+    def test_local_pre_commit_from_ref_is_used(self) -> None:
+        """Prefer PRE_COMMIT_FROM_REF outside CI."""
+        env = {"PRE_COMMIT_FROM_REF": self.first}
+        self.assertEqual(self.first, checker.resolve_base_ref(self.root, environ=env))
 
-        def fake_git_show_file(repo_root: Path, ref: str, path: str) -> str | None:
-            if ref == "upstream/main":
-                return None
-            if ref == "origin/main":
-                return '{"violations": []}'
-            return None
+    def test_local_github_base_sha_is_used(self) -> None:
+        """Use GITHUB_BASE_SHA outside CI when no earlier tier matches."""
+        env = {"GITHUB_BASE_SHA": self.first}
+        self.assertEqual(self.first, checker.resolve_base_ref(self.root, environ=env))
 
-        with (
-            patch.object(checker, "git_ref_exists", side_effect=fake_git_ref_exists),
-            patch.object(checker, "git_show_file", side_effect=fake_git_show_file),
-        ):
-            resolved = checker.resolve_base_ref(Path("/tmp"))
-            self.assertEqual("origin/main", resolved)
+    def test_local_github_base_ref_is_honoured(self) -> None:
+        """Use origin/$GITHUB_BASE_REF outside CI when set and resolvable."""
+        self._git("update-ref", "refs/remotes/origin/release", self.first)
+        env = {"GITHUB_BASE_REF": "release"}
+        self.assertEqual(self.first, checker.resolve_base_ref(self.root, environ=env))
 
-    def test_all_candidates_lacking_baseline_falls_back_to_first_existing(self) -> None:
-        """Fall back to the first existing candidate when none have the baseline file."""
+    def test_local_default_candidates_are_used(self) -> None:
+        """Fall back to the default-branch candidates outside CI."""
+        self.assertEqual(self.second, checker.resolve_base_ref(self.root, environ={}))
 
-        def fake_git_ref_exists(repo_root: Path, ref: str) -> bool:
-            return ref in ("upstream/main", "origin/main")
+    def test_local_returns_none_when_nothing_resolves(self) -> None:
+        """Return None outside CI when no candidate resolves."""
+        other = self.root / "lone-feature"
+        other.mkdir()
+        _init_git_repo(other, "feature")
+        _commit_file(other, "a.txt", "a")
+        self.assertIsNone(checker.resolve_base_ref(other, environ={}))
 
-        def fake_git_show_file(repo_root: Path, ref: str, path: str) -> str | None:
-            return None
+    def test_explicit_ref_wins_and_is_not_reduced(self) -> None:
+        """Return an explicit ref as given without a merge-base reduction."""
+        self.assertEqual(
+            self.first,
+            checker.resolve_base_ref(self.root, explicit=self.first, environ={}),
+        )
+        self.assertIsNone(
+            checker.resolve_base_ref(self.root, explicit="no-such-ref", environ={})
+        )
 
-        with (
-            patch.object(checker, "git_ref_exists", side_effect=fake_git_ref_exists),
-            patch.object(checker, "git_show_file", side_effect=fake_git_show_file),
-        ):
-            resolved = checker.resolve_base_ref(Path("/tmp"))
-            self.assertEqual("upstream/main", resolved)
 
-    def test_all_candidates_lacking_baseline_with_github_base_ref(self) -> None:
-        """With GITHUB_BASE_REF set, fall back to the first existing candidate (origin/<base>)."""
+class CiEventBaseForwardingTests(unittest.TestCase):
+    """Pin the exact set of variables the CI path forwards."""
 
-        def fake_git_ref_exists(repo_root: Path, ref: str) -> bool:
-            return ref in ("upstream/main", "origin/main")
+    def test_ci_forwarded_env_vars_are_exact(self) -> None:
+        """Forward exactly the event-base contract under CI."""
+        self.assertEqual(
+            (
+                "GITHUB_EVENT_NAME",
+                "GITHUB_BASE_SHA",
+                "PULL_REQUEST_BASE_SHA",
+                "MERGE_GROUP_BASE_SHA",
+                "PUSH_BEFORE_SHA",
+            ),
+            checker.CI_FORWARDED_ENV_VARS,
+        )
 
-        def fake_git_show_file(repo_root: Path, ref: str, path: str) -> str | None:
-            return None
 
-        with (
-            patch.dict(os.environ, {"GITHUB_BASE_REF": "main"}),
-            patch.object(checker, "git_ref_exists", side_effect=fake_git_ref_exists),
-            patch.object(checker, "git_show_file", side_effect=fake_git_show_file),
-        ):
-            resolved = checker.resolve_base_ref(Path("/tmp"))
-            self.assertEqual("origin/main", resolved)
+class CleanEnvTests(unittest.TestCase):
+    """Keep ``_clean_env`` free of ambient CI base-selection variables."""
+
+    _EVENT_BASE_VARS = (
+        "PUSH_BEFORE_SHA",
+        "PULL_REQUEST_BASE_SHA",
+        "MERGE_GROUP_BASE_SHA",
+        "WORKFLOW_DISPATCH_BASE_SHA",
+    )
+
+    def test_strips_all_event_base_variables_github_base_sha_and_ci(self) -> None:
+        """Drop every event-base variable, GITHUB_BASE_SHA, and CI."""
+        ambient = {
+            "PUSH_BEFORE_SHA": "1" * 40,
+            "PULL_REQUEST_BASE_SHA": "2" * 40,
+            "MERGE_GROUP_BASE_SHA": "3" * 40,
+            "WORKFLOW_DISPATCH_BASE_SHA": "4" * 40,
+            "GITHUB_BASE_SHA": "5" * 40,
+            "CI": "true",
+        }
+        with patch.dict(os.environ, ambient, clear=False):
+            env = _clean_env()
+
+        for name in (*self._EVENT_BASE_VARS, "GITHUB_BASE_SHA", "CI"):
+            self.assertNotIn(name, env)
+
+    def test_explicit_overrides_are_applied(self) -> None:
+        """Apply *overrides* after the ambient variables are stripped."""
+        with patch.dict(os.environ, {"PUSH_BEFORE_SHA": "1" * 40}, clear=False):
+            env = _clean_env(PUSH_BEFORE_SHA="override")
+
+        self.assertEqual("override", env["PUSH_BEFORE_SHA"])
+
+    def test_ignored_for_other_event_passes_with_ambient_push_before_sha(self) -> None:
+        """Pass with an ambient non-empty PUSH_BEFORE_SHA.
+
+        The lint step exports ``PUSH_BEFORE_SHA``, so push CI inherits
+        one. ``_clean_env`` must strip it for tests that exercise the
+        missing-base path.
+        """
+        case = CheckRepoCiFailClosedTests(
+            "test_ci_event_base_ignored_for_other_event_reported_as_ignored"
+        )
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        with patch.dict(os.environ, {"PUSH_BEFORE_SHA": "deadbeef"}, clear=False):
+            getattr(case, case._testMethodName)()
+
+
+class CheckRepoCiFailClosedTests(unittest.TestCase):
+    """Fail closed in CI with a diagnostic naming the event and input."""
+
+    def _write_baseline(self, data: dict[str, object]) -> None:
+        """Write *data* as the working-tree skillsaw baseline."""
+        path = self.root / checker.BASELINE_RELATIVE_PATH
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def _write_config(self, warn: int) -> None:
+        """Write a minimal .skillsaw.yaml with the given agents-md warn limit."""
+        path = self.root / checker.SKILLSAW_CONFIG_RELATIVE_PATH
+        path.write_text(
+            "rules:\n"
+            "  context-budget:\n"
+            "    limits:\n"
+            "      agents-md:\n"
+            f"        warn: {warn}\n",
+            encoding="utf-8",
+        )
+
+    def _commit_all(self, message: str) -> None:
+        """Stage and commit every change in the scratch repository."""
+        subprocess.run(
+            ["git", "add", "-A"], cwd=str(self.root), capture_output=True, check=True
+        )
+        subprocess.run(
+            ["git", "commit", "-m", message],
+            cwd=str(self.root),
+            capture_output=True,
+            check=True,
+        )
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        _init_git_repo(self.root)
+        _commit_file(self.root, "a.txt", "a")
+        self._write_baseline(_baseline(_ceiling(value=4000)))
+        self._write_config(3950)
+        self._commit_all("base ceiling")
+        self.head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(self.root),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self._write_baseline(_baseline(_ceiling(value=3900)))
+        self._write_config(3900)
+        self._commit_all("lower ceiling")
+
+    def _run(self, **overrides: str) -> tuple[int, list[str]]:
+        with patch.dict(os.environ, _clean_env(**overrides), clear=True):
+            return checker.check_repo(self.root)
+
+    def test_ci_missing_event_and_input_fail_closed(self) -> None:
+        """Name GITHUB_EVENT_NAME and GITHUB_BASE_SHA when unset under CI."""
+        exit_code, messages = self._run(CI="true")
+
+        self.assertEqual(1, exit_code)
+        self.assertIn("no comparison base resolved in CI", messages[0])
+        self.assertIn("GITHUB_EVENT_NAME is not set", messages[0])
+        self.assertIn("GITHUB_BASE_SHA is not set", messages[0])
+        self.assertIn("Refusing to compare the working tree with HEAD", messages[0])
+
+    def test_ci_unresolvable_event_base_names_input(self) -> None:
+        """Name the event and the unresolvable event base under CI."""
+        exit_code, messages = self._run(
+            CI="true",
+            GITHUB_EVENT_NAME="pull_request",
+            PULL_REQUEST_BASE_SHA="0" * 40,
+        )
+
+        self.assertEqual(1, exit_code)
+        self.assertIn("GITHUB_EVENT_NAME: pull_request", messages[0])
+        self.assertIn(
+            "PULL_REQUEST_BASE_SHA is set but resolves to no commit in this checkout.",
+            messages[0],
+        )
+
+    def test_ci_unrecognized_event_names_event_and_input(self) -> None:
+        """Name the event and GITHUB_BASE_SHA for an unmapped event."""
+        exit_code, messages = self._run(
+            CI="true",
+            GITHUB_EVENT_NAME="workflow_dispatch",
+        )
+
+        self.assertEqual(1, exit_code)
+        self.assertIn("GITHUB_EVENT_NAME: workflow_dispatch", messages[0])
+        self.assertIn("GITHUB_BASE_SHA is not set", messages[0])
+
+    def test_ci_event_base_ignored_for_other_event_reported_as_ignored(self) -> None:
+        """Report an event base for another event as ignored, never unresolved."""
+        exit_code, messages = self._run(
+            CI="true",
+            GITHUB_EVENT_NAME="push",
+            PULL_REQUEST_BASE_SHA=self.head,
+        )
+
+        self.assertEqual(1, exit_code)
+        self.assertIn("PUSH_BEFORE_SHA is not set", messages[0])
+        self.assertIn(
+            "PULL_REQUEST_BASE_SHA is set but ignored for a push event",
+            messages[0],
+        )
+        self.assertNotIn(
+            "PULL_REQUEST_BASE_SHA is set but resolves to no commit", messages[0]
+        )
+
+    def test_ci_resolvable_event_base_runs_check(self) -> None:
+        """Run the ceiling comparison under CI against the event base.
+
+        ``PUSH_BEFORE_SHA`` names the parent commit, where the
+        baseline ceiling is 4000. The working tree tracks 3900, so
+        the ceiling decreased and the check passes. The source named
+        in the message is the parent commit, not HEAD.
+        """
+        head_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(self.root),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertNotEqual(self.head, head_sha)
+
+        exit_code, messages = self._run(
+            CI="true",
+            GITHUB_EVENT_NAME="push",
+            PUSH_BEFORE_SHA=self.head,
+        )
+
+        self.assertEqual(0, exit_code)
+        self.assertIn(
+            f"Validated 1 ceiling(s) against {self.head}:{checker.BASELINE_RELATIVE_PATH}",
+            messages[0],
+        )
 
 
 class CheckRepoTests(unittest.TestCase):
@@ -1741,49 +1873,23 @@ class CheckRepoTests(unittest.TestCase):
         """Skip auto-detection when none of the default refs exist."""
         other = self.root / "not-a-default-branch"
         other.mkdir()
-        subprocess.run(
-            ["git", "init", "-b", "feature"],
-            cwd=str(other),
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        _init_git_repo(other, "feature")
+        _commit_file(other, "seed.txt", "seed")
         (other / checker.BASELINE_RELATIVE_PATH).write_text(
             json.dumps(_baseline(_ceiling(value=4100))), encoding="utf-8"
         )
 
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if key
-            not in {
-                "BASELINE_RATCHET_BASE_REF",
-                "GITHUB_BASE_REF",
-                "CI",
-                "GITHUB_ACTIONS",
-                "GITHUB_REPOSITORY",
-            }
-        }
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(checker, "fetch_baseline_http", return_value=None),
-        ):
+        with patch.dict(os.environ, _clean_env(), clear=True):
             exit_code, messages = checker.check_repo(other)
 
         self.assertEqual(0, exit_code)
         self.assertIn("baseline ratchet skipped", messages[0])
 
-    def test_auto_detect_rejects_increase_when_head_matches_main_without_http(
-        self,
-    ) -> None:
-        """Reject working-tree ceiling increase when HEAD points to main, without HTTP fallback."""
+    def test_auto_detect_rejects_increase_when_head_matches_main(self) -> None:
+        """Reject working-tree ceiling increase when HEAD points to main."""
         self._write_baseline(_baseline(_ceiling(value=4100)))
 
-        with patch.object(
-            checker,
-            "fetch_baseline_http",
-            side_effect=AssertionError("HTTP should not be called"),
-        ):
+        with patch.dict(os.environ, _clean_env(), clear=True):
             exit_code, messages = checker.check_repo(self.root)
 
         self.assertEqual(1, exit_code)
@@ -1791,202 +1897,18 @@ class CheckRepoTests(unittest.TestCase):
         self.assertIn("increased from 4000 to 4100", messages[0])
         self.assertIn("AGENTS.md", messages[0])
 
-    def test_http_fallback_rejects_an_increase(self) -> None:
-        """Fetch the base baseline over HTTP when no git ref exists."""
-        other = self.root / "shallow"
-        other.mkdir()
-        subprocess.run(
-            ["git", "init", "-b", "feature"],
-            cwd=str(other),
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        (other / checker.BASELINE_RELATIVE_PATH).write_text(
-            json.dumps(_baseline(_ceiling(value=4100))) + "\n",
-            encoding="utf-8",
-        )
-        base_raw = json.dumps(_baseline(_ceiling(value=4000)))
-
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if key not in {"BASELINE_RATCHET_BASE_REF", "GITHUB_BASE_REF"}
-        }
-        env["GITHUB_REPOSITORY"] = "redhat-et/ProtoBot"
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(checker, "fetch_baseline_http", return_value=base_raw),
-        ):
-            exit_code, messages = checker.check_repo(other)
-
-        self.assertEqual(1, exit_code)
-        self.assertIn("increased from 4000 to 4100", messages[0])
-
-    def test_ci_shallow_checkout_with_new_suppression_fails(self) -> None:
-        """Fail in CI when shallow checkout HTTP fallback cannot verify new suppressions."""
-        other = self.root / "ci_shallow_suppression"
-        other.mkdir()
-        subprocess.run(
-            ["git", "init", "-b", "feature"],
-            cwd=str(other),
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        (other / checker.BASELINE_RELATIVE_PATH).write_text(
-            json.dumps(_baseline(_non_ceiling())) + "\n",
-            encoding="utf-8",
-        )
-        base_raw = json.dumps(_baseline())
-
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if key not in {"BASELINE_RATCHET_BASE_REF", "GITHUB_BASE_REF"}
-        }
-        env["CI"] = "true"
-        env["GITHUB_REPOSITORY"] = "redhat-et/ProtoBot"
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(checker, "fetch_baseline_http", return_value=base_raw),
-        ):
-            exit_code, messages = checker.check_repo(other)
-
-        self.assertEqual(1, exit_code)
-        self.assertIn(
-            "cannot verify new non-ceiling baseline suppressions without a base git ref in CI",
-            messages[0],
-        )
-
-    def test_offline_shallow_checkout_with_new_suppression_warns_and_passes(
-        self,
-    ) -> None:
-        """Warn and pass in offline local run when HTTP fallback cannot verify new suppressions."""
-        other = self.root / "offline_shallow_suppression"
-        other.mkdir()
-        subprocess.run(
-            ["git", "init", "-b", "feature"],
-            cwd=str(other),
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        subprocess.run(
-            [
-                "git",
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/redhat-et/ProtoBot.git",
-            ],
-            cwd=str(other),
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        (other / checker.BASELINE_RELATIVE_PATH).write_text(
-            json.dumps(_baseline(_non_ceiling())) + "\n",
-            encoding="utf-8",
-        )
-        base_raw = json.dumps(_baseline())
-
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if key
-            not in {
-                "BASELINE_RATCHET_BASE_REF",
-                "GITHUB_BASE_REF",
-                "CI",
-                "GITHUB_ACTIONS",
-                "GITHUB_REPOSITORY",
-            }
-        }
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(checker, "fetch_baseline_http", return_value=base_raw),
-        ):
-            exit_code, messages = checker.check_repo(other)
-
-        self.assertEqual(0, exit_code)
-        self.assertTrue(
-            any(
-                m.startswith("WARNING:")
-                and "cannot verify new non-ceiling baseline suppressions without a base git ref"
-                in m
-                for m in messages
-            )
-        )
-        self.assertTrue(any("none increased" in m for m in messages))
-
-    def test_ci_shallow_checkout_fails_when_fetch_fails(self) -> None:
-        """Fail closed in CI when git refs are missing and HTTP fetch fails."""
-        other = self.root / "ci_offline"
-        other.mkdir()
-        subprocess.run(
-            ["git", "init", "-b", "feature"],
-            cwd=str(other),
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        (other / checker.BASELINE_RELATIVE_PATH).write_text(
-            json.dumps(_baseline(_ceiling(value=4100))) + "\n",
-            encoding="utf-8",
-        )
-
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if key not in {"BASELINE_RATCHET_BASE_REF", "GITHUB_BASE_REF"}
-        }
-        env["CI"] = "true"
-        env["GITHUB_REPOSITORY"] = "redhat-et/ProtoBot"
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(checker, "fetch_baseline_http", return_value=None),
-        ):
-            exit_code, messages = checker.check_repo(other)
-
-        self.assertEqual(1, exit_code)
-        self.assertIn(
-            "could not resolve a base-branch .skillsaw-baseline.json in CI",
-            messages[0],
-        )
-
     def test_offline_local_skips_when_no_base_source(self) -> None:
         """Skip with warning on offline local runs where no base source exists."""
         other = self.root / "local_offline"
         other.mkdir()
-        subprocess.run(
-            ["git", "init", "-b", "feature"],
-            cwd=str(other),
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        _init_git_repo(other, "feature")
+        _commit_file(other, "seed.txt", "seed")
         (other / checker.BASELINE_RELATIVE_PATH).write_text(
             json.dumps(_baseline(_ceiling(value=4100))) + "\n",
             encoding="utf-8",
         )
 
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if key
-            not in {
-                "BASELINE_RATCHET_BASE_REF",
-                "GITHUB_BASE_REF",
-                "CI",
-                "GITHUB_ACTIONS",
-                "GITHUB_REPOSITORY",
-            }
-        }
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(checker, "fetch_baseline_http", return_value=None),
-        ):
+        with patch.dict(os.environ, _clean_env(), clear=True):
             exit_code, messages = checker.check_repo(other)
 
         self.assertEqual(0, exit_code)
@@ -2047,19 +1969,43 @@ class CheckRepoTests(unittest.TestCase):
         self.assertEqual(1, exit_code)
         self.assertIn("increased from 4000 to 4100", messages[0])
 
-    def test_shallow_push_checkout_skips_in_ci(self) -> None:
-        """Skip baseline ratchet in CI on shallow push checkouts lacking base history."""
-        env = {
-            "CI": "true",
-            "GITHUB_EVENT_NAME": "push",
-        }
-        with (
-            patch.dict(os.environ, env, clear=False),
-            patch.object(checker, "is_shallow_repository", return_value=True),
-        ):
+    def test_baseline_entry_added_on_main_after_pr_opened_passes(self) -> None:
+        """Pass when main added a baseline ceiling after the pull request opened.
+
+        ``main`` adds a ceiling for ``OTHER.md`` after ``feature``
+        branches. The working tree on ``feature`` does not contain the
+        entry. Comparing against the event base reduced to its merge
+        base passes; comparing against ``main``'s tip would reject the
+        dropped ``OTHER.md`` ceiling on a file that still exists.
+        """
+        (self.root / "OTHER.md").write_text("dummy", encoding="utf-8")
+        self._git("add", "OTHER.md")
+        self._git("commit", "-m", "track OTHER.md")
+        self._git("checkout", "-b", "feature")
+
+        self._git("checkout", "main")
+        self._write_baseline(
+            _baseline(
+                _ceiling(value=4000),
+                _ceiling(file_path="OTHER.md", value=100, rule_id="other-rule"),
+            )
+        )
+        self._git("add", checker.BASELINE_RELATIVE_PATH)
+        self._git("commit", "-m", "main adds ceiling for OTHER.md")
+        main_tip = self._git("rev-parse", "HEAD").stdout.strip()
+        self._git("checkout", "feature")
+
+        env = _clean_env(
+            CI="true",
+            GITHUB_EVENT_NAME="pull_request",
+            PULL_REQUEST_BASE_SHA=main_tip,
+        )
+        with patch.dict(os.environ, env, clear=True):
             exit_code, messages = checker.check_repo(self.root)
-            self.assertEqual(0, exit_code)
-            self.assertIn("shallow push checkout lacks base history", messages[0])
+
+        self.assertEqual(0, exit_code)
+        self.assertIn("none increased", messages[0])
+        self.assertNotIn("was removed while the file still exists", messages[0])
 
     def test_cli_base_ref_help_documents_suppression_enforcement(self) -> None:
         """Verify that --base-ref help documents local non-ceiling suppression enforcement."""

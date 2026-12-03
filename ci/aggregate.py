@@ -10,6 +10,12 @@ aggregate accepts those skips and still rejects a failed, cancelled, or
 unexpectedly skipped job. A default-branch run, and an implementation
 profile, require every job.
 
+A tag push and a new non-default branch push have no comparison base.
+The ``pre-commit``, ``validator``, and ``split-gate`` jobs skip on
+those events. The aggregate accepts those skips. A failed gate job
+still fails. A skipped or failed build or evidence job still fails. An
+empty profile is valid on those events.
+
 ``NEEDS_JSON`` is the JSON object from ``${{ toJSON(needs) }}``. Each
 job entry carries a ``result`` field.
 """
@@ -21,10 +27,13 @@ import os
 import sys
 from collections.abc import Mapping
 
-ALWAYS_REQUIRED = (
+ZERO_SHA = "0" * 40
+GATE_JOBS = (
     "pre-commit",
-    "split-gate",
     "validator",
+    "split-gate",
+)
+ALWAYS_REQUIRED = GATE_JOBS + (
     "gate-rehearsal",
     "scm",
     "wms",
@@ -67,8 +76,17 @@ def expected_skips(
     profile: str,
     ref: str,
     default_branch: str,
+    event: str = "",
+    before: str = "",
 ) -> set[str]:
     """Return the jobs this run may skip, or raise ``AggregateError``."""
+    new_branch_push = (
+        before == ZERO_SHA
+        and bool(default_branch)
+        and ref != f"refs/heads/{default_branch}"
+    )
+    if event == "push" and (ref.startswith("refs/tags/") or new_branch_push):
+        return set(GATE_JOBS)
     if default_branch and ref == f"refs/heads/{default_branch}":
         return set()
     if profile == "implementation":
@@ -89,7 +107,9 @@ def evaluate(
     profile = env.get("PROFILE", "").strip()
     ref = env.get("REF", "").strip()
     default_branch = env.get("DEFAULT_BRANCH", "").strip()
-    skips = expected_skips(profile, ref, default_branch)
+    event = env.get("EVENT_NAME", "").strip()
+    before = env.get("BEFORE", "").strip()
+    skips = expected_skips(profile, ref, default_branch, event, before)
 
     failures: list[str] = []
     for job in ALL_JOBS:

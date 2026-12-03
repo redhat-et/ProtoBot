@@ -13,10 +13,8 @@ from unittest.mock import patch
 
 if __package__:
     from scripts import check_spec_validator as checker
-    from scripts import git_base
 else:
     import check_spec_validator as checker
-    import git_base
 
 REAL_REPO = Path(__file__).resolve().parent.parent
 
@@ -521,22 +519,6 @@ class ResolveBaseTests(unittest.TestCase):
             "PUSH_BEFORE_SHA": new_head,
         }
         self.assertEqual((self.head, False), checker.resolve_base(self.repo, env))
-
-
-class CiEventBaseMappingTests(unittest.TestCase):
-    """Keep the CI event-base mapping in step with ``git_base``."""
-
-    def test_ci_event_base_env_vars_match_git_base(self) -> None:
-        """Require CI_EVENT_BASE_ENV_VARS to equal git_base's mapping.
-
-        ``check_spec_validator`` consults ``CI_EVENT_BASE_ENV_VARS`` to
-        forward an event base under CI and to report it in the
-        missing-base diagnostic. ``git_base`` resolves the event base
-        through ``_EVENT_BASE_ENV_VARS``. The two mappings must match:
-        a drift means a new event's base variable would neither be
-        forwarded nor reported.
-        """
-        self.assertEqual(checker.CI_EVENT_BASE_ENV_VARS, git_base._EVENT_BASE_ENV_VARS)
 
 
 class CheckFailClosedUnitTests(unittest.TestCase):

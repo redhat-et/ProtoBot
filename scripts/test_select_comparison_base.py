@@ -60,14 +60,22 @@ class SelectTests(unittest.TestCase):
 
     def test_pull_request_uses_base_sha(self) -> None:
         selection = selector.select(
-            {"PULL_REQUEST_BASE_SHA": self.previous, "DEFAULT_BRANCH": "main"},
+            {
+                "GITHUB_EVENT_NAME": "pull_request",
+                "PULL_REQUEST_BASE_SHA": self.previous,
+                "DEFAULT_BRANCH": "main",
+            },
             self.repo,
         )
         self.assertEqual(selector.Selection(merge_base=self.previous), selection)
 
     def test_merge_group_uses_base_sha(self) -> None:
         selection = selector.select(
-            {"MERGE_GROUP_BASE_SHA": self.previous, "DEFAULT_BRANCH": "main"},
+            {
+                "GITHUB_EVENT_NAME": "merge_group",
+                "MERGE_GROUP_BASE_SHA": self.previous,
+                "DEFAULT_BRANCH": "main",
+            },
             self.repo,
         )
         self.assertEqual(selector.Selection(merge_base=self.previous), selection)
@@ -75,6 +83,7 @@ class SelectTests(unittest.TestCase):
     def test_pull_request_base_wins_over_merge_group(self) -> None:
         selection = selector.select(
             {
+                "GITHUB_EVENT_NAME": "pull_request",
                 "PULL_REQUEST_BASE_SHA": self.previous,
                 "MERGE_GROUP_BASE_SHA": self.head,
                 "DEFAULT_BRANCH": "main",
@@ -83,9 +92,26 @@ class SelectTests(unittest.TestCase):
         )
         self.assertEqual(selector.Selection(merge_base=self.previous), selection)
 
+    def test_pull_request_without_base_sha_fails(self) -> None:
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(
+                {"GITHUB_EVENT_NAME": "pull_request", "DEFAULT_BRANCH": "main"},
+                self.repo,
+            )
+        self.assertIn("PULL_REQUEST_BASE_SHA", str(raised.exception))
+
+    def test_merge_group_without_base_sha_fails(self) -> None:
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(
+                {"GITHUB_EVENT_NAME": "merge_group", "DEFAULT_BRANCH": "main"},
+                self.repo,
+            )
+        self.assertIn("MERGE_GROUP_BASE_SHA", str(raised.exception))
+
     def test_default_branch_push_uses_exact_previous_tip(self) -> None:
         selection = selector.select(
             {
+                "GITHUB_EVENT_NAME": "push",
                 "GITHUB_REF": "refs/heads/main",
                 "PUSH_BEFORE_SHA": self.previous,
                 "DEFAULT_BRANCH": "main",
@@ -94,22 +120,37 @@ class SelectTests(unittest.TestCase):
         )
         self.assertEqual(selector.Selection(exact_base=self.previous), selection)
 
-    def test_initial_default_branch_push_uses_default_ref(self) -> None:
-        selection = selector.select(
-            {
-                "GITHUB_REF": "refs/heads/main",
-                "PUSH_BEFORE_SHA": selector.ZERO_SHA,
-                "DEFAULT_BRANCH": "main",
-            },
-            self.repo,
-        )
-        self.assertEqual(selector.Selection(merge_base="origin/main"), selection)
+    def test_initial_default_branch_push_fails_closed(self) -> None:
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(
+                {
+                    "GITHUB_EVENT_NAME": "push",
+                    "GITHUB_REF": "refs/heads/main",
+                    "PUSH_BEFORE_SHA": selector.ZERO_SHA,
+                    "DEFAULT_BRANCH": "main",
+                },
+                self.repo,
+            )
+        self.assertIn("PUSH_BEFORE_SHA", str(raised.exception))
+
+    def test_default_branch_push_missing_before_sha_fails(self) -> None:
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(
+                {
+                    "GITHUB_EVENT_NAME": "push",
+                    "GITHUB_REF": "refs/heads/release",
+                    "DEFAULT_BRANCH": "release",
+                },
+                self.repo,
+            )
+        self.assertIn("PUSH_BEFORE_SHA", str(raised.exception))
 
     def test_unavailable_previous_tip_fails(self) -> None:
         missing = "a" * 40
         with self.assertRaises(selector.SelectionError) as raised:
             selector.select(
                 {
+                    "GITHUB_EVENT_NAME": "push",
                     "GITHUB_REF": "refs/heads/main",
                     "PUSH_BEFORE_SHA": missing,
                     "DEFAULT_BRANCH": "main",
@@ -118,35 +159,124 @@ class SelectTests(unittest.TestCase):
             )
         self.assertIn(missing, str(raised.exception))
 
-    def test_feature_branch_push_uses_default_ref(self) -> None:
+    def test_non_default_branch_push_uses_event_base(self) -> None:
         selection = selector.select(
             {
+                "GITHUB_EVENT_NAME": "push",
                 "GITHUB_REF": "refs/heads/issue-405",
                 "PUSH_BEFORE_SHA": self.previous,
                 "DEFAULT_BRANCH": "main",
             },
             self.repo,
         )
-        self.assertEqual(selector.Selection(merge_base="origin/main"), selection)
+        self.assertEqual(selector.Selection(merge_base=self.previous), selection)
 
-    def test_tag_push_uses_default_ref(self) -> None:
+    def test_tag_push_fails_closed(self) -> None:
+        with self.assertRaises(selector.SelectionError):
+            selector.select(
+                {
+                    "GITHUB_EVENT_NAME": "push",
+                    "GITHUB_REF": "refs/tags/v1.0.0",
+                    "PUSH_BEFORE_SHA": self.previous,
+                    "DEFAULT_BRANCH": "main",
+                },
+                self.repo,
+            )
+
+    def test_new_non_default_branch_push_with_zero_before_fails_closed(self) -> None:
+        # The workflow skips the gate for a new branch push, and the
+        # selector still fails closed for that input.
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(
+                {
+                    "GITHUB_EVENT_NAME": "push",
+                    "GITHUB_REF": "refs/heads/issue-405",
+                    "PUSH_BEFORE_SHA": selector.ZERO_SHA,
+                    "DEFAULT_BRANCH": "main",
+                },
+                self.repo,
+            )
+        self.assertIn("PUSH_BEFORE_SHA", str(raised.exception))
+
+    def test_workflow_dispatch_base_at_head_fails_closed(self) -> None:
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(
+                {
+                    "GITHUB_EVENT_NAME": "workflow_dispatch",
+                    "WORKFLOW_DISPATCH_BASE_SHA": self.head,
+                    "DEFAULT_BRANCH": "main",
+                },
+                self.repo,
+            )
+        self.assertIn("must differ from HEAD", str(raised.exception))
+
+    def test_workflow_dispatch_with_base_sha_resolves(self) -> None:
         selection = selector.select(
-            {"GITHUB_REF": "refs/tags/v1.0.0", "DEFAULT_BRANCH": "main"},
+            {
+                "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "WORKFLOW_DISPATCH_BASE_SHA": self.previous,
+                "DEFAULT_BRANCH": "main",
+            },
             self.repo,
         )
-        self.assertEqual(selector.Selection(merge_base="origin/main"), selection)
+        self.assertEqual(selector.Selection(merge_base=self.previous), selection)
 
-    def test_workflow_dispatch_uses_default_ref(self) -> None:
-        selection = selector.select({"DEFAULT_BRANCH": "main"}, self.repo)
-        self.assertEqual(selector.Selection(merge_base="origin/main"), selection)
+    def test_workflow_dispatch_without_base_sha_fails(self) -> None:
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(
+                {"GITHUB_EVENT_NAME": "workflow_dispatch", "DEFAULT_BRANCH": "main"},
+                self.repo,
+            )
+        self.assertIn("WORKFLOW_DISPATCH_BASE_SHA", str(raised.exception))
 
-    def test_renamed_default_branch_uses_its_own_ref(self) -> None:
-        selection = selector.select({"DEFAULT_BRANCH": "trunk"}, self.repo)
-        self.assertEqual(selector.Selection(merge_base="origin/trunk"), selection)
+    def test_unrecognized_event_fails_closed(self) -> None:
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(
+                {"GITHUB_EVENT_NAME": "schedule", "DEFAULT_BRANCH": "main"},
+                self.repo,
+            )
+        self.assertIn("GITHUB_EVENT_NAME", str(raised.exception))
+
+    def test_missing_event_fails_closed(self) -> None:
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select({"DEFAULT_BRANCH": "main"}, self.repo)
+        self.assertIn("GITHUB_EVENT_NAME", str(raised.exception))
+
+    def test_diverged_base_is_reduced_to_merge_base(self) -> None:
+        _git(self.repo, "checkout", "-q", "-b", "side", self.previous)
+        (self.repo / "side.txt").write_text("side\n")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "side")
+        diverged = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "checkout", "-q", "main")
+        merge_base = _git(self.repo, "merge-base", diverged, "HEAD")
+        self.assertNotEqual(diverged, merge_base)
+        selection = selector.select(
+            {
+                "GITHUB_EVENT_NAME": "pull_request",
+                "PULL_REQUEST_BASE_SHA": diverged,
+                "DEFAULT_BRANCH": "main",
+            },
+            self.repo,
+        )
+        self.assertEqual(selector.Selection(merge_base=merge_base), selection)
+
+    def test_renamed_default_branch_treats_main_as_non_default(self) -> None:
+        selection = selector.select(
+            {
+                "GITHUB_EVENT_NAME": "push",
+                "GITHUB_REF": "refs/heads/main",
+                "PUSH_BEFORE_SHA": self.previous,
+                "DEFAULT_BRANCH": "trunk",
+            },
+            self.repo,
+        )
+        self.assertEqual(selector.Selection(merge_base=self.previous), selection)
 
     def test_renamed_default_branch_push_uses_exact_tip(self) -> None:
         selection = selector.select(
             {
+                "GITHUB_EVENT_NAME": "push",
                 "GITHUB_REF": "refs/heads/trunk",
                 "PUSH_BEFORE_SHA": self.previous,
                 "DEFAULT_BRANCH": "trunk",
@@ -156,30 +286,47 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(selector.Selection(exact_base=self.previous), selection)
 
     def test_missing_default_branch_falls_back_to_main(self) -> None:
-        selection = selector.select({"DEFAULT_BRANCH": ""}, self.repo)
-        self.assertEqual(selector.Selection(merge_base="origin/main"), selection)
-
-    def test_missing_default_ref_fails(self) -> None:
-        with self.assertRaises(selector.SelectionError):
-            selector.select({"DEFAULT_BRANCH": "release"}, self.repo)
+        selection = selector.select(
+            {
+                "GITHUB_EVENT_NAME": "push",
+                "GITHUB_REF": "refs/heads/main",
+                "PUSH_BEFORE_SHA": self.previous,
+                "DEFAULT_BRANCH": "",
+            },
+            self.repo,
+        )
+        self.assertEqual(selector.Selection(exact_base=self.previous), selection)
 
     def test_base_not_present_fails(self) -> None:
         missing = "b" * 40
         with self.assertRaises(selector.SelectionError):
-            selector.select({"PULL_REQUEST_BASE_SHA": missing}, self.repo)
+            selector.select(
+                {"GITHUB_EVENT_NAME": "pull_request", "PULL_REQUEST_BASE_SHA": missing},
+                self.repo,
+            )
 
     def test_option_like_base_is_rejected(self) -> None:
         with self.assertRaises(selector.SelectionError):
-            selector.select({"PULL_REQUEST_BASE_SHA": "--help"}, self.repo)
+            selector.select(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "PULL_REQUEST_BASE_SHA": "--help",
+                },
+                self.repo,
+            )
 
     def test_malformed_base_is_rejected(self) -> None:
         with self.assertRaises(selector.SelectionError):
-            selector.select({"PULL_REQUEST_BASE_SHA": "main"}, self.repo)
+            selector.select(
+                {"GITHUB_EVENT_NAME": "pull_request", "PULL_REQUEST_BASE_SHA": "main"},
+                self.repo,
+            )
 
     def test_malformed_previous_tip_is_rejected(self) -> None:
         with self.assertRaises(selector.SelectionError):
             selector.select(
                 {
+                    "GITHUB_EVENT_NAME": "push",
                     "GITHUB_REF": "refs/heads/main",
                     "PUSH_BEFORE_SHA": "not-a-sha",
                     "DEFAULT_BRANCH": "main",
@@ -189,8 +336,20 @@ class SelectTests(unittest.TestCase):
 
     def test_invalid_default_branch_is_rejected(self) -> None:
         for name in ("ma in", "--help", "main..x", "main:x"):
-            with self.subTest(name=name), self.assertRaises(selector.SelectionError):
-                selector.select({"DEFAULT_BRANCH": name}, self.repo)
+            with (
+                self.subTest(name=name),
+                self.assertRaises(selector.SelectionError) as raised,
+            ):
+                selector.select(
+                    {
+                        "GITHUB_EVENT_NAME": "push",
+                        "GITHUB_REF": "refs/heads/feature",
+                        "PUSH_BEFORE_SHA": self.previous,
+                        "DEFAULT_BRANCH": name,
+                    },
+                    self.repo,
+                )
+            self.assertIn("DEFAULT_BRANCH", str(raised.exception))
 
 
 class OutputTests(unittest.TestCase):
@@ -220,6 +379,7 @@ class OutputTests(unittest.TestCase):
         self.output.write_text("prior=value\n")
         status, stdout, stderr = self._run(
             {
+                "GITHUB_EVENT_NAME": "pull_request",
                 "PULL_REQUEST_BASE_SHA": self.previous,
                 "GITHUB_OUTPUT": str(self.output),
             }
@@ -233,7 +393,11 @@ class OutputTests(unittest.TestCase):
 
     def test_writes_outputs_to_stdout_without_github_output(self) -> None:
         status, stdout, stderr = self._run(
-            {"MERGE_GROUP_BASE_SHA": self.previous, "GITHUB_OUTPUT": ""}
+            {
+                "GITHUB_EVENT_NAME": "merge_group",
+                "MERGE_GROUP_BASE_SHA": self.previous,
+                "GITHUB_OUTPUT": "",
+            }
         )
         self.assertEqual(0, status, stderr)
         self.assertEqual(
@@ -242,14 +406,18 @@ class OutputTests(unittest.TestCase):
         )
 
     def test_failure_reports_an_error_annotation(self) -> None:
-        status, stdout, stderr = self._run({"PULL_REQUEST_BASE_SHA": "c" * 40})
+        status, stdout, stderr = self._run(
+            {"GITHUB_EVENT_NAME": "pull_request", "PULL_REQUEST_BASE_SHA": "c" * 40}
+        )
         self.assertEqual(1, status)
         self.assertEqual("", stdout)
         self.assertIn("::error::", stderr)
         self.assertIn("is not present in this checkout", stderr)
 
     def test_error_annotation_stays_single_line(self) -> None:
-        status, _, stderr = self._run({"DEFAULT_BRANCH": "ma\nin"})
+        status, _, stderr = self._run(
+            {"GITHUB_EVENT_NAME": "push", "DEFAULT_BRANCH": "ma\nin"}
+        )
         self.assertEqual(1, status)
         self.assertIn("::error::", stderr)
         self.assertEqual(1, stderr.count("\n"))
@@ -297,6 +465,7 @@ class WorkflowBindingTests(unittest.TestCase):
                 "PULL_REQUEST_BASE_SHA": "${{ github.event.pull_request.base.sha }}",
                 "MERGE_GROUP_BASE_SHA": "${{ github.event.merge_group.base_sha }}",
                 "PUSH_BEFORE_SHA": "${{ github.event.before }}",
+                "WORKFLOW_DISPATCH_BASE_SHA": "${{ inputs.base_sha }}",
             },
             step["env"],
         )
@@ -376,8 +545,39 @@ class WorkflowBindingTests(unittest.TestCase):
         positions = [names.index(name) for name in order]
         self.assertEqual(sorted(positions), positions)
 
-    def test_job_has_no_condition(self) -> None:
-        self.assertNotIn("if", self.job)
+    def test_gate_jobs_share_the_comparison_gate_condition(self) -> None:
+        condition = self.workflow["jobs"]["pre-commit"]["if"]
+        for name in ("pre-commit", "validator", "split-gate"):
+            with self.subTest(job=name):
+                self.assertEqual(condition, self.workflow["jobs"][name]["if"])
+
+    def test_comparison_gate_condition_skips_only_pushes_without_a_base(self) -> None:
+        condition = self.workflow["jobs"]["pre-commit"]["if"]
+        for needle in (
+            "github.event_name == 'push'",
+            "github.ref_type == 'tag'",
+            "github.event.before == '0000000000000000000000000000000000000000'",
+            "github.ref != format(",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, condition)
+        # A workflow_dispatch on a tag keeps the gate: the tag clause
+        # is limited to push events.
+        self.assertIn(
+            "github.event_name == 'push' && (github.ref_type == 'tag'",
+            condition,
+        )
+
+    def test_select_steps_bind_workflow_dispatch_base_sha(self) -> None:
+        for name in ("pre-commit", "validator", "split-gate"):
+            with self.subTest(job=name):
+                step = self._job_step(
+                    self.workflow["jobs"][name], "Select the comparison base"
+                )
+                self.assertEqual(
+                    "${{ inputs.base_sha }}",
+                    step["env"]["WORKFLOW_DISPATCH_BASE_SHA"],
+                )
 
     def test_gate_requires_every_required_job(self) -> None:
         jobs = self.workflow["jobs"]
@@ -432,6 +632,10 @@ class WorkflowTriggerTests(unittest.TestCase):
         for trigger in ("merge_group", "workflow_dispatch"):
             with self.subTest(trigger=trigger):
                 self.assertIn(trigger, self.triggers)
+
+    def test_workflow_dispatches_require_base_sha_input(self) -> None:
+        dispatch = self.triggers["workflow_dispatch"]
+        self.assertIs(True, dispatch["inputs"]["base_sha"]["required"])
 
 
 if __name__ == "__main__":
