@@ -88,6 +88,8 @@ _REVIEW_PROTECTED_PATHS_KEY = "REVIEW_PROTECTED_PATHS"
 _REVIEW_PROTECTED_PATHS_LINE = re.compile(
     r"^[ \t]*REVIEW_PROTECTED_PATHS:[ \t]*(?P<rest>.*)$"
 )
+_TOP_LEVEL_KEY = re.compile(r"^(?P<key>[A-Za-z0-9_-]+):[ \t]*(?:#.*)?$")
+_MAPPING_KEY = re.compile(r"^(?P<indent>[ \t]+)(?P<key>[A-Za-z0-9_-]+):[ \t]*(?:#.*)?$")
 _YAML_ANCHOR_VALUE = re.compile(r"^&(?P<anchor>[A-Za-z0-9_-]+)[ \t]+(?P<value>.*)$")
 _YAML_ALIAS_VALUE = re.compile(r"^\*(?P<alias>[A-Za-z0-9_-]+)[ \t]*(?:#.*)?$")
 
@@ -239,6 +241,7 @@ class ReviewProtectedPathsEntry:
 
     line_number: int
     paths: frozenset[str]
+    context: str | None = None
 
 
 def _decode_review_protected_paths_scalar(raw_value: str) -> str:
@@ -277,6 +280,35 @@ def _decode_review_protected_paths_scalar(raw_value: str) -> str:
     return decoded
 
 
+def parse_declared_env_contexts(content: str) -> frozenset[str]:
+    """Return the execution context names declared under ``env:``."""
+    top_level: str | None = None
+    context_indent: int | None = None
+    declared: set[str] = set()
+
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped == "---":
+            continue
+        indent_len = len(line) - len(line.lstrip())
+        if indent_len == 0:
+            top_match = _TOP_LEVEL_KEY.match(line)
+            top_level = top_match.group("key") if top_match is not None else None
+            context_indent = None
+            continue
+        if top_level == "env":
+            mapping_match = _MAPPING_KEY.match(line)
+            if mapping_match is not None:
+                if context_indent is None:
+                    context_indent = indent_len
+                if indent_len == context_indent:
+                    declared.add(mapping_match.group("key"))
+                elif indent_len < context_indent:
+                    top_level = None
+                    context_indent = None
+    return frozenset(declared)
+
+
 def parse_review_protected_paths_entries(
     content: str,
 ) -> list[ReviewProtectedPathsEntry]:
@@ -288,10 +320,35 @@ def parse_review_protected_paths_entries(
     """
     anchors: dict[str, frozenset[str]] = {}
     entries: list[ReviewProtectedPathsEntry] = []
+    top_level: str | None = None
+    context_indent: int | None = None
+    current_context: str | None = None
+
     for line_number, line in enumerate(content.splitlines(), start=1):
         stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if not stripped or stripped.startswith("#") or stripped == "---":
             continue
+        indent_len = len(line) - len(line.lstrip())
+        if indent_len == 0:
+            top_match = _TOP_LEVEL_KEY.match(line)
+            top_level = top_match.group("key") if top_match is not None else None
+            context_indent = None
+            current_context = None
+            continue
+        if top_level == "env":
+            mapping_match = _MAPPING_KEY.match(line)
+            if mapping_match is not None:
+                if context_indent is None:
+                    context_indent = indent_len
+                if indent_len == context_indent:
+                    current_context = mapping_match.group("key")
+                    continue
+                if indent_len < context_indent:
+                    top_level = None
+                    context_indent = None
+                    current_context = None
+                    continue
+
         match = _REVIEW_PROTECTED_PATHS_LINE.match(line)
         if match is None:
             continue
@@ -324,21 +381,91 @@ def parse_review_protected_paths_entries(
         except HarnessIntegrityError as error:
             raise HarnessIntegrityError(f"line {line_number}: {error}") from error
 
-        entries.append(ReviewProtectedPathsEntry(line_number, paths))
+        entries.append(ReviewProtectedPathsEntry(line_number, paths, current_context))
     return entries
+
+
+def _strip_go_comments(source: str) -> str:
+    """Strip Go line (//) and block (/* */) comments outside string literals."""
+    pattern = re.compile(
+        r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\\\"])*\"|`[^`]*`",
+        re.DOTALL,
+    )
+
+    def replacer(match: re.Match[str]) -> str:
+        matched = match.group(0)
+        if matched.startswith("/"):
+            return " "
+        return matched
+
+    return pattern.sub(replacer, source)
 
 
 def _extract_go_string_literals(source: str, var_name: str) -> list[str]:
     """Return the quoted string literals in one taxonomy.go map or slice."""
-    pattern = re.compile(
-        rf"\bvar\s+{re.escape(var_name)}\b.*?\{{(?P<body>.*?)\}}", re.DOTALL
-    )
-    match = pattern.search(source)
-    if match is None:
+    cleaned = _strip_go_comments(source)
+    var_pattern = re.compile(rf"\bvar\s+{re.escape(var_name)}\b")
+    if var_pattern.search(cleaned) is None:
         raise HarnessIntegrityError(
             f"cannot find {var_name!r} in {TAXONOMY_RELATIVE_PATH}"
         )
-    return re.findall(r'"((?:[^"\\]|\\.)*)"', match.group("body"))
+    open_brace_pattern = re.compile(
+        rf"\bvar\s+{re.escape(var_name)}\b(?:(?!\b(?:var|func|const|type)\b).)*?\{{",
+        re.DOTALL,
+    )
+    match = open_brace_pattern.search(cleaned)
+    if match is None:
+        raise HarnessIntegrityError(
+            f"cannot find opening brace for {var_name!r} in {TAXONOMY_RELATIVE_PATH}"
+        )
+
+    open_brace_idx = match.end() - 1
+    depth = 1
+    max_depth = 1
+    body_start = open_brace_idx + 1
+    body_end = -1
+    in_string = False
+    escape = False
+    in_raw_string = False
+
+    i = body_start
+    while i < len(cleaned):
+        char = cleaned[i]
+        if in_raw_string:
+            if char == "`":
+                in_raw_string = False
+        elif in_string:
+            if escape:
+                escape = False
+            elif char == "\\":
+                escape = True
+            elif char == '"':
+                in_string = False
+        else:
+            if char == '"':
+                in_string = True
+            elif char == "`":
+                in_raw_string = True
+            elif char == "{":
+                depth += 1
+                max_depth = max(max_depth, depth)
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    body_end = i
+                    break
+        i += 1
+
+    if body_end == -1 or depth != 0:
+        raise HarnessIntegrityError(
+            f"unbalanced braces for {var_name!r} in {TAXONOMY_RELATIVE_PATH}"
+        )
+    if max_depth > 1:
+        raise HarnessIntegrityError(
+            f"unexpected nested brace in {var_name!r} in {TAXONOMY_RELATIVE_PATH}"
+        )
+    body = cleaned[body_start:body_end]
+    return re.findall(r'"((?:[^"\\]|\\.)*)"', body)
 
 
 def load_taxonomy_protected_paths() -> frozenset[str]:
@@ -363,7 +490,14 @@ def load_taxonomy_protected_paths() -> frozenset[str]:
 
 def required_protected_paths() -> frozenset[str]:
     """Return every path ``REVIEW_PROTECTED_PATHS`` must cover."""
-    return load_taxonomy_protected_paths() | ADDITIONAL_REQUIRED_PROTECTED_PATHS
+    taxonomy_paths = load_taxonomy_protected_paths()
+    overlap = sorted(taxonomy_paths & ADDITIONAL_REQUIRED_PROTECTED_PATHS)
+    if overlap:
+        raise HarnessIntegrityError(
+            f"ADDITIONAL_REQUIRED_PROTECTED_PATHS duplicates taxonomy.go "
+            f"path(s): {', '.join(overlap)}"
+        )
+    return taxonomy_paths | ADDITIONAL_REQUIRED_PROTECTED_PATHS
 
 
 def check_review_protected_paths(path: Path) -> list[str]:
@@ -390,12 +524,23 @@ def check_review_protected_paths(path: Path) -> list[str]:
             return [f"{display_path}: missing required {_REVIEW_PROTECTED_PATHS_KEY}"]
         return []
 
+    diagnostics: list[str] = []
+
+    declared_contexts = parse_declared_env_contexts(content)
+    present_contexts = {entry.context for entry in entries if entry.context is not None}
+    missing_contexts = sorted(declared_contexts - present_contexts)
+    for missing_context in missing_contexts:
+        diagnostics.append(
+            f"{display_path}: missing required {_REVIEW_PROTECTED_PATHS_KEY} "
+            f"in env.{missing_context}"
+        )
+
     try:
         required = required_protected_paths()
     except HarnessIntegrityError as error:
-        return [f"{display_path}: {error}"]
+        diagnostics.append(f"{display_path}: {error}")
+        return diagnostics
 
-    diagnostics: list[str] = []
     for entry in entries:
         if not entry.paths:
             diagnostics.append(

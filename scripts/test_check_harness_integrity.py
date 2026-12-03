@@ -769,6 +769,173 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
         self.assertIn("base must be", diagnostics[0])
         self.assertIn("must not include Implementation-class path", diagnostics[1])
 
+    def test_taxonomy_extract_ignores_comments(self) -> None:
+        """Comments in taxonomy.go containing quoted strings are ignored."""
+        self.taxonomy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.taxonomy_path.write_text(
+            "package taxonomy\n\n"
+            '// "LineComment.md" is not a path\n'
+            "var specificationExact = map[string]bool{\n"
+            '\t"Vision.md":       true, // "ExcludedLine.md"\n'
+            '\t/* "ExcludedBlock.md" */ "Architecture.md": true,\n'
+            "}\n\n"
+            'var specificationPrefixes = []string{"spec/"}\n\n'
+            "var processExact = map[string]bool{\n"
+            '\t"AGENTS.md": true,\n'
+            "}\n\n"
+            "var processPrefixes = []string{\n"
+            '\t"docs/",\n'
+            '\t".fullsend/",\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            paths = checker.load_taxonomy_protected_paths()
+
+        self.assertIn("Vision.md", paths)
+        self.assertIn("Architecture.md", paths)
+        self.assertNotIn("LineComment.md", paths)
+        self.assertNotIn("ExcludedLine.md", paths)
+        self.assertNotIn("ExcludedBlock.md", paths)
+
+    def test_taxonomy_extract_rejects_nested_braces(self) -> None:
+        """A taxonomy variable with nested braces raises HarnessIntegrityError."""
+        self.taxonomy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.taxonomy_path.write_text(
+            "package taxonomy\n\n"
+            "var specificationExact = map[string]Entry{\n"
+            '\t"Vision.md": {Name: "a"},\n'
+            '\t"Architecture.md": {Name: "b"},\n'
+            "}\n\n"
+            'var specificationPrefixes = []string{"spec/"}\n\n'
+            'var processExact = map[string]bool{"AGENTS.md": true}\n\n'
+            'var processPrefixes = []string{"docs/"}\n',
+            encoding="utf-8",
+        )
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            self.assertRaises(checker.HarnessIntegrityError) as error,
+        ):
+            checker.load_taxonomy_protected_paths()
+
+        self.assertIn("unexpected nested brace", str(error.exception))
+        self.assertIn("specificationExact", str(error.exception))
+
+    def test_taxonomy_extract_rejects_unbalanced_braces(self) -> None:
+        """A taxonomy variable with unbalanced braces raises HarnessIntegrityError."""
+        self.taxonomy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.taxonomy_path.write_text(
+            "package taxonomy\n\n"
+            "var specificationExact = map[string]bool{\n"
+            '\t"Vision.md": true,\n',
+            encoding="utf-8",
+        )
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            self.assertRaises(checker.HarnessIntegrityError) as error,
+        ):
+            checker.load_taxonomy_protected_paths()
+
+        self.assertIn("unbalanced braces", str(error.exception))
+        self.assertIn("specificationExact", str(error.exception))
+
+    def test_sibling_env_context_missing_protected_paths_fails(self) -> None:
+        """A sibling env context without REVIEW_PROTECTED_PATHS reports a diagnostic."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            "env:\n"
+            "  sandbox:\n"
+            f'    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+            "  runner:\n"
+            '    TIMEOUT_SECONDS: "2700"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(
+            "missing required REVIEW_PROTECTED_PATHS in env.runner",
+            diagnostics[0],
+        )
+
+    def test_sandbox_env_context_missing_protected_paths_fails(self) -> None:
+        """A sandbox context lacking REVIEW_PROTECTED_PATHS when runner has it fails."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            "env:\n"
+            "  sandbox:\n"
+            '    TIMEOUT_SECONDS: "2700"\n'
+            "  runner:\n"
+            f'    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(
+            "missing required REVIEW_PROTECTED_PATHS in env.sandbox",
+            diagnostics[0],
+        )
+
+    def test_additional_env_context_missing_protected_paths_fails(self) -> None:
+        """Any additional context under env lacking REVIEW_PROTECTED_PATHS fails."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            "env:\n"
+            "  sandbox:\n"
+            f'    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+            "  runner:\n"
+            f'    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+            "  worker:\n"
+            '    TIMEOUT_SECONDS: "100"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(
+            "missing required REVIEW_PROTECTED_PATHS in env.worker",
+            diagnostics[0],
+        )
+
+    def test_additional_protected_paths_disjoint_from_taxonomy_fixture(self) -> None:
+        """ADDITIONAL_REQUIRED_PROTECTED_PATHS must stay disjoint from taxonomy fixture."""
+        self.write_taxonomy()
+        with patch.object(checker, "REPO_ROOT", self.root):
+            taxonomy_paths = checker.load_taxonomy_protected_paths()
+        overlap = taxonomy_paths & checker.ADDITIONAL_REQUIRED_PROTECTED_PATHS
+        self.assertEqual(
+            frozenset(),
+            overlap,
+            f"Taxonomy fixture overlaps with additional paths: {overlap}",
+        )
+
+    def test_real_taxonomy_disjoint_from_additional_protected_paths(self) -> None:
+        """The repository's real taxonomy.go must stay disjoint from additional paths."""
+        taxonomy_paths = checker.load_taxonomy_protected_paths()
+        overlap = taxonomy_paths & checker.ADDITIONAL_REQUIRED_PROTECTED_PATHS
+        self.assertEqual(
+            frozenset(),
+            overlap,
+            f"Real taxonomy.go overlaps with additional paths: {overlap}",
+        )
+
+    def test_overlapping_additional_protected_paths_raises(self) -> None:
+        """An overlap between taxonomy.go and additional paths fails loudly."""
+        self.write_taxonomy()
+        overlapping = checker.ADDITIONAL_REQUIRED_PROTECTED_PATHS | {"Vision.md"}
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            patch.object(checker, "ADDITIONAL_REQUIRED_PROTECTED_PATHS", overlapping),
+            self.assertRaises(checker.HarnessIntegrityError) as error,
+        ):
+            checker.required_protected_paths()
+        self.assertIn("duplicates taxonomy.go path(s)", str(error.exception))
+        self.assertIn("Vision.md", str(error.exception))
+
     def test_real_review_yaml_satisfies_the_real_taxonomy(self) -> None:
         """The checked-in review.yaml covers the checked-in taxonomy.go."""
         real_review_yaml = checker.REPO_ROOT / checker.HARNESS_DIRECTORY / "review.yaml"
