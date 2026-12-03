@@ -122,7 +122,13 @@ blocker.
 
 Inspect the target repository's documentation and CI/build configuration to
 identify its actual commands, then run them from `FULLSEND_TARGET_ROOT`. For
-a non-ProtoBot target, use that repository's checks. For ProtoBot, run:
+a non-ProtoBot target, use that repository's checks. For ProtoBot, discover
+the module list from `scripts/discover_go_modules.py` instead of naming
+modules statically, so a new or removed module needs no edit here. The
+script prints one JSON array of module directories (for example
+`["drafting-table", "validator"]`); parse it with `jq -r '.[]'`. Match CI
+(`ci/go_module.py`) and set `GOWORK=off` for each module's `go test`
+invocation, because `tests/gherkin` sits outside `go.work`:
 
 ```bash
 (
@@ -130,9 +136,12 @@ a non-ProtoBot target, use that repository's checks. For ProtoBot, run:
   cd "$FULLSEND_TARGET_ROOT"
   python3 scripts/check_harness_integrity.py
   python scripts/lint.py --all-files
-  for module in drafting-table source-control-manager validator wms; do
-    (cd "$module" && go test ./...)
-  done
+  modules=$(python3 scripts/discover_go_modules.py)
+  module_list=$(jq -r '.[]' <<<"$modules")
+  [ -n "$module_list" ]
+  while IFS= read -r module; do
+    (cd "$module" && GOWORK=off go test ./...)
+  done <<< "$module_list"
 )
 ```
 
