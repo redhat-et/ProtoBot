@@ -27,6 +27,12 @@ log_error() {
   fi
 }
 
+# Fail before any work: signed-commit mode cannot use the sync at all.
+if [ "${GITHUB_SIGNED_COMMITS:-false}" = "true" ]; then
+  log_error "Branch sync does not support GITHUB_SIGNED_COMMITS=true: a plain push would publish unsigned commits"
+  exit 1
+fi
+
 work_dir="$(mktemp -d)"
 trap 'rm -rf "${work_dir}"' EXIT
 
@@ -53,21 +59,13 @@ if ! git -C "${target_repo}" rev-parse --git-dir >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ "${GITHUB_SIGNED_COMMITS:-false}" = "true" ]; then
-  log_error "Branch sync does not support GITHUB_SIGNED_COMMITS=true: a plain push would publish unsigned commits"
-  exit 1
-fi
-
 git_repo() {
   git -C "${target_repo}" "$@"
 }
 
-base_branch=""
-if [ "${FULLSEND_FORGE:-}" = "github" ] && [ -n "${PR_NUMBER:-}" ] && [ -n "${REPO_FULL_NAME:-}" ]; then
-  base_branch="$(GH_TOKEN="${PUSH_TOKEN:-${GH_TOKEN:-}}" gh pr view "${PR_NUMBER}" \
-    --repo "${REPO_FULL_NAME}" --json baseRefName --jq .baseRefName 2>/dev/null || true)"
-fi
-base_branch="${base_branch:-${TARGET_BRANCH:-main}}"
+# TARGET_BRANCH is the pull request base that the workflow dispatched and that
+# the post-script uses, so both rebase onto the same branch.
+base_branch="${TARGET_BRANCH:-main}"
 if ! git check-ref-format --branch "${base_branch}" >/dev/null 2>&1; then
   log_error "Invalid base branch name: ${base_branch}"
   exit 1
@@ -133,6 +131,13 @@ if git_repo merge-base --is-ancestor "${base_ref}" HEAD; then
   exit 0
 fi
 
+# A local-only rewrite would be reverted by the post-script, which rebases onto
+# the unchanged remote branch, so refuse before rewriting anything.
+if [ -z "${PUSH_TOKEN:-}" ]; then
+  log_error "PUSH_TOKEN is not set; a rebase that cannot be pushed would be reverted by the post-script. Nothing was rewritten."
+  exit 1
+fi
+
 identity_name="${GIT_COMMITTER_NAME:-$(git_repo config user.name || true)}"
 identity_email="${GIT_COMMITTER_EMAIL:-$(git_repo config user.email || true)}"
 if ! git_repo -c "user.name=${identity_name:-fullsend-fix}" \
@@ -145,10 +150,6 @@ if ! git_repo -c "user.name=${identity_name:-fullsend-fix}" \
 fi
 
 # --- 5. Publish the rebased branch with a lease ---------------------------
-if [ -z "${PUSH_TOKEN:-}" ]; then
-  echo "PUSH_TOKEN is not set; leaving the rebased branch local"
-  exit 0
-fi
 if ! git_authed push \
   "--force-with-lease=refs/heads/${pr_branch}:${lease_sha}" \
   origin "HEAD:refs/heads/${pr_branch}"; then

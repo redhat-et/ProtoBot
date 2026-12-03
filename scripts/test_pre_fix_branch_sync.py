@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import re
@@ -27,7 +28,25 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 """
-STUB_UPSTREAM = '#!/usr/bin/env bash\ntouch "${MARKER}"\nexit "${STUB_EXIT:-0}"\n'
+STUB_UPSTREAM = (
+    "#!/usr/bin/env bash\n"
+    'touch "${MARKER}"\n'
+    'if [ "${STUB_EXIT:-0}" != 0 ]; then echo "stub upstream failure" >&2; fi\n'
+    'exit "${STUB_EXIT:-0}"\n'
+)
+
+# Stands in for git on the HTTPS credential path: it records the credential
+# environment of fetch and push, then runs real git against a local origin.
+FAKE_GIT = """#!/usr/bin/env bash
+case " $* " in
+  *" fetch "* | *" push "*)
+    printf '%s|%s|%s\\n' "${GIT_CONFIG_COUNT:-}" "${GIT_CONFIG_KEY_1:-}" \\
+      "${GIT_CONFIG_VALUE_1:-}" >> "${GIT_LOG}"
+    exec "${REAL_GIT}" -c "url.${LOCAL_ORIGIN}.insteadOf=${HTTPS_URL}" "$@"
+    ;;
+esac
+exec "${REAL_GIT}" "$@"
+"""
 
 
 # Host tools the wrapper and the stubs call. The gate rehearsal's PATH holds
@@ -251,11 +270,92 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
         self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
 
+    def test_empty_push_token_is_refused_before_rewriting(self) -> None:
+        """Without PUSH_TOKEN the rebase would be reverted, so nothing changes."""
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(PUSH_TOKEN="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("PUSH_TOKEN", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+
+    def test_detached_head_is_refused(self) -> None:
+        """A detached HEAD names no pull request branch to sync."""
+        _git(self.target, "checkout", "-q", "--detach")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("detached HEAD", result.stderr)
+
+    def test_base_branch_checkout_is_refused(self) -> None:
+        """The wrapper never rewrites the base branch."""
+        _git(self.target, "checkout", "-q", "main")
+        before_remote = _git(self.origin, "rev-parse", "main")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("on the base branch", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "main"), before_remote)
+
+    def test_invalid_base_branch_name_is_refused(self) -> None:
+        """A malformed TARGET_BRANCH stops the run before any git network call."""
+        result = self._run(TARGET_BRANCH="bad..name")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Invalid base branch name", result.stderr)
+
+    def test_lease_rejection_leaves_the_remote_untouched(self) -> None:
+        """A remote that moves between fetch and push is not overwritten."""
+        _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
+        hook = self.target / ".git" / "hooks" / "pre-push"
+        hook.write_text(
+            "#!/usr/bin/env bash\n"
+            "unset GIT_DIR GIT_WORK_TREE\n"
+            f'git -C "{self.other}" commit -q --allow-empty -m moved\n'
+            f'git -C "{self.other}" push -q origin feature\n'
+        )
+        hook.chmod(0o755)
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("was refused", result.stderr)
+        self.assertEqual(
+            _git(self.origin, "rev-parse", "feature"),
+            _git(self.other, "rev-parse", "HEAD"),
+        )
+
+    def test_https_origin_passes_the_token_by_environment_only(self) -> None:
+        """The credential reaches git through GIT_CONFIG_*, never .git/config."""
+        https_url = "https://example.invalid/org/repo.git"
+        _git(self.target, "remote", "set-url", "origin", https_url)
+        bin_dir = Path(self._tmp.name) / "bin"
+        (bin_dir / "git").unlink()
+        (bin_dir / "git").write_text(FAKE_GIT)
+        (bin_dir / "git").chmod(0o755)
+        log = Path(self._tmp.name) / "git-log"
+        result = self._run(
+            REAL_GIT=host_tool.require_host_binary("git"),
+            LOCAL_ORIGIN=str(self.origin),
+            HTTPS_URL=https_url,
+            GIT_LOG=str(log),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        encoded = base64.b64encode(b"x-access-token:dummy-token").decode()
+        lines = log.read_text().splitlines()
+        self.assertEqual(len(lines), 2, lines)  # one fetch, one push
+        for line in lines:
+            count, key, value = line.split("|")
+            self.assertEqual(count, "2")
+            self.assertEqual(key, "http.https://example.invalid/.extraheader")
+            self.assertEqual(value, f"AUTHORIZATION: basic {encoded}")
+        config = (self.target / ".git" / "config").read_text()
+        self.assertNotIn("dummy-token", config)
+        self.assertNotIn(encoded, config)
+        self.assertNotIn("dummy-token", result.stdout + result.stderr)
+
     def test_signed_commit_mode_is_refused(self) -> None:
         """A plain push cannot honor signed commits, so the run fails closed."""
         result = self._run(GITHUB_SIGNED_COMMITS="true")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("GITHUB_SIGNED_COMMITS", result.stderr)
+        self.assertFalse(self.marker.exists(), "guard must run before upstream")
 
     def test_dirty_workspace_is_refused(self) -> None:
         """Uncommitted changes block the rebase."""

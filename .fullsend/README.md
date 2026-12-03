@@ -36,16 +36,27 @@ downloads that script from the pinned tag, checks it against `UPSTREAM_SHA256`,
 and runs it. A hash mismatch or an upstream failure, such as the iteration cap,
 stops the run before the sync. The `#sha256=` fragment on the harness `base:`
 covers the harness YAML only, so this hash is what pins the script content for
-the `fix` harness. Pinning the inherited script for other harnesses is tracked
+the `fix` harness. The `upgrade-fullsend` skill does not update this pin;
+update `UPSTREAM_SHA256` and the harness `base:` by hand. Pinning the inherited script for other harnesses is tracked
 in [issue #646](https://github.com/redhat-et/ProtoBot/issues/646).
+
+Upstream `docs/fix.md` reserves rebasing for a human `/fs-fix rebase` request
+and leaves history rewrites to the post-script. This pre-script deliberately
+deviates from that: [issue #549](https://github.com/redhat-et/protobot/issues/549)
+authorizes the experiment, and its `needs-human` label records that the
+decision is pending. The check that origin's pull request branch is an ancestor
+of the checkout is the guard that preserves remote commits.
 
 After the upstream script passes, the wrapper fetches the pull request base
 branch and the pull request branch, then rebases the workspace onto
 `origin/<base>`. It publishes the result with `--force-with-lease` on the
 fetched pull request branch tip. A conflicting rebase aborts, pushes nothing,
 and fails the run with the conflicting files. The wrapper also fails closed on a
-detached HEAD, uncommitted changes, or `GITHUB_SIGNED_COMMITS=true`, because it
-publishes with a plain `git push`. The wrapper passes `PUSH_TOKEN` to git
+detached HEAD, uncommitted changes, an empty `PUSH_TOKEN` (the post-script would
+revert a rebase that was never pushed), a checkout that lacks commits already on
+the remote pull request branch, or `GITHUB_SIGNED_COMMITS=true`, because it
+publishes with a plain `git push`. It reads the base branch from `TARGET_BRANCH`,
+the value that the post-script uses. The wrapper passes `PUSH_TOKEN` to git
 through `GIT_CONFIG_*` environment variables, so the token never reaches
 `.git/config` in the checkout that the sandbox mounts.
 
