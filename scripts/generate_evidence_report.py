@@ -370,11 +370,12 @@ def _run_wrapper(
             if _SUPPORTS_PROCESS_GROUPS:
                 try:
                     os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    # The group is already gone, or this host's sandboxing
-                    # denies process-group signals outright. Fall back to
-                    # the single-process kill so the wrapper itself is
-                    # still reaped even though descendants may survive.
+                except OSError:
+                    # The group is already gone, this host's sandboxing
+                    # denies process-group signals outright, or any other
+                    # OS error occurred. Fall back to the single-process
+                    # kill so the wrapper itself is still reaped even
+                    # though descendants may survive.
                     proc.kill()
             else:
                 proc.kill()

@@ -533,25 +533,31 @@ class CollectionTests(unittest.TestCase):
     def test_wrapper_timeout_falls_back_to_single_kill_when_group_signal_denied(
         self,
     ) -> None:
-        process = self._fake_process(pid=4242)
-        process.communicate.side_effect = [
-            subprocess.TimeoutExpired("wrapper", 120),
-            ("", ""),
-        ]
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.object(generator.subprocess, "Popen", return_value=process),
-            patch.object(generator.os, "getpgid", return_value=4242),
-            patch.object(generator.os, "killpg", side_effect=PermissionError("denied")),
+        for exc in (
+            PermissionError("denied"),
+            ProcessLookupError("no such process"),
+            OSError("other error"),
         ):
-            associations, collection = generator.collect_associations(
-                Path(tmp), "features"
-            )
+            with self.subTest(exc=exc):
+                process = self._fake_process(pid=4242)
+                process.communicate.side_effect = [
+                    subprocess.TimeoutExpired("wrapper", 120),
+                    ("", ""),
+                ]
+                with (
+                    tempfile.TemporaryDirectory() as tmp,
+                    patch.object(generator.subprocess, "Popen", return_value=process),
+                    patch.object(generator.os, "getpgid", return_value=4242),
+                    patch.object(generator.os, "killpg", side_effect=exc),
+                ):
+                    associations, collection = generator.collect_associations(
+                        Path(tmp), "features"
+                    )
 
-        self.assertEqual([], associations)
-        self.assertEqual("incomplete", collection["status"])
-        self.assertIn("cannot run Gherkin tests", collection["error"])
-        process.kill.assert_called_once()
+                self.assertEqual([], associations)
+                self.assertEqual("incomplete", collection["status"])
+                self.assertIn("cannot run Gherkin tests", collection["error"])
+                process.kill.assert_called_once()
 
     def test_slow_wrapper_is_killed_at_the_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -578,8 +584,9 @@ class CollectionTests(unittest.TestCase):
             self._fake_wrapper(
                 root,
                 "import subprocess\n"
+                "import sys\n"
                 "import time\n"
-                "child = subprocess.Popen(['sleep', '30'])\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
                 f"pathlib.Path({str(pid_path)!r}).write_text(str(child.pid))\n"
                 "time.sleep(30)\n",
             )
