@@ -454,7 +454,8 @@ jobs:
   # This job provides a single status check for merge gates. The
   # aggregate runs from a trusted revision of ci/ (the comparison base,
   # the default-branch copy, or the pushed commit), never from the pull
-  # request, so a pull request cannot change the logic that judges it.
+  # request, so a pull request cannot change the aggregate logic that
+  # judges it. The workflow definition itself remains human-reviewed.
   # The trusted evaluator's ALL_JOBS is authoritative; a member of
   # NEEDS_JSON that it does not know is accepted only when that member
   # succeeded, or skipped while an expected-skip set is non-empty. The
@@ -480,7 +481,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       EVENT_NAME: ${{ github.event_name }}
-      TRUSTED_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha || github.sha }}
+      # Selector differs from scripts/select_comparison_base.py, which runs
+      # after a checkout; keep both aligned when the workflow triggers change.
+      TRUSTED_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha || (github.event_name == 'push' && github.sha) || '' }}
     steps:
       - name: Guard against an empty trusted revision
         run: |

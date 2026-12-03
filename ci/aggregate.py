@@ -5,8 +5,9 @@ The ``ci-success`` job checks out a trusted revision of ``ci/`` (the
 comparison base, or the default-branch copy), and the ``aggregate`` task
 in ``ci/Makefile`` runs this module from that trusted checkout. It
 reads the job results, the selected check profile, and the workflow ref
-from the environment. A pull request therefore cannot change the logic
-that judges it.
+from the environment. A pull request therefore cannot change the
+aggregate logic that judges it; the workflow definition itself remains
+human-reviewed.
 
 The trusted checkout's ``ALL_JOBS`` is authoritative. A job present in
 ``NEEDS_JSON`` that is not in ``ALL_JOBS`` is an unrecognized member.
@@ -17,7 +18,8 @@ unrecognized member fails the aggregate. A member named in ``ALL_JOBS``
 but missing from ``NEEDS_JSON`` stays a hard ``AggregateError``. This
 lets a pull request add a job to the ``needs`` list and to ``ALL_JOBS``
 in one diff without fail-open: the base evaluator requires the newcomer
-to pass, and the next base revision knows it.
+to report ``success`` or a permitted skip, and the next base revision
+knows it.
 
 The specification profile skips the implementation-only jobs. The
 aggregate accepts those skips and still rejects a failed, cancelled, or
