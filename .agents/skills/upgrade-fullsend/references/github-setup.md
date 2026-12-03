@@ -18,12 +18,12 @@ the active CLI's release tag. It maps:
   `.github/workflows/fullsend-fork-pr.yaml`.
 
 `fullsend.yaml` and `prioritize.yml` receive the release commit SHA, release
-tag comment, and runner image; `prioritize.yml` also gets the `per-repo`
-install mode. `fullsend-fork-pr.yaml`, added in v0.58.0, is a static stub
-with no placeholders; the helper requires it only at or above that version.
-Formatting and comment style come from the release source, not version
-ranges. The reconstructed byte count is checked against the dry-run output
-before printing a diff.
+tag comment, and runner image; `prioritize.yml` also got the `per-repo`
+install mode before v0.56.1. `fullsend-fork-pr.yaml`, added in v0.58.0, is a
+static stub with no placeholders; the helper requires it only at or above that
+version. Formatting and comment style come from the release source, not
+version ranges. The reconstructed byte count is checked against the dry-run
+output before printing a diff.
 
 The `upgrade-fullsend` skill first checks the installed CLI and upgrades or
 isolates it when necessary. The CLI, reconstructed templates, harness hashes,
