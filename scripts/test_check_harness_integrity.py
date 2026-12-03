@@ -37,7 +37,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         self.root = Path(temporary_directory.name)
         self.harness_dir = self.root / ".fullsend" / "harness"
         self.harness_dir.mkdir(parents=True)
-        self.path = self.harness_dir / "review.yaml"
+        self.path = self.harness_dir / "code.yaml"
 
     def write_harness(self, content: str) -> Path:
         """Write one harness entry and return its path."""
@@ -107,7 +107,7 @@ class HarnessIntegrityTests(unittest.TestCase):
             with self.subTest(url=url):
                 path = self.write_harness(f'base: "{url}"\n')
                 diagnostic = checker.check_harness_file(path)[0]
-                self.assertIn("review.yaml", diagnostic)
+                self.assertIn("code.yaml", diagnostic)
                 self.assertIn("base", diagnostic)
 
     def test_noncanonical_base_key_and_value_quoting_are_rejected(self) -> None:
@@ -161,7 +161,7 @@ class HarnessIntegrityTests(unittest.TestCase):
 
         diagnostic = checker.check_harness_file(path)[0]
 
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
         self.assertIn("missing top-level base entry", diagnostic)
 
     def test_duplicate_base_entries_are_rejected(self) -> None:
@@ -183,7 +183,7 @@ class HarnessIntegrityTests(unittest.TestCase):
 
         diagnostic = checker.check_harness_file(path)[0]
 
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
         self.assertIn("base value must be one YAML scalar", diagnostic)
 
     def test_online_hash_matches_exact_response_bytes(self) -> None:
@@ -231,7 +231,7 @@ class HarnessIntegrityTests(unittest.TestCase):
             )
             diagnostic = checker.check_harness_file(path, online=True)[0]
 
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
         self.assertIn("SHA-256 mismatch", diagnostic)
 
     def test_online_fetch_failure_fails(self) -> None:
@@ -247,7 +247,7 @@ class HarnessIntegrityTests(unittest.TestCase):
             build_opener.return_value.open.side_effect = URLError(raw_error)
             diagnostic = checker.check_harness_file(path, online=True)[0]
 
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
         self.assertIn("failed to fetch", diagnostic)
         self.assertNotIn(raw_error, diagnostic)
         self.assertNotIn("https://example.com", diagnostic)
@@ -342,7 +342,7 @@ class HarnessIntegrityTests(unittest.TestCase):
             "final response URL is missing or differs from pinned base URL",
             diagnostic,
         )
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
         self.assertNotIn(redirected_url, diagnostic)
 
     def test_online_missing_final_response_url_fails(self) -> None:
@@ -358,7 +358,7 @@ class HarnessIntegrityTests(unittest.TestCase):
             diagnostic = checker.check_harness_file(path, online=True)[0]
 
         self.assertIn("final response URL", diagnostic)
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
 
     def test_online_non_string_final_response_url_fails(self) -> None:
         """Reject non-string final URLs even when a URL attribute is present."""
@@ -376,7 +376,7 @@ class HarnessIntegrityTests(unittest.TestCase):
             diagnostic = checker.check_harness_file(path, online=True)[0]
 
         self.assertIn("final response URL", diagnostic)
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
 
     def test_online_response_read_deadline_fails(self) -> None:
         """Fail when reading the response exceeds the total deadline."""
@@ -562,10 +562,11 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
             self.root / "validator" / "internal" / "taxonomy" / "taxonomy.go"
         )
 
-    def write_harness(self, content: str) -> Path:
+    def write_harness(self, content: str, filename: str = "review.yaml") -> Path:
         """Write one harness entry and return its path."""
-        self.path.write_text(content, encoding="utf-8")
-        return self.path
+        target_path = self.harness_dir / filename
+        target_path.write_text(content, encoding="utf-8")
+        return target_path
 
     def write_taxonomy(self) -> None:
         """Write a small, deterministic taxonomy.go fixture."""
@@ -661,6 +662,17 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
             )
         self.assertIn("must be double-quoted", str(error.exception))
 
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(unquoted_path)
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("must be double-quoted", diagnostics[0])
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            file_diagnostics = checker.check_harness_file(unquoted_path)
+        self.assertTrue(
+            any("must be double-quoted" in diag for diag in file_diagnostics)
+        )
+
     def test_anchor_and_alias_entries_both_validated(self) -> None:
         """Validate every entry, resolving a YAML alias to its anchor value."""
         self.write_taxonomy()
@@ -697,12 +709,34 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
     def test_no_review_protected_paths_key_skips_taxonomy_entirely(self) -> None:
         """A harness file without the key never reads taxonomy.go."""
         # Deliberately no write_taxonomy() call: taxonomy.go does not exist.
-        path = self.write_harness('base: "not checked by this function"\n')
+        path = self.write_harness(
+            'base: "not checked by this function"\n',
+            filename="code.yaml",
+        )
 
         with patch.object(checker, "REPO_ROOT", self.root):
             diagnostics = checker.check_review_protected_paths(path)
 
         self.assertEqual([], diagnostics)
+
+    def test_review_yaml_missing_protected_paths_key_fails(self) -> None:
+        """A review harness file without REVIEW_PROTECTED_PATHS fails."""
+        # Deliberately no write_taxonomy() call: fails without needing taxonomy.go.
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/harness/review.yaml#sha256=b158867d03fd8f35f40f6fcd9ff75405abc8c0d5cf72f0cc8a0900f5d58439ea"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("missing required REVIEW_PROTECTED_PATHS", diagnostics[0])
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            file_diagnostics = checker.check_harness_file(path)
+
+        self.assertEqual(1, len(file_diagnostics))
+        self.assertIn("missing required REVIEW_PROTECTED_PATHS", file_diagnostics[0])
 
     def test_missing_taxonomy_file_reports_diagnostic(self) -> None:
         """Report a diagnostic when taxonomy.go cannot be read."""

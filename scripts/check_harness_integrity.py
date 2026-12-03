@@ -6,9 +6,10 @@ By default this checks local ``.fullsend/harness/*.yaml`` and
 to fetch each pinned raw file and compare its exact response bytes with the
 recorded SHA-256 digest, or ``--online-if-ci`` to do so only when ``CI=true``.
 
-When a harness file sets ``REVIEW_PROTECTED_PATHS``, this also validates that
-the configured path list covers every Specification- and Process-class path
-from ``validator/internal/taxonomy/taxonomy.go`` (the shared taxonomy; see
+When a harness file sets ``REVIEW_PROTECTED_PATHS`` (mandatory for
+``.fullsend/harness/review.yaml``), this also validates that the configured
+path list covers every Specification- and Process-class path from
+``validator/internal/taxonomy/taxonomy.go`` (the shared taxonomy; see
 ADR-0004), plus the assistant-harness roots and governance files that
 taxonomy does not yet classify, and that it never lists an Implementation-
 class directory such as ``scripts/``.
@@ -41,6 +42,12 @@ RESPONSE_READ_CHUNK_BYTES = 64 * 1024
 # classify (issue #689 scope note 1). Keep taxonomy.go the single source of
 # truth for Specification- and Process-class paths; only list paths here that
 # taxonomy.go does not cover, so this set cannot drift from it.
+#
+# Note: "CODEOWNERS" (like ".gitattributes") is required as a forward-looking,
+# defense-in-depth root-path requirement independent of the file's current
+# location at .github/CODEOWNERS (which is already covered by the .github/
+# Process prefix from taxonomy.go). This ensures that any root-level CODEOWNERS
+# file remains protected per repository governance policy.
 ADDITIONAL_REQUIRED_PROTECTED_PATHS = frozenset(
     {
         ".cursor/",
@@ -76,6 +83,7 @@ _PINNED_BASE_URL = re.compile(
 )
 _SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 
+_REVIEW_HARNESS_BASENAMES = frozenset({"review.yaml", "review.yml"})
 _REVIEW_PROTECTED_PATHS_KEY = "REVIEW_PROTECTED_PATHS"
 _REVIEW_PROTECTED_PATHS_LINE = re.compile(
     r"^[ \t]*REVIEW_PROTECTED_PATHS:[ \t]*(?P<rest>.*)$"
@@ -361,8 +369,11 @@ def required_protected_paths() -> frozenset[str]:
 def check_review_protected_paths(path: Path) -> list[str]:
     """Return diagnostics for ``REVIEW_PROTECTED_PATHS`` taxonomy coverage.
 
-    Returns no diagnostics, without reading the taxonomy, when the file does
-    not set ``REVIEW_PROTECTED_PATHS`` at all.
+    For review harness files (``review.yaml`` / ``review.yml``),
+    ``REVIEW_PROTECTED_PATHS`` is mandatory and its absence is reported as a
+    diagnostic. For other harness files, returns no diagnostics, without
+    reading the taxonomy, when the file does not set ``REVIEW_PROTECTED_PATHS``
+    at all.
     """
     display_path = _display_path(path)
     try:
@@ -375,6 +386,8 @@ def check_review_protected_paths(path: Path) -> list[str]:
     except HarnessIntegrityError as error:
         return [f"{display_path}: {error}"]
     if not entries:
+        if path.name in _REVIEW_HARNESS_BASENAMES:
+            return [f"{display_path}: missing required {_REVIEW_PROTECTED_PATHS_KEY}"]
         return []
 
     try:
