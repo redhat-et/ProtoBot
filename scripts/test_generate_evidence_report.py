@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +19,7 @@ else:
 
 
 SHA = "0" * 40
+_INVALID_UTF8_GIT_BODY = "import sys\nsys.stdout.buffer.write(b'\\x80')\n"
 
 
 def _write_requirement(
@@ -51,6 +55,19 @@ def _association(
         "scenario": scenario,
         "status": status,
     }
+
+
+def _install_fake_git(root: Path, body: str) -> Path:
+    """Write an executable fake ``git`` and return its bin directory."""
+    bin_dir = root / "bin"
+    bin_dir.mkdir()
+    git = bin_dir / "git"
+    git.write_text(
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} - \"$@\" <<'PY'\n{body}\nPY\n",
+        encoding="utf-8",
+    )
+    git.chmod(0o755)
+    return bin_dir
 
 
 class DiscoverActiveRequirementsTests(unittest.TestCase):
@@ -108,6 +125,44 @@ class DiscoverActiveRequirementsTests(unittest.TestCase):
 
             with self.assertRaisesRegex(generator.EvidenceError, "missing top-level"):
                 generator.discover_active_requirements(root / "spec" / "requirements")
+
+    def test_rejects_yaml_null_status_forms(self) -> None:
+        for status in ("null", "Null", "NULL", "~", "null # disabled"):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path = root / "spec" / "requirements" / "null-status.yaml"
+                path.parent.mkdir(parents=True)
+                path.write_text(
+                    f"id: REQ-A-00001\nstatus: {status}\n", encoding="utf-8"
+                )
+
+                with self.assertRaisesRegex(
+                    generator.EvidenceError, "missing top-level"
+                ):
+                    generator.discover_active_requirements(
+                        root / "spec" / "requirements"
+                    )
+
+    def test_quoted_null_status_is_literal_and_not_active(self) -> None:
+        for status in ('"null"', "'null'"):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path = root / "spec" / "requirements" / "quoted-null.yaml"
+                path.parent.mkdir(parents=True)
+                path.write_text(
+                    f"id: REQ-A-00001\nstatus: {status}\n", encoding="utf-8"
+                )
+
+                self.assertEqual(
+                    [],
+                    generator.discover_active_requirements(
+                        root / "spec" / "requirements"
+                    ),
+                )
+
+    def test_quoted_scalar_handles_escapes(self) -> None:
+        self.assertEqual('a"b', generator._yaml_scalar('"a\\"b"'))
+        self.assertEqual("it's", generator._yaml_scalar("'it''s'"))
 
     def test_quoted_status_handles_comments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -193,6 +248,11 @@ class BuildRequirementsTests(unittest.TestCase):
 
     def test_failure_wins_over_skipped(self) -> None:
         status = generator._requirement_status(["passed", "skipped", "failed"])
+
+        self.assertEqual("failing", status)
+
+    def test_failure_wins_over_missing(self) -> None:
+        status = generator._requirement_status(["failed", "missing"])
 
         self.assertEqual("failing", status)
 
@@ -391,6 +451,68 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual("incomplete", collection["status"])
         self.assertIn("cannot run Gherkin tests", collection["error"])
 
+    def test_wrapper_run_uses_timeout_and_utf8_replacement(self) -> None:
+        completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(generator, "_GHERKIN_TIMEOUT_SECONDS", 7),
+            patch.object(generator.subprocess, "run", return_value=completed) as run,
+        ):
+            generator.collect_associations(Path(tmp), "features")
+
+        kwargs = run.call_args.kwargs
+        self.assertEqual(7, kwargs["timeout"])
+        self.assertEqual("utf-8", kwargs["encoding"])
+        self.assertEqual("replace", kwargs["errors"])
+
+    def test_wrapper_timeout_is_incomplete(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                generator.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired("wrapper", 120),
+            ),
+        ):
+            associations, collection = generator.collect_associations(
+                Path(tmp), "features"
+            )
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("cannot run Gherkin tests", collection["error"])
+
+    def test_slow_wrapper_is_killed_at_the_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._fake_wrapper(root, "import time\ntime.sleep(5)")
+
+            with patch.object(generator, "_GHERKIN_TIMEOUT_SECONDS", 0.05):
+                associations, collection = generator.collect_associations(
+                    root, "features"
+                )
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("cannot run Gherkin tests", collection["error"])
+
+    def test_invalid_utf8_wrapper_output_is_decoded_with_replacement(self) -> None:
+        valid = json.dumps([_association("REQ-A-00001", "passed", "passes")])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._fake_wrapper(
+                root,
+                f"args.out.write_text({valid!r})\n"
+                "sys.stdout.buffer.write(b'\\x80')\n"
+                "sys.stdout.flush()\n"
+                "sys.exit(0)",
+            )
+
+            associations, collection = generator.collect_associations(root, "features")
+
+        self.assertEqual("complete", collection["status"])
+        self.assertEqual("passed", associations[0]["status"])
+
 
 class ReportTests(unittest.TestCase):
     def test_collection_error_marks_every_active_requirement_incomplete(self) -> None:
@@ -453,7 +575,7 @@ class MainTests(unittest.TestCase):
             _write_requirement(root, "REQ-A-00001")
             out = root / "evidence-report.json"
             associations = [_association("REQ-A-00001", "failed", "fails")]
-            collection = {"status": "complete", "exit_code": 1, "error": None}
+            collection = {"status": "complete", "exit_code": 0, "error": None}
 
             with (
                 patch.object(generator, "read_commit_sha", return_value=SHA),
@@ -473,6 +595,34 @@ class MainTests(unittest.TestCase):
         self.assertEqual("complete", report["status"])
         self.assertEqual("failing", report["requirements"][0]["status"])
         self.assertEqual("failed", report["requirements"][0]["tests"][0]["status"])
+
+    def test_complete_collection_with_failing_exit_code_returns_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_requirement(root, "REQ-A-00001")
+            out = root / "evidence-report.json"
+            associations = [_association("REQ-A-00001", "passed", "passes")]
+            # This pairing is synthetic. A real collection exits 1 only with
+            # failing scenarios. It isolates the main() exit-code check from
+            # requirement status evaluation.
+            collection = {"status": "complete", "exit_code": 1, "error": None}
+
+            with (
+                patch.object(generator, "read_commit_sha", return_value=SHA),
+                patch.object(
+                    generator,
+                    "collect_associations",
+                    return_value=(associations, collection),
+                ),
+                patch("sys.stderr", new_callable=io.StringIO),
+            ):
+                rc = generator.main(["--repo-root", str(root), "--out", str(out)])
+
+            report = json.loads(out.read_text(encoding="utf-8"))
+
+        self.assertEqual(1, rc)
+        self.assertEqual("complete", report["status"])
+        self.assertEqual("passing", report["requirements"][0]["status"])
 
     def test_writes_incomplete_report_on_collection_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -698,6 +848,71 @@ class ReadCommitShaTests(unittest.TestCase):
             text=True,
             check=True,
         )
+
+
+class GitFaultTests(unittest.TestCase):
+    def test_invalid_utf8_commit_sha_raises_evidence_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = _install_fake_git(root, _INVALID_UTF8_GIT_BODY)
+            env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}"}
+
+            with (
+                patch.dict("os.environ", env),
+                self.assertRaises(generator.EvidenceError) as raised,
+            ):
+                generator.read_commit_sha(root)
+
+        message = str(raised.exception)
+        self.assertIn("cannot read commit SHA: \ufffd", message)
+        self.assertNotIn("codec can't decode", message)
+
+    def test_invalid_utf8_working_tree_output_is_dirty(self) -> None:
+        body = (
+            "import sys\n"
+            "if sys.argv[1] == 'rev-parse':\n"
+            "    sys.stdout.write('0' * 40)\n"
+            "else:\n"
+            "    sys.stdout.buffer.write(b'\\x80')\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = _install_fake_git(root, body)
+            env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}"}
+
+            with (
+                patch.dict("os.environ", env),
+                self.assertRaisesRegex(
+                    generator.EvidenceError, "working tree has uncommitted changes"
+                ),
+            ):
+                generator.read_commit_sha(root)
+
+    def test_invalid_utf8_ignored_input_output_raises_evidence_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "spec" / "requirements").mkdir(parents=True)
+            (root / "tests" / "gherkin" / "features").mkdir(parents=True)
+            bin_dir = _install_fake_git(root, _INVALID_UTF8_GIT_BODY)
+            env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}"}
+
+            with (
+                patch.dict("os.environ", env),
+                self.assertRaisesRegex(generator.EvidenceError, "ignored input files"),
+            ):
+                generator._reject_ignored_inputs(root, "features")
+
+    def test_git_timeout_raises_evidence_error(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                generator.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired("git", 30),
+            ),
+            self.assertRaisesRegex(generator.EvidenceError, "cannot read commit SHA"),
+        ):
+            generator.read_commit_sha(Path(tmp))
 
 
 if __name__ == "__main__":
