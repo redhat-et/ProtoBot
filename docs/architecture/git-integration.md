@@ -794,10 +794,10 @@ Do not configure any individual job as a required status check. Add a new
 job to the aggregate gate instead. List the job in both the `ci-success`
 `needs` sequence in `.github/workflows/ci-workflow.yaml` and the
 aggregate membership in `ci/aggregate.py`. Land both edits in one pull
-request. Under the membership handshake, the base evaluator requires the
-newcomer job to pass until a later base revision names it. A newly
-required individual check can leave in-flight pull requests pending
-because they do not run that check.
+request. Under that handshake, the base evaluator requires `success` or
+a permitted check-profile or event skip until a later base revision
+names the job. A newly required individual check can leave in-flight
+pull requests pending because they do not run that check.
 
 The aggregate gate runs on every pull request that targets `main`,
 every merge-group run, and every default-branch run, regardless of the
@@ -836,14 +836,31 @@ causes an error.
 
 This membership handshake lets one pull request add a job to both
 `needs` and `ci/aggregate.py`. The base evaluator requires the newcomer
-to pass until a later base revision names it. Two limits remain outside
-this trusted-revision control. First, the trusted evaluator consumes the
-`split-gate` job's `profile` output, so profile selection remains a
-process-class `ci/` change under human review. Second, the trusted
-checkout does not cover `.github/workflows/ci-workflow.yaml`, because a
-`pull_request` run uses the workflow definition from the pull request's
-merge commit. Human review of `.github/workflows/` changes remains the
-control for that surface.
+to report `success`, or a permitted check-profile or event skip, until a
+later base revision names it. A new job must run on the default branch,
+because a skip there fails the default-branch aggregate, just as
+`discover-go-modules` runs on the default branch.
+
+Removing or renaming a member job in one pull request fails because the
+trusted aggregate membership on the base still requires it in
+`NEEDS_JSON`. To remove a member job, first drop it from the aggregate
+membership on the base while the job still reports `success`. Then
+remove it from the `needs` sequence in a later pull request. To rename
+a member job, first add the new job to `needs` and the aggregate
+membership. Next, drop the old name from the aggregate membership while
+the old job still reports `success`. Finally, remove the old job from
+`needs`.
+
+Two limits remain outside this trusted-revision control. First, the
+trusted evaluator consumes the `split-gate` job's `profile` output.
+Profile selection uses `ci/run.py`, the split-gate classifier under
+`validator/`, and base selection under `scripts/`. Those `validator/`
+and `scripts/` paths are implementation-class and are not protected
+paths, so this change does not mechanically protect them. Second, the
+trusted checkout does not cover `.github/workflows/ci-workflow.yaml`,
+because a `pull_request` run uses the workflow definition from the pull
+request's merge commit. Human review of `.github/workflows/` changes
+remains the control for that surface.
 
 Changing branch protection settings requires admin permission. A human
 applies these settings as a template-instantiation step. If a

@@ -136,8 +136,8 @@ the trusted revision in order:
    push.
 
 The job fails closed with an error annotation when no trusted revision
-resolves, when the trusted checkout fails, or when `aggregate` cannot
-run.
+resolves. It also fails closed when the trusted checkout or the
+`aggregate` task cannot run.
 
 The trusted copy of `ci/aggregate.py` enforces its own `ALL_JOBS`
 membership. Under the membership handshake, an unrecognized `NEEDS_JSON`
@@ -145,21 +145,38 @@ job passes only when it reports `success`, or `skipped` when the check
 profile or event permits skips. Any other result fails the gate, and
 any `ALL_JOBS` member missing from `NEEDS_JSON` raises an error. This
 lets one pull request add a job to both `needs` and `ALL_JOBS`. The base
-evaluator requires the newcomer to pass until a later base revision
-names it.
+evaluator requires the newcomer to report `success`, or a permitted
+check-profile or event skip, until a later base revision names it. A new
+job must run on the default branch, because a skip there fails the
+default-branch aggregate, just as `discover-go-modules` runs on the
+default branch.
+
+Removing or renaming a member job in one pull request fails because the
+trusted `ALL_JOBS` still requires it in `NEEDS_JSON`. To remove a
+member, first drop it from `ALL_JOBS` on the base while the job still
+reports `success`. Then remove it from `needs` in a later pull request.
+To rename a member, first add the new job to `needs` and `ALL_JOBS`.
+Next, drop the old name from `ALL_JOBS` while the old job still reports
+`success`. Finally, remove the old job from `needs`.
 
 Two limits remain outside the trusted checkout:
 
 - **Profile output.** The trusted evaluator consumes the `split-gate`
-  job's `profile` output. Profile selection stays a process-class `ci/`
-  change under human review.
+  job's `profile` output. Profile selection uses `ci/run.py`, the
+  split-gate classifier under `validator/`, and base selection under
+  `scripts/`. The `validator/` and `scripts/` paths are
+  implementation-class and are not protected paths, so this change does
+  not mechanically protect them.
 - **Workflow definition.** A `pull_request` run uses the workflow
   definition from the pull request's merge commit. Human review of
   `.github/workflows/` changes remains the control for
   `.github/workflows/ci-workflow.yaml`.
 
 The `test-ci-workflow-trusted-source` hook in
-`.github/pre-commit-ci.yaml` statically checks this workflow wiring.
+`.github/pre-commit-ci.yaml` is a regression guard for this workflow
+wiring. It cannot stop a pull request from editing
+`.github/workflows/ci-workflow.yaml`, so human review of workflow
+changes remains the control.
 
 ## Required status check
 
