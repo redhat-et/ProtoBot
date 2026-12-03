@@ -709,8 +709,12 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
     def test_no_review_protected_paths_key_skips_taxonomy_entirely(self) -> None:
         """A harness file without the key never reads taxonomy.go."""
         # Deliberately no write_taxonomy() call: taxonomy.go does not exist.
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
         path = self.write_harness(
-            'base: "not checked by this function"\n',
+            f'base: "{base}"\n',
             filename="code.yaml",
         )
 
@@ -1246,9 +1250,86 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
         self.assertTrue(checker._is_review_harness_basename("REVIEW.YAML"))
         self.assertTrue(checker._is_review_harness_basename("review-custom.yaml"))
         self.assertTrue(checker._is_review_harness_basename("review_custom.yml"))
+        self.assertTrue(checker._is_review_harness_basename(".review.yaml"))
+        self.assertTrue(checker._is_review_harness_basename(".review.yml"))
+        self.assertTrue(checker._is_review_harness_basename(".review-custom.yaml"))
         self.assertFalse(checker._is_review_harness_basename("code.yaml"))
+        self.assertFalse(checker._is_review_harness_basename(".code.yaml"))
         self.assertFalse(checker._is_review_harness_basename("other-review.yaml"))
         self.assertFalse(checker._is_review_harness_basename("review.txt"))
+
+    def test_dotfile_review_harness_requires_protected_paths(self) -> None:
+        """A dotfile review harness (e.g. .review.yaml) requires REVIEW_PROTECTED_PATHS."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/harness/review.yaml#sha256='
+            + "a" * 64
+            + '"\n',
+            filename=".review.yaml",
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+            file_diagnostics = checker.check_harness_file(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("missing required REVIEW_PROTECTED_PATHS", diagnostics[0])
+        self.assertTrue(
+            any(
+                "missing required REVIEW_PROTECTED_PATHS" in d for d in file_diagnostics
+            )
+        )
+
+    def test_non_review_filename_with_unparseable_base_fails_closed(self) -> None:
+        """A non-review-named file with an unparseable base fails closed."""
+        path = self.write_harness(
+            'base: "invalid base without sha256"\n',
+            filename="custom-gate.yaml",
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("cannot determine harness role", diagnostics[0])
+
+    def test_taxonomy_unexpected_classification_variable_fails_closed(self) -> None:
+        """Declaring an unexpected classification variable in taxonomy.go fails closed."""
+        self.taxonomy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.taxonomy_path.write_text(
+            "package taxonomy\n\n"
+            'var specificationExact = map[string]bool{"Vision.md": true}\n'
+            'var specificationPrefixes = []string{"spec/"}\n'
+            'var processExact = map[string]bool{"AGENTS.md": true}\n'
+            'var processPrefixes = []string{"docs/"}\n'
+            'var specificationRegexes = []string{"spec/.*"}\n',
+            encoding="utf-8",
+        )
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            self.assertRaises(checker.HarnessIntegrityError) as error,
+        ):
+            checker.load_taxonomy_protected_paths()
+
+        self.assertIn("taxonomy structure mismatch", str(error.exception))
+        self.assertIn(
+            "unexpected classification variable(s): specificationRegexes",
+            str(error.exception),
+        )
+
+    def test_extract_go_string_literals_reports_expected_shape_on_failure(self) -> None:
+        """_extract_go_string_literals explains the expected top-level declaration shape on error."""
+        source = (
+            "package taxonomy\nvar (\n\tspecificationExact = "
+            'map[string]bool{"Vision.md": true}\n)\n'
+        )
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker._extract_go_string_literals(source, "specificationExact")
+
+        self.assertIn(
+            "expected top-level 'var specificationExact = ...{' declaration",
+            str(error.exception),
+        )
 
 
 if __name__ == "__main__":

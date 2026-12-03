@@ -79,7 +79,8 @@ ADDITIONAL_REQUIRED_PROTECTED_PATHS = frozenset(
 DISALLOWED_PROTECTED_PATHS = frozenset({"scripts/", "validator/", "tests/"})
 
 # Variables in taxonomy.go whose string literals make up the Specification-
-# and Process-class path taxonomy (see taxonomy.Classify).
+# and Process-class path taxonomy (see taxonomy.Classify). Each must be declared
+# as an individual top-level 'var <name> = ...{' declaration in taxonomy.go.
 _TAXONOMY_SET_NAMES = (
     "specificationExact",
     "specificationPrefixes",
@@ -331,8 +332,8 @@ def _has_flow_syntax(line: str) -> bool:
 
 def _is_review_harness_basename(name: str) -> bool:
     """Return True if the filename indicates a review harness."""
-    lower_name = Path(name).name.lower()
-    stem = Path(name).stem.lower()
+    lower_name = Path(name).name.lower().lstrip(".")
+    stem = Path(lower_name).stem
     suffix = Path(name).suffix.lower()
     return suffix in {".yaml", ".yml"} and (
         lower_name in _REVIEW_HARNESS_BASENAMES
@@ -349,10 +350,12 @@ def _is_review_harness(path: Path, content: str | None = None) -> bool:
         if content is None:
             content = path.read_text(encoding="utf-8-sig")
         pinned_base = parse_pinned_base_from_content(content)
-        base_filename = Path(pinned_base.base_path).name
-        return _is_review_harness_basename(base_filename)
-    except (HarnessIntegrityError, OSError, UnicodeError):
-        return False
+    except (HarnessIntegrityError, OSError, UnicodeError) as error:
+        raise HarnessIntegrityError(
+            f"cannot determine harness role: {error}"
+        ) from error
+    base_filename = Path(pinned_base.base_path).name
+    return _is_review_harness_basename(base_filename)
 
 
 def _parse_harness_yaml_env(
@@ -511,12 +514,19 @@ def _strip_go_comments(source: str) -> str:
 
 
 def _extract_go_string_literals(source: str, var_name: str) -> list[str]:
-    """Return the quoted string literals in one taxonomy.go map or slice."""
+    """Return the quoted string literals in one taxonomy.go map or slice.
+
+    Expects an individual top-level declaration in the form:
+        var <var_name> = (map[string]bool|[]string){ ... }
+    This shape is a documented hard requirement of taxonomy.go so the Python
+    gate checker can extract taxonomy paths without requiring the Go toolchain.
+    """
     cleaned = _strip_go_comments(source)
     var_pattern = re.compile(rf"\bvar\s+{re.escape(var_name)}\b")
     if var_pattern.search(cleaned) is None:
         raise HarnessIntegrityError(
-            f"cannot find {var_name!r} in {TAXONOMY_RELATIVE_PATH}"
+            f"cannot find 'var {var_name}' in {TAXONOMY_RELATIVE_PATH} "
+            f"(expected top-level 'var {var_name} = ...{{' declaration)"
         )
     open_brace_pattern = re.compile(
         rf"\bvar\s+{re.escape(var_name)}\b(?:(?!\b(?:var|func|const|type)\b).)*?\{{",
@@ -525,7 +535,8 @@ def _extract_go_string_literals(source: str, var_name: str) -> list[str]:
     match = open_brace_pattern.search(cleaned)
     if match is None:
         raise HarnessIntegrityError(
-            f"cannot find opening brace for {var_name!r} in {TAXONOMY_RELATIVE_PATH}"
+            f"cannot find opening brace for 'var {var_name}' in {TAXONOMY_RELATIVE_PATH} "
+            f"(expected top-level 'var {var_name} = ...{{' declaration)"
         )
 
     open_brace_idx = match.end() - 1
@@ -594,6 +605,28 @@ def load_taxonomy_protected_paths() -> frozenset[str]:
     paths: set[str] = set()
     for var_name in _TAXONOMY_SET_NAMES:
         paths.update(_extract_go_string_literals(source, var_name))
+
+    cleaned = _strip_go_comments(source)
+    declared_vars = set(
+        re.findall(
+            r"\bvar\s+(\w+)\s*=\s*(?:map\[string\]bool|\[\]string)",
+            cleaned,
+        )
+    )
+    expected_vars = set(_TAXONOMY_SET_NAMES)
+    unexpected = sorted(declared_vars - expected_vars)
+    missing = sorted(expected_vars - declared_vars)
+    if unexpected or missing:
+        details = []
+        if unexpected:
+            details.append(
+                f"unexpected classification variable(s): {', '.join(unexpected)}"
+            )
+        if missing:
+            details.append(f"missing classification variable(s): {', '.join(missing)}")
+        raise HarnessIntegrityError(
+            f"{TAXONOMY_RELATIVE_PATH}: taxonomy structure mismatch: {'; '.join(details)}"
+        )
     return frozenset(paths)
 
 
@@ -651,8 +684,13 @@ def check_review_protected_paths(path: Path) -> list[str]:
     except HarnessIntegrityError as error:
         return [f"{display_path}: {error}"]
     if not entries:
-        if _is_review_harness(path, content):
-            return [f"{display_path}: missing required {_REVIEW_PROTECTED_PATHS_KEY}"]
+        try:
+            if _is_review_harness(path, content):
+                return [
+                    f"{display_path}: missing required {_REVIEW_PROTECTED_PATHS_KEY}"
+                ]
+        except HarnessIntegrityError as error:
+            return [f"{display_path}: {error}"]
         return []
 
     diagnostics: list[str] = []
@@ -668,7 +706,11 @@ def check_review_protected_paths(path: Path) -> list[str]:
         required = required_protected_paths()
     except HarnessIntegrityError as error:
         message = str(error)
-        if "duplicates taxonomy.go" in message:
+        if message.startswith(
+            (str(TAXONOMY_RELATIVE_PATH), f"cannot read {TAXONOMY_RELATIVE_PATH}")
+        ):
+            diagnostics.append(message)
+        elif "duplicates taxonomy.go" in message:
             diagnostics.append(f"{TAXONOMY_RELATIVE_PATH}: {message}")
         else:
             diagnostics.append(f"{display_path}: {message}")
@@ -845,7 +887,10 @@ def _file_needs_taxonomy(path: Path) -> bool:
         # Treat unreadable files conservatively so taxonomy integrity runs;
         # check_harness_files will report the read diagnostic.
         return True
-    if _is_review_harness(path, content):
+    try:
+        if _is_review_harness(path, content):
+            return True
+    except HarnessIntegrityError:
         return True
     return _REVIEW_PROTECTED_PATHS_KEY in content
 
