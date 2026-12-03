@@ -13,6 +13,11 @@ path list covers every Specification- and Process-class path from
 ADR-0004), plus the assistant-harness roots and governance files that
 taxonomy does not yet classify, and that it never lists an Implementation-
 class directory such as ``scripts/``.
+
+Paths in ``REVIEW_PROTECTED_PATHS`` must match the exact strings defined
+in the taxonomy and ``ADDITIONAL_REQUIRED_PROTECTED_PATHS`` (including
+trailing slashes for directory prefixes, without leading ``./`` or stray
+whitespace).
 """
 
 from __future__ import annotations
@@ -45,9 +50,18 @@ RESPONSE_READ_CHUNK_BYTES = 64 * 1024
 #
 # Note: "CODEOWNERS" (like ".gitattributes") is required as a forward-looking,
 # defense-in-depth root-path requirement independent of the file's current
-# location at .github/CODEOWNERS (which is already covered by the .github/
-# Process prefix from taxonomy.go). This ensures that any root-level CODEOWNERS
-# file remains protected per repository governance policy.
+# location at .github/CODEOWNERS. The real repository CODEOWNERS file lives at
+# .github/CODEOWNERS, which is covered by the .github/ Process prefix from
+# taxonomy.go (cross-referenced by test_codeowners_location_tracked in
+# scripts/test_check_harness_integrity.py). Requiring bare "CODEOWNERS" in
+# ADDITIONAL_REQUIRED_PROTECTED_PATHS ensures that if CODEOWNERS is ever moved
+# to or duplicated at the repository root, it remains protected per repository
+# governance policy without requiring a harness update.
+#
+# Note on string matching: entries in REVIEW_PROTECTED_PATHS are matched
+# against taxonomy paths and ADDITIONAL_REQUIRED_PROTECTED_PATHS by exact
+# string equality. Directory prefixes must include the trailing slash (e.g.
+# ".cursor/", not ".cursor") and omit leading "./".
 ADDITIONAL_REQUIRED_PROTECTED_PATHS = frozenset(
     {
         ".cursor/",
@@ -309,6 +323,17 @@ def parse_declared_env_contexts(content: str) -> frozenset[str]:
     return frozenset(declared)
 
 
+def _is_review_harness_basename(name: str) -> bool:
+    """Return True if the filename indicates a review harness."""
+    stem = Path(name).stem.lower()
+    suffix = Path(name).suffix.lower()
+    return suffix in {".yaml", ".yml"} and (
+        stem in _REVIEW_HARNESS_BASENAMES
+        or stem == "review"
+        or stem.startswith(("review-", "review_"))
+    )
+
+
 def parse_review_protected_paths_entries(
     content: str,
 ) -> list[ReviewProtectedPathsEntry]:
@@ -316,7 +341,12 @@ def parse_review_protected_paths_entries(
 
     Supports the file's plain double-quoted scalar, YAML-anchor (``&name``),
     and YAML-alias (``*name``) forms so ``env.sandbox`` and ``env.runner``
-    can share one definition without duplicating the path list.
+    can share one definition without duplicating the path list. Also supports
+    top-level (non-``env``-nested) declarations.
+
+    Entries must exactly match the taxonomy strings and
+    ``ADDITIONAL_REQUIRED_PROTECTED_PATHS`` (directory prefixes require the
+    trailing slash, and must not include leading ``./``).
     """
     anchors: dict[str, frozenset[str]] = {}
     entries: list[ReviewProtectedPathsEntry] = []
@@ -329,13 +359,18 @@ def parse_review_protected_paths_entries(
         if not stripped or stripped.startswith("#") or stripped == "---":
             continue
         indent_len = len(line) - len(line.lstrip())
+        match = _REVIEW_PROTECTED_PATHS_LINE.match(line)
         if indent_len == 0:
-            top_match = _TOP_LEVEL_KEY.match(line)
-            top_level = top_match.group("key") if top_match is not None else None
+            if match is None:
+                top_match = _TOP_LEVEL_KEY.match(line)
+                top_level = top_match.group("key") if top_match is not None else None
+                context_indent = None
+                current_context = None
+                continue
+            top_level = None
             context_indent = None
             current_context = None
-            continue
-        if top_level == "env":
+        elif top_level == "env":
             mapping_match = _MAPPING_KEY.match(line)
             if mapping_match is not None:
                 if context_indent is None:
@@ -349,7 +384,6 @@ def parse_review_protected_paths_entries(
                     current_context = None
                     continue
 
-        match = _REVIEW_PROTECTED_PATHS_LINE.match(line)
         if match is None:
             continue
         rest = match.group("rest").strip()
@@ -500,14 +534,36 @@ def required_protected_paths() -> frozenset[str]:
     return taxonomy_paths | ADDITIONAL_REQUIRED_PROTECTED_PATHS
 
 
+def check_taxonomy_integrity() -> list[str]:
+    """Validate that taxonomy.go can be loaded and stays disjoint from additional paths.
+
+    Emits a top-level diagnostic naming ``taxonomy.go`` as the source if
+    ``ADDITIONAL_REQUIRED_PROTECTED_PATHS`` duplicates any taxonomy path.
+    """
+    try:
+        load_taxonomy_protected_paths()
+        required_protected_paths()
+    except HarnessIntegrityError as error:
+        message = str(error)
+        if message.startswith(
+            (str(TAXONOMY_RELATIVE_PATH), f"cannot read {TAXONOMY_RELATIVE_PATH}")
+        ):
+            return [message]
+        return [f"{TAXONOMY_RELATIVE_PATH}: {message}"]
+    return []
+
+
 def check_review_protected_paths(path: Path) -> list[str]:
     """Return diagnostics for ``REVIEW_PROTECTED_PATHS`` taxonomy coverage.
 
-    For review harness files (``review.yaml`` / ``review.yml``),
+    For review harness files (identified by basename or pinned base URL),
     ``REVIEW_PROTECTED_PATHS`` is mandatory and its absence is reported as a
     diagnostic. For other harness files, returns no diagnostics, without
     reading the taxonomy, when the file does not set ``REVIEW_PROTECTED_PATHS``
     at all.
+
+    Paths are matched by exact string equality; directory prefixes must include
+    trailing slashes and omit leading ``./``.
     """
     display_path = _display_path(path)
     try:
@@ -520,7 +576,7 @@ def check_review_protected_paths(path: Path) -> list[str]:
     except HarnessIntegrityError as error:
         return [f"{display_path}: {error}"]
     if not entries:
-        if path.name in _REVIEW_HARNESS_BASENAMES:
+        if _is_review_harness_basename(path.name):
             return [f"{display_path}: missing required {_REVIEW_PROTECTED_PATHS_KEY}"]
         return []
 
@@ -538,7 +594,11 @@ def check_review_protected_paths(path: Path) -> list[str]:
     try:
         required = required_protected_paths()
     except HarnessIntegrityError as error:
-        diagnostics.append(f"{display_path}: {error}")
+        message = str(error)
+        if "duplicates taxonomy.go" in message:
+            diagnostics.append(f"{TAXONOMY_RELATIVE_PATH}: {message}")
+        else:
+            diagnostics.append(f"{display_path}: {message}")
         return diagnostics
 
     for entry in entries:
@@ -674,9 +734,9 @@ def check_harness_file(path: Path, online: bool = False) -> list[str]:
 
 
 def discover_harness_files(repo_root: Path = REPO_ROOT) -> list[Path]:
-    """Return YAML harness files directly inside the configured directory."""
+    """Return YAML harness files inside the configured harness directory."""
     directory = repo_root / HARNESS_DIRECTORY
-    return sorted((*directory.glob("*.yaml"), *directory.glob("*.yml")))
+    return sorted((*directory.rglob("*.yaml"), *directory.rglob("*.yml")))
 
 
 def check_harness_files(files: Iterable[Path], online: bool = False) -> list[str]:
@@ -733,6 +793,19 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+    needs_taxonomy = any(
+        _is_review_harness_basename(path.name)
+        or _REVIEW_PROTECTED_PATHS_KEY
+        in path.read_text(encoding="utf-8-sig", errors="ignore")
+        for path in files
+    )
+    if needs_taxonomy:
+        taxonomy_diagnostics = check_taxonomy_integrity()
+        if taxonomy_diagnostics:
+            for diagnostic in taxonomy_diagnostics:
+                print(f"ERROR: {diagnostic}", file=sys.stderr)
+            return 1
 
     diagnostics = check_harness_files(files, online=online)
     if diagnostics:

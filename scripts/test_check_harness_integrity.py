@@ -944,6 +944,85 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
 
         self.assertEqual([], diagnostics)
 
+    def test_top_level_review_protected_paths_passes(self) -> None:
+        """A top-level (non-env-nested) REVIEW_PROTECTED_PATHS entry passes."""
+        self.write_taxonomy()
+        path = self.write_harness(f'REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n')
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual([], diagnostics)
+
+    def test_top_level_review_protected_paths_missing_path_fails(self) -> None:
+        """A top-level REVIEW_PROTECTED_PATHS missing a required path fails."""
+        self.write_taxonomy()
+        missing_paths = self.COMPLETE_PATHS.replace("docs/,", "")
+        path = self.write_harness(f'REVIEW_PROTECTED_PATHS: "{missing_paths}"\n')
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("missing required taxonomy path", diagnostics[0])
+        self.assertIn("docs/", diagnostics[0])
+
+    def test_check_taxonomy_integrity_reports_diagnostic_on_overlap(self) -> None:
+        """check_taxonomy_integrity reports a diagnostic naming taxonomy.go on overlap."""
+        self.write_taxonomy()
+        overlapping = checker.ADDITIONAL_REQUIRED_PROTECTED_PATHS | {"Vision.md"}
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            patch.object(checker, "ADDITIONAL_REQUIRED_PROTECTED_PATHS", overlapping),
+        ):
+            diagnostics = checker.check_taxonomy_integrity()
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertTrue(diagnostics[0].startswith(str(checker.TAXONOMY_RELATIVE_PATH)))
+        self.assertIn("duplicates taxonomy.go path(s)", diagnostics[0])
+        self.assertIn("Vision.md", diagnostics[0])
+
+    def test_review_harness_basename_variant_requires_protected_paths(self) -> None:
+        """Review harness variants (e.g. review-custom.yaml) require REVIEW_PROTECTED_PATHS."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/harness/review.yaml#sha256='
+            + "a" * 64
+            + '"\n',
+            filename="review-custom.yaml",
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("missing required REVIEW_PROTECTED_PATHS", diagnostics[0])
+
+    def test_discover_harness_files_finds_nested_files(self) -> None:
+        """discover_harness_files finds harness files in subdirectories."""
+        nested_dir = self.harness_dir / "subdir"
+        nested_dir.mkdir(parents=True)
+        nested_file = nested_dir / "review.yaml"
+        nested_file.write_text('base: "foo"\n', encoding="utf-8")
+
+        files = checker.discover_harness_files(self.root)
+        self.assertIn(nested_file, files)
+
+    def test_codeowners_location_tracked(self) -> None:
+        """Confirm on-disk .github/CODEOWNERS is tracked via .github/ taxonomy prefix
+
+        and root-level CODEOWNERS is in ADDITIONAL_REQUIRED_PROTECTED_PATHS.
+        """
+        real_codeowners = checker.REPO_ROOT / ".github" / "CODEOWNERS"
+        self.assertTrue(
+            real_codeowners.is_file(),
+            f"Expected {real_codeowners} to exist on disk; if moved to root, "
+            "ADDITIONAL_REQUIRED_PROTECTED_PATHS already protects bare CODEOWNERS",
+        )
+        self.assertIn("CODEOWNERS", checker.ADDITIONAL_REQUIRED_PROTECTED_PATHS)
+        taxonomy_paths = checker.load_taxonomy_protected_paths()
+        self.assertIn(".github/", taxonomy_paths)
+
 
 if __name__ == "__main__":
     unittest.main()
