@@ -17,15 +17,20 @@
 # scripts/test_pre_fix_branch_sync.py enforces the tag match.
 set -euo pipefail
 
-UPSTREAM_TAG="v0.57.1"
+UPSTREAM_TAG="v0.58.0"
 UPSTREAM_URL="https://raw.githubusercontent.com/fullsend-ai/agents/${UPSTREAM_TAG}/scripts/pre-fix.sh"
-UPSTREAM_SHA256="8457b72882bad5b79392d16d72e67e2215e8a040d7e6e875e441272d858a931f" # pragma: allowlist secret
+UPSTREAM_SHA256="f7112d5b3ed82279ec96007ee77e274d61dab93b465128223ebda9065753d1b3" # pragma: allowlist secret
 
+# Messages can carry git output or file names. Fold line breaks into spaces so
+# that no part of one can start a second workflow command.
 log_error() {
+  local message="$*"
+  message="${message//$'\r'/ }"
+  message="${message//$'\n'/ }"
   if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
-    echo "::error::$*" >&2
+    echo "::error::${message}" >&2
   else
-    echo "error: $*" >&2
+    echo "error: ${message}" >&2
   fi
 }
 
@@ -41,7 +46,7 @@ trap 'rm -rf "${work_dir}"' EXIT
 # --- 1. Fetch and verify the pinned upstream pre-script -------------------
 upstream="${work_dir}/pre-fix.sh"
 if ! curl --fail --silent --show-error --location --proto '=https' \
-  --output "${upstream}" "${UPSTREAM_URL}"; then
+  --proto-redir '=https' --max-redirs 3 --output "${upstream}" "${UPSTREAM_URL}"; then
   log_error "Could not download ${UPSTREAM_URL}"
   exit 1
 fi
@@ -117,10 +122,11 @@ git_authed fetch --quiet origin \
 base_ref="refs/remotes/origin/${base_branch}"
 lease_sha="$(git_repo rev-parse --verify "refs/remotes/origin/${pr_branch}")"
 
-# The rewrite must keep every commit on the remote pull request branch. If the
+# The rewrite must keep the remote pull request branch's history. If the
 # checkout is behind the freshly fetched tip, a rebase of HEAD would publish a
 # history that omits those commits, and the lease (taken from the fetch) would
-# not catch it.
+# not catch it. Commits that the rebase would leave empty are kept with
+# --empty=keep, so the published branch still carries each of them.
 if ! git_repo merge-base --is-ancestor "refs/remotes/origin/${pr_branch}" HEAD; then
   log_error "origin/${pr_branch} has commits that the checkout lacks; refusing to rewrite the branch. Nothing was pushed."
   exit 1
@@ -131,9 +137,18 @@ original_head="$(git_repo rev-parse HEAD)"
 rebased=false
 if git_repo merge-base --is-ancestor "${base_ref}" HEAD; then
   echo "${pr_branch} already contains origin/${base_branch}; nothing to sync"
-fi
+elif git_repo merge-base --is-ancestor HEAD "${base_ref}"; then
+  # Rebasing would fast-forward the branch to the base tip and force-push it.
+  echo "${pr_branch} is already contained in origin/${base_branch}; nothing to sync"
+else
+  # A plain rebase does not replay merge commits, so a conflict resolution that
+  # a merge commit recorded would vanish without any conflict. The fix harness
+  # default strategy is `merge`, so such commits are expected; hand them back.
+  if [ -n "$(git_repo rev-list --merges "${base_ref}..HEAD")" ]; then
+    log_error "${pr_branch} has merge commits that are not in origin/${base_branch}; a rebase would drop their conflict resolutions. Rebase or merge by hand; nothing was pushed."
+    exit 1
+  fi
 
-if ! git_repo merge-base --is-ancestor "${base_ref}" HEAD; then
   # A local-only rewrite would be reverted by the post-script, which rebases
   # onto the unchanged remote branch, so refuse before rewriting anything.
   if [ -z "${PUSH_TOKEN:-}" ]; then
@@ -143,12 +158,20 @@ if ! git_repo merge-base --is-ancestor "${base_ref}" HEAD; then
 
   identity_name="${GIT_COMMITTER_NAME:-$(git_repo config user.name || true)}"
   identity_email="${GIT_COMMITTER_EMAIL:-$(git_repo config user.email || true)}"
-  if ! git_repo -c "user.name=${identity_name:-fullsend-fix}" \
+  rebase_status=0
+  rebase_output="$(git_repo -c "user.name=${identity_name:-fullsend-fix}" \
     -c "user.email=${identity_email:-fullsend-fix@users.noreply.github.com}" \
-    rebase "${base_ref}"; then
-    conflicts="$(git_repo diff --name-only --diff-filter=U || true)"
-    git_repo rebase --abort || true
-    log_error "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in: ${conflicts:-unknown files}. Resolve the conflict by hand; nothing was pushed."
+    rebase --empty=keep "${base_ref}" 2>&1)" || rebase_status=$?
+  if [ "${rebase_status}" -ne 0 ]; then
+    # --git-path is relative to the checkout, so ask for an absolute path.
+    if [ -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-merge)" ] \
+      || [ -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-apply)" ]; then
+      conflicts="$(git_repo diff --name-only --diff-filter=U || true)"
+      git_repo rebase --abort || true
+      log_error "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in: ${conflicts:-unknown files}. Resolve the conflict by hand; nothing was pushed."
+    else
+      log_error "Rebasing ${pr_branch} onto origin/${base_branch} failed: ${rebase_output}. Nothing was pushed."
+    fi
     exit 1
   fi
   rebased=true
@@ -169,10 +192,12 @@ fi
 
 # --- 6. Publish the rebased branch with a lease ---------------------------
 if [ "${rebased}" = "true" ]; then
-  if ! git_authed push \
+  push_status=0
+  push_output="$(git_authed push \
     "--force-with-lease=refs/heads/${pr_branch}:${lease_sha}" \
-    origin "HEAD:refs/heads/${pr_branch}"; then
-    log_error "Pushing the rebased ${pr_branch} was refused; origin/${pr_branch} moved since the fetch"
+    origin "HEAD:refs/heads/${pr_branch}" 2>&1)" || push_status=$?
+  if [ "${push_status}" -ne 0 ]; then
+    log_error "Pushing the rebased ${pr_branch} failed: ${push_output}"
     exit 1
   fi
   echo "Synced ${pr_branch} onto origin/${base_branch}"

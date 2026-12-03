@@ -21,6 +21,7 @@ WRAPPER = REPO_ROOT / ".fullsend" / "scripts" / "pre-fix-branch-sync.sh"
 FIX_HARNESS = REPO_ROOT / ".fullsend" / "harness" / "fix.yaml"
 
 FAKE_CURL = """#!/usr/bin/env bash
+if [ -n "${CURL_LOG:-}" ]; then echo "$*" >> "${CURL_LOG}"; fi
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "--output" ]; then
     cp "${STUB_UPSTREAM}" "$2"
@@ -329,11 +330,91 @@ class BranchSyncTests(unittest.TestCase):
         hook.chmod(0o755)
         result = self._run()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("was refused", result.stderr)
+        self.assertIn("Pushing the rebased feature failed", result.stderr)
+        self.assertIn("rejected", result.stderr)
         self.assertEqual(
             _git(self.origin, "rev-parse", "feature"),
             _git(self.other, "rev-parse", "HEAD"),
         )
+
+    def test_lease_failure_stays_one_workflow_command(self) -> None:
+        """Multi-line git output cannot start a second ::command:: line."""
+        _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
+        hook = self.target / ".git" / "hooks" / "pre-push"
+        hook.write_text(
+            "#!/usr/bin/env bash\n"
+            "unset GIT_DIR GIT_WORK_TREE\n"
+            f'git -C "{self.other}" commit -q --allow-empty -m moved\n'
+            f'git -C "{self.other}" push -q origin feature\n'
+        )
+        hook.chmod(0o755)
+        result = self._run(GITHUB_ACTIONS="true")
+        self.assertNotEqual(result.returncode, 0)
+        lines = [line for line in result.stderr.splitlines() if line]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("::error::"), lines[0])
+
+    def test_merge_commit_with_resolution_is_refused(self) -> None:
+        """A rebase would drop a merge's conflict resolution, so it is refused."""
+        self._commit(self.other, "feature.txt", "main version\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        merge = subprocess.run(
+            ["git", "merge", "-q", "origin/main"],
+            cwd=self.target,
+            capture_output=True,
+            text=True,
+            env=_git_env(),
+            check=False,
+        )
+        self.assertNotEqual(merge.returncode, 0, "expected a merge conflict")
+        (self.target / "feature.txt").write_text("resolved\n")
+        _git(self.target, "add", "feature.txt")
+        _git(self.target, "commit", "-q", "--no-edit")
+        _git(self.target, "push", "-q", "origin", "feature")
+        self._commit(self.other, "later.txt", "later\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("merge commits", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual((self.target / "feature.txt").read_text(), "resolved\n")
+
+    def test_commit_that_becomes_empty_is_kept(self) -> None:
+        """A commit that the base already covers is kept, not dropped silently."""
+        self._commit(self.target, "base.txt", "edit\n")
+        _git(self.target, "push", "-q", "origin", "feature")
+        (self.other / "base.txt").write_text("edit\n")
+        (self.other / "extra.txt").write_text("extra\n")
+        _git(self.other, "add", "base.txt", "extra.txt")
+        _git(self.other, "commit", "-q", "-m", "main edits base")
+        _git(self.other, "push", "-q", "origin", "main")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(_git(self.origin, "rev-list", "--count", "main..feature"), "2")
+
+    def test_branch_contained_in_base_is_not_rewritten(self) -> None:
+        """A branch that the base already contains is left alone, not reset."""
+        _git(self.target, "reset", "-q", "--hard", "main")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nothing to sync", result.stdout)
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+
+    def test_download_stays_on_https_with_few_redirects(self) -> None:
+        """The upstream download refuses redirects off HTTPS and long chains."""
+        log = Path(self._tmp.name) / "curl-log"
+        result = self._run(CURL_LOG=str(log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = log.read_text()
+        self.assertIn("--proto-redir =https", args)
+        self.assertIn("--max-redirs 3", args)
 
     def test_https_origin_passes_the_token_by_environment_only(self) -> None:
         """The credential reaches git through GIT_CONFIG_*, never .git/config."""
