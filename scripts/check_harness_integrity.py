@@ -106,6 +106,9 @@ _TOP_LEVEL_KEY = re.compile(r"^(?P<key>[A-Za-z0-9_-]+):[ \t]*(?:#.*)?$")
 _MAPPING_KEY = re.compile(r"^(?P<indent>[ \t]+)(?P<key>[A-Za-z0-9_-]+):[ \t]*(?:#.*)?$")
 _YAML_ANCHOR_VALUE = re.compile(r"^&(?P<anchor>[A-Za-z0-9_-]+)[ \t]+(?P<value>.*)$")
 _YAML_ALIAS_VALUE = re.compile(r"^\*(?P<alias>[A-Za-z0-9_-]+)[ \t]*(?:#.*)?$")
+_ENV_VAR_LINE = re.compile(
+    r"^[ ]+(?P<key>[A-Za-z0-9_-]+):(?:[ \t]+(?P<value>.*)|[ \t]*(?:#.*)?)$"
+)
 
 
 class HarnessIntegrityError(ValueError):
@@ -146,6 +149,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 class PinnedBase:
     fetch_url: str
     expected_sha256: str
+    base_path: str = ""
 
 
 def parse_pinned_base(value: str) -> PinnedBase:
@@ -169,6 +173,7 @@ def parse_pinned_base(value: str) -> PinnedBase:
     return PinnedBase(
         fetch_url=value[: value.rfind("#")],
         expected_sha256=match.group("sha256"),
+        base_path=path,
     )
 
 
@@ -199,17 +204,8 @@ def _decode_base_scalar(raw_value: str) -> str:
     return decoded
 
 
-def load_pinned_base(path: Path) -> PinnedBase:
-    """Read one explicit top-level ``base`` scalar from a harness YAML file."""
-    # shortcut: only simple one-line top-level scalars are parsed, upgrade if
-    # the harness format permits flow-style or complex base nodes.
-    try:
-        content = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError) as error:
-        raise HarnessIntegrityError(
-            f"cannot read harness YAML ({type(error).__name__})"
-        ) from None
-
+def parse_pinned_base_from_content(content: str) -> PinnedBase:
+    """Read one explicit top-level ``base`` scalar from harness YAML content."""
     entries: list[tuple[int, str]] = []
     for line_number, line in enumerate(content.splitlines(), start=1):
         key_match = _BASE_KEY_CANDIDATE.match(line)
@@ -240,6 +236,19 @@ def load_pinned_base(path: Path) -> PinnedBase:
         return parse_pinned_base(value)
     except HarnessIntegrityError as error:
         raise HarnessIntegrityError(f"line {line_number}: {error}") from error
+
+
+def load_pinned_base(path: Path) -> PinnedBase:
+    """Read one explicit top-level ``base`` scalar from a harness YAML file."""
+    # shortcut: only simple one-line top-level scalars are parsed, upgrade if
+    # the harness format permits flow-style or complex base nodes.
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        raise HarnessIntegrityError(
+            f"cannot read harness YAML ({type(error).__name__})"
+        ) from None
+    return parse_pinned_base_from_content(content)
 
 
 def _display_path(path: Path) -> str:
@@ -294,62 +303,65 @@ def _decode_review_protected_paths_scalar(raw_value: str) -> str:
     return decoded
 
 
-def parse_declared_env_contexts(content: str) -> frozenset[str]:
-    """Return the execution context names declared under ``env:``."""
-    top_level: str | None = None
-    context_indent: int | None = None
-    declared: set[str] = set()
-
-    for line in content.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or stripped == "---":
+def _has_flow_syntax(line: str) -> bool:
+    """Return True if line contains '{' or '}' outside quoted strings and comments."""
+    in_double = False
+    in_single = False
+    escape = False
+    for char in line:
+        if escape:
+            escape = False
             continue
-        indent_len = len(line) - len(line.lstrip())
-        if indent_len == 0:
-            top_match = _TOP_LEVEL_KEY.match(line)
-            top_level = top_match.group("key") if top_match is not None else None
-            context_indent = None
+        if char == "\\" and in_double:
+            escape = True
             continue
-        if top_level == "env":
-            mapping_match = _MAPPING_KEY.match(line)
-            if mapping_match is not None:
-                if context_indent is None:
-                    context_indent = indent_len
-                if indent_len == context_indent:
-                    declared.add(mapping_match.group("key"))
-                elif indent_len < context_indent:
-                    top_level = None
-                    context_indent = None
-    return frozenset(declared)
+        if char == '"' and not in_single:
+            in_double = not in_double
+            continue
+        if char == "'" and not in_double:
+            in_single = not in_single
+            continue
+        if not in_double and not in_single:
+            if char == "#":
+                break
+            if char in "{}":
+                return True
+    return False
 
 
 def _is_review_harness_basename(name: str) -> bool:
     """Return True if the filename indicates a review harness."""
+    lower_name = Path(name).name.lower()
     stem = Path(name).stem.lower()
     suffix = Path(name).suffix.lower()
     return suffix in {".yaml", ".yml"} and (
-        stem in _REVIEW_HARNESS_BASENAMES
+        lower_name in _REVIEW_HARNESS_BASENAMES
         or stem == "review"
         or stem.startswith(("review-", "review_"))
     )
 
 
-def parse_review_protected_paths_entries(
+def _is_review_harness(path: Path, content: str | None = None) -> bool:
+    """Return True if the file or its pinned base URL indicates a review harness."""
+    if _is_review_harness_basename(path.name):
+        return True
+    try:
+        if content is None:
+            content = path.read_text(encoding="utf-8-sig")
+        pinned_base = parse_pinned_base_from_content(content)
+        base_filename = Path(pinned_base.base_path).name
+        return _is_review_harness_basename(base_filename)
+    except (HarnessIntegrityError, OSError, UnicodeError):
+        return False
+
+
+def _parse_harness_yaml_env(
     content: str,
-) -> list[ReviewProtectedPathsEntry]:
-    """Return each resolved ``REVIEW_PROTECTED_PATHS`` entry in a harness file.
-
-    Supports the file's plain double-quoted scalar, YAML-anchor (``&name``),
-    and YAML-alias (``*name``) forms so ``env.sandbox`` and ``env.runner``
-    can share one definition without duplicating the path list. Also supports
-    top-level (non-``env``-nested) declarations.
-
-    Entries must exactly match the taxonomy strings and
-    ``ADDITIONAL_REQUIRED_PROTECTED_PATHS`` (directory prefixes require the
-    trailing slash, and must not include leading ``./``).
-    """
+) -> tuple[frozenset[str], list[ReviewProtectedPathsEntry]]:
+    """Parse declared env contexts and REVIEW_PROTECTED_PATHS entries, failing closed."""
     anchors: dict[str, frozenset[str]] = {}
     entries: list[ReviewProtectedPathsEntry] = []
+    declared_contexts: set[str] = set()
     top_level: str | None = None
     context_indent: int | None = None
     current_context: str | None = None
@@ -359,30 +371,69 @@ def parse_review_protected_paths_entries(
         if not stripped or stripped.startswith("#") or stripped == "---":
             continue
         indent_len = len(line) - len(line.lstrip())
+        if "\t" in line[:indent_len]:
+            raise HarnessIntegrityError(
+                f"line {line_number}: tabs are not permitted in YAML indentation"
+            )
+
         match = _REVIEW_PROTECTED_PATHS_LINE.match(line)
         if indent_len == 0:
-            if match is None:
+            if match is not None:
+                top_level = None
+                context_indent = None
+                current_context = None
+            else:
+                if re.match(r"^env:[ \t]*[^#\s]", line) or (
+                    line.startswith("env:") and _has_flow_syntax(line)
+                ):
+                    raise HarnessIntegrityError(
+                        f"line {line_number}: flow-style or inline values under "
+                        f"'env' are not supported"
+                    )
                 top_match = _TOP_LEVEL_KEY.match(line)
-                top_level = top_match.group("key") if top_match is not None else None
+                new_top_level = (
+                    top_match.group("key") if top_match is not None else None
+                )
+                if new_top_level == "env" and top_level == "env":
+                    raise HarnessIntegrityError(
+                        f"line {line_number}: duplicate 'env' block"
+                    )
+                top_level = new_top_level
                 context_indent = None
                 current_context = None
                 continue
-            top_level = None
-            context_indent = None
-            current_context = None
         elif top_level == "env":
-            mapping_match = _MAPPING_KEY.match(line)
-            if mapping_match is not None:
-                if context_indent is None:
-                    context_indent = indent_len
-                if indent_len == context_indent:
-                    current_context = mapping_match.group("key")
-                    continue
-                if indent_len < context_indent:
-                    top_level = None
-                    context_indent = None
-                    current_context = None
-                    continue
+            if _has_flow_syntax(line):
+                raise HarnessIntegrityError(
+                    f"line {line_number}: flow-style syntax is not supported under 'env'"
+                )
+            if context_indent is None:
+                mapping_match = _MAPPING_KEY.match(line)
+                if mapping_match is None:
+                    raise HarnessIntegrityError(
+                        f"line {line_number}: unrecognized or unsupported line under 'env'"
+                    )
+                context_indent = indent_len
+                current_context = mapping_match.group("key")
+                declared_contexts.add(current_context)
+                continue
+            if indent_len == context_indent:
+                mapping_match = _MAPPING_KEY.match(line)
+                if mapping_match is None:
+                    raise HarnessIntegrityError(
+                        f"line {line_number}: unrecognized or unsupported line under 'env'"
+                    )
+                current_context = mapping_match.group("key")
+                declared_contexts.add(current_context)
+                continue
+            if indent_len < context_indent:
+                raise HarnessIntegrityError(
+                    f"line {line_number}: inconsistent indentation under 'env'"
+                )
+            if match is None and _ENV_VAR_LINE.match(line) is None:
+                raise HarnessIntegrityError(
+                    f"line {line_number}: unrecognized line under 'env.{current_context}'"
+                )
 
         if match is None:
             continue
@@ -416,6 +467,30 @@ def parse_review_protected_paths_entries(
             raise HarnessIntegrityError(f"line {line_number}: {error}") from error
 
         entries.append(ReviewProtectedPathsEntry(line_number, paths, current_context))
+    return frozenset(declared_contexts), entries
+
+
+def parse_declared_env_contexts(content: str) -> frozenset[str]:
+    """Return the execution context names declared under ``env:``."""
+    contexts, _ = _parse_harness_yaml_env(content)
+    return contexts
+
+
+def parse_review_protected_paths_entries(
+    content: str,
+) -> list[ReviewProtectedPathsEntry]:
+    """Return each resolved ``REVIEW_PROTECTED_PATHS`` entry in a harness file.
+
+    Supports the file's plain double-quoted scalar, YAML-anchor (``&name``),
+    and YAML-alias (``*name``) forms so ``env.sandbox`` and ``env.runner``
+    can share one definition without duplicating the path list. Also supports
+    top-level (non-``env``-nested) declarations.
+
+    Entries must exactly match the taxonomy strings and
+    ``ADDITIONAL_REQUIRED_PROTECTED_PATHS`` (directory prefixes require the
+    trailing slash, and must not include leading ``./``).
+    """
+    _, entries = _parse_harness_yaml_env(content)
     return entries
 
 
@@ -572,17 +647,15 @@ def check_review_protected_paths(path: Path) -> list[str]:
         return [f"{display_path}: cannot read harness YAML ({type(error).__name__})"]
 
     try:
-        entries = parse_review_protected_paths_entries(content)
+        declared_contexts, entries = _parse_harness_yaml_env(content)
     except HarnessIntegrityError as error:
         return [f"{display_path}: {error}"]
     if not entries:
-        if _is_review_harness_basename(path.name):
+        if _is_review_harness(path, content):
             return [f"{display_path}: missing required {_REVIEW_PROTECTED_PATHS_KEY}"]
         return []
 
     diagnostics: list[str] = []
-
-    declared_contexts = parse_declared_env_contexts(content)
     present_contexts = {entry.context for entry in entries if entry.context is not None}
     missing_contexts = sorted(declared_contexts - present_contexts)
     for missing_context in missing_contexts:
@@ -764,6 +837,19 @@ def _ci_is_enabled() -> bool:
     return ci_is_enabled()
 
 
+def _file_needs_taxonomy(path: Path) -> bool:
+    """Return True if path is a review harness or references REVIEW_PROTECTED_PATHS."""
+    try:
+        content = path.read_text(encoding="utf-8-sig", errors="ignore")
+    except (OSError, UnicodeError):
+        # Treat unreadable files conservatively so taxonomy integrity runs;
+        # check_harness_files will report the read diagnostic.
+        return True
+    if _is_review_harness(path, content):
+        return True
+    return _REVIEW_PROTECTED_PATHS_KEY in content
+
+
 def main(argv: list[str] | None = None) -> int:
     """Validate all configured harness files using the selected mode."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -794,12 +880,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    needs_taxonomy = any(
-        _is_review_harness_basename(path.name)
-        or _REVIEW_PROTECTED_PATHS_KEY
-        in path.read_text(encoding="utf-8-sig", errors="ignore")
-        for path in files
-    )
+    needs_taxonomy = any(_file_needs_taxonomy(path) for path in files)
     if needs_taxonomy:
         taxonomy_diagnostics = check_taxonomy_integrity()
         if taxonomy_diagnostics:

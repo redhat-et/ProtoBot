@@ -48,7 +48,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Accept a pinned base without making a network request."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'---\nbase: "{base}" \t\n\ntimeout_minutes: 5\n')
 
@@ -61,7 +61,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Accept prerelease and build metadata in a pinned base URL."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/"
-            "v1.2.3-rc.1+build.2/harness/review.yaml#sha256=" + "a" * 64
+            "v1.2.3-rc.1+build.2/harness/code.yaml#sha256=" + "a" * 64
         )
 
         pinned = checker.parse_pinned_base(base)
@@ -93,14 +93,14 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject non-pinned URLs and unsafe repository paths."""
         invalid_urls = (
             "http://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64,
+            "harness/code.yaml#sha256=" + "a" * 64,
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/../review.yaml#sha256=" + "a" * 64,
-            "https://example.com/fullsend-ai/agents/v1.2.3/review.yaml#sha256="
+            "harness/../code.yaml#sha256=" + "a" * 64,
+            "https://example.com/fullsend-ai/agents/v1.2.3/code.yaml#sha256="
             + "a" * 64,
             (
                 "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-                "harness/review.yaml#sha256=bad-hash"
+                "harness/code.yaml#sha256=bad-hash"
             ),
         )
         for url in invalid_urls:
@@ -114,7 +114,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject base entries that do not use canonical YAML quoting."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         entries = (
             f"base: {base}\n",
@@ -131,7 +131,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject comments after the quoted base scalar."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}" # pinned upstream file\n')
 
@@ -143,7 +143,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject uppercase characters in the SHA-256 fragment."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "A" * 64
+            "harness/code.yaml#sha256=" + "A" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
 
@@ -168,7 +168,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject duplicate top-level base entries with line numbers."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\nbase: "{base}"\n')
 
@@ -192,7 +192,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         digest = hashlib.sha256(response_bytes).hexdigest()
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + digest
+            "harness/code.yaml#sha256=" + digest
         )
         path = self.write_harness(f'base: "{base}"\n')
         fetch_url = base.rsplit("#", maxsplit=1)[0]
@@ -219,7 +219,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Report when fetched bytes do not match the pinned digest."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "0" * 64
+            "harness/code.yaml#sha256=" + "0" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
         fetch_url = base.rsplit("#", maxsplit=1)[0]
@@ -238,7 +238,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Report fetch failures without exposing underlying URLs."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
         raw_error = "network unavailable at https://example.com/private-target"
@@ -256,7 +256,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject response bodies larger than the configured size limit."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
 
@@ -277,7 +277,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject redirects before urllib can issue a request to their target."""
         source_url = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml"
+            "harness/code.yaml"
         )
         target_url = "https://example.com/private-redirect-target"
         handler = checker._NoRedirectHandler()
@@ -308,7 +308,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Report redirect failures with their static sanitized message."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
 
@@ -326,7 +326,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject and safely report a response from a different URL."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
         redirected_url = "https://example.com/private-redirect-target"
@@ -349,7 +349,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject responses that do not expose a final URL."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
 
@@ -364,7 +364,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject non-string final URLs even when a URL attribute is present."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         fetch_url = base.rsplit("#", maxsplit=1)[0]
         path = self.write_harness(f'base: "{base}"\n')
@@ -382,7 +382,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Fail when reading the response exceeds the total deadline."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
         current_time = [0.0]
@@ -421,7 +421,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Validate discovered YAML and YML files offline by default."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         self.write_harness(f'base: "{base}"\n')
         (self.harness_dir / "included.yml").write_text(
@@ -446,7 +446,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Keep CI-only verification offline unless CI is exactly true."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         self.write_harness(f'base: "{base}"\n')
         stdout = io.StringIO()
@@ -467,7 +467,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Keep CI-only verification offline when CI is not defined."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         self.write_harness(f'base: "{base}"\n')
         stdout = io.StringIO()
@@ -492,7 +492,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         digest = hashlib.sha256(response_bytes).hexdigest()
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + digest
+            "harness/code.yaml#sha256=" + digest
         )
         self.write_harness(f'base: "{base}"\n')
         fetch_url = base.rsplit("#", maxsplit=1)[0]
@@ -525,7 +525,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         digest = hashlib.sha256(response_bytes).hexdigest()
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + digest
+            "harness/code.yaml#sha256=" + digest
         )
         self.write_harness(f'base: "{base}"\n')
         fetch_url = base.rsplit("#", maxsplit=1)[0]
@@ -1022,6 +1022,233 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
         self.assertIn("CODEOWNERS", checker.ADDITIONAL_REQUIRED_PROTECTED_PATHS)
         taxonomy_paths = checker.load_taxonomy_protected_paths()
         self.assertIn(".github/", taxonomy_paths)
+
+    def test_non_review_filename_pinned_to_review_base_requires_protected_paths(
+        self,
+    ) -> None:
+        """A non-review-named file pinned to review.yaml requires REVIEW_PROTECTED_PATHS."""
+        self.write_taxonomy()
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/review.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(
+            f'base: "{base}"\n',
+            filename="custom-agent.yaml",
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+            file_diagnostics = checker.check_harness_file(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("missing required REVIEW_PROTECTED_PATHS", diagnostics[0])
+        self.assertTrue(
+            any(
+                "missing required REVIEW_PROTECTED_PATHS" in d for d in file_diagnostics
+            )
+        )
+
+    def test_non_review_filename_pinned_to_review_base_with_protected_paths_passes(
+        self,
+    ) -> None:
+        """A non-review-named file pinned to review.yaml with REVIEW_PROTECTED_PATHS passes."""
+        self.write_taxonomy()
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/review.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(
+            f'base: "{base}"\nREVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n',
+            filename="custom-agent.yaml",
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual([], diagnostics)
+
+    def test_non_review_filename_pinned_to_non_review_base_omits_protected_paths(
+        self,
+    ) -> None:
+        """A non-review-named file pinned to code.yaml skips REVIEW_PROTECTED_PATHS."""
+        self.write_taxonomy()
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(
+            f'base: "{base}"\n',
+            filename="custom-agent.yaml",
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual([], diagnostics)
+
+    def test_cli_review_harness_without_taxonomy_fails_closed_in_main(self) -> None:
+        """main() fails closed at the taxonomy gate when review.yaml is present without taxonomy.go."""
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/review.yaml#sha256=" + "a" * 64
+        )
+        self.write_harness(f'base: "{base}"\n', filename="review.yaml")
+        if self.taxonomy_path.exists():
+            self.taxonomy_path.unlink()
+
+        stderr = io.StringIO()
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = checker.main([])
+
+        self.assertEqual(1, result)
+        output = stderr.getvalue()
+        self.assertIn(
+            "ERROR: cannot read validator/internal/taxonomy/taxonomy.go", output
+        )
+        self.assertNotIn("missing required REVIEW_PROTECTED_PATHS", output)
+
+    def test_cli_non_review_harness_skips_taxonomy_gate_in_main(self) -> None:
+        """main() skips the taxonomy gate when no review-like harness file is present."""
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
+        self.write_harness(f'base: "{base}"\n', filename="code.yaml")
+        if self.taxonomy_path.exists():
+            self.taxonomy_path.unlink()
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = checker.main([])
+
+        self.assertEqual(0, result)
+        self.assertIn("Validated 1 harness file(s)", stdout.getvalue())
+        self.assertEqual("", stderr.getvalue())
+
+    def test_flow_style_env_mapping_fails_closed(self) -> None:
+        """A flow-style mapping under env: fails closed with HarnessIntegrityError."""
+        content = 'env: {sandbox: {REVIEW_PROTECTED_PATHS: "docs/"}}\n'
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.parse_review_protected_paths_entries(content)
+        self.assertIn("flow-style or inline values under 'env'", str(error.exception))
+
+        path = self.write_harness(content)
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+        self.assertTrue(
+            any("flow-style or inline values under 'env'" in d for d in diagnostics)
+        )
+
+    def test_flow_style_inside_env_context_fails_closed(self) -> None:
+        """A flow-style context mapping fails closed with HarnessIntegrityError."""
+        content = 'env:\n  sandbox: {REVIEW_PROTECTED_PATHS: "docs/"}\n'
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.parse_review_protected_paths_entries(content)
+        self.assertIn(
+            "flow-style syntax is not supported under 'env'", str(error.exception)
+        )
+
+        path = self.write_harness(content)
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+        self.assertTrue(
+            any(
+                "flow-style syntax is not supported under 'env'" in d
+                for d in diagnostics
+            )
+        )
+
+    def test_tabs_in_yaml_indentation_fails_closed(self) -> None:
+        """Tabs in YAML indentation fail closed with HarnessIntegrityError."""
+        content = 'env:\n\tsandbox:\n\t\tREVIEW_PROTECTED_PATHS: "docs/"\n'
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.parse_review_protected_paths_entries(content)
+        self.assertIn(
+            "tabs are not permitted in YAML indentation", str(error.exception)
+        )
+
+        path = self.write_harness(content)
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+        self.assertTrue(
+            any("tabs are not permitted in YAML indentation" in d for d in diagnostics)
+        )
+
+    def test_unrecognized_structure_under_env_fails_closed(self) -> None:
+        """An unrecognized sequence or key under env: fails closed with HarnessIntegrityError."""
+        content = "env:\n  - sequence item\n"
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.parse_review_protected_paths_entries(content)
+        self.assertIn(
+            "unrecognized or unsupported line under 'env'", str(error.exception)
+        )
+
+        path = self.write_harness(content)
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+        self.assertTrue(
+            any(
+                "unrecognized or unsupported line under 'env'" in d for d in diagnostics
+            )
+        )
+
+    def test_unrecognized_line_under_env_context_fails_closed(self) -> None:
+        """An unrecognized non-colon line under env.<context> fails closed."""
+        content = "env:\n  sandbox:\n    invalid line without colon\n"
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.parse_review_protected_paths_entries(content)
+        self.assertIn("unrecognized line under 'env.sandbox'", str(error.exception))
+
+        path = self.write_harness(content)
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+        self.assertTrue(
+            any("unrecognized line under 'env.sandbox'" in d for d in diagnostics)
+        )
+
+    def test_cli_main_handles_unreadable_file_during_needs_taxonomy_scan(self) -> None:
+        """main() catches OSError when scanning files for taxonomy requirements without crashing."""
+        self.write_taxonomy()
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
+        code_path = self.write_harness(f'base: "{base}"\n', filename="code.yaml")
+
+        class UnreadablePath(type(code_path)):
+            def read_text(self, *args: object, **kwargs: object) -> str:
+                raise PermissionError("simulated permission error")
+
+        unreadable_file = UnreadablePath(code_path)
+        stderr = io.StringIO()
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            patch.object(
+                checker, "discover_harness_files", return_value=[unreadable_file]
+            ),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = checker.main([])
+
+        self.assertEqual(1, result)
+        self.assertIn("cannot read harness YAML (PermissionError)", stderr.getvalue())
+
+    def test_is_review_harness_basename_matches_all_variants(self) -> None:
+        """_is_review_harness_basename recognizes all review harness naming variants."""
+        self.assertTrue(checker._is_review_harness_basename("review.yaml"))
+        self.assertTrue(checker._is_review_harness_basename("review.yml"))
+        self.assertTrue(checker._is_review_harness_basename("REVIEW.YAML"))
+        self.assertTrue(checker._is_review_harness_basename("review-custom.yaml"))
+        self.assertTrue(checker._is_review_harness_basename("review_custom.yml"))
+        self.assertFalse(checker._is_review_harness_basename("code.yaml"))
+        self.assertFalse(checker._is_review_harness_basename("other-review.yaml"))
+        self.assertFalse(checker._is_review_harness_basename("review.txt"))
 
 
 if __name__ == "__main__":
