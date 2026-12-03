@@ -13,10 +13,8 @@ from unittest.mock import patch
 
 if __package__:
     from scripts import check_spec_validator as checker
-    from scripts import git_base
 else:
     import check_spec_validator as checker
-    import git_base
 
 REAL_REPO = Path(__file__).resolve().parent.parent
 
@@ -523,22 +521,6 @@ class ResolveBaseTests(unittest.TestCase):
         self.assertEqual((self.head, False), checker.resolve_base(self.repo, env))
 
 
-class CiEventBaseMappingTests(unittest.TestCase):
-    """Keep the CI event-base mapping in step with ``git_base``."""
-
-    def test_ci_event_base_env_vars_match_git_base(self) -> None:
-        """Require CI_EVENT_BASE_ENV_VARS to equal git_base's mapping.
-
-        ``check_spec_validator`` consults ``CI_EVENT_BASE_ENV_VARS`` to
-        forward an event base under CI and to report it in the
-        missing-base diagnostic. ``git_base`` resolves the event base
-        through ``_EVENT_BASE_ENV_VARS``. The two mappings must match:
-        a drift means a new event's base variable would neither be
-        forwarded nor reported.
-        """
-        self.assertEqual(checker.CI_EVENT_BASE_ENV_VARS, git_base._EVENT_BASE_ENV_VARS)
-
-
 class CheckFailClosedUnitTests(unittest.TestCase):
     """Go-free coverage for ``check()``'s CI fail-closed branch.
 
@@ -562,6 +544,19 @@ class CheckFailClosedUnitTests(unittest.TestCase):
             rc, err = _run_check(repo, env)
         self.assertEqual(1, rc)
         _assert_ci_missing_base_message(self, err, repo, env)
+
+    def test_ci_base_resolved_to_head_sha_fails_closed(self) -> None:
+        """Fail closed when CI resolves a base SHA equal to HEAD."""
+        env = {"CI": "true"}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(checker, "resolve_base", return_value=("a" * 40, True)),
+        ):
+            repo = Path(tmp)
+            rc, err = _run_check(repo, env)
+        self.assertEqual(1, rc)
+        self.assertIn("equals HEAD", err)
+        self.assertNotIn("no comparison base resolved in CI", err)
 
     def test_non_ci_missing_base_emits_fallback_note(self) -> None:
         """Fall back to comparing with HEAD and only note it outside CI."""

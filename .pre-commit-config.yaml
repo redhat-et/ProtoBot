@@ -253,7 +253,7 @@ repos:
         pass_filenames: false
         files: ^scripts/(check_harness_integrity|test_check_harness_integrity|ci|test_ci)\.py$
       # baseline-ratchet is CI-only (see .github/pre-commit-ci.yaml):
-      # it needs a default-branch ref to compare ceilings against.
+      # it needs an event-derived comparison base.
       - id: test-baseline-ratchet
         name: test-baseline-ratchet
         entry: python scripts/test_check_baseline_ratchet.py
@@ -265,8 +265,11 @@ repos:
         files: ^scripts/(check_baseline_ratchet|test_check_baseline_ratchet)\.py$
       - id: test-lint-wrapper
         name: test-lint-wrapper
-        entry: python3 scripts/test_lint.py
-        language: system
+        entry: python scripts/test_lint.py
+        language: python
+        # The lint contract tests import PyYAML to parse the workflow.
+        additional_dependencies:
+          - pyyaml==6.0.4
         pass_filenames: false
         files: ^(scripts/[^/]+\.py|\.github/workflows/ci-workflow\.yaml|\.fullsend/harness/[^/]+\.ya?ml)$
       - id: test-rehearse-gate

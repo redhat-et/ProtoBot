@@ -984,3 +984,51 @@ The job list in the December 2026 (#380) amendment also includes
 `go-module-checks`, which calls the `go-module` task. The `ci-success` job
 calls the `aggregate` task and accepts the expected specification-profile
 skips.
+
+## Amendment (December 2026, #679)
+
+**[Amended December 2026, #679]**
+
+Issue #679 makes every merge-gate check derive its comparison base from
+the GitHub event. This amendment updates `### Base-aware validation` and
+the December 2026 #380 job list amendment.
+
+`scripts/select_comparison_base.py` now dispatches on
+`GITHUB_EVENT_NAME`:
+
+- A push to a non-default branch uses `push.before`, reduced to its
+  merge base with `HEAD`.
+- A `workflow_dispatch` run uses the required `base_sha` input, reduced
+  to its merge base with `HEAD`. A `workflow_dispatch` run on a tag ref
+  still runs the gate.
+- Base selection fails closed on a tag push or a new-branch push.
+
+In `.github/workflows/ci-workflow.yaml`, the `pre-commit`, `validator`,
+and `split-gate` jobs skip a tag push and a push that creates a
+non-default branch. A push that creates a non-default branch has no
+comparison base, so the comparison-based gate does not run.
+`ci/aggregate.py` accepts those skips. On a tag push, the build,
+evidence, and gate-rehearsal jobs still run. A release tag must point at
+a commit that passed the gate on the default branch.
+
+`scripts/check_baseline_ratchet.py` now resolves its comparison base
+from the event in CI. It no longer fetches the base baseline over HTTP.
+It also no longer skips a shallow push checkout. A missing base fails
+closed. This amendment supersedes the "Needs a default-branch ref" rows
+for `baseline-ratchet` (Decision item 4 and #585), because the ratchet
+now resolves an event-derived comparison base.
+
+The `pre-commit` lint step forwards `push.before` (`PUSH_BEFORE_SHA`),
+so a default-branch push still resolves a base. The workflow no longer
+exports `BASELINE_RATCHET_BASE_REF`. The ratchet now reads
+`GITHUB_BASE_SHA` and the event base variables.
+
+Rationale: The old selector resolved mutable default-branch refs, so a
+concurrent push could change the comparison base. Event-derived bases
+make the comparison deterministic. The tag and new-branch policies
+remove cases with no comparison base.
+
+Affected documents are `docs/architecture/git-integration.md`,
+`ci/README.md`, and this ADR. See
+[Git and Project-Repository Integration](../architecture/git-integration.md)
+for the updated gate and tag policy.

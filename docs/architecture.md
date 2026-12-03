@@ -798,7 +798,8 @@ The validator reads the plain `spec/` layout and reduced records in
   test `@req:<ID>` tags all resolve;
 - relationship types restricted to `depends-on`, `supersedes`, and `related-to`;
 - `depends-on` and `supersedes` graphs are acyclic;
-- requirement `text` immutability against the default base for existing IDs;
+- requirement `text` immutability against the comparison base selected from the
+  event for existing IDs;
 - replacement and retirement rules: every replacement has a new ID,
   `supersedes`, and a retired predecessor in the same specification change;
 - test tags may reference retired IDs, but unknown IDs fail.
@@ -1289,7 +1290,7 @@ CI mechanics:
 
 | Invariant | Mechanism | Failure if absent |
 | --- | --- | --- |
-| Requirement `text` is immutable; every text edit gets a new ID, and replacement adds `supersedes` plus a retired old record in the same specification PR | Validator against default base | Silent semantic edits or rewritten history |
+| Requirement `text` is immutable; every text edit gets a new ID, and replacement adds `supersedes` plus a retired old record in the same specification PR | Validator against the event-derived comparison base | Silent semantic edits or rewritten history |
 | Specification-class and Implementation-class paths never mix; Process-class paths may accompany either; specification changes are human-reviewed | Always-running split gate plus protected paths | Mixed changes hide implementation in specification review |
 | Any diff with no Specification-class path uses the implementation profile; process changes need human approval and relevant process checks in either profile | Profile selection plus protected paths | Process changes auto-approved or unchecked |
 | Only `depends-on`, `supersedes`, and `related-to` relationships are allowed; conflicting active obligations must be resolved before merge | Structural validator rejects unsupported types; human and agent semantic review resolves conflicts | Conflicting obligations retained as an approved target |

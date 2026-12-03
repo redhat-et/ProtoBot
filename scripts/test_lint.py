@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import call, patch
 
+import yaml
+
 if __package__:
     from scripts import lint as checker
 else:
@@ -1594,15 +1596,11 @@ class CiWorkflowContractTests(unittest.TestCase):
 
     # The base exports the pre-commit job must wire (ADR-0005
     # Base-aware validation). The select step's id is free; the
-    # source of each export is not. The last two take exact_base
-    # with a merge_base fallback.
+    # source of each export is not. PRE_COMMIT_FROM_REF takes
+    # exact_base with a merge_base fallback.
     _BASE_EXPORT_PATTERNS = (
         r"GITHUB_BASE_SHA: \$\{\{ steps\.\w+\.outputs\.merge_base \}\}",
         r"PROTOBOT_VALIDATOR_BASE: \$\{\{ steps\.\w+\.outputs\.exact_base \}\}",
-        (
-            r"BASELINE_RATCHET_BASE_REF: \$\{\{ steps\.\w+\.outputs\.exact_base"
-            r" \|\| steps\.\w+\.outputs\.merge_base \}\}"
-        ),
         (
             r"PRE_COMMIT_FROM_REF: \$\{\{ steps\.\w+\.outputs\.exact_base"
             r" \|\| steps\.\w+\.outputs\.merge_base \}\}"
@@ -1830,8 +1828,8 @@ class CiWorkflowContractTests(unittest.TestCase):
         self.assertIn("GH_TOKEN: ${{ github.token }}", job_text)
 
     def test_pre_commit_job_selects_the_comparison_base(self) -> None:
-        # ADR-0005 cutover step 9: the job binds the four event
-        # inputs to scripts/select_comparison_base.py, which fails
+        # ADR-0005 cutover step 9: the job binds the event inputs to
+        # scripts/select_comparison_base.py, which fails
         # closed when the event requires a base git cannot provide,
         # before the lint step consumes the exports.
         commands = _job_commands(self.text, self._PRE_COMMIT_JOB)
@@ -1848,6 +1846,7 @@ class CiWorkflowContractTests(unittest.TestCase):
             "PULL_REQUEST_BASE_SHA:",
             "MERGE_GROUP_BASE_SHA:",
             "PUSH_BEFORE_SHA:",
+            "WORKFLOW_DISPATCH_BASE_SHA:",
         ):
             with self.subTest(binding=binding):
                 self.assertIn(binding, job_text)
@@ -1855,14 +1854,29 @@ class CiWorkflowContractTests(unittest.TestCase):
     def test_pre_commit_job_exports_the_comparison_base(self) -> None:
         # ADR-0005 Base-aware validation: GITHUB_BASE_SHA comes from
         # merge_base, PROTOBOT_VALIDATOR_BASE from exact_base, and
-        # BASELINE_RATCHET_BASE_REF and PRE_COMMIT_FROM_REF from
-        # exact_base with a merge_base fallback.
+        # PRE_COMMIT_FROM_REF from exact_base with a merge_base fallback.
         job_text = _without_yaml_comments(
             _split_job(self.text, self._PRE_COMMIT_JOB)[0]
         )
         for pattern in self._BASE_EXPORT_PATTERNS:
             with self.subTest(pattern=pattern):
                 self.assertRegex(job_text, pattern)
+
+    def test_lint_step_forwards_push_before_sha(self) -> None:
+        # The baseline ratchet fails closed in CI when no event base
+        # resolves. On a default-branch push the merge base is empty,
+        # so the ratchet resolves the base from push.before, which is
+        # only visible to the ratchet when this step forwards it.
+        workflow = yaml.safe_load(self.text)
+        steps = workflow["jobs"][self._PRE_COMMIT_JOB]["steps"]
+        matches = [
+            step for step in steps if step.get("name") == "Run pre-commit checks"
+        ]
+        self.assertEqual(1, len(matches), "expected one Run pre-commit checks step")
+        self.assertEqual(
+            "${{ github.event.before }}",
+            matches[0]["env"]["PUSH_BEFORE_SHA"],
+        )
 
     def test_pre_commit_job_cache_key_hashes_both_configurations(self) -> None:
         # The job runs scripts/lint.py over both configurations, so the
@@ -1981,14 +1995,36 @@ class CiWorkflowContractTests(unittest.TestCase):
         self.assertNotIn("./.github/actions/check-go-module", job_text)
 
     def test_implementation_jobs_carry_the_profile_condition(self) -> None:
+        jobs = yaml.safe_load(self.text)["jobs"]
         for job in (
             self._DISCOVER_JOB,
-            self._GO_MODULE_CHECKS_JOB,
             self._EVIDENCE_JOB,
         ):
             with self.subTest(job=job):
-                job_text = _without_yaml_comments(_split_job(self.text, job)[0])
-                self.assertIn(self._PROFILE_CONDITION, job_text)
+                self.assertIn(self._PROFILE_CONDITION, jobs[job]["if"])
+
+    def test_evidence_if_matches_discover_go_modules(self) -> None:
+        jobs = yaml.safe_load(self.text)["jobs"]
+        self.assertEqual(
+            jobs[self._DISCOVER_JOB]["if"],
+            jobs[self._EVIDENCE_JOB]["if"],
+        )
+
+    def test_go_module_checks_runs_when_discovery_succeeds(self) -> None:
+        # Discovery applies the profile, default-branch, tag, and
+        # new-branch policy. This job only depends on discovery.
+        job_text = _split_job(self.text, self._GO_MODULE_CHECKS_JOB)[0]
+        if_lines = [
+            line.strip()
+            for line in job_text.splitlines()
+            if line.strip().startswith("if:")
+        ]
+        self.assertEqual(
+            [
+                "if: ${{ !cancelled() && needs.discover-go-modules.result == 'success' }}"
+            ],
+            if_lines,
+        )
 
     def test_always_running_jobs_have_no_profile_condition(self) -> None:
         for job in (
@@ -2017,6 +2053,8 @@ class CiWorkflowContractTests(unittest.TestCase):
             "PROFILE: ${{ needs.split-gate.outputs.profile }}",
             "REF: ${{ github.ref }}",
             "DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}",
+            "EVENT_NAME: ${{ github.event_name }}",
+            "BEFORE: ${{ github.event.before }}",
             "NEEDS_JSON: ${{ toJSON(needs) }}",
         ):
             with self.subTest(binding=binding):

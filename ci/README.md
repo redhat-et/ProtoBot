@@ -23,7 +23,7 @@ make -f ci/Makefile TARGET
 | `rehearse-gate` | Run `scripts/check_gate_invariant.py`, then `scripts/rehearse_gate.py`. |
 | `discover` | Run `scripts/discover_go_modules.py` and publish the module matrix. |
 | `go-module` | Run the shared checks for the module named by `PROTOBOT_GO_MODULE`. |
-| `aggregate` | Evaluate the `ci-success` aggregate gate from `NEEDS_JSON` and the profile. |
+| `aggregate` | Evaluate the `ci-success` aggregate gate from `NEEDS_JSON`, the profile, and the event. |
 | `run-specification` | Run `lint` and `validate`. |
 | `run-implementation` | Run `lint`, `validate`, and `evidence`. |
 
@@ -44,8 +44,10 @@ Process-class, and Implementation-class paths and select the check profile.
 | `GATE_PRE_COMMIT` | `rehearse-gate` | `pre-commit` executable for the `--pre-commit` override. | Unset |
 | `PROTOBOT_GO_MODULE` | `go-module` | Module directory for the shared Go checks. | Required |
 | `PROFILE` | `aggregate` | Check profile from the `split-gate` job output. | Unset |
-| `REF` | `aggregate` | Workflow ref, for the default-branch check. | Unset |
+| `REF` | `aggregate` | Workflow ref, for the tag, new-branch, and default-branch checks. | Unset |
 | `DEFAULT_BRANCH` | `aggregate` | Repository default branch name. | Unset |
+| `EVENT_NAME` | `aggregate` | Name of the event that triggered the workflow. | Unset |
+| `BEFORE` | `aggregate` | Previous tip for a push event. The zero SHA when the push creates the branch. | Unset |
 | `NEEDS_JSON` | `aggregate` | JSON object from `${{ toJSON(needs) }}`. | Required |
 | `PYTHON` | All except `help` | Python interpreter that runs `ci/run.py`. | `python3` |
 
@@ -85,6 +87,14 @@ No separate `test` job duplicates the suite. The `ci-success` job uses the
 `aggregate` task to accept the expected profile skips. It still fails on a
 failed, cancelled, or unexpectedly skipped job, and the default branch requires
 every job.
+
+A `push` to a tag or to a new non-default branch has no comparison base. The
+`pre-commit`, `validator`, and `split-gate` jobs skip on such a push. The
+`aggregate` task accepts those skips and requires every other job. A failed
+gate job still fails. A `workflow_dispatch` run, including a dispatch on a tag
+ref, always runs the comparison-based gate, because the operator supplies
+`base_sha`. The selected check profile then decides which implementation-only
+jobs run. The default branch requires every job.
 
 ## Required status check
 

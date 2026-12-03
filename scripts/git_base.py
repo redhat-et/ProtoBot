@@ -31,19 +31,30 @@ Public surface:
 ``git_ref_exists`` / ``git_commit_sha``
     Check whether a ref resolves to a commit, or resolve it to a SHA.
 ``git_merge_base``
-    Compute ``git merge-base <ref> <head_ref>``.
-``is_shallow_repository``
-    Report whether the checkout is a shallow clone, so a caller can
-    decide whether an unresolved merge base might be fixed by deepening
-    the clone (fetching more history is a CI-environment concern left
-    to each caller; this module only reports the condition).
+    Compute the merge base of ``<ref>`` and ``<head_ref>`` with
+    ``git merge-base --end-of-options``.
+``EVENT_BASE_ENV_VARS``
+    Map each event that ``resolve_comparison_base`` forwards to the
+    environment variable a workflow step populates with that event's
+    base SHA.
+``ci_base_input_state``
+    Report the state of one CI base input in one sentence: not set,
+    set but resolving to no commit, or set but producing no comparison
+    base.
+``build_ci_missing_base_message``
+    Build the diagnostic a check prints when CI resolves no comparison
+    base. ``prefix`` is prepended; it names no fetch and suggests no
+    remedy.
 ``resolve_comparison_base``
     Resolve the comparison base for a check, trying in order: an
     explicit override, ``PRE_COMMIT_FROM_REF``, ``GITHUB_BASE_SHA``,
     ``GITHUB_BASE_REF``, CI event base fields (``PULL_REQUEST_BASE_SHA``
     for a ``pull_request`` event, ``MERGE_GROUP_BASE_SHA`` for a
     ``merge_group`` event, ``PUSH_BEFORE_SHA`` for a ``push`` event),
-    and finally default-branch candidates. Returns
+    and finally default-branch candidates. CI callers pass
+    ``default_candidates=()`` and forward only the event base fields,
+    so no CI run probes default-branch refs; the default candidates
+    apply to local runs only. Returns
     ``(merge_base, is_head)`` where ``is_head`` is True only when the
     resolved base equals ``HEAD`` (a legitimate self-comparison, not a
     failure). Returns ``(None, False)`` when nothing resolves
@@ -78,7 +89,7 @@ DEFAULT_BASE_REF_CANDIDATES: tuple[str, ...] = (
 # populates with that event's base SHA (``pull_request.base.sha``,
 # ``merge_group.base_sha``, ``push.before``). Wiring a workflow to set
 # these is left to the caller; this module only consumes them.
-_EVENT_BASE_ENV_VARS: dict[str, str] = {
+EVENT_BASE_ENV_VARS: dict[str, str] = {
     "pull_request": "PULL_REQUEST_BASE_SHA",
     "merge_group": "MERGE_GROUP_BASE_SHA",
     "push": "PUSH_BEFORE_SHA",
@@ -117,11 +128,19 @@ def _run_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str] | 
 
 
 def git_commit_sha(repo_root: Path, ref: str) -> str | None:
-    """Return the commit SHA *ref* resolves to in *repo_root*, or None."""
+    """Return the commit SHA *ref* resolves to in *repo_root*, or None.
+
+    Runs ``git rev-parse --verify --quiet --end-of-options <ref>^{commit}``.
+    """
     if not is_safe_git_ref(ref):
         return None
     result = _run_git(
-        repo_root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"
+        repo_root,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        f"{ref}^{{commit}}",
     )
     if result is None or result.returncode != 0:
         return None
@@ -159,39 +178,70 @@ def git_ref_exists(repo_root: Path, ref: str) -> bool:
 def git_merge_base(repo_root: Path, ref: str, head_ref: str = "HEAD") -> str | None:
     """Return the merge-base commit of *ref* and *head_ref*, or None.
 
-    Runs ``git merge-base <ref> <head_ref>``. For two commits git merge-base
-    is symmetric; passing *ref* followed by *head_ref* matches the parameter
-    order.
+    Runs ``git merge-base --end-of-options <ref> <head_ref>``. For two
+    commits git merge-base is symmetric; passing *ref* followed by
+    *head_ref* matches the parameter order.
     """
     if not is_safe_git_ref(ref) or not is_safe_git_ref(head_ref):
         return None
-    result = _run_git(repo_root, "merge-base", ref, head_ref)
+    result = _run_git(repo_root, "merge-base", "--end-of-options", ref, head_ref)
     if result is None or result.returncode != 0:
         return None
     sha = result.stdout.strip()
     return sha or None
 
 
-def is_shallow_repository(repo_root: Path) -> bool:
-    """Return True when *repo_root* is a shallow git clone.
+def ci_base_input_state(repo_root: Path, environ: dict[str, str], name: str) -> str:
+    """Return one sentence describing the state of the CI input *name*."""
+    value = environ.get(name, "").strip()
+    if not value:
+        return f"{name} is not set."
+    if not git_ref_exists(repo_root, value):
+        return f"{name} is set but resolves to no commit in this checkout."
+    return f"{name} is set but produced no comparison base."
 
-    Deepening a shallow clone or fetching missing history is a network-
-    and CI-environment concern left to each caller;
-    ``resolve_comparison_base`` does not attempt network operations or
-    history deepening on shallow checkouts.
+
+def build_ci_missing_base_message(
+    repo_root: Path, environ: dict[str, str], prefix: str = ""
+) -> str:
+    """Return the diagnostic callers print when CI resolves no base.
+
+    The diagnostic names the ``GITHUB_EVENT_NAME`` value and the state
+    of each CI base input the event selects: ``GITHUB_BASE_SHA``,
+    which applies to every event, plus the event's base variable. Each
+    selected input is not set, resolves to no commit in the checkout,
+    or produces no comparison base. A set input for another event is
+    reported as ignored, never as unresolved. The message also states
+    that CI ignores ``GITHUB_BASE_REF`` and default-branch refs, and
+    that the run refuses to compare the working tree with ``HEAD``.
+    It validates no input syntax and suggests no fetch. *prefix* is
+    prepended to the message. It defaults to ``""``.
     """
-    result = _run_git(repo_root, "rev-parse", "--is-shallow-repository")
+    event = environ.get("GITHUB_EVENT_NAME", "").strip()
+    if event:
+        event_text = f"GITHUB_EVENT_NAME: {event}"
+    else:
+        event_text = "GITHUB_EVENT_NAME is not set"
+    event_var = EVENT_BASE_ENV_VARS.get(event)
+    states = [ci_base_input_state(repo_root, environ, "GITHUB_BASE_SHA")]
+    if event_var:
+        states.append(ci_base_input_state(repo_root, environ, event_var))
+    for var in EVENT_BASE_ENV_VARS.values():
+        if var != event_var and environ.get(var, "").strip():
+            ignored_for = f"a {event} event" if event else "this event"
+            states.append(f"{var} is set but ignored for {ignored_for}.")
     return (
-        result is not None
-        and result.returncode == 0
-        and result.stdout.strip() == "true"
+        f"{prefix}no comparison base resolved in CI. {event_text}. "
+        f"{' '.join(states)} "
+        "GITHUB_BASE_REF and default-branch refs are ignored in CI. "
+        "Refusing to compare the working tree with HEAD."
     )
 
 
 def _event_base_candidate(environ: dict[str, str]) -> str | None:
     """Return the CI event base SHA selected by ``GITHUB_EVENT_NAME``, or None."""
     event = environ.get("GITHUB_EVENT_NAME", "").strip()
-    env_var = _EVENT_BASE_ENV_VARS.get(event)
+    env_var = EVENT_BASE_ENV_VARS.get(event)
     if env_var is None:
         return None
     value = environ.get(env_var, "").strip()
@@ -220,7 +270,8 @@ def resolve_comparison_base(
        (``PULL_REQUEST_BASE_SHA``, ``MERGE_GROUP_BASE_SHA``, or
        ``PUSH_BEFORE_SHA``).
     6. *default_candidates* (``upstream/main``, ``origin/main``, ``main``
-       by default).
+       by default). CI callers pass ``()`` so no default-branch ref is
+       probed in CI.
 
     Every candidate from tiers 2-6 is skipped when unsafe (see
     ``is_safe_git_ref``) or when it does not resolve to a commit, and is
@@ -231,9 +282,9 @@ def resolve_comparison_base(
 
     Shallow-clone remediation (e.g. deepening the clone when a candidate
     ref exists but its merge-base with HEAD cannot be computed due to
-    shallow history) is each caller's own responsibility (see
-    ``is_shallow_repository``); this function performs purely local git
-    queries and never attempts network operations or history deepening.
+    shallow history) is each caller's own responsibility; this function
+    performs purely local git queries and never attempts network
+    operations or history deepening.
     """
     environ = os.environ if env is None else env
 

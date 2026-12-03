@@ -654,18 +654,54 @@ report is a view of the Finding Ledger.
 
 ### Gates and labels
 
-- CI runs the V2 specification validator on pull requests that target
-  `main`, on merge groups, and on pushes except pushes to
-  `gh-readonly-queue/**` and `agent/**`. An `agent/**` branch exists
-  to back a pull request, and CI validates that pull request, so a
-  push run is redundant. The `V2 specification validator` job selects
-  the comparison base from the event in a separate step and runs
-  `scripts/check_spec_validator.py`, which fails closed when no CI
-  base input resolves. The validator checks the requirement and
-  interface record schema, identifier format and uniqueness, relationship
-  types, `applies_to` and relationship reference resolution, `depends-on` and
+- CI runs the comparison-based gate (`pre-commit`, `validator`, and
+  `split-gate`) on these events:
+  - Pull requests that target `main`.
+  - Merge groups.
+  - `workflow_dispatch` runs, including a dispatch on a tag ref, because
+    the operator supplies the required `base_sha`.
+  - Pushes, except pushes to `gh-readonly-queue/**`, `agent/**`, tag
+    pushes, and a push that creates a non-default branch.
+- An `agent/**` branch exists to back a pull request, and CI validates
+  that pull request, so a push run on `agent/**` is redundant.
+- The `V2 specification validator` job (`validator`) selects the
+  comparison base from the event in a separate step. It runs
+  `scripts/check_spec_validator.py`, which fails closed when no CI base
+  input resolves. The validator checks the requirement and interface
+  record schema, identifier format and uniqueness, relationship types,
+  `applies_to` and relationship reference resolution, `depends-on` and
   `supersedes` acyclicity, EARS shape, `@req:<ID>` test tags, and parsed
   requirement text immutability against the comparison base.
+- The comparison-based gate jobs use `scripts/select_comparison_base.py`
+  and the event inputs to derive their comparison bases:
+  - A `pull_request` event uses `pull_request.base.sha`, reduced to its
+    merge base with `HEAD`.
+  - A `merge_group` event uses `merge_group.base_sha`, reduced to its
+    merge base with `HEAD`.
+  - A push to the default branch uses `push.before` as the exact
+    previous tip, so a history rewrite cannot hide approved text. The
+    validator compares against this exact tip. The baseline ratchet
+    reduces `push.before` to its merge base with `HEAD`.
+  - A push to another branch uses `push.before`, reduced to its merge
+    base with `HEAD`. For a fast-forward push, a later push cannot
+    revise text introduced in an earlier push. A force-push can replace
+    the previous tip with divergent history, so the comparison may not
+    include the replaced tip's text. The pull request run compares
+    against the approved base and allows revisions before merge.
+  - A `workflow_dispatch` run uses the required `base_sha` input,
+    reduced to its merge base with `HEAD`. A dispatched run has no
+    event payload, so the operator must supply the base. The operator
+    must supply a base that differs from the checked-out commit. A
+    self-comparison fails closed.
+  - A push that creates a non-default branch has `push.before` set to
+    the zero SHA, so it has no previous tip. The comparison-based gate
+    does not run. The pull request run validates the branch.
+  - A tag push has no comparison base, so the comparison-based gate does
+    not run. The build, evidence, and gate-rehearsal jobs still run.
+    The tag run does not certify the gate. A release tag must point at
+    a commit that passed the gate on `main`.
+  - An unrecognized event, or a missing base, fails closed and names the
+    missing input.
 - Path ownership in CI rejects a change that edits files outside
   the owning component's paths.
 - Branch protection on the default branch requires a pull request
@@ -1062,7 +1098,7 @@ blocks Git writes and Git host calls but not Git reads
 | Any write to `wi/*` or an integration branch | The Job Site owns them |
 | Any write under `.protobot/attestations/` or to `.protobot/test-catalog.jsonl` | The Job Site owns them |
 | Push to the default branch, in any mode | Approval is the merge of a pull request |
-| Creating tags, adding or changing remotes, submodule operations | Outside the contract; no ProtoBot behavior depends on them |
+| Creating tags, adding or changing remotes, submodule operations | Outside the Drafting Table and SCM operation contract. CI applies the separate tag-push policy in [Gates and labels](#gates-and-labels). |
 | Fetching or pushing any repository other than the canonical remote, apart from the fetch before initialization in the Allowed table | Project identity comes from the working tree, not from a caller-supplied remote |
 | `git replace` and refs under `refs/replace/` | Git replace refs would make a named commit's tree diverge from canonical history, so change-set verification would not be deterministic |
 

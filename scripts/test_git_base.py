@@ -169,35 +169,6 @@ class GitPrimitiveTests(unittest.TestCase):
         """Return None when the candidate ref does not exist."""
         self.assertIsNone(git_base.git_merge_base(self.root, "no-such-branch"))
 
-    def test_is_shallow_repository_false_for_full_clone(self) -> None:
-        """A normal local repository is not shallow."""
-        self.assertFalse(git_base.is_shallow_repository(self.root))
-
-    def test_is_shallow_repository_true_for_shallow_clone(self) -> None:
-        """A --depth=1 clone is reported as shallow."""
-        (self.root / "b.txt").write_text("b")
-        self._git("add", "-A")
-        self._git("commit", "-q", "-m", "two")
-        with tempfile.TemporaryDirectory() as clone_dir:
-            clone_path = Path(clone_dir) / "clone"
-            # --no-local forces the transport that honors --depth; a
-            # same-machine "local" clone ignores it and hardlinks history.
-            subprocess.run(
-                [
-                    "git",
-                    "clone",
-                    "-q",
-                    "--no-local",
-                    "--depth=1",
-                    str(self.root),
-                    str(clone_path),
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            self.assertTrue(git_base.is_shallow_repository(clone_path))
-
 
 @unittest.skipUnless(shutil.which("git"), "git required")
 class ResolveComparisonBaseTests(unittest.TestCase):
@@ -414,6 +385,125 @@ class ResolveComparisonBaseTests(unittest.TestCase):
         base, is_head = git_base.resolve_comparison_base(self.root, env=env)
         self.assertEqual(self.head, base)
         self.assertTrue(is_head)
+
+
+@unittest.skipUnless(shutil.which("git"), "git required")
+class CiMissingBaseMessageTests(unittest.TestCase):
+    """Exercise ``ci_base_input_state`` and ``build_ci_missing_base_message``."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self._git("init", "-q", "-b", "trunk")
+        self._git("config", "user.email", "test@example.com")
+        self._git("config", "user.name", "Test")
+        self._git("config", "commit.gpgsign", "false")
+        (self.root / "a.txt").write_text("a")
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "one")
+        self.head = self._git("rev-parse", "HEAD").stdout.strip()
+
+    def _git(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(self.root),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    def test_ci_base_input_state_not_set(self) -> None:
+        """Report an unset input as not set."""
+        self.assertEqual(
+            "GITHUB_BASE_SHA is not set.",
+            git_base.ci_base_input_state(self.root, {}, "GITHUB_BASE_SHA"),
+        )
+
+    def test_ci_base_input_state_unresolvable(self) -> None:
+        """Report an input that names no commit in the checkout."""
+        self.assertEqual(
+            "PULL_REQUEST_BASE_SHA is set but resolves to no commit in this checkout.",
+            git_base.ci_base_input_state(
+                self.root,
+                {"PULL_REQUEST_BASE_SHA": "0" * 40},
+                "PULL_REQUEST_BASE_SHA",
+            ),
+        )
+
+    def test_ci_base_input_state_produced_no_base(self) -> None:
+        """Report an existing commit that produced no comparison base."""
+        self.assertEqual(
+            "GITHUB_BASE_SHA is set but produced no comparison base.",
+            git_base.ci_base_input_state(
+                self.root,
+                {"GITHUB_BASE_SHA": self.head},
+                "GITHUB_BASE_SHA",
+            ),
+        )
+
+    def test_message_names_event_and_selected_inputs(self) -> None:
+        """Name the event, GITHUB_BASE_SHA, and the event's base variable."""
+        message = git_base.build_ci_missing_base_message(
+            self.root, {"GITHUB_EVENT_NAME": "pull_request"}
+        )
+        self.assertIn("GITHUB_EVENT_NAME: pull_request.", message)
+        self.assertIn("GITHUB_BASE_SHA is not set.", message)
+        self.assertIn("PULL_REQUEST_BASE_SHA is not set.", message)
+        self.assertIn(
+            "GITHUB_BASE_REF and default-branch refs are ignored in CI.", message
+        )
+        self.assertIn("Refusing to compare the working tree with HEAD.", message)
+
+    def test_message_names_unresolvable_event_base(self) -> None:
+        """Name the event and the unresolvable selected input."""
+        env = {"GITHUB_EVENT_NAME": "merge_group", "MERGE_GROUP_BASE_SHA": "0" * 40}
+        message = git_base.build_ci_missing_base_message(self.root, env)
+        self.assertIn("GITHUB_EVENT_NAME: merge_group.", message)
+        self.assertIn(
+            "MERGE_GROUP_BASE_SHA is set but resolves to no commit in this checkout.",
+            message,
+        )
+
+    def test_message_reports_ignored_variable_for_another_event(self) -> None:
+        """Report a base variable for another event as ignored, never unresolved."""
+        env = {
+            "GITHUB_EVENT_NAME": "push",
+            "PULL_REQUEST_BASE_SHA": self.head,
+            "GITHUB_BASE_SHA": self.head,
+        }
+        message = git_base.build_ci_missing_base_message(self.root, env)
+        self.assertIn("PUSH_BEFORE_SHA is not set.", message)
+        self.assertIn(
+            "PULL_REQUEST_BASE_SHA is set but ignored for a push event.", message
+        )
+        self.assertNotIn("MERGE_GROUP_BASE_SHA", message)
+
+    def test_message_reports_unmapped_event(self) -> None:
+        """Name the event and GITHUB_BASE_SHA for an unmapped event."""
+        env = {"GITHUB_EVENT_NAME": "workflow_dispatch"}
+        message = git_base.build_ci_missing_base_message(self.root, env)
+        self.assertIn("GITHUB_EVENT_NAME: workflow_dispatch.", message)
+        self.assertIn("GITHUB_BASE_SHA is not set.", message)
+
+    def test_message_reports_missing_event_name(self) -> None:
+        """Name GITHUB_EVENT_NAME and GITHUB_BASE_SHA when neither is set."""
+        message = git_base.build_ci_missing_base_message(self.root, {})
+        self.assertIn("GITHUB_EVENT_NAME is not set.", message)
+        self.assertIn("GITHUB_BASE_SHA is not set.", message)
+
+    def test_message_prepends_prefix(self) -> None:
+        """Prepend *prefix* to the message."""
+        message = git_base.build_ci_missing_base_message(self.root, {}, "PRE ")
+        self.assertTrue(
+            message.startswith("PRE no comparison base resolved in CI."),
+            message,
+        )
+
+    def test_message_suggests_no_fetch(self) -> None:
+        """Suggest no fetch or other remedy in the diagnostic."""
+        message = git_base.build_ci_missing_base_message(self.root, {})
+        self.assertNotIn("fetch", message.casefold())
 
 
 if __name__ == "__main__":

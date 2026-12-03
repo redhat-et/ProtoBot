@@ -64,21 +64,30 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> str:
     ``GITHUB_BASE_SHA``. Outside CI the shared resolver supplies a
     default. Nothing resolving is a failure: a silent self-comparison
     would select the implementation profile regardless of the diff.
+    In CI a base equal to HEAD is a failure for the same reason.
     """
     env = os.environ if environ is None else environ
+    base = ""
     for name in (SPLIT_GATE_BASE_ENV, GITHUB_BASE_ENV):
         value = env.get(name, "").strip()
         if value:
-            return value
-    if not ci_is_enabled(env):
-        base, _is_head = git_base.resolve_comparison_base(REPO_ROOT, env=dict(env))
-        if base:
-            return base
-    raise TaskError(
-        "no comparison base resolved; set "
-        f"{SPLIT_GATE_BASE_ENV} or {GITHUB_BASE_ENV}, or run outside CI "
-        "where a default branch resolves"
-    )
+            base = value
+            break
+    if not base and not ci_is_enabled(env):
+        resolved, _is_head = git_base.resolve_comparison_base(REPO_ROOT, env=dict(env))
+        base = resolved or ""
+    if not base:
+        raise TaskError(
+            "no comparison base resolved; set "
+            f"{SPLIT_GATE_BASE_ENV} or {GITHUB_BASE_ENV}, or run outside CI "
+            "where a default branch resolves"
+        )
+    if ci_is_enabled(env) and is_self_comparison(base):
+        raise TaskError(
+            "the comparison base equals HEAD; refusing to compare the working tree "
+            "with itself in CI"
+        )
+    return base
 
 
 def is_self_comparison(base: str) -> bool:
