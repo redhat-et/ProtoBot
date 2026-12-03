@@ -1546,9 +1546,13 @@ The standalone harness uses `role: retro`,
 `pre_script: scripts/pre-protobot-coordinator.sh`, and
 `post_script: scripts/post-protobot-coordinator.sh`, with
 `privilege_levels: {pre_script: read, runtime: read, post_script: write}`.
-The `harness/`, `agents/`, and `scripts/` values in this appendix are
-relative to `.fullsend/`, so they resolve under `.fullsend/**` (Process
-class in the path taxonomy).
+Because `base:` is omitted, nothing composes defaults for runner
+configuration, so the standalone harness also declares
+`policy: policies/base.yaml`, `image:` (pinning the sandbox image digest),
+and `providers: [vertex-ai]`.
+The `harness/`, `agents/`, `scripts/`, and `policies/` values in this
+appendix are relative to `.fullsend/`, so they resolve under `.fullsend/**`
+(Process class in the path taxonomy).
 Omit both `trigger` and `base`: no inherited retro prompts, scripts, or
 triggers. Also omit CEL `overlays`: this minimal payload has no
 `_normalized_event`, so event-dependent overlays are outside this contract.

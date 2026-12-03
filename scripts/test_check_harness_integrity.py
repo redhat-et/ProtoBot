@@ -39,10 +39,11 @@ class HarnessIntegrityTests(unittest.TestCase):
         self.harness_dir.mkdir(parents=True)
         self.path = self.harness_dir / "code.yaml"
 
-    def write_harness(self, content: str) -> Path:
+    def write_harness(self, content: str, filename: str = "code.yaml") -> Path:
         """Write one harness entry and return its path."""
-        self.path.write_text(content, encoding="utf-8")
-        return self.path
+        target_path = self.harness_dir / filename
+        target_path.write_text(content, encoding="utf-8")
+        return target_path
 
     def test_valid_base_entry_is_accepted_offline(self) -> None:
         """Accept a pinned base without making a network request."""
@@ -151,24 +152,40 @@ class HarnessIntegrityTests(unittest.TestCase):
 
         self.assertIn("base must be", diagnostic)
 
+    def test_missing_base_is_rejected(self) -> None:
+        """Reject a non-standalone harness missing a top-level base entry."""
+        path = self.write_harness(
+            "# base: this comment does not count\n"
+            "env:\n"
+            "  default:\n"
+            "    base: this nested value does not count\n"
+        )
+
+        diagnostic = checker.check_harness_file(path)[0]
+
+        self.assertIn("code.yaml", diagnostic)
+        self.assertIn("missing top-level base entry", diagnostic)
+
     def test_missing_base_is_accepted_as_standalone_harness(self) -> None:
-        """Accept a harness with no top-level base entry (Appendix C)."""
+        """Accept an approved standalone harness missing a top-level base entry."""
         path = self.write_harness(
             "# base: this comment does not count\n"
             "env:\n"
             "  default:\n"
             "    base: this nested value does not count\n"
             "role: retro\n"
-            "agent: agents/protobot-coordinator.md\n"
+            "agent: agents/protobot-coordinator.md\n",
+            filename="protobot-coordinator.yaml",
         )
 
         self.assertIsNone(checker.load_pinned_base(path))
         self.assertEqual([], checker.check_harness_file(path))
 
     def test_missing_base_is_accepted_without_network_request_online(self) -> None:
-        """Skip the pin fetch entirely for a base-less harness, even online."""
+        """Skip the pin fetch entirely for a base-less standalone harness, even online."""
         path = self.write_harness(
-            "role: retro\nagent: agents/protobot-coordinator.md\n"
+            "role: retro\nagent: agents/protobot-coordinator.md\n",
+            filename="protobot-coordinator.yaml",
         )
 
         with patch.object(checker.urllib.request, "build_opener") as build_opener:

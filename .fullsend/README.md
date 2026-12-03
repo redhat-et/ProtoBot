@@ -1,7 +1,8 @@
 # Fullsend configuration
 
 This directory holds the per-repo Fullsend configuration:
-`config.yaml` and the local harness overlays in `harness/`. See the
+`config.yaml`, local harness overlays in `harness/`, and standalone
+harness specifications (such as `protobot-coordinator.yaml`). See the
 [per-repo installation mode ADR](https://github.com/fullsend-ai/fullsend/blob/v0.58.0/docs/ADRs/0033-per-repo-installation-mode.md)
 in the Fullsend repository.
 
@@ -37,6 +38,11 @@ pre-script must run the base script itself. Fullsend fetches the base
 `pre_script` from the pinned tag. The `#sha256=` fragment covers the harness
 YAML only, not the script. Pinning the inherited script content is tracked in
 [issue #646](https://github.com/redhat-et/ProtoBot/issues/646).
+
+Standalone harnesses (such as `protobot-coordinator.yaml`) omit `base:` and
+define their own `pre_script`, `post_script`, and runner configuration
+(`policy`, `image`, `providers`, `privilege_levels`) directly, distinct
+from the overlay inheritance model described above.
 
 ## Version pin
 

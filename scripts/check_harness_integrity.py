@@ -19,12 +19,13 @@ in the taxonomy and ``ADDITIONAL_REQUIRED_PROTECTED_PATHS`` (including
 trailing slashes for directory prefixes, without leading ``./`` or stray
 whitespace).
 
-A harness file may omit the top-level ``base`` key entirely: a standalone
-harness (Appendix C "Shared agent and standalone harness",
-docs/architecture.md) declares ``agent``, ``role``, and the rest of its
-configuration directly instead of composing it from a pinned base. Such a
-file has no pinned content to verify, so it passes both the offline and
-online checks unconditionally.
+An approved standalone harness file (matching Appendix C "Shared agent and
+standalone harness", docs/architecture.md, e.g. ``protobot-coordinator.yaml``)
+may omit the top-level ``base`` key entirely: it declares ``agent``, ``role``,
+and the rest of its configuration directly instead of composing it from a
+pinned base. Such a file has no pinned content to verify, so it passes both
+the offline and online checks unconditionally. All other harness files require
+an explicit top-level ``base`` entry.
 """
 
 from __future__ import annotations
@@ -106,6 +107,9 @@ _PINNED_BASE_URL = re.compile(
 _SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 
 _REVIEW_HARNESS_BASENAMES = frozenset({"review.yaml", "review.yml"})
+_STANDALONE_HARNESS_BASENAMES = frozenset(
+    {"protobot-coordinator.yaml", "protobot-coordinator.yml"}
+)
 _REVIEW_PROTECTED_PATHS_KEY = "REVIEW_PROTECTED_PATHS"
 _REVIEW_PROTECTED_PATHS_LINE = re.compile(
     r"^[ \t]*REVIEW_PROTECTED_PATHS:[ \t]*(?P<rest>.*)$"
@@ -212,13 +216,17 @@ def _decode_base_scalar(raw_value: str) -> str:
     return decoded
 
 
-def parse_pinned_base_from_content(content: str) -> PinnedBase | None:
+def parse_pinned_base_from_content(
+    content: str, *, allow_missing: bool = False
+) -> PinnedBase | None:
     """Read one explicit top-level ``base`` scalar from harness YAML content.
 
-    Returns ``None`` when the file has no top-level ``base`` entry at all --
-    a standalone harness has nothing pinned to verify. A malformed or
-    duplicated ``base`` entry still raises: once a file declares ``base``,
-    it must be a single, safely pinned URL.
+    Returns ``None`` when the content has no top-level ``base`` entry at all
+    and ``allow_missing`` is True (approved standalone harnesses have nothing
+    pinned to verify). When ``allow_missing`` is False, a missing ``base`` entry
+    raises ``HarnessIntegrityError``. A malformed or duplicated ``base`` entry
+    still raises: once a file declares ``base``, it must be a single, safely
+    pinned URL.
     """
     entries: list[tuple[int, str]] = []
     for line_number, line in enumerate(content.splitlines(), start=1):
@@ -237,7 +245,9 @@ def parse_pinned_base_from_content(content: str) -> PinnedBase | None:
         entries.append((line_number, match.group("value")))
 
     if not entries:
-        return None
+        if allow_missing:
+            return None
+        raise HarnessIntegrityError("missing top-level base entry")
     if len(entries) > 1:
         line_numbers = ", ".join(str(line) for line, _ in entries)
         raise HarnessIntegrityError(
@@ -252,8 +262,19 @@ def parse_pinned_base_from_content(content: str) -> PinnedBase | None:
         raise HarnessIntegrityError(f"line {line_number}: {error}") from error
 
 
+def _is_standalone_harness(path: Path) -> bool:
+    """Return True if the harness path designates an approved standalone harness."""
+    lower_name = Path(path).name.lower().lstrip(".")
+    return lower_name in _STANDALONE_HARNESS_BASENAMES
+
+
 def load_pinned_base(path: Path) -> PinnedBase | None:
-    """Read one explicit top-level ``base`` scalar from a harness YAML file."""
+    """Read one explicit top-level ``base`` scalar from a harness YAML file.
+
+    Returns ``None`` when an approved standalone harness (e.g.
+    ``protobot-coordinator.yaml``) has no top-level ``base`` entry. All other
+    harness files require an explicit top-level ``base`` entry.
+    """
     # shortcut: only simple one-line top-level scalars are parsed, upgrade if
     # the harness format permits flow-style or complex base nodes.
     try:
@@ -262,7 +283,8 @@ def load_pinned_base(path: Path) -> PinnedBase | None:
         raise HarnessIntegrityError(
             f"cannot read harness YAML ({type(error).__name__})"
         ) from None
-    return parse_pinned_base_from_content(content)
+    allow_missing = _is_standalone_harness(path)
+    return parse_pinned_base_from_content(content, allow_missing=allow_missing)
 
 
 def _display_path(path: Path) -> str:
@@ -362,7 +384,9 @@ def _is_review_harness(path: Path, content: str | None = None) -> bool:
     try:
         if content is None:
             content = path.read_text(encoding="utf-8-sig")
-        pinned_base = parse_pinned_base_from_content(content)
+        pinned_base = parse_pinned_base_from_content(
+            content, allow_missing=_is_standalone_harness(path)
+        )
     except (HarnessIntegrityError, OSError, UnicodeError) as error:
         raise HarnessIntegrityError(
             f"cannot determine harness role: {error}"
