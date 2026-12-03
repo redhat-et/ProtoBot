@@ -1612,9 +1612,16 @@ class CheckRepoCiFailClosedTests(unittest.TestCase):
 
 class CheckRepoTests(unittest.TestCase):
     def setUp(self) -> None:
-        """Create an isolated git repository with a committed baseline."""
+        """Create an isolated git repository with a committed baseline.
+
+        The environment is stripped of CI variables so the tests see a
+        local run. ``PATH`` and ``HOME`` stay so git can run.
+        """
         temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(temporary_directory.cleanup)
+        environ_patcher = patch.dict(os.environ, _clean_env(), clear=True)
+        environ_patcher.start()
+        self.addCleanup(environ_patcher.stop)
         self.root = Path(temporary_directory.name)
         self._git("init", "-b", "main")
         self._git("config", "user.email", "ratchet@example.com")
