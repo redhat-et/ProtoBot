@@ -151,18 +151,30 @@ class HarnessIntegrityTests(unittest.TestCase):
 
         self.assertIn("base must be", diagnostic)
 
-    def test_missing_base_is_rejected(self) -> None:
-        """Require an explicit top-level base entry."""
+    def test_missing_base_is_accepted_as_standalone_harness(self) -> None:
+        """Accept a harness with no top-level base entry (Appendix C)."""
         path = self.write_harness(
             "# base: this comment does not count\n"
             "env:\n"
-            "  base: this nested value does not count\n"
+            "  default:\n"
+            "    base: this nested value does not count\n"
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
         )
 
-        diagnostic = checker.check_harness_file(path)[0]
+        self.assertIsNone(checker.load_pinned_base(path))
+        self.assertEqual([], checker.check_harness_file(path))
 
-        self.assertIn("code.yaml", diagnostic)
-        self.assertIn("missing top-level base entry", diagnostic)
+    def test_missing_base_is_accepted_without_network_request_online(self) -> None:
+        """Skip the pin fetch entirely for a base-less harness, even online."""
+        path = self.write_harness(
+            "role: retro\nagent: agents/protobot-coordinator.md\n"
+        )
+
+        with patch.object(checker.urllib.request, "build_opener") as build_opener:
+            self.assertEqual([], checker.check_harness_file(path, online=True))
+
+        build_opener.assert_not_called()
 
     def test_duplicate_base_entries_are_rejected(self) -> None:
         """Reject duplicate top-level base entries with line numbers."""

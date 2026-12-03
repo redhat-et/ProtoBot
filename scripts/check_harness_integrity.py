@@ -18,6 +18,13 @@ Paths in ``REVIEW_PROTECTED_PATHS`` must match the exact strings defined
 in the taxonomy and ``ADDITIONAL_REQUIRED_PROTECTED_PATHS`` (including
 trailing slashes for directory prefixes, without leading ``./`` or stray
 whitespace).
+
+A harness file may omit the top-level ``base`` key entirely: a standalone
+harness (Appendix C "Shared agent and standalone harness",
+docs/architecture.md) declares ``agent``, ``role``, and the rest of its
+configuration directly instead of composing it from a pinned base. Such a
+file has no pinned content to verify, so it passes both the offline and
+online checks unconditionally.
 """
 
 from __future__ import annotations
@@ -205,8 +212,14 @@ def _decode_base_scalar(raw_value: str) -> str:
     return decoded
 
 
-def parse_pinned_base_from_content(content: str) -> PinnedBase:
-    """Read one explicit top-level ``base`` scalar from harness YAML content."""
+def parse_pinned_base_from_content(content: str) -> PinnedBase | None:
+    """Read one explicit top-level ``base`` scalar from harness YAML content.
+
+    Returns ``None`` when the file has no top-level ``base`` entry at all --
+    a standalone harness has nothing pinned to verify. A malformed or
+    duplicated ``base`` entry still raises: once a file declares ``base``,
+    it must be a single, safely pinned URL.
+    """
     entries: list[tuple[int, str]] = []
     for line_number, line in enumerate(content.splitlines(), start=1):
         key_match = _BASE_KEY_CANDIDATE.match(line)
@@ -224,7 +237,7 @@ def parse_pinned_base_from_content(content: str) -> PinnedBase:
         entries.append((line_number, match.group("value")))
 
     if not entries:
-        raise HarnessIntegrityError("missing top-level base entry")
+        return None
     if len(entries) > 1:
         line_numbers = ", ".join(str(line) for line, _ in entries)
         raise HarnessIntegrityError(
@@ -239,7 +252,7 @@ def parse_pinned_base_from_content(content: str) -> PinnedBase:
         raise HarnessIntegrityError(f"line {line_number}: {error}") from error
 
 
-def load_pinned_base(path: Path) -> PinnedBase:
+def load_pinned_base(path: Path) -> PinnedBase | None:
     """Read one explicit top-level ``base`` scalar from a harness YAML file."""
     # shortcut: only simple one-line top-level scalars are parsed, upgrade if
     # the harness format permits flow-style or complex base nodes.
@@ -354,6 +367,8 @@ def _is_review_harness(path: Path, content: str | None = None) -> bool:
         raise HarnessIntegrityError(
             f"cannot determine harness role: {error}"
         ) from error
+    if pinned_base is None:
+        return False
     base_filename = Path(pinned_base.base_path).name
     return _is_review_harness_basename(base_filename)
 
