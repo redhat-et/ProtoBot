@@ -1032,23 +1032,3 @@ Affected documents are `docs/architecture/git-integration.md`,
 `ci/README.md`, and this ADR. See
 [Git and Project-Repository Integration](../architecture/git-integration.md)
 for the updated gate and tag policy.
-
-## Amendment (December 2026, #365)
-
-**[Amended December 2026, #365]**
-
-Issue #365 introduces standalone harnesses that omit the top-level
-`base:` entry. The negative test fixture for `harness-integrity (offline)`
-in the verified checker table is updated from `test_missing_base_is_rejected`
-(expected diagnostic `missing top-level base entry`) to
-`test_duplicate_base_entries_are_rejected` in
-`scripts/test_check_harness_integrity.py` with expected diagnostic
-`duplicate top-level base entries`.
-
-Rationale: Standalone harnesses have no pinned base to verify, so a
-missing `base` entry is valid for designated standalone harnesses.
-Duplicate top-level `base` entries remain invalid and provide the
-negative test fixture for `harness-integrity (offline)`.
-
-Affected documents are `docs/architecture.md`,
-`docs/architecture/ProtoBotV2.md`, `.fullsend/README.md`, and this ADR.

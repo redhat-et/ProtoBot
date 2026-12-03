@@ -1640,11 +1640,11 @@ The standalone harness uses `role: retro`,
 `privilege_levels: {pre_script: read, runtime: read, post_script: write}`.
 Because `base:` is omitted, nothing composes defaults for runner
 configuration, so the standalone harness also declares
-`policy: policies/base.yaml`, `image:` (pinning the sandbox image digest),
-and `providers: [vertex-ai]`.
-The `harness/`, `agents/`, `scripts/`, and `policies/` values in this
-appendix are relative to `.fullsend/`, so they resolve under `.fullsend/**`
-(Process class in the path taxonomy).
+`policy: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/policies/base.yaml#sha256=3ed634401d87a1327fffe5e266272d930321484ce8a91dfa5fe447d4f2e00470"`,
+`image:` (pinning the sandbox image digest), and `providers: [vertex-ai]`.
+The `harness/`, `agents/`, and `scripts/` values in this appendix are
+relative to `.fullsend/`, so they resolve under `.fullsend/**` (Process
+class in the path taxonomy).
 Omit both `trigger` and `base`: no inherited retro prompts, scripts, or
 triggers. Also omit CEL `overlays`: this minimal payload has no
 `_normalized_event`, so event-dependent overlays are outside this contract.
