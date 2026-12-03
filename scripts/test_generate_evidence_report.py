@@ -506,6 +506,10 @@ class CollectionTests(unittest.TestCase):
         popen_kwargs = popen.call_args.kwargs
         self.assertEqual("utf-8", popen_kwargs["encoding"])
         self.assertEqual("replace", popen_kwargs["errors"])
+        self.assertEqual(
+            generator._SUPPORTS_PROCESS_GROUPS,
+            popen_kwargs["start_new_session"],
+        )
         communicate_kwargs = process.communicate.call_args.kwargs
         self.assertEqual(7, communicate_kwargs["timeout"])
 
@@ -612,6 +616,40 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(2, process.communicate.call_count)
         stdout_pipe.close.assert_called_once()
         stderr_pipe.close.assert_called_once()
+
+    def test_wrapper_timeout_kills_single_process_when_process_groups_unsupported(
+        self,
+    ) -> None:
+        process = self._fake_process(pid=4242)
+        process.communicate.side_effect = [
+            subprocess.TimeoutExpired("wrapper", 120),
+            ("", ""),
+        ]
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(generator, "_SUPPORTS_PROCESS_GROUPS", False),
+            patch.object(generator.subprocess, "Popen", return_value=process) as popen,
+            patch.object(generator.os, "getpgid") as getpgid,
+            patch.object(generator.os, "killpg") as killpg,
+        ):
+            associations, collection = generator.collect_associations(
+                Path(tmp), "features"
+            )
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("cannot run Gherkin tests", collection["error"])
+        self.assertFalse(popen.call_args.kwargs["start_new_session"])
+        getpgid.assert_not_called()
+        killpg.assert_not_called()
+        process.kill.assert_called_once()
+        self.assertEqual(2, process.communicate.call_count)
+        first_call, second_call = process.communicate.call_args_list
+        self.assertEqual(120, first_call.kwargs.get("timeout"))
+        self.assertEqual(
+            generator._POST_KILL_TIMEOUT_SECONDS,
+            second_call.kwargs.get("timeout"),
+        )
 
     def test_slow_wrapper_is_killed_at_the_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
