@@ -23,7 +23,7 @@ make -f ci/Makefile TARGET
 | `rehearse-gate` | Run `scripts/check_gate_invariant.py`, then `scripts/rehearse_gate.py`. |
 | `discover` | Run `scripts/discover_go_modules.py` and publish the module matrix. |
 | `go-module` | Run the shared checks for the module named by `PROTOBOT_GO_MODULE`. |
-| `aggregate` | Evaluate the `ci-success` aggregate gate from `NEEDS_JSON`, the profile, and the event. |
+| `aggregate` | Evaluate the `ci-success` aggregate gate from a trusted checkout using `NEEDS_JSON`, the profile, and the event. |
 | `run-specification` | Run `lint` and `validate`. |
 | `run-implementation` | Run `lint`, `validate`, and `evidence`. |
 
@@ -83,10 +83,15 @@ jobs unchanged.
 
 The `evidence` task is the CI wiring for the Gherkin runner
 (`scripts/run_gherkin_tests.py`) through `scripts/generate_evidence_report.py`.
-No separate `test` job duplicates the suite. The `ci-success` job uses the
-`aggregate` task to accept the expected profile skips. It still fails on a
-failed, cancelled, or unexpectedly skipped job, and the default branch requires
-every job.
+No separate `test` job duplicates the suite.
+
+The `ci-success` job runs the `aggregate` task from a trusted revision
+checkout instead of the pull request checkout. It accepts the expected
+profile skips, and it still fails on any failed, cancelled, or
+unexpectedly skipped job. The default branch requires every job. Under
+the membership handshake, the trusted copy of `ci/aggregate.py` accepts
+an unrecognized `NEEDS_JSON` job only when it succeeds or skips as
+permitted. It fails when any named member is missing.
 
 A `push` that creates a non-default branch has no comparison base. The
 `pre-commit`, `validator`, and `split-gate` jobs skip on that push. The
@@ -117,6 +122,44 @@ cannot resolve.
 The tag run certifies approved text and baselines against the prior release. CI
 no longer relies on the assumption that the tag points at a commit that passed
 the gate on the default branch.
+
+## Trusted evaluator
+
+The `ci-success` job checks out a trusted revision into a separate path
+and runs `make -f ci/Makefile aggregate` from that checkout. It resolves
+the trusted revision in order:
+
+1. The `pull_request` base SHA.
+2. The `merge_group` base SHA.
+3. The `workflow_dispatch` `base_sha` input.
+4. The pushed commit (`github.sha`) for a `push` event, including a tag
+   push.
+
+The job fails closed with an error annotation when no trusted revision
+resolves, when the trusted checkout fails, or when `aggregate` cannot
+run.
+
+The trusted copy of `ci/aggregate.py` enforces its own `ALL_JOBS`
+membership. Under the membership handshake, an unrecognized `NEEDS_JSON`
+job passes only when it reports `success`, or `skipped` when the check
+profile or event permits skips. Any other result fails the gate, and
+any `ALL_JOBS` member missing from `NEEDS_JSON` raises an error. This
+lets one pull request add a job to both `needs` and `ALL_JOBS`. The base
+evaluator requires the newcomer to pass until a later base revision
+names it.
+
+Two limits remain outside the trusted checkout:
+
+- **Profile output.** The trusted evaluator consumes the `split-gate`
+  job's `profile` output. Profile selection stays a process-class `ci/`
+  change under human review.
+- **Workflow definition.** A `pull_request` run uses the workflow
+  definition from the pull request's merge commit. Human review of
+  `.github/workflows/` changes remains the control for
+  `.github/workflows/ci-workflow.yaml`.
+
+The `test-ci-workflow-trusted-source` hook in
+`.github/pre-commit-ci.yaml` statically checks this workflow wiring.
 
 ## Required status check
 

@@ -1162,3 +1162,53 @@ Affected files are `scripts/check_gate_invariant.py`,
 under `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
 describes the gate invariant's hook triggers. Therefore, no
 architecture document changes accompany this amendment.
+
+## Amendment (December 2026, #698)
+
+**[Amended December 2026, #698]**
+
+Issue #698 evaluates the `ci-success` aggregate gate from a trusted
+revision instead of the pull request checkout. In
+`.github/workflows/ci-workflow.yaml`, the `ci-success` job checks out a
+trusted revision into a separate path and runs `make -f ci/Makefile
+aggregate` from that checkout. It resolves the trusted revision in
+order: the `pull_request` base SHA, the `merge_group` base SHA, or the
+`workflow_dispatch` `base_sha` input. For a `push` event, including a
+tag push, it uses `github.sha`. The job fails closed with an error
+annotation when no trusted revision resolves, when the trusted checkout
+fails, or when the aggregate task cannot run.
+
+The trusted copy of `ci/aggregate.py` enforces its own `ALL_JOBS`
+membership through a membership handshake. An unrecognized job in
+`NEEDS_JSON` passes only when it reports `success`, or `skipped` when
+the check profile or event permits expected skips. Any other result
+fails the aggregate, and any `ALL_JOBS` member missing from `NEEDS_JSON`
+is an error. One pull request can add a job to both `needs` and
+`ci/aggregate.py`. The base evaluator requires the newcomer to pass
+until a later base revision names it. The change keeps existing check
+profile, tag-push, new-branch-push, and default-branch skip rules. The
+`test-ci-workflow-trusted-source` hook in `.github/pre-commit-ci.yaml`
+statically checks the workflow wiring.
+
+Two limits remain outside the trusted-revision checkout. First, the
+trusted evaluator consumes the `split-gate` job's `profile` output.
+Profile selection stays a process-class `ci/` change under human review.
+Second, the trusted checkout does not cover
+`.github/workflows/ci-workflow.yaml`, because a `pull_request` run uses
+the workflow definition from the pull request's merge commit. Human
+review of `.github/workflows/` changes remains the control for that
+surface.
+
+Rationale: Running the aggregate from the pull request checkout allowed
+a pull request to change the `ci/` gate logic that judged it.
+Comparison-base selection in the gate jobs already avoided that gap.
+Evaluating `ci/aggregate.py` from the trusted base revision enforces
+existing gate rules against new changes while the membership handshake
+supports adding new jobs safely.
+
+Affected documents are `docs/architecture/git-integration.md`,
+`docs/architecture/ProtoBotV2.md`, `docs/architecture.md`,
+`ci/README.md`, and this ADR. See
+[Git and Project-Repository Integration](../architecture/git-integration.md)
+for the branch-protection contract and [CI tasks](../../ci/README.md) for
+the task reference.

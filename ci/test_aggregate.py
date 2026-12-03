@@ -22,6 +22,13 @@ def _needs(**overrides: str) -> str:
     return json.dumps({job: {"result": result} for job, result in results.items()})
 
 
+def _needs_with_extra(extra: dict[str, object], **overrides: str) -> str:
+    """Return a NEEDS_JSON document with extra unrecognized members."""
+    document = json.loads(_needs(**overrides))
+    document.update(extra)
+    return json.dumps(document)
+
+
 def _environ(profile: str, **needs: str) -> dict[str, str]:
     return {
         "PROFILE": profile,
@@ -208,6 +215,92 @@ class AggregateTests(unittest.TestCase):
 
         self.assertEqual(1, code)
         self.assertIn("wms was cancelled", stdout)
+
+    def test_unrecognized_member_failure_fails_and_is_named(self) -> None:
+        environ = _environ("implementation")
+        environ["NEEDS_JSON"] = _needs_with_extra({"newcomer": {"result": "failure"}})
+        code, stdout = _evaluate(environ)
+
+        self.assertEqual(1, code)
+        self.assertIn("::error::", stdout)
+        self.assertIn("newcomer was failure", stdout)
+
+    def test_unrecognized_member_cancelled_fails_and_is_named(self) -> None:
+        environ = _environ("implementation")
+        environ["NEEDS_JSON"] = _needs_with_extra({"newcomer": {"result": "cancelled"}})
+        code, stdout = _evaluate(environ)
+
+        self.assertEqual(1, code)
+        self.assertIn("::error::", stdout)
+        self.assertIn("newcomer was cancelled", stdout)
+
+    def test_unrecognized_member_success_is_accepted(self) -> None:
+        environ = _environ("implementation")
+        environ["NEEDS_JSON"] = _needs_with_extra({"newcomer": {"result": "success"}})
+        code, stdout = _evaluate(environ)
+
+        self.assertEqual(0, code)
+        self.assertIn("newcomer: success (not in trusted membership)", stdout)
+        self.assertIn("ALL REQUIRED JOBS PASSED", stdout)
+
+    def test_unrecognized_member_skipped_is_accepted_in_specification(self) -> None:
+        environ = _environ("specification")
+        environ["NEEDS_JSON"] = _needs_with_extra({"newcomer": {"result": "skipped"}})
+        code, stdout = _evaluate(environ)
+
+        self.assertEqual(0, code)
+        self.assertIn(
+            "newcomer: skipped (not in trusted membership; skip permitted)",
+            stdout,
+        )
+        self.assertIn("ALL REQUIRED JOBS PASSED", stdout)
+
+    def test_unrecognized_member_skipped_is_rejected_in_implementation(self) -> None:
+        environ = _environ("implementation")
+        environ["NEEDS_JSON"] = _needs_with_extra({"newcomer": {"result": "skipped"}})
+        code, stdout = _evaluate(environ)
+
+        self.assertEqual(1, code)
+        self.assertIn("::error::", stdout)
+        self.assertIn("newcomer was skipped", stdout)
+
+    def test_unrecognized_member_skipped_is_accepted_for_a_tag_push(self) -> None:
+        environ = _environ("")
+        environ["REF"] = "refs/tags/v1.0.0"
+        environ["EVENT_NAME"] = "push"
+        environ["NEEDS_JSON"] = _needs_with_extra({"newcomer": {"result": "skipped"}})
+        code, stdout = _evaluate(environ)
+
+        self.assertEqual(0, code)
+        self.assertIn(
+            "newcomer: skipped (not in trusted membership; skip permitted)",
+            stdout,
+        )
+        self.assertIn("ALL REQUIRED JOBS PASSED", stdout)
+
+    def test_unrecognized_member_skipped_is_rejected_on_the_default_branch(
+        self,
+    ) -> None:
+        environ = _environ("specification")
+        environ["REF"] = "refs/heads/main"
+        environ["NEEDS_JSON"] = _needs_with_extra({"newcomer": {"result": "skipped"}})
+        code, stdout = _evaluate(environ)
+
+        self.assertEqual(1, code)
+        self.assertIn("::error::", stdout)
+        self.assertIn("newcomer was skipped", stdout)
+
+    def test_unrecognized_member_without_a_string_result_is_an_error(self) -> None:
+        for extra in (
+            {"newcomer": {"result": 3}},
+            {"newcomer": {}},
+            {"newcomer": "success"},
+        ):
+            with self.subTest(extra=extra):
+                environ = _environ("implementation")
+                environ["NEEDS_JSON"] = _needs_with_extra(extra)
+                with self.assertRaises(aggregate.AggregateError):
+                    _evaluate(environ)
 
 
 if __name__ == "__main__":
