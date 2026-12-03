@@ -29,6 +29,11 @@ ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 VERSION_PATTERN = re.compile(
     r"(?<![0-9A-Za-z])v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
 )
+RELEASE_VERSION_PATTERN = re.compile(
+    r"v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
+    r"(?:-(?P<prerelease>[0-9A-Za-z.-]+))?"
+    r"(?:\+[0-9A-Za-z.-]+)?"
+)
 SETUP_FILE_PATTERN = re.compile(
     r"Would commit:\s+(?P<path>\S+)\s+\((?P<size>\d+) bytes\)"
 )
@@ -202,17 +207,27 @@ def parse_setup_state(output: str) -> SetupState:
     return SetupState(variables, tuple(secrets))
 
 
-def _parse_release_tuple(version: str) -> tuple[int, int, int]:
-    match = re.match(r"v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)", version)
+def _parse_release_tuple(
+    version: str,
+) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]]:
+    match = RELEASE_VERSION_PATTERN.fullmatch(version)
     if match is None:
         raise UpdateError(
             f"cannot compare version {version!r}; expected vMAJOR.MINOR.PATCH"
         )
-    return (
-        int(match.group("major")),
-        int(match.group("minor")),
-        int(match.group("patch")),
+    major = int(match.group("major"))
+    minor = int(match.group("minor"))
+    patch = int(match.group("patch"))
+    prerelease = match.group("prerelease")
+    if prerelease is None:
+        # A release without a prerelease tag has higher precedence than any
+        # prerelease with the same major.minor.patch.
+        return (major, minor, patch, 1, ())
+    prerelease_parts = tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in prerelease.split(".")
     )
+    return (major, minor, patch, 0, prerelease_parts)
 
 
 def _supports_template(version: str, target_path: str) -> bool:
