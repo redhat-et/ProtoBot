@@ -118,6 +118,15 @@ git_authed fetch --quiet origin \
 base_ref="refs/remotes/origin/${base_branch}"
 lease_sha="$(git_repo rev-parse --verify "refs/remotes/origin/${pr_branch}")"
 
+# The rewrite must keep every commit on the remote pull request branch. If the
+# checkout is behind the freshly fetched tip, a rebase of HEAD would publish a
+# history that omits those commits, and the lease (taken from the fetch) would
+# not catch it.
+if ! git_repo merge-base --is-ancestor "refs/remotes/origin/${pr_branch}" HEAD; then
+  log_error "origin/${pr_branch} has commits that the checkout lacks; refusing to rewrite the branch. Nothing was pushed."
+  exit 1
+fi
+
 # --- 4. Rebase; a conflict stops the run before any push ------------------
 if git_repo merge-base --is-ancestor "${base_ref}" HEAD; then
   echo "${pr_branch} already contains origin/${base_branch}; nothing to sync"

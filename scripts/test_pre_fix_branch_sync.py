@@ -30,15 +30,57 @@ done
 STUB_UPSTREAM = '#!/usr/bin/env bash\ntouch "${MARKER}"\nexit "${STUB_EXIT:-0}"\n'
 
 
+# Host tools the wrapper and the stubs call. The gate rehearsal's PATH holds
+# only git, python3, and pre-commit (ADR-0005), so the test resolves each tool
+# from the host and exposes it through its own bin directory.
+HOST_TOOLS = (
+    "bash",
+    "base64",
+    "cp",
+    "git",
+    "mktemp",
+    "rm",
+    "sha256sum",
+    "touch",
+    "tr",
+)
+
+# Ignore the host's git configuration (signing, hooks) so the test is hermetic.
+HERMETIC_GIT = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+}
+
+IDENTITY = {
+    "GIT_AUTHOR_NAME": "dev",
+    "GIT_AUTHOR_EMAIL": "dev@example.com",
+    "GIT_COMMITTER_NAME": "dev",
+    "GIT_COMMITTER_EMAIL": "dev@example.com",
+}
+
+
+def _git_env() -> dict[str, str]:
+    """Return the process environment with a git identity filled in."""
+    env = {**os.environ, **HERMETIC_GIT}
+    for key, value in IDENTITY.items():
+        env.setdefault(key, value)
+    return env
+
+
 def _git(cwd: Path, *args: str) -> str:
-    """Run git in cwd and return stripped stdout."""
+    """Run git in cwd and return stripped stdout; show stderr on failure."""
     result = subprocess.run(
         ["git", *args],
         cwd=cwd,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
+        env=_git_env(),
     )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git {' '.join(args)} failed ({result.returncode}): {result.stderr}"
+        )
     return result.stdout.strip()
 
 
@@ -55,17 +97,17 @@ class BranchSyncTests(unittest.TestCase):
         self.marker = tmp / "upstream-ran"
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
+        for tool in HOST_TOOLS:
+            (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
         (bin_dir / "curl").write_text(FAKE_CURL)
         (bin_dir / "curl").chmod(0o755)
         (tmp / "stub.sh").write_text(STUB_UPSTREAM)
         self.stub = tmp / "stub.sh"
         self.env = {
             **os.environ,
-            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-            "GIT_AUTHOR_NAME": "dev",
-            "GIT_AUTHOR_EMAIL": "dev@example.com",
-            "GIT_COMMITTER_NAME": "dev",
-            "GIT_COMMITTER_EMAIL": "dev@example.com",
+            **IDENTITY,
+            **HERMETIC_GIT,
+            "PATH": str(bin_dir),
             "REPO_DIR": str(self.target),
             "TARGET_BRANCH": "main",
             "PUSH_TOKEN": "dummy-token",
@@ -76,12 +118,15 @@ class BranchSyncTests(unittest.TestCase):
             self.env.pop(name, None)
 
         subprocess.run(
-            ["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True
+            ["git", "init", "-q", "--bare", "-b", "main", str(self.origin)],
+            check=True,
+            env=_git_env(),
         )
         subprocess.run(
             ["git", "clone", "-q", str(self.origin), str(self.target)],
             check=True,
             capture_output=True,
+            env=_git_env(),
         )
         self._commit(self.target, "base.txt", "base\n")
         _git(self.target, "push", "-q", "origin", "main")
@@ -94,6 +139,7 @@ class BranchSyncTests(unittest.TestCase):
             ["git", "clone", "-q", str(self.origin), str(self.other)],
             check=True,
             capture_output=True,
+            env=_git_env(),
         )
         self._commit(self.other, "main-1.txt", "one\n")
         self._commit(self.other, "main-2.txt", "two\n")
@@ -191,6 +237,19 @@ class BranchSyncTests(unittest.TestCase):
         result = self._run(STUB_EXIT="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+
+    def test_checkout_behind_remote_branch_is_refused(self) -> None:
+        """Commits that reached the PR branch after checkout are never dropped."""
+        _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
+        self._commit(self.other, "late.txt", "late\n")
+        _git(self.other, "push", "-q", "origin", "feature")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("commits that the checkout lacks", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
 
     def test_signed_commit_mode_is_refused(self) -> None:
         """A plain push cannot honor signed commits, so the run fails closed."""
