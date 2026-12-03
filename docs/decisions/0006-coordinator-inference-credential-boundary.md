@@ -295,8 +295,10 @@ live bindings.
    - Every provider in `fullsend-inference` has a checked `attributeCondition`
      and `attributeMapping`.
    - `oidc.allowedAudiences` includes `fullsend-mint`.
-   - An empty or incomplete result is not a pass, and all IAM conditions must
-     be recorded.
+   - A failed or incomplete query is not a pass. A successful empty
+     public-grant or `principal://` search means no matching grants and is a
+     valid result. An empty role result is not a pass. Record all IAM
+     conditions.
 
 2. **Query `roles/aiplatform.user` permissions.** Run:
 
@@ -344,8 +346,10 @@ live bindings.
    `(default: fullsend-ai/fullsend)` is not a pass. Record
    `ALLOWED_WORKFLOW_FILES`, `ALLOWED_ROLES`, `CUSTOM_ROLE_PERMISSIONS`,
    `PER_REPO_WIF_REPOS`, and `WORKFLOW_HOST_REPOS` from that environment. Status
-   output alone cannot prove the absence of a caller binding. Confirm that no
-   configuration key binds the caller workflow ref.
+   output alone cannot prove the absence of a caller binding. Confirm whether a
+   configuration key binds the caller workflow ref. If one exists, verify that
+   it covers the coordinator caller. If none exists, record that the current
+   unbound mint requires the fallback controls.
 
 4. **Inspect the sandbox configuration after issues #365 and #367 land.**
    Inspect `env.sandbox`, expanded `host_files` contents, `providers`,
@@ -402,8 +406,13 @@ live bindings.
    inspected v0.58.0 commit or inspects the pinned version.
 4. [Issue #365][issue-365] (coordinator harness) and [issue #367][issue-367]
    (trusted pre-script) implement the WIF delivery and GitHub exclusions.
-5. Live IAM, WIF provider, role, and mint checks complete.
-6. Smoke test [issue #374][issue-374] completes, followed by smoke test
+5. Step 4 sandbox inspection confirms that the WIF credential file is
+   `external_account` with no service account impersonation, and that no GitHub
+   token, token-bearing host file, GitHub-authenticating provider, or
+   authenticated GitHub proxy is present.
+6. Live IAM, WIF provider, role, and mint checks complete, plus the Step 5
+   live API boundary test.
+7. Smoke test [issue #374][issue-374] completes, followed by smoke test
    [issue #375][issue-375].
 
 ## Related Documents
