@@ -114,6 +114,18 @@ class ComparisonBaseTests(unittest.TestCase):
         self.assertEqual("origin/main", base)
         resolve.assert_called_once()
 
+    def test_ci_self_comparison_base_fails_closed(self) -> None:
+        with (
+            patch.object(
+                task_runner.git_base, "git_commit_sha", return_value="same-sha"
+            ),
+            self.assertRaises(task_runner.TaskError) as raised,
+        ):
+            task_runner.comparison_base(
+                {"CI": "true", task_runner.GITHUB_BASE_ENV: "head-sha"}
+            )
+        self.assertIn("equals HEAD", str(raised.exception))
+
     def test_ci_without_a_base_fails_closed(self) -> None:
         with (
             patch.object(task_runner.git_base, "resolve_comparison_base") as resolve,
@@ -783,7 +795,7 @@ class AggregateTaskTests(unittest.TestCase):
         self.assertIn("bad config", stderr.getvalue())
 
 
-class MakeFileContractTests(unittest.TestCase):
+class MakefileContractTests(unittest.TestCase):
     def test_makefile_exports_the_aggregate_event_inputs(self) -> None:
         # The aggregate task reads EVENT_NAME and BEFORE to accept
         # the expected gate skips on a tag push and on a new

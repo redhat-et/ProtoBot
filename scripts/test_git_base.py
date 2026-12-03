@@ -445,7 +445,7 @@ class CiMissingBaseMessageTests(unittest.TestCase):
     def test_message_names_event_and_selected_inputs(self) -> None:
         """Name the event, GITHUB_BASE_SHA, and the event's base variable."""
         message = git_base.build_ci_missing_base_message(
-            "", self.root, {"GITHUB_EVENT_NAME": "pull_request"}
+            self.root, {"GITHUB_EVENT_NAME": "pull_request"}
         )
         self.assertIn("GITHUB_EVENT_NAME: pull_request.", message)
         self.assertIn("GITHUB_BASE_SHA is not set.", message)
@@ -458,7 +458,7 @@ class CiMissingBaseMessageTests(unittest.TestCase):
     def test_message_names_unresolvable_event_base(self) -> None:
         """Name the event and the unresolvable selected input."""
         env = {"GITHUB_EVENT_NAME": "merge_group", "MERGE_GROUP_BASE_SHA": "0" * 40}
-        message = git_base.build_ci_missing_base_message("", self.root, env)
+        message = git_base.build_ci_missing_base_message(self.root, env)
         self.assertIn("GITHUB_EVENT_NAME: merge_group.", message)
         self.assertIn(
             "MERGE_GROUP_BASE_SHA is set but resolves to no commit in this checkout.",
@@ -472,7 +472,7 @@ class CiMissingBaseMessageTests(unittest.TestCase):
             "PULL_REQUEST_BASE_SHA": self.head,
             "GITHUB_BASE_SHA": self.head,
         }
-        message = git_base.build_ci_missing_base_message("", self.root, env)
+        message = git_base.build_ci_missing_base_message(self.root, env)
         self.assertIn("PUSH_BEFORE_SHA is not set.", message)
         self.assertIn(
             "PULL_REQUEST_BASE_SHA is set but ignored for a push event.", message
@@ -482,19 +482,19 @@ class CiMissingBaseMessageTests(unittest.TestCase):
     def test_message_reports_unmapped_event(self) -> None:
         """Name the event and GITHUB_BASE_SHA for an unmapped event."""
         env = {"GITHUB_EVENT_NAME": "workflow_dispatch"}
-        message = git_base.build_ci_missing_base_message("", self.root, env)
+        message = git_base.build_ci_missing_base_message(self.root, env)
         self.assertIn("GITHUB_EVENT_NAME: workflow_dispatch.", message)
         self.assertIn("GITHUB_BASE_SHA is not set.", message)
 
     def test_message_reports_missing_event_name(self) -> None:
         """Name GITHUB_EVENT_NAME and GITHUB_BASE_SHA when neither is set."""
-        message = git_base.build_ci_missing_base_message("", self.root, {})
+        message = git_base.build_ci_missing_base_message(self.root, {})
         self.assertIn("GITHUB_EVENT_NAME is not set.", message)
         self.assertIn("GITHUB_BASE_SHA is not set.", message)
 
     def test_message_prepends_prefix(self) -> None:
         """Prepend *prefix* to the message."""
-        message = git_base.build_ci_missing_base_message("PRE ", self.root, {})
+        message = git_base.build_ci_missing_base_message(self.root, {}, "PRE ")
         self.assertTrue(
             message.startswith("PRE no comparison base resolved in CI."),
             message,
@@ -502,7 +502,7 @@ class CiMissingBaseMessageTests(unittest.TestCase):
 
     def test_message_suggests_no_fetch(self) -> None:
         """Suggest no fetch or other remedy in the diagnostic."""
-        message = git_base.build_ci_missing_base_message("", self.root, {})
+        message = git_base.build_ci_missing_base_message(self.root, {})
         self.assertNotIn("fetch", message.casefold())
 
 

@@ -56,9 +56,10 @@ candidates (``upstream/main``, ``origin/main``, ``main``), so a local
 run needs no event payload. An explicit ``--base-ref`` always wins and
 is validated. Every automatic candidate is reduced to its merge base
 with ``HEAD``. When no base resolves and ``CI=true``, the check exits 1
-and names the event and the missing or unresolvable input. Outside CI
-the check exits 0 with a warning so the rest of ``pre-commit run -a``
-can finish.
+and names the event and the missing or unresolvable input. A base that
+resolves to ``HEAD`` in ``CI=true`` also fails closed instead of comparing
+the working tree with itself. Outside CI the check exits 0 with a warning
+so the rest of ``pre-commit run -a`` can finish.
 
 Ref safety (rejecting option-like and path-smuggling candidates) and the
 core git primitives (``git_commit_sha``, ``git_merge_base``) are aliased
@@ -178,7 +179,7 @@ def build_ci_missing_base_message(repo_root: Path, environ: dict[str, str]) -> s
     ratchet error prefix, so ``check_repo`` has one diagnostic builder.
     """
     return git_base.build_ci_missing_base_message(
-        "ERROR: baseline ratchet failed: ", repo_root, environ
+        repo_root, environ, "ERROR: baseline ratchet failed: "
     )
 
 
@@ -785,7 +786,7 @@ def check_repo(repo_root: Path, base_ref: str | None = None) -> tuple[int, list[
 
     Returns ``(exit_code, messages)``. Exit 0 with a skip warning when no
     base source can be resolved outside CI. In CI, exit 1 if no base
-    source can be resolved. Exit 0 with a validation message when every
+    source can be resolved or if the resolved base equals ``HEAD``. Exit 0 with a validation message when every
     existing ceiling is less than or equal to its base value, no ceiling for
     an existing file was dropped, the tracked ``AGENTS.md`` context-budget
     warn limit is at or below its baseline ceiling, and no new non-ceiling
@@ -809,6 +810,16 @@ def check_repo(repo_root: Path, base_ref: str | None = None) -> tuple[int, list[
         return 0, [warning]
 
     source, base, base_git_ref = loaded
+    if is_ci_environment() and base_git_ref is not None:
+        head_sha = git_commit_sha(repo_root, "HEAD")
+        base_sha = git_commit_sha(repo_root, base_git_ref)
+        if base_sha is not None and base_sha == head_sha:
+            return 1, [
+                (
+                    "ERROR: baseline ratchet failed: the comparison base equals HEAD; "
+                    "refusing to compare the working tree with itself."
+                )
+            ]
     head_missing = head is None
     if head is None:
         head = {"violations": []}

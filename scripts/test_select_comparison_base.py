@@ -210,6 +210,46 @@ class SelectTests(unittest.TestCase):
             )
         self.assertIn("must differ from HEAD", str(raised.exception))
 
+    def test_force_reset_push_to_ancestor_fails_closed(self) -> None:
+        # The branch was force-reset to its ancestor F1, so HEAD is F1
+        # while push.before is the descendant F2.
+        _git(self.repo, "checkout", "-q", self.previous)
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(
+                {
+                    "GITHUB_EVENT_NAME": "push",
+                    "GITHUB_REF": "refs/heads/feature",
+                    "PUSH_BEFORE_SHA": self.head,
+                    "DEFAULT_BRANCH": "main",
+                },
+                self.repo,
+            )
+        self.assertIn("PUSH_BEFORE_SHA", str(raised.exception))
+
+    def test_default_branch_push_to_head_fails_closed(self) -> None:
+        with self.assertRaises(selector.SelectionError):
+            selector.select(
+                {
+                    "GITHUB_EVENT_NAME": "push",
+                    "GITHUB_REF": "refs/heads/main",
+                    "PUSH_BEFORE_SHA": self.head,
+                    "DEFAULT_BRANCH": "main",
+                },
+                self.repo,
+            )
+
+    def test_pull_request_base_equal_to_head_fails_closed(self) -> None:
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "PULL_REQUEST_BASE_SHA": self.head,
+                    "DEFAULT_BRANCH": "main",
+                },
+                self.repo,
+            )
+        self.assertIn("PULL_REQUEST_BASE_SHA", str(raised.exception))
+
     def test_workflow_dispatch_with_base_sha_resolves(self) -> None:
         selection = selector.select(
             {

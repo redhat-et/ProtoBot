@@ -545,6 +545,19 @@ class CheckFailClosedUnitTests(unittest.TestCase):
         self.assertEqual(1, rc)
         _assert_ci_missing_base_message(self, err, repo, env)
 
+    def test_ci_base_resolved_to_head_sha_fails_closed(self) -> None:
+        """Fail closed when CI resolves a base SHA equal to HEAD."""
+        env = {"CI": "true"}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(checker, "resolve_base", return_value=("a" * 40, True)),
+        ):
+            repo = Path(tmp)
+            rc, err = _run_check(repo, env)
+        self.assertEqual(1, rc)
+        self.assertIn("equals HEAD", err)
+        self.assertNotIn("no comparison base resolved in CI", err)
+
     def test_non_ci_missing_base_emits_fallback_note(self) -> None:
         """Fall back to comparing with HEAD and only note it outside CI."""
         completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")

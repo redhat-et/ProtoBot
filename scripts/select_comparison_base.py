@@ -14,8 +14,7 @@ change. ``GITHUB_EVENT_NAME`` selects the input to use:
     base with ``HEAD``.
 ``workflow_dispatch``
     ``WORKFLOW_DISPATCH_BASE_SHA``, reduced to the merge base with
-    ``HEAD``. The dispatched base must differ from ``HEAD``; a
-    self-comparison fails closed.
+    ``HEAD``.
 
 ``merge_base``
     A revision whose merge base with ``HEAD`` is the comparison base. Used
@@ -28,8 +27,9 @@ change. ``GITHUB_EVENT_NAME`` selects the input to use:
 Each event base is validated and reduced to ``git merge-base <base> HEAD``,
 except for the default-branch push, which uses the exact previous tip and
 fails when git cannot provide that commit. Any other or missing event fails
-closed and names ``GITHUB_EVENT_NAME``. A missing required base is an error,
-never a silent self-comparison.
+closed and names ``GITHUB_EVENT_NAME``. A missing required base is an error.
+A selected base that equals ``HEAD`` fails closed for every event, never a
+silent self-comparison.
 
 Commit SHA inputs are validated against the object-ID format before they reach
 git, and error text is escaped before it is emitted as a GitHub Actions
@@ -41,9 +41,10 @@ Inputs come from the environment:
     Default branch name from the event. Falls back to ``main``.
 ``GITHUB_EVENT_NAME``
     Name of the event that triggered the workflow. Required.
-``PULL_REQUEST_BASE_SHA``, ``MERGE_GROUP_BASE_SHA``, ``PUSH_BEFORE_SHA``,
-    ``WORKFLOW_DISPATCH_BASE_SHA``
+``PULL_REQUEST_BASE_SHA``, ``MERGE_GROUP_BASE_SHA``, ``PUSH_BEFORE_SHA``
     Event base fields. Unset or empty when the event does not supply them.
+``WORKFLOW_DISPATCH_BASE_SHA``
+    The required ``base_sha`` input for a ``workflow_dispatch`` run.
 ``GITHUB_REF``
     Checked-out ref, used to tell a default-branch push from another push.
 ``GITHUB_OUTPUT``
@@ -136,6 +137,18 @@ def _exact_previous_tip(repo: Path, before: str) -> Selection:
     return Selection(exact_base=before)
 
 
+def _reject_self_comparison(repo: Path, selection: Selection, label: str) -> Selection:
+    """Return *selection*, else fail closed when it names ``HEAD``."""
+    selected = selection.exact_base or selection.merge_base
+    head = _git(repo, "rev-parse", "HEAD")
+    if head.returncode == 0 and selected == head.stdout.strip():
+        raise SelectionError(
+            f"{label} resolves to the checked-out commit; "
+            "the comparison base must differ from HEAD"
+        )
+    return selection
+
+
 def _merge_base(repo: Path, label: str, base: str) -> Selection:
     """Validate *base* and return its merge base with ``HEAD``."""
     base = _require_sha(label, base)
@@ -178,23 +191,16 @@ def select(environ: dict[str, str], repo: Path) -> Selection:
 
     if event == "pull_request":
         base = _require_event_base(environ, "PULL_REQUEST_BASE_SHA", event)
-        return _merge_base(repo, "PULL_REQUEST_BASE_SHA", base)
+        selection = _merge_base(repo, "PULL_REQUEST_BASE_SHA", base)
+        return _reject_self_comparison(repo, selection, "PULL_REQUEST_BASE_SHA")
     if event == "merge_group":
         base = _require_event_base(environ, "MERGE_GROUP_BASE_SHA", event)
-        return _merge_base(repo, "MERGE_GROUP_BASE_SHA", base)
+        selection = _merge_base(repo, "MERGE_GROUP_BASE_SHA", base)
+        return _reject_self_comparison(repo, selection, "MERGE_GROUP_BASE_SHA")
     if event == "workflow_dispatch":
         base = _require_event_base(environ, "WORKFLOW_DISPATCH_BASE_SHA", event)
         selection = _merge_base(repo, "WORKFLOW_DISPATCH_BASE_SHA", base)
-        head = _git(repo, "rev-parse", "HEAD")
-        # The self-comparison guard is limited to a dispatched run
-        # because the operator chooses that base; the normal event
-        # payloads cannot select HEAD as their comparison base.
-        if head.returncode == 0 and selection.merge_base == head.stdout.strip():
-            raise SelectionError(
-                "WORKFLOW_DISPATCH_BASE_SHA resolves to the checked-out commit; "
-                "the dispatched comparison base must differ from HEAD"
-            )
-        return selection
+        return _reject_self_comparison(repo, selection, "WORKFLOW_DISPATCH_BASE_SHA")
     if event == "push":
         ref = environ.get("GITHUB_REF", "").strip()
         before = environ.get("PUSH_BEFORE_SHA", "").strip()
@@ -206,8 +212,11 @@ def select(environ: dict[str, str], repo: Path) -> Selection:
                 "and must not be the zero SHA"
             )
         if ref == f"refs/heads/{default_branch}":
-            return _exact_previous_tip(repo, before)
-        return _merge_base(repo, "PUSH_BEFORE_SHA", before)
+            return _reject_self_comparison(
+                repo, _exact_previous_tip(repo, before), "PUSH_BEFORE_SHA"
+            )
+        selection = _merge_base(repo, "PUSH_BEFORE_SHA", before)
+        return _reject_self_comparison(repo, selection, "PUSH_BEFORE_SHA")
     raise SelectionError(
         f"GITHUB_EVENT_NAME {event!r} is not supported; "
         "expected pull_request, merge_group, push, or workflow_dispatch"

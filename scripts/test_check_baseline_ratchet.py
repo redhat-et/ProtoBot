@@ -1342,10 +1342,21 @@ class ResolveBaseRefTests(unittest.TestCase):
         self.assertIsNone(checker.resolve_base_ref(other, environ={}))
 
     def test_explicit_ref_wins_and_is_not_reduced(self) -> None:
-        """Return an explicit ref as given without a merge-base reduction."""
+        """Return an explicit ref as given without a merge-base reduction.
+
+        The explicit ref names a tip that has diverged from the default
+        branch. Comparing against the fork point instead of the ref
+        keeps the assertion from passing when the resolver reduces the
+        base to its merge base with HEAD.
+        """
+        self._git("checkout", "-q", "-b", "divergent", self.first)
+        _commit_file(self.root, "divergent.txt", "divergent")
+        divergent_tip = self._git("rev-parse", "HEAD")
+        self._git("checkout", "-q", "main")
+
         self.assertEqual(
-            self.first,
-            checker.resolve_base_ref(self.root, explicit=self.first, environ={}),
+            divergent_tip,
+            checker.resolve_base_ref(self.root, explicit=divergent_tip, environ={}),
         )
         self.assertIsNone(
             checker.resolve_base_ref(self.root, explicit="no-such-ref", environ={})
@@ -1470,6 +1481,17 @@ class CheckRepoCiFailClosedTests(unittest.TestCase):
         self._write_config(3900)
         self._commit_all("lower ceiling")
 
+    def _git(self, *args: str) -> str:
+        """Run git in the scratch repository and return stdout."""
+        result = subprocess.run(
+            ["git", *args],
+            cwd=str(self.root),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout.strip()
+
     def _run(self, **overrides: str) -> tuple[int, list[str]]:
         with patch.dict(os.environ, _clean_env(**overrides), clear=True):
             return checker.check_repo(self.root)
@@ -1556,6 +1578,36 @@ class CheckRepoCiFailClosedTests(unittest.TestCase):
             f"Validated 1 ceiling(s) against {self.head}:{checker.BASELINE_RELATIVE_PATH}",
             messages[0],
         )
+
+    def test_ci_force_reset_push_to_ancestor_fails_closed(self) -> None:
+        """Fail closed when the event base reduces to HEAD in CI.
+
+        A force reset can leave HEAD at an ancestor of
+        ``push.before``. The event base reduces to its merge base with
+        HEAD, which is HEAD itself, so the ratchet must refuse to
+        compare the working tree with itself.
+        """
+        descendant = self._git("rev-parse", "HEAD")
+        self._git("reset", "--hard", self.head)
+
+        exit_code, messages = self._run(
+            CI="true",
+            GITHUB_EVENT_NAME="push",
+            PUSH_BEFORE_SHA=descendant,
+        )
+
+        self.assertEqual(1, exit_code)
+        self.assertIn("the comparison base equals HEAD", messages[0])
+        self.assertIn("refusing to compare the working tree with itself", messages[0])
+
+    def test_ci_explicit_base_ref_equal_to_head_fails_closed(self) -> None:
+        """Fail closed when an explicit ``--base-ref`` equals HEAD in CI."""
+        with patch.dict(os.environ, _clean_env(CI="true"), clear=True):
+            exit_code, messages = checker.check_repo(self.root, base_ref="HEAD")
+
+        self.assertEqual(1, exit_code)
+        self.assertIn("the comparison base equals HEAD", messages[0])
+        self.assertIn("refusing to compare the working tree with itself", messages[0])
 
 
 class CheckRepoTests(unittest.TestCase):
@@ -1982,6 +2034,11 @@ class CheckRepoTests(unittest.TestCase):
         self._git("add", "OTHER.md")
         self._git("commit", "-m", "track OTHER.md")
         self._git("checkout", "-b", "feature")
+        # A pull request has its own commit, so the merge base of the
+        # event base and HEAD is not HEAD itself.
+        (self.root / "feature.txt").write_text("feature\n", encoding="utf-8")
+        self._git("add", "feature.txt")
+        self._git("commit", "-m", "feature change")
 
         self._git("checkout", "main")
         self._write_baseline(

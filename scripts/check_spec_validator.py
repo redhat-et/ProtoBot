@@ -144,7 +144,7 @@ def build_ci_missing_base_message(repo_root: Path, environ: dict[str, str]) -> s
     so existing callers and tests keep working. See that function for
     the message shape.
     """
-    return git_base.build_ci_missing_base_message("", repo_root, environ)
+    return git_base.build_ci_missing_base_message(repo_root, environ)
 
 
 def build_validator(
@@ -192,14 +192,22 @@ def check(repo_root: Path = REPO_ROOT, env: dict[str, str] | None = None) -> int
         )
         return 1
     base, base_is_head = resolve_base(repo_root, env)
-    if base == "HEAD" and base_is_head and not override:
+    if base_is_head and not override:
         if _ci_is_enabled(environ):
-            print(
-                build_ci_missing_base_message(repo_root, environ),
-                file=sys.stderr,
-            )
+            if base == "HEAD":
+                print(
+                    build_ci_missing_base_message(repo_root, environ),
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"comparison base {base} equals HEAD; "
+                    "refusing to compare the working tree with itself in CI",
+                    file=sys.stderr,
+                )
             return 1
-        print(FALLBACK_NOTE, file=sys.stderr)
+        if base == "HEAD":
+            print(FALLBACK_NOTE, file=sys.stderr)
     with tempfile.TemporaryDirectory(prefix="protobot-validator-") as tmp:
         binary = Path(tmp) / "validator"
         ok, message = build_validator(binary, repo_root)

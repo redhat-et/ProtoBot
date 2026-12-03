@@ -202,7 +202,7 @@ def ci_base_input_state(repo_root: Path, environ: dict[str, str], name: str) -> 
 
 
 def build_ci_missing_base_message(
-    prefix: str, repo_root: Path, environ: dict[str, str]
+    repo_root: Path, environ: dict[str, str], prefix: str = ""
 ) -> str:
     """Return the diagnostic callers print when CI resolves no base.
 
@@ -215,7 +215,7 @@ def build_ci_missing_base_message(
     that CI ignores ``GITHUB_BASE_REF`` and default-branch refs, and
     that the run refuses to compare the working tree with ``HEAD``.
     It validates no input syntax and suggests no fetch. *prefix* is
-    prepended to the message.
+    prepended to the message. It defaults to ``""``.
     """
     event = environ.get("GITHUB_EVENT_NAME", "").strip()
     if event:
