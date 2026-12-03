@@ -37,7 +37,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         self.root = Path(temporary_directory.name)
         self.harness_dir = self.root / ".fullsend" / "harness"
         self.harness_dir.mkdir(parents=True)
-        self.path = self.harness_dir / "review.yaml"
+        self.path = self.harness_dir / "code.yaml"
 
     def write_harness(self, content: str) -> Path:
         """Write one harness entry and return its path."""
@@ -48,7 +48,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Accept a pinned base without making a network request."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'---\nbase: "{base}" \t\n\ntimeout_minutes: 5\n')
 
@@ -61,7 +61,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Accept prerelease and build metadata in a pinned base URL."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/"
-            "v1.2.3-rc.1+build.2/harness/review.yaml#sha256=" + "a" * 64
+            "v1.2.3-rc.1+build.2/harness/code.yaml#sha256=" + "a" * 64
         )
 
         pinned = checker.parse_pinned_base(base)
@@ -93,28 +93,28 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject non-pinned URLs and unsafe repository paths."""
         invalid_urls = (
             "http://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64,
+            "harness/code.yaml#sha256=" + "a" * 64,
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/../review.yaml#sha256=" + "a" * 64,
-            "https://example.com/fullsend-ai/agents/v1.2.3/review.yaml#sha256="
+            "harness/../code.yaml#sha256=" + "a" * 64,
+            "https://example.com/fullsend-ai/agents/v1.2.3/code.yaml#sha256="
             + "a" * 64,
             (
                 "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-                "harness/review.yaml#sha256=bad-hash"
+                "harness/code.yaml#sha256=bad-hash"
             ),
         )
         for url in invalid_urls:
             with self.subTest(url=url):
                 path = self.write_harness(f'base: "{url}"\n')
                 diagnostic = checker.check_harness_file(path)[0]
-                self.assertIn("review.yaml", diagnostic)
+                self.assertIn("code.yaml", diagnostic)
                 self.assertIn("base", diagnostic)
 
     def test_noncanonical_base_key_and_value_quoting_are_rejected(self) -> None:
         """Reject base entries that do not use canonical YAML quoting."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         entries = (
             f"base: {base}\n",
@@ -131,7 +131,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject comments after the quoted base scalar."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}" # pinned upstream file\n')
 
@@ -143,7 +143,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject uppercase characters in the SHA-256 fragment."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "A" * 64
+            "harness/code.yaml#sha256=" + "A" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
 
@@ -161,14 +161,14 @@ class HarnessIntegrityTests(unittest.TestCase):
 
         diagnostic = checker.check_harness_file(path)[0]
 
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
         self.assertIn("missing top-level base entry", diagnostic)
 
     def test_duplicate_base_entries_are_rejected(self) -> None:
         """Reject duplicate top-level base entries with line numbers."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\nbase: "{base}"\n')
 
@@ -183,7 +183,7 @@ class HarnessIntegrityTests(unittest.TestCase):
 
         diagnostic = checker.check_harness_file(path)[0]
 
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
         self.assertIn("base value must be one YAML scalar", diagnostic)
 
     def test_online_hash_matches_exact_response_bytes(self) -> None:
@@ -192,7 +192,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         digest = hashlib.sha256(response_bytes).hexdigest()
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + digest
+            "harness/code.yaml#sha256=" + digest
         )
         path = self.write_harness(f'base: "{base}"\n')
         fetch_url = base.rsplit("#", maxsplit=1)[0]
@@ -219,7 +219,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Report when fetched bytes do not match the pinned digest."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "0" * 64
+            "harness/code.yaml#sha256=" + "0" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
         fetch_url = base.rsplit("#", maxsplit=1)[0]
@@ -231,14 +231,14 @@ class HarnessIntegrityTests(unittest.TestCase):
             )
             diagnostic = checker.check_harness_file(path, online=True)[0]
 
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
         self.assertIn("SHA-256 mismatch", diagnostic)
 
     def test_online_fetch_failure_fails(self) -> None:
         """Report fetch failures without exposing underlying URLs."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
         raw_error = "network unavailable at https://example.com/private-target"
@@ -247,7 +247,7 @@ class HarnessIntegrityTests(unittest.TestCase):
             build_opener.return_value.open.side_effect = URLError(raw_error)
             diagnostic = checker.check_harness_file(path, online=True)[0]
 
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
         self.assertIn("failed to fetch", diagnostic)
         self.assertNotIn(raw_error, diagnostic)
         self.assertNotIn("https://example.com", diagnostic)
@@ -256,7 +256,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject response bodies larger than the configured size limit."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
 
@@ -277,7 +277,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject redirects before urllib can issue a request to their target."""
         source_url = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml"
+            "harness/code.yaml"
         )
         target_url = "https://example.com/private-redirect-target"
         handler = checker._NoRedirectHandler()
@@ -308,7 +308,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Report redirect failures with their static sanitized message."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
 
@@ -326,7 +326,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Reject and safely report a response from a different URL."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
         redirected_url = "https://example.com/private-redirect-target"
@@ -342,14 +342,14 @@ class HarnessIntegrityTests(unittest.TestCase):
             "final response URL is missing or differs from pinned base URL",
             diagnostic,
         )
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
         self.assertNotIn(redirected_url, diagnostic)
 
     def test_online_missing_final_response_url_fails(self) -> None:
         """Reject responses that do not expose a final URL."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
 
@@ -358,13 +358,13 @@ class HarnessIntegrityTests(unittest.TestCase):
             diagnostic = checker.check_harness_file(path, online=True)[0]
 
         self.assertIn("final response URL", diagnostic)
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
 
     def test_online_non_string_final_response_url_fails(self) -> None:
         """Reject non-string final URLs even when a URL attribute is present."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         fetch_url = base.rsplit("#", maxsplit=1)[0]
         path = self.write_harness(f'base: "{base}"\n')
@@ -376,13 +376,13 @@ class HarnessIntegrityTests(unittest.TestCase):
             diagnostic = checker.check_harness_file(path, online=True)[0]
 
         self.assertIn("final response URL", diagnostic)
-        self.assertIn("review.yaml", diagnostic)
+        self.assertIn("code.yaml", diagnostic)
 
     def test_online_response_read_deadline_fails(self) -> None:
         """Fail when reading the response exceeds the total deadline."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         path = self.write_harness(f'base: "{base}"\n')
         current_time = [0.0]
@@ -421,7 +421,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Validate discovered YAML and YML files offline by default."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         self.write_harness(f'base: "{base}"\n')
         (self.harness_dir / "included.yml").write_text(
@@ -446,7 +446,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Keep CI-only verification offline unless CI is exactly true."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         self.write_harness(f'base: "{base}"\n')
         stdout = io.StringIO()
@@ -467,7 +467,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Keep CI-only verification offline when CI is not defined."""
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + "a" * 64
+            "harness/code.yaml#sha256=" + "a" * 64
         )
         self.write_harness(f'base: "{base}"\n')
         stdout = io.StringIO()
@@ -492,7 +492,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         digest = hashlib.sha256(response_bytes).hexdigest()
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + digest
+            "harness/code.yaml#sha256=" + digest
         )
         self.write_harness(f'base: "{base}"\n')
         fetch_url = base.rsplit("#", maxsplit=1)[0]
@@ -525,7 +525,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         digest = hashlib.sha256(response_bytes).hexdigest()
         base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
-            "harness/review.yaml#sha256=" + digest
+            "harness/code.yaml#sha256=" + digest
         )
         self.write_harness(f'base: "{base}"\n')
         fetch_url = base.rsplit("#", maxsplit=1)[0]
@@ -546,6 +546,789 @@ class HarnessIntegrityTests(unittest.TestCase):
         opener.open.assert_called_once_with(
             fetch_url,
             timeout=checker.NETWORK_TIMEOUT_SECONDS,
+        )
+
+
+class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        """Create an isolated repo root with a synthetic taxonomy.go."""
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name)
+        self.harness_dir = self.root / ".fullsend" / "harness"
+        self.harness_dir.mkdir(parents=True)
+        self.path = self.harness_dir / "review.yaml"
+        self.taxonomy_path = (
+            self.root / "validator" / "internal" / "taxonomy" / "taxonomy.go"
+        )
+
+    def write_harness(self, content: str, filename: str = "review.yaml") -> Path:
+        """Write one harness entry and return its path."""
+        target_path = self.harness_dir / filename
+        target_path.write_text(content, encoding="utf-8")
+        return target_path
+
+    def write_taxonomy(self) -> None:
+        """Write a small, deterministic taxonomy.go fixture."""
+        self.taxonomy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.taxonomy_path.write_text(
+            "package taxonomy\n\n"
+            "var specificationExact = map[string]bool{\n"
+            '\t"Vision.md":       true,\n'
+            '\t"Architecture.md": true,\n'
+            "}\n\n"
+            'var specificationPrefixes = []string{"spec/"}\n\n'
+            "var processExact = map[string]bool{\n"
+            '\t"AGENTS.md": true,\n'
+            "}\n\n"
+            "var processPrefixes = []string{\n"
+            '\t"docs/",\n'
+            '\t".fullsend/",\n'
+            "}\n",
+            encoding="utf-8",
+        )
+
+    # The taxonomy fixture above contributes Vision.md, Architecture.md,
+    # spec/, AGENTS.md, docs/, and .fullsend/; checker.py additionally
+    # requires .cursor/, .pi/, .codex/, CODEOWNERS, .gitattributes, and
+    # .pre-commit-config.yaml (ADDITIONAL_REQUIRED_PROTECTED_PATHS), which
+    # taxonomy.go does not yet classify.
+    COMPLETE_PATHS = (
+        "Vision.md,Architecture.md,spec/,AGENTS.md,docs/,.fullsend/,"
+        ".cursor/,.pi/,.codex/,CODEOWNERS,.gitattributes,"
+        ".pre-commit-config.yaml"
+    )
+
+    def test_review_yaml_with_complete_taxonomy_passes(self) -> None:
+        """A path list covering every required taxonomy prefix passes."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            f'env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual([], diagnostics)
+
+    def test_review_yaml_missing_required_taxonomy_path_fails(self) -> None:
+        """Omitting a required taxonomy path (e.g. docs/) fails with its name."""
+        self.write_taxonomy()
+        missing_paths = self.COMPLETE_PATHS.replace("docs/,", "")
+        path = self.write_harness(
+            f'env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: "{missing_paths}"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("missing required taxonomy path", diagnostics[0])
+        self.assertIn("docs/", diagnostics[0])
+
+    def test_review_yaml_with_disallowed_implementation_path_fails(self) -> None:
+        """Including an Implementation-class directory fails with its name."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            "env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: "
+            f'"{self.COMPLETE_PATHS},scripts/"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("must not include Implementation-class path", diagnostics[0])
+        self.assertIn("scripts/", diagnostics[0])
+
+    def test_review_yaml_malformed_or_empty_protected_paths_fails(self) -> None:
+        """An empty or unquoted REVIEW_PROTECTED_PATHS value fails."""
+        self.write_taxonomy()
+
+        empty_path = self.write_harness(
+            'env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: ""\n'
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(empty_path)
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("must not be empty", diagnostics[0])
+
+        unquoted_path = self.write_harness(
+            "env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: docs/,spec/\n"
+        )
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.parse_review_protected_paths_entries(
+                unquoted_path.read_text(encoding="utf-8")
+            )
+        self.assertIn("must be double-quoted", str(error.exception))
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(unquoted_path)
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("must be double-quoted", diagnostics[0])
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            file_diagnostics = checker.check_harness_file(unquoted_path)
+        self.assertTrue(
+            any("must be double-quoted" in diag for diag in file_diagnostics)
+        )
+
+    def test_anchor_and_alias_entries_both_validated(self) -> None:
+        """Validate every entry, resolving a YAML alias to its anchor value."""
+        self.write_taxonomy()
+        missing_paths = self.COMPLETE_PATHS.replace("docs/,", "")
+        path = self.write_harness(
+            "env:\n"
+            "  sandbox:\n"
+            "    REVIEW_PROTECTED_PATHS: &review_protected_paths "
+            f'"{missing_paths}"  # yamllint disable-line rule:line-length\n'
+            "  runner:\n"
+            "    REVIEW_PROTECTED_PATHS: *review_protected_paths\n"
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(2, len(diagnostics))
+        for diagnostic in diagnostics:
+            self.assertIn("docs/", diagnostic)
+
+    def test_undefined_alias_is_rejected(self) -> None:
+        """Reject an alias with no prior anchor definition."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            "env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: *never_defined\n"
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("undefined anchor", diagnostics[0])
+
+    def test_no_review_protected_paths_key_skips_taxonomy_entirely(self) -> None:
+        """A harness file without the key never reads taxonomy.go."""
+        # Deliberately no write_taxonomy() call: taxonomy.go does not exist.
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(
+            f'base: "{base}"\n',
+            filename="code.yaml",
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual([], diagnostics)
+
+    def test_review_yaml_missing_protected_paths_key_fails(self) -> None:
+        """A review harness file without REVIEW_PROTECTED_PATHS fails."""
+        # Deliberately no write_taxonomy() call: fails without needing taxonomy.go.
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/harness/review.yaml#sha256=b158867d03fd8f35f40f6fcd9ff75405abc8c0d5cf72f0cc8a0900f5d58439ea"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("missing required REVIEW_PROTECTED_PATHS", diagnostics[0])
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            file_diagnostics = checker.check_harness_file(path)
+
+        self.assertEqual(1, len(file_diagnostics))
+        self.assertIn("missing required REVIEW_PROTECTED_PATHS", file_diagnostics[0])
+
+    def test_missing_taxonomy_file_reports_diagnostic(self) -> None:
+        """Report a diagnostic when taxonomy.go cannot be read."""
+        # Deliberately no write_taxonomy() call.
+        path = self.write_harness(
+            f'env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("taxonomy.go", diagnostics[0])
+
+    def test_check_harness_file_combines_base_and_protected_paths_diagnostics(
+        self,
+    ) -> None:
+        """Report both a bad base entry and a protected-paths violation."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            'base: "not a pinned URL"\n'
+            "env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: "
+            f'"{self.COMPLETE_PATHS},scripts/"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_harness_file(path)
+
+        self.assertEqual(2, len(diagnostics))
+        self.assertIn("base must be", diagnostics[0])
+        self.assertIn("must not include Implementation-class path", diagnostics[1])
+
+    def test_taxonomy_extract_ignores_comments(self) -> None:
+        """Comments in taxonomy.go containing quoted strings are ignored."""
+        self.taxonomy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.taxonomy_path.write_text(
+            "package taxonomy\n\n"
+            '// "LineComment.md" is not a path\n'
+            "var specificationExact = map[string]bool{\n"
+            '\t"Vision.md":       true, // "ExcludedLine.md"\n'
+            '\t/* "ExcludedBlock.md" */ "Architecture.md": true,\n'
+            "}\n\n"
+            'var specificationPrefixes = []string{"spec/"}\n\n'
+            "var processExact = map[string]bool{\n"
+            '\t"AGENTS.md": true,\n'
+            "}\n\n"
+            "var processPrefixes = []string{\n"
+            '\t"docs/",\n'
+            '\t".fullsend/",\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            paths = checker.load_taxonomy_protected_paths()
+
+        self.assertIn("Vision.md", paths)
+        self.assertIn("Architecture.md", paths)
+        self.assertNotIn("LineComment.md", paths)
+        self.assertNotIn("ExcludedLine.md", paths)
+        self.assertNotIn("ExcludedBlock.md", paths)
+
+    def test_taxonomy_extract_rejects_nested_braces(self) -> None:
+        """A taxonomy variable with nested braces raises HarnessIntegrityError."""
+        self.taxonomy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.taxonomy_path.write_text(
+            "package taxonomy\n\n"
+            "var specificationExact = map[string]Entry{\n"
+            '\t"Vision.md": {Name: "a"},\n'
+            '\t"Architecture.md": {Name: "b"},\n'
+            "}\n\n"
+            'var specificationPrefixes = []string{"spec/"}\n\n'
+            'var processExact = map[string]bool{"AGENTS.md": true}\n\n'
+            'var processPrefixes = []string{"docs/"}\n',
+            encoding="utf-8",
+        )
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            self.assertRaises(checker.HarnessIntegrityError) as error,
+        ):
+            checker.load_taxonomy_protected_paths()
+
+        self.assertIn("unexpected nested brace", str(error.exception))
+        self.assertIn("specificationExact", str(error.exception))
+
+    def test_taxonomy_extract_rejects_unbalanced_braces(self) -> None:
+        """A taxonomy variable with unbalanced braces raises HarnessIntegrityError."""
+        self.taxonomy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.taxonomy_path.write_text(
+            "package taxonomy\n\n"
+            "var specificationExact = map[string]bool{\n"
+            '\t"Vision.md": true,\n',
+            encoding="utf-8",
+        )
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            self.assertRaises(checker.HarnessIntegrityError) as error,
+        ):
+            checker.load_taxonomy_protected_paths()
+
+        self.assertIn("unbalanced braces", str(error.exception))
+        self.assertIn("specificationExact", str(error.exception))
+
+    def test_sibling_env_context_missing_protected_paths_fails(self) -> None:
+        """A sibling env context without REVIEW_PROTECTED_PATHS reports a diagnostic."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            "env:\n"
+            "  sandbox:\n"
+            f'    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+            "  runner:\n"
+            '    TIMEOUT_SECONDS: "2700"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(
+            "missing required REVIEW_PROTECTED_PATHS in env.runner",
+            diagnostics[0],
+        )
+
+    def test_sandbox_env_context_missing_protected_paths_fails(self) -> None:
+        """A sandbox context lacking REVIEW_PROTECTED_PATHS when runner has it fails."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            "env:\n"
+            "  sandbox:\n"
+            '    TIMEOUT_SECONDS: "2700"\n'
+            "  runner:\n"
+            f'    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(
+            "missing required REVIEW_PROTECTED_PATHS in env.sandbox",
+            diagnostics[0],
+        )
+
+    def test_additional_env_context_missing_protected_paths_fails(self) -> None:
+        """Any additional context under env lacking REVIEW_PROTECTED_PATHS fails."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            "env:\n"
+            "  sandbox:\n"
+            f'    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+            "  runner:\n"
+            f'    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+            "  worker:\n"
+            '    TIMEOUT_SECONDS: "100"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(
+            "missing required REVIEW_PROTECTED_PATHS in env.worker",
+            diagnostics[0],
+        )
+
+    def test_additional_protected_paths_disjoint_from_taxonomy_fixture(self) -> None:
+        """ADDITIONAL_REQUIRED_PROTECTED_PATHS must stay disjoint from taxonomy fixture."""
+        self.write_taxonomy()
+        with patch.object(checker, "REPO_ROOT", self.root):
+            taxonomy_paths = checker.load_taxonomy_protected_paths()
+        overlap = taxonomy_paths & checker.ADDITIONAL_REQUIRED_PROTECTED_PATHS
+        self.assertEqual(
+            frozenset(),
+            overlap,
+            f"Taxonomy fixture overlaps with additional paths: {overlap}",
+        )
+
+    def test_real_taxonomy_disjoint_from_additional_protected_paths(self) -> None:
+        """The repository's real taxonomy.go must stay disjoint from additional paths."""
+        taxonomy_paths = checker.load_taxonomy_protected_paths()
+        overlap = taxonomy_paths & checker.ADDITIONAL_REQUIRED_PROTECTED_PATHS
+        self.assertEqual(
+            frozenset(),
+            overlap,
+            f"Real taxonomy.go overlaps with additional paths: {overlap}",
+        )
+
+    def test_overlapping_additional_protected_paths_raises(self) -> None:
+        """An overlap between taxonomy.go and additional paths fails loudly."""
+        self.write_taxonomy()
+        overlapping = checker.ADDITIONAL_REQUIRED_PROTECTED_PATHS | {"Vision.md"}
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            patch.object(checker, "ADDITIONAL_REQUIRED_PROTECTED_PATHS", overlapping),
+            self.assertRaises(checker.HarnessIntegrityError) as error,
+        ):
+            checker.required_protected_paths()
+        self.assertIn("duplicates taxonomy.go path(s)", str(error.exception))
+        self.assertIn("Vision.md", str(error.exception))
+
+    def test_real_review_yaml_satisfies_the_real_taxonomy(self) -> None:
+        """The checked-in review.yaml covers the checked-in taxonomy.go."""
+        real_review_yaml = checker.REPO_ROOT / checker.HARNESS_DIRECTORY / "review.yaml"
+
+        diagnostics = checker.check_review_protected_paths(real_review_yaml)
+
+        self.assertEqual([], diagnostics)
+
+    def test_top_level_review_protected_paths_passes(self) -> None:
+        """A top-level (non-env-nested) REVIEW_PROTECTED_PATHS entry passes."""
+        self.write_taxonomy()
+        path = self.write_harness(f'REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n')
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual([], diagnostics)
+
+    def test_top_level_review_protected_paths_missing_path_fails(self) -> None:
+        """A top-level REVIEW_PROTECTED_PATHS missing a required path fails."""
+        self.write_taxonomy()
+        missing_paths = self.COMPLETE_PATHS.replace("docs/,", "")
+        path = self.write_harness(f'REVIEW_PROTECTED_PATHS: "{missing_paths}"\n')
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("missing required taxonomy path", diagnostics[0])
+        self.assertIn("docs/", diagnostics[0])
+
+    def test_check_taxonomy_integrity_reports_diagnostic_on_overlap(self) -> None:
+        """check_taxonomy_integrity reports a diagnostic naming taxonomy.go on overlap."""
+        self.write_taxonomy()
+        overlapping = checker.ADDITIONAL_REQUIRED_PROTECTED_PATHS | {"Vision.md"}
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            patch.object(checker, "ADDITIONAL_REQUIRED_PROTECTED_PATHS", overlapping),
+        ):
+            diagnostics = checker.check_taxonomy_integrity()
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertTrue(diagnostics[0].startswith(str(checker.TAXONOMY_RELATIVE_PATH)))
+        self.assertIn("duplicates taxonomy.go path(s)", diagnostics[0])
+        self.assertIn("Vision.md", diagnostics[0])
+
+    def test_review_harness_basename_variant_requires_protected_paths(self) -> None:
+        """Review harness variants (e.g. review-custom.yaml) require REVIEW_PROTECTED_PATHS."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/harness/review.yaml#sha256='
+            + "a" * 64
+            + '"\n',
+            filename="review-custom.yaml",
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("missing required REVIEW_PROTECTED_PATHS", diagnostics[0])
+
+    def test_discover_harness_files_finds_nested_files(self) -> None:
+        """discover_harness_files finds harness files in subdirectories."""
+        nested_dir = self.harness_dir / "subdir"
+        nested_dir.mkdir(parents=True)
+        nested_file = nested_dir / "review.yaml"
+        nested_file.write_text('base: "foo"\n', encoding="utf-8")
+
+        files = checker.discover_harness_files(self.root)
+        self.assertIn(nested_file, files)
+
+    def test_codeowners_location_tracked(self) -> None:
+        """Confirm on-disk .github/CODEOWNERS is tracked via .github/ taxonomy prefix
+
+        and root-level CODEOWNERS is in ADDITIONAL_REQUIRED_PROTECTED_PATHS.
+        """
+        real_codeowners = checker.REPO_ROOT / ".github" / "CODEOWNERS"
+        self.assertTrue(
+            real_codeowners.is_file(),
+            f"Expected {real_codeowners} to exist on disk; if moved to root, "
+            "ADDITIONAL_REQUIRED_PROTECTED_PATHS already protects bare CODEOWNERS",
+        )
+        self.assertIn("CODEOWNERS", checker.ADDITIONAL_REQUIRED_PROTECTED_PATHS)
+        taxonomy_paths = checker.load_taxonomy_protected_paths()
+        self.assertIn(".github/", taxonomy_paths)
+
+    def test_non_review_filename_pinned_to_review_base_requires_protected_paths(
+        self,
+    ) -> None:
+        """A non-review-named file pinned to review.yaml requires REVIEW_PROTECTED_PATHS."""
+        self.write_taxonomy()
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/review.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(
+            f'base: "{base}"\n',
+            filename="custom-agent.yaml",
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+            file_diagnostics = checker.check_harness_file(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("missing required REVIEW_PROTECTED_PATHS", diagnostics[0])
+        self.assertTrue(
+            any(
+                "missing required REVIEW_PROTECTED_PATHS" in d for d in file_diagnostics
+            )
+        )
+
+    def test_non_review_filename_pinned_to_review_base_with_protected_paths_passes(
+        self,
+    ) -> None:
+        """A non-review-named file pinned to review.yaml with REVIEW_PROTECTED_PATHS passes."""
+        self.write_taxonomy()
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/review.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(
+            f'base: "{base}"\nREVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n',
+            filename="custom-agent.yaml",
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual([], diagnostics)
+
+    def test_non_review_filename_pinned_to_non_review_base_omits_protected_paths(
+        self,
+    ) -> None:
+        """A non-review-named file pinned to code.yaml skips REVIEW_PROTECTED_PATHS."""
+        self.write_taxonomy()
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(
+            f'base: "{base}"\n',
+            filename="custom-agent.yaml",
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual([], diagnostics)
+
+    def test_cli_review_harness_without_taxonomy_fails_closed_in_main(self) -> None:
+        """main() fails closed at the taxonomy gate when review.yaml is present without taxonomy.go."""
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/review.yaml#sha256=" + "a" * 64
+        )
+        self.write_harness(f'base: "{base}"\n', filename="review.yaml")
+        if self.taxonomy_path.exists():
+            self.taxonomy_path.unlink()
+
+        stderr = io.StringIO()
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = checker.main([])
+
+        self.assertEqual(1, result)
+        output = stderr.getvalue()
+        self.assertIn(
+            "ERROR: cannot read validator/internal/taxonomy/taxonomy.go", output
+        )
+        self.assertNotIn("missing required REVIEW_PROTECTED_PATHS", output)
+
+    def test_cli_non_review_harness_skips_taxonomy_gate_in_main(self) -> None:
+        """main() skips the taxonomy gate when no review-like harness file is present."""
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
+        self.write_harness(f'base: "{base}"\n', filename="code.yaml")
+        if self.taxonomy_path.exists():
+            self.taxonomy_path.unlink()
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = checker.main([])
+
+        self.assertEqual(0, result)
+        self.assertIn("Validated 1 harness file(s)", stdout.getvalue())
+        self.assertEqual("", stderr.getvalue())
+
+    def test_flow_style_env_mapping_fails_closed(self) -> None:
+        """A flow-style mapping under env: fails closed with HarnessIntegrityError."""
+        content = 'env: {sandbox: {REVIEW_PROTECTED_PATHS: "docs/"}}\n'
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.parse_review_protected_paths_entries(content)
+        self.assertIn("flow-style or inline values under 'env'", str(error.exception))
+
+        path = self.write_harness(content)
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+        self.assertTrue(
+            any("flow-style or inline values under 'env'" in d for d in diagnostics)
+        )
+
+    def test_flow_style_inside_env_context_fails_closed(self) -> None:
+        """A flow-style context mapping fails closed with HarnessIntegrityError."""
+        content = 'env:\n  sandbox: {REVIEW_PROTECTED_PATHS: "docs/"}\n'
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.parse_review_protected_paths_entries(content)
+        self.assertIn(
+            "flow-style syntax is not supported under 'env'", str(error.exception)
+        )
+
+        path = self.write_harness(content)
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+        self.assertTrue(
+            any(
+                "flow-style syntax is not supported under 'env'" in d
+                for d in diagnostics
+            )
+        )
+
+    def test_tabs_in_yaml_indentation_fails_closed(self) -> None:
+        """Tabs in YAML indentation fail closed with HarnessIntegrityError."""
+        content = 'env:\n\tsandbox:\n\t\tREVIEW_PROTECTED_PATHS: "docs/"\n'
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.parse_review_protected_paths_entries(content)
+        self.assertIn(
+            "tabs are not permitted in YAML indentation", str(error.exception)
+        )
+
+        path = self.write_harness(content)
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+        self.assertTrue(
+            any("tabs are not permitted in YAML indentation" in d for d in diagnostics)
+        )
+
+    def test_unrecognized_structure_under_env_fails_closed(self) -> None:
+        """An unrecognized sequence or key under env: fails closed with HarnessIntegrityError."""
+        content = "env:\n  - sequence item\n"
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.parse_review_protected_paths_entries(content)
+        self.assertIn(
+            "unrecognized or unsupported line under 'env'", str(error.exception)
+        )
+
+        path = self.write_harness(content)
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+        self.assertTrue(
+            any(
+                "unrecognized or unsupported line under 'env'" in d for d in diagnostics
+            )
+        )
+
+    def test_unrecognized_line_under_env_context_fails_closed(self) -> None:
+        """An unrecognized non-colon line under env.<context> fails closed."""
+        content = "env:\n  sandbox:\n    invalid line without colon\n"
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.parse_review_protected_paths_entries(content)
+        self.assertIn("unrecognized line under 'env.sandbox'", str(error.exception))
+
+        path = self.write_harness(content)
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+        self.assertTrue(
+            any("unrecognized line under 'env.sandbox'" in d for d in diagnostics)
+        )
+
+    def test_cli_main_handles_unreadable_file_during_needs_taxonomy_scan(self) -> None:
+        """main() catches OSError when scanning files for taxonomy requirements without crashing."""
+        self.write_taxonomy()
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
+        code_path = self.write_harness(f'base: "{base}"\n', filename="code.yaml")
+
+        class UnreadablePath(type(code_path)):
+            def read_text(self, *args: object, **kwargs: object) -> str:
+                raise PermissionError("simulated permission error")
+
+        unreadable_file = UnreadablePath(code_path)
+        stderr = io.StringIO()
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            patch.object(
+                checker, "discover_harness_files", return_value=[unreadable_file]
+            ),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = checker.main([])
+
+        self.assertEqual(1, result)
+        self.assertIn("cannot read harness YAML (PermissionError)", stderr.getvalue())
+
+    def test_is_review_harness_basename_matches_all_variants(self) -> None:
+        """_is_review_harness_basename recognizes all review harness naming variants."""
+        self.assertTrue(checker._is_review_harness_basename("review.yaml"))
+        self.assertTrue(checker._is_review_harness_basename("review.yml"))
+        self.assertTrue(checker._is_review_harness_basename("REVIEW.YAML"))
+        self.assertTrue(checker._is_review_harness_basename("review-custom.yaml"))
+        self.assertTrue(checker._is_review_harness_basename("review_custom.yml"))
+        self.assertTrue(checker._is_review_harness_basename(".review.yaml"))
+        self.assertTrue(checker._is_review_harness_basename(".review.yml"))
+        self.assertTrue(checker._is_review_harness_basename(".review-custom.yaml"))
+        self.assertFalse(checker._is_review_harness_basename("code.yaml"))
+        self.assertFalse(checker._is_review_harness_basename(".code.yaml"))
+        self.assertFalse(checker._is_review_harness_basename("other-review.yaml"))
+        self.assertFalse(checker._is_review_harness_basename("review.txt"))
+
+    def test_dotfile_review_harness_requires_protected_paths(self) -> None:
+        """A dotfile review harness (e.g. .review.yaml) requires REVIEW_PROTECTED_PATHS."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/harness/review.yaml#sha256='
+            + "a" * 64
+            + '"\n',
+            filename=".review.yaml",
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+            file_diagnostics = checker.check_harness_file(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("missing required REVIEW_PROTECTED_PATHS", diagnostics[0])
+        self.assertTrue(
+            any(
+                "missing required REVIEW_PROTECTED_PATHS" in d for d in file_diagnostics
+            )
+        )
+
+    def test_non_review_filename_with_unparseable_base_fails_closed(self) -> None:
+        """A non-review-named file with an unparseable base fails closed."""
+        path = self.write_harness(
+            'base: "invalid base without sha256"\n',
+            filename="custom-gate.yaml",
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("cannot determine harness role", diagnostics[0])
+
+    def test_taxonomy_unexpected_classification_variable_fails_closed(self) -> None:
+        """Declaring an unexpected classification variable in taxonomy.go fails closed."""
+        self.taxonomy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.taxonomy_path.write_text(
+            "package taxonomy\n\n"
+            'var specificationExact = map[string]bool{"Vision.md": true}\n'
+            'var specificationPrefixes = []string{"spec/"}\n'
+            'var processExact = map[string]bool{"AGENTS.md": true}\n'
+            'var processPrefixes = []string{"docs/"}\n'
+            'var specificationRegexes = []string{"spec/.*"}\n',
+            encoding="utf-8",
+        )
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            self.assertRaises(checker.HarnessIntegrityError) as error,
+        ):
+            checker.load_taxonomy_protected_paths()
+
+        self.assertIn("taxonomy structure mismatch", str(error.exception))
+        self.assertIn(
+            "unexpected classification variable(s): specificationRegexes",
+            str(error.exception),
+        )
+
+    def test_extract_go_string_literals_reports_expected_shape_on_failure(self) -> None:
+        """_extract_go_string_literals explains the expected top-level declaration shape on error."""
+        source = (
+            "package taxonomy\nvar (\n\tspecificationExact = "
+            'map[string]bool{"Vision.md": true}\n)\n'
+        )
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker._extract_go_string_literals(source, "specificationExact")
+
+        self.assertIn(
+            "expected top-level 'var specificationExact = ...{' declaration",
+            str(error.exception),
         )
 
 

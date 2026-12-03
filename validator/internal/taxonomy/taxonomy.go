@@ -23,6 +23,12 @@ const (
 	ClassImplementation Class = "implementation"
 )
 
+// Note: scripts/check_harness_integrity.py extracts paths directly from
+// specificationExact, specificationPrefixes, processExact, and processPrefixes.
+// Maintain each as an individual top-level var declaration with opening brace
+// (var <name> = ...{) so the gate checker can validate harness coverage without
+// requiring the Go toolchain.
+
 // specificationExact lists Specification-class paths matched exactly,
 // root-only.
 var specificationExact = map[string]bool{

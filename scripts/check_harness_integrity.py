@@ -5,6 +5,19 @@ By default this checks local ``.fullsend/harness/*.yaml`` and
 ``.fullsend/harness/*.yml`` entries without network access. Pass ``--online``
 to fetch each pinned raw file and compare its exact response bytes with the
 recorded SHA-256 digest, or ``--online-if-ci`` to do so only when ``CI=true``.
+
+When a harness file sets ``REVIEW_PROTECTED_PATHS`` (mandatory for
+``.fullsend/harness/review.yaml``), this also validates that the configured
+path list covers every Specification- and Process-class path from
+``validator/internal/taxonomy/taxonomy.go`` (the shared taxonomy; see
+ADR-0004), plus the assistant-harness roots and governance files that
+taxonomy does not yet classify, and that it never lists an Implementation-
+class directory such as ``scripts/``.
+
+Paths in ``REVIEW_PROTECTED_PATHS`` must match the exact strings defined
+in the taxonomy and ``ADDITIONAL_REQUIRED_PROTECTED_PATHS`` (including
+trailing slashes for directory prefixes, without leading ``./`` or stray
+whitespace).
 """
 
 from __future__ import annotations
@@ -23,10 +36,57 @@ from time import monotonic
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS_DIRECTORY = Path(".fullsend") / "harness"
+TAXONOMY_RELATIVE_PATH = Path("validator") / "internal" / "taxonomy" / "taxonomy.go"
 NETWORK_TIMEOUT_SECONDS = 10
 NETWORK_READ_DEADLINE_SECONDS = 30
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 RESPONSE_READ_CHUNK_BYTES = 64 * 1024
+
+# Assistant-harness roots and governance files that ``REVIEW_PROTECTED_PATHS``
+# must cover but that ``validator/internal/taxonomy/taxonomy.go`` does not yet
+# classify (issue #689 scope note 1). Keep taxonomy.go the single source of
+# truth for Specification- and Process-class paths; only list paths here that
+# taxonomy.go does not cover, so this set cannot drift from it.
+#
+# Note: "CODEOWNERS" (like ".gitattributes") is required as a forward-looking,
+# defense-in-depth root-path requirement independent of the file's current
+# location at .github/CODEOWNERS. The real repository CODEOWNERS file lives at
+# .github/CODEOWNERS, which is covered by the .github/ Process prefix from
+# taxonomy.go (cross-referenced by test_codeowners_location_tracked in
+# scripts/test_check_harness_integrity.py). Requiring bare "CODEOWNERS" in
+# ADDITIONAL_REQUIRED_PROTECTED_PATHS ensures that if CODEOWNERS is ever moved
+# to or duplicated at the repository root, it remains protected per repository
+# governance policy without requiring a harness update.
+#
+# Note on string matching: entries in REVIEW_PROTECTED_PATHS are matched
+# against taxonomy paths and ADDITIONAL_REQUIRED_PROTECTED_PATHS by exact
+# string equality. Directory prefixes must include the trailing slash (e.g.
+# ".cursor/", not ".cursor") and omit leading "./".
+ADDITIONAL_REQUIRED_PROTECTED_PATHS = frozenset(
+    {
+        ".cursor/",
+        ".pi/",
+        ".codex/",
+        "CODEOWNERS",
+        ".gitattributes",
+        ".pre-commit-config.yaml",
+    }
+)
+
+# Implementation-class directories that must never appear in
+# REVIEW_PROTECTED_PATHS: protecting them would block routine PRs from
+# automated review instead of guarding Specification-class documents.
+DISALLOWED_PROTECTED_PATHS = frozenset({"scripts/", "validator/", "tests/"})
+
+# Variables in taxonomy.go whose string literals make up the Specification-
+# and Process-class path taxonomy (see taxonomy.Classify). Each must be declared
+# as an individual top-level 'var <name> = ...{' declaration in taxonomy.go.
+_TAXONOMY_SET_NAMES = (
+    "specificationExact",
+    "specificationPrefixes",
+    "processExact",
+    "processPrefixes",
+)
 
 _BASE_KEY_CANDIDATE = re.compile(r"^(?P<key>base|\"base\"|'base')(?=[: \t]|$)")
 _BASE_ENTRY = re.compile(r"base:[ \t]*(?P<value>.*)")
@@ -37,6 +97,19 @@ _PINNED_BASE_URL = re.compile(
     r"(?P<path>[^?#]+)#sha256=(?P<sha256>[0-9a-f]{64})"
 )
 _SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+
+_REVIEW_HARNESS_BASENAMES = frozenset({"review.yaml", "review.yml"})
+_REVIEW_PROTECTED_PATHS_KEY = "REVIEW_PROTECTED_PATHS"
+_REVIEW_PROTECTED_PATHS_LINE = re.compile(
+    r"^[ \t]*REVIEW_PROTECTED_PATHS:[ \t]*(?P<rest>.*)$"
+)
+_TOP_LEVEL_KEY = re.compile(r"^(?P<key>[A-Za-z0-9_-]+):[ \t]*(?:#.*)?$")
+_MAPPING_KEY = re.compile(r"^(?P<indent>[ \t]+)(?P<key>[A-Za-z0-9_-]+):[ \t]*(?:#.*)?$")
+_YAML_ANCHOR_VALUE = re.compile(r"^&(?P<anchor>[A-Za-z0-9_-]+)[ \t]+(?P<value>.*)$")
+_YAML_ALIAS_VALUE = re.compile(r"^\*(?P<alias>[A-Za-z0-9_-]+)[ \t]*(?:#.*)?$")
+_ENV_VAR_LINE = re.compile(
+    r"^[ ]+(?P<key>[A-Za-z0-9_-]+):(?:[ \t]+(?P<value>.*)|[ \t]*(?:#.*)?)$"
+)
 
 
 class HarnessIntegrityError(ValueError):
@@ -77,6 +150,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 class PinnedBase:
     fetch_url: str
     expected_sha256: str
+    base_path: str = ""
 
 
 def parse_pinned_base(value: str) -> PinnedBase:
@@ -100,6 +174,7 @@ def parse_pinned_base(value: str) -> PinnedBase:
     return PinnedBase(
         fetch_url=value[: value.rfind("#")],
         expected_sha256=match.group("sha256"),
+        base_path=path,
     )
 
 
@@ -130,17 +205,8 @@ def _decode_base_scalar(raw_value: str) -> str:
     return decoded
 
 
-def load_pinned_base(path: Path) -> PinnedBase:
-    """Read one explicit top-level ``base`` scalar from a harness YAML file."""
-    # shortcut: only simple one-line top-level scalars are parsed, upgrade if
-    # the harness format permits flow-style or complex base nodes.
-    try:
-        content = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError) as error:
-        raise HarnessIntegrityError(
-            f"cannot read harness YAML ({type(error).__name__})"
-        ) from None
-
+def parse_pinned_base_from_content(content: str) -> PinnedBase:
+    """Read one explicit top-level ``base`` scalar from harness YAML content."""
     entries: list[tuple[int, str]] = []
     for line_number, line in enumerate(content.splitlines(), start=1):
         key_match = _BASE_KEY_CANDIDATE.match(line)
@@ -173,11 +239,505 @@ def load_pinned_base(path: Path) -> PinnedBase:
         raise HarnessIntegrityError(f"line {line_number}: {error}") from error
 
 
+def load_pinned_base(path: Path) -> PinnedBase:
+    """Read one explicit top-level ``base`` scalar from a harness YAML file."""
+    # shortcut: only simple one-line top-level scalars are parsed, upgrade if
+    # the harness format permits flow-style or complex base nodes.
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        raise HarnessIntegrityError(
+            f"cannot read harness YAML ({type(error).__name__})"
+        ) from None
+    return parse_pinned_base_from_content(content)
+
+
 def _display_path(path: Path) -> str:
     try:
         return path.relative_to(REPO_ROOT).as_posix()
     except ValueError:
         return path.as_posix()
+
+
+@dataclass(frozen=True)
+class ReviewProtectedPathsEntry:
+    """One resolved ``REVIEW_PROTECTED_PATHS`` assignment in a harness file."""
+
+    line_number: int
+    paths: frozenset[str]
+    context: str | None = None
+
+
+def _decode_review_protected_paths_scalar(raw_value: str) -> str:
+    """Decode a double-quoted ``REVIEW_PROTECTED_PATHS`` scalar.
+
+    Unlike ``_decode_base_scalar``, a trailing ``#`` line comment (e.g.
+    ``# yamllint disable-line rule:line-length``) is allowed after the
+    closing quote.
+    """
+    value = raw_value.strip()
+    if not value:
+        raise HarnessIntegrityError(f"{_REVIEW_PROTECTED_PATHS_KEY} has no value")
+    if not value.startswith('"'):
+        raise HarnessIntegrityError(
+            f"{_REVIEW_PROTECTED_PATHS_KEY} value must be double-quoted"
+        )
+    try:
+        decoded, end = json.JSONDecoder().raw_decode(value)
+    except json.JSONDecodeError as error:
+        raise HarnessIntegrityError(
+            f"malformed double-quoted {_REVIEW_PROTECTED_PATHS_KEY} value"
+        ) from error
+    if not isinstance(decoded, str):
+        raise HarnessIntegrityError(
+            f"{_REVIEW_PROTECTED_PATHS_KEY} value must be a string"
+        )
+    if "\\" in value[:end]:
+        raise HarnessIntegrityError(
+            f"{_REVIEW_PROTECTED_PATHS_KEY} value must use literal characters"
+        )
+    suffix = value[end:].strip()
+    if suffix and not suffix.startswith("#"):
+        raise HarnessIntegrityError(
+            f"{_REVIEW_PROTECTED_PATHS_KEY} value must be one YAML scalar"
+        )
+    return decoded
+
+
+def _has_flow_syntax(line: str) -> bool:
+    """Return True if line contains '{' or '}' outside quoted strings and comments."""
+    in_double = False
+    in_single = False
+    escape = False
+    for char in line:
+        if escape:
+            escape = False
+            continue
+        if char == "\\" and in_double:
+            escape = True
+            continue
+        if char == '"' and not in_single:
+            in_double = not in_double
+            continue
+        if char == "'" and not in_double:
+            in_single = not in_single
+            continue
+        if not in_double and not in_single:
+            if char == "#":
+                break
+            if char in "{}":
+                return True
+    return False
+
+
+def _is_review_harness_basename(name: str) -> bool:
+    """Return True if the filename indicates a review harness."""
+    lower_name = Path(name).name.lower().lstrip(".")
+    stem = Path(lower_name).stem
+    suffix = Path(name).suffix.lower()
+    return suffix in {".yaml", ".yml"} and (
+        lower_name in _REVIEW_HARNESS_BASENAMES
+        or stem == "review"
+        or stem.startswith(("review-", "review_"))
+    )
+
+
+def _is_review_harness(path: Path, content: str | None = None) -> bool:
+    """Return True if the file or its pinned base URL indicates a review harness."""
+    if _is_review_harness_basename(path.name):
+        return True
+    try:
+        if content is None:
+            content = path.read_text(encoding="utf-8-sig")
+        pinned_base = parse_pinned_base_from_content(content)
+    except (HarnessIntegrityError, OSError, UnicodeError) as error:
+        raise HarnessIntegrityError(
+            f"cannot determine harness role: {error}"
+        ) from error
+    base_filename = Path(pinned_base.base_path).name
+    return _is_review_harness_basename(base_filename)
+
+
+def _parse_harness_yaml_env(
+    content: str,
+) -> tuple[frozenset[str], list[ReviewProtectedPathsEntry]]:
+    """Parse declared env contexts and REVIEW_PROTECTED_PATHS entries, failing closed."""
+    anchors: dict[str, frozenset[str]] = {}
+    entries: list[ReviewProtectedPathsEntry] = []
+    declared_contexts: set[str] = set()
+    top_level: str | None = None
+    context_indent: int | None = None
+    current_context: str | None = None
+
+    for line_number, line in enumerate(content.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped == "---":
+            continue
+        indent_len = len(line) - len(line.lstrip())
+        if "\t" in line[:indent_len]:
+            raise HarnessIntegrityError(
+                f"line {line_number}: tabs are not permitted in YAML indentation"
+            )
+
+        match = _REVIEW_PROTECTED_PATHS_LINE.match(line)
+        if indent_len == 0:
+            if match is not None:
+                top_level = None
+                context_indent = None
+                current_context = None
+            else:
+                if re.match(r"^env:[ \t]*[^#\s]", line) or (
+                    line.startswith("env:") and _has_flow_syntax(line)
+                ):
+                    raise HarnessIntegrityError(
+                        f"line {line_number}: flow-style or inline values under "
+                        f"'env' are not supported"
+                    )
+                top_match = _TOP_LEVEL_KEY.match(line)
+                new_top_level = (
+                    top_match.group("key") if top_match is not None else None
+                )
+                if new_top_level == "env" and top_level == "env":
+                    raise HarnessIntegrityError(
+                        f"line {line_number}: duplicate 'env' block"
+                    )
+                top_level = new_top_level
+                context_indent = None
+                current_context = None
+                continue
+        elif top_level == "env":
+            if _has_flow_syntax(line):
+                raise HarnessIntegrityError(
+                    f"line {line_number}: flow-style syntax is not supported under 'env'"
+                )
+            if context_indent is None:
+                mapping_match = _MAPPING_KEY.match(line)
+                if mapping_match is None:
+                    raise HarnessIntegrityError(
+                        f"line {line_number}: unrecognized or unsupported line under 'env'"
+                    )
+                context_indent = indent_len
+                current_context = mapping_match.group("key")
+                declared_contexts.add(current_context)
+                continue
+            if indent_len == context_indent:
+                mapping_match = _MAPPING_KEY.match(line)
+                if mapping_match is None:
+                    raise HarnessIntegrityError(
+                        f"line {line_number}: unrecognized or unsupported line under 'env'"
+                    )
+                current_context = mapping_match.group("key")
+                declared_contexts.add(current_context)
+                continue
+            if indent_len < context_indent:
+                raise HarnessIntegrityError(
+                    f"line {line_number}: inconsistent indentation under 'env'"
+                )
+            if match is None and _ENV_VAR_LINE.match(line) is None:
+                raise HarnessIntegrityError(
+                    f"line {line_number}: unrecognized line under 'env.{current_context}'"
+                )
+
+        if match is None:
+            continue
+        rest = match.group("rest").strip()
+
+        anchor_match = _YAML_ANCHOR_VALUE.match(rest)
+        alias_match = _YAML_ALIAS_VALUE.match(rest)
+        try:
+            if anchor_match is not None:
+                decoded = _decode_review_protected_paths_scalar(
+                    anchor_match.group("value")
+                )
+                paths = frozenset(
+                    item.strip() for item in decoded.split(",") if item.strip()
+                )
+                anchors[anchor_match.group("anchor")] = paths
+            elif alias_match is not None:
+                anchor_name = alias_match.group("alias")
+                if anchor_name not in anchors:
+                    raise HarnessIntegrityError(
+                        f"{_REVIEW_PROTECTED_PATHS_KEY} references undefined "
+                        f"anchor '{anchor_name}'"
+                    )
+                paths = anchors[anchor_name]
+            else:
+                decoded = _decode_review_protected_paths_scalar(rest)
+                paths = frozenset(
+                    item.strip() for item in decoded.split(",") if item.strip()
+                )
+        except HarnessIntegrityError as error:
+            raise HarnessIntegrityError(f"line {line_number}: {error}") from error
+
+        entries.append(ReviewProtectedPathsEntry(line_number, paths, current_context))
+    return frozenset(declared_contexts), entries
+
+
+def parse_declared_env_contexts(content: str) -> frozenset[str]:
+    """Return the execution context names declared under ``env:``."""
+    contexts, _ = _parse_harness_yaml_env(content)
+    return contexts
+
+
+def parse_review_protected_paths_entries(
+    content: str,
+) -> list[ReviewProtectedPathsEntry]:
+    """Return each resolved ``REVIEW_PROTECTED_PATHS`` entry in a harness file.
+
+    Supports the file's plain double-quoted scalar, YAML-anchor (``&name``),
+    and YAML-alias (``*name``) forms so ``env.sandbox`` and ``env.runner``
+    can share one definition without duplicating the path list. Also supports
+    top-level (non-``env``-nested) declarations.
+
+    Entries must exactly match the taxonomy strings and
+    ``ADDITIONAL_REQUIRED_PROTECTED_PATHS`` (directory prefixes require the
+    trailing slash, and must not include leading ``./``).
+    """
+    _, entries = _parse_harness_yaml_env(content)
+    return entries
+
+
+def _strip_go_comments(source: str) -> str:
+    """Strip Go line (//) and block (/* */) comments outside string literals."""
+    pattern = re.compile(
+        r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\\\"])*\"|`[^`]*`",
+        re.DOTALL,
+    )
+
+    def replacer(match: re.Match[str]) -> str:
+        matched = match.group(0)
+        if matched.startswith("/"):
+            return " "
+        return matched
+
+    return pattern.sub(replacer, source)
+
+
+def _extract_go_string_literals(source: str, var_name: str) -> list[str]:
+    """Return the quoted string literals in one taxonomy.go map or slice.
+
+    Expects an individual top-level declaration in the form:
+        var <var_name> = (map[string]bool|[]string){ ... }
+    This shape is a documented hard requirement of taxonomy.go so the Python
+    gate checker can extract taxonomy paths without requiring the Go toolchain.
+    """
+    cleaned = _strip_go_comments(source)
+    var_pattern = re.compile(rf"\bvar\s+{re.escape(var_name)}\b")
+    if var_pattern.search(cleaned) is None:
+        raise HarnessIntegrityError(
+            f"cannot find 'var {var_name}' in {TAXONOMY_RELATIVE_PATH} "
+            f"(expected top-level 'var {var_name} = ...{{' declaration)"
+        )
+    open_brace_pattern = re.compile(
+        rf"\bvar\s+{re.escape(var_name)}\b(?:(?!\b(?:var|func|const|type)\b).)*?\{{",
+        re.DOTALL,
+    )
+    match = open_brace_pattern.search(cleaned)
+    if match is None:
+        raise HarnessIntegrityError(
+            f"cannot find opening brace for 'var {var_name}' in {TAXONOMY_RELATIVE_PATH} "
+            f"(expected top-level 'var {var_name} = ...{{' declaration)"
+        )
+
+    open_brace_idx = match.end() - 1
+    depth = 1
+    max_depth = 1
+    body_start = open_brace_idx + 1
+    body_end = -1
+    in_string = False
+    escape = False
+    in_raw_string = False
+
+    i = body_start
+    while i < len(cleaned):
+        char = cleaned[i]
+        if in_raw_string:
+            if char == "`":
+                in_raw_string = False
+        elif in_string:
+            if escape:
+                escape = False
+            elif char == "\\":
+                escape = True
+            elif char == '"':
+                in_string = False
+        else:
+            if char == '"':
+                in_string = True
+            elif char == "`":
+                in_raw_string = True
+            elif char == "{":
+                depth += 1
+                max_depth = max(max_depth, depth)
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    body_end = i
+                    break
+        i += 1
+
+    if body_end == -1 or depth != 0:
+        raise HarnessIntegrityError(
+            f"unbalanced braces for {var_name!r} in {TAXONOMY_RELATIVE_PATH}"
+        )
+    if max_depth > 1:
+        raise HarnessIntegrityError(
+            f"unexpected nested brace in {var_name!r} in {TAXONOMY_RELATIVE_PATH}"
+        )
+    body = cleaned[body_start:body_end]
+    return re.findall(r'"((?:[^"\\]|\\.)*)"', body)
+
+
+def load_taxonomy_protected_paths() -> frozenset[str]:
+    """Return every Specification- and Process-class path from taxonomy.go.
+
+    ``validator/internal/taxonomy/taxonomy.go`` is the single source of truth
+    for these classes (ADR-0004); this reads it directly so the Python check
+    cannot drift from the Go taxonomy it mirrors.
+    """
+    path = REPO_ROOT / TAXONOMY_RELATIVE_PATH
+    try:
+        source = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise HarnessIntegrityError(
+            f"cannot read {TAXONOMY_RELATIVE_PATH} ({type(error).__name__})"
+        ) from None
+    paths: set[str] = set()
+    for var_name in _TAXONOMY_SET_NAMES:
+        paths.update(_extract_go_string_literals(source, var_name))
+
+    cleaned = _strip_go_comments(source)
+    declared_vars = set(
+        re.findall(
+            r"\bvar\s+(\w+)\s*=\s*(?:map\[string\]bool|\[\]string)",
+            cleaned,
+        )
+    )
+    expected_vars = set(_TAXONOMY_SET_NAMES)
+    unexpected = sorted(declared_vars - expected_vars)
+    missing = sorted(expected_vars - declared_vars)
+    if unexpected or missing:
+        details = []
+        if unexpected:
+            details.append(
+                f"unexpected classification variable(s): {', '.join(unexpected)}"
+            )
+        if missing:
+            details.append(f"missing classification variable(s): {', '.join(missing)}")
+        raise HarnessIntegrityError(
+            f"{TAXONOMY_RELATIVE_PATH}: taxonomy structure mismatch: {'; '.join(details)}"
+        )
+    return frozenset(paths)
+
+
+def required_protected_paths() -> frozenset[str]:
+    """Return every path ``REVIEW_PROTECTED_PATHS`` must cover."""
+    taxonomy_paths = load_taxonomy_protected_paths()
+    overlap = sorted(taxonomy_paths & ADDITIONAL_REQUIRED_PROTECTED_PATHS)
+    if overlap:
+        raise HarnessIntegrityError(
+            f"ADDITIONAL_REQUIRED_PROTECTED_PATHS duplicates taxonomy.go "
+            f"path(s): {', '.join(overlap)}"
+        )
+    return taxonomy_paths | ADDITIONAL_REQUIRED_PROTECTED_PATHS
+
+
+def check_taxonomy_integrity() -> list[str]:
+    """Validate that taxonomy.go can be loaded and stays disjoint from additional paths.
+
+    Emits a top-level diagnostic naming ``taxonomy.go`` as the source if
+    ``ADDITIONAL_REQUIRED_PROTECTED_PATHS`` duplicates any taxonomy path.
+    """
+    try:
+        load_taxonomy_protected_paths()
+        required_protected_paths()
+    except HarnessIntegrityError as error:
+        message = str(error)
+        if message.startswith(
+            (str(TAXONOMY_RELATIVE_PATH), f"cannot read {TAXONOMY_RELATIVE_PATH}")
+        ):
+            return [message]
+        return [f"{TAXONOMY_RELATIVE_PATH}: {message}"]
+    return []
+
+
+def check_review_protected_paths(path: Path) -> list[str]:
+    """Return diagnostics for ``REVIEW_PROTECTED_PATHS`` taxonomy coverage.
+
+    For review harness files (identified by basename or pinned base URL),
+    ``REVIEW_PROTECTED_PATHS`` is mandatory and its absence is reported as a
+    diagnostic. For other harness files, returns no diagnostics, without
+    reading the taxonomy, when the file does not set ``REVIEW_PROTECTED_PATHS``
+    at all.
+
+    Paths are matched by exact string equality; directory prefixes must include
+    trailing slashes and omit leading ``./``.
+    """
+    display_path = _display_path(path)
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        return [f"{display_path}: cannot read harness YAML ({type(error).__name__})"]
+
+    try:
+        declared_contexts, entries = _parse_harness_yaml_env(content)
+    except HarnessIntegrityError as error:
+        return [f"{display_path}: {error}"]
+    if not entries:
+        try:
+            if _is_review_harness(path, content):
+                return [
+                    f"{display_path}: missing required {_REVIEW_PROTECTED_PATHS_KEY}"
+                ]
+        except HarnessIntegrityError as error:
+            return [f"{display_path}: {error}"]
+        return []
+
+    diagnostics: list[str] = []
+    present_contexts = {entry.context for entry in entries if entry.context is not None}
+    missing_contexts = sorted(declared_contexts - present_contexts)
+    for missing_context in missing_contexts:
+        diagnostics.append(
+            f"{display_path}: missing required {_REVIEW_PROTECTED_PATHS_KEY} "
+            f"in env.{missing_context}"
+        )
+
+    try:
+        required = required_protected_paths()
+    except HarnessIntegrityError as error:
+        message = str(error)
+        if message.startswith(
+            (str(TAXONOMY_RELATIVE_PATH), f"cannot read {TAXONOMY_RELATIVE_PATH}")
+        ):
+            diagnostics.append(message)
+        elif "duplicates taxonomy.go" in message:
+            diagnostics.append(f"{TAXONOMY_RELATIVE_PATH}: {message}")
+        else:
+            diagnostics.append(f"{display_path}: {message}")
+        return diagnostics
+
+    for entry in entries:
+        if not entry.paths:
+            diagnostics.append(
+                f"{display_path}: line {entry.line_number}: "
+                f"{_REVIEW_PROTECTED_PATHS_KEY} must not be empty"
+            )
+            continue
+        missing = sorted(required - entry.paths)
+        if missing:
+            diagnostics.append(
+                f"{display_path}: line {entry.line_number}: "
+                f"{_REVIEW_PROTECTED_PATHS_KEY} is missing required taxonomy "
+                f"path(s): {', '.join(missing)}"
+            )
+        disallowed = sorted(DISALLOWED_PROTECTED_PATHS & entry.paths)
+        if disallowed:
+            diagnostics.append(
+                f"{display_path}: line {entry.line_number}: "
+                f"{_REVIEW_PROTECTED_PATHS_KEY} must not include Implementation-"
+                f"class path(s): {', '.join(disallowed)}"
+            )
+    return diagnostics
 
 
 def _set_response_socket_timeout(response: object, timeout: float) -> None:
@@ -239,13 +799,17 @@ def _response_url(response: object) -> str | None:
 def check_harness_file(path: Path, online: bool = False) -> list[str]:
     """Return file-specific diagnostics for one harness file."""
     display_path = _display_path(path)
+    diagnostics: list[str] = []
     try:
         pinned_base = load_pinned_base(path)
     except HarnessIntegrityError as error:
-        return [f"{display_path}: {error}"]
+        diagnostics.append(f"{display_path}: {error}")
+        pinned_base = None
 
-    if not online:
-        return []
+    diagnostics.extend(check_review_protected_paths(path))
+
+    if pinned_base is None or not online:
+        return diagnostics
 
     try:
         opener = urllib.request.build_opener(_NoRedirectHandler())
@@ -260,30 +824,34 @@ def check_harness_file(path: Path, online: bool = False) -> list[str]:
                 )
             content = _read_response_content(response)
     except _UnexpectedRedirectError as error:
-        return [f"{display_path}: {error}"]
+        diagnostics.append(f"{display_path}: {error}")
+        return diagnostics
     except _ResponseTooLargeError as error:
-        return [f"{display_path}: {error}"]
+        diagnostics.append(f"{display_path}: {error}")
+        return diagnostics
     except _ResponseReadDeadlineError as error:
-        return [f"{display_path}: {error}"]
+        diagnostics.append(f"{display_path}: {error}")
+        return diagnostics
     except TimeoutError:
-        return [f"{display_path}: timed out while fetching pinned base URL"]
+        diagnostics.append(f"{display_path}: timed out while fetching pinned base URL")
+        return diagnostics
     except (OSError, http.client.HTTPException):
-        return [f"{display_path}: failed to fetch pinned base URL"]
+        diagnostics.append(f"{display_path}: failed to fetch pinned base URL")
+        return diagnostics
 
     actual_sha256 = hashlib.sha256(content).hexdigest()
     if actual_sha256 != pinned_base.expected_sha256:
-        diagnostic = (
+        diagnostics.append(
             f"{display_path}: SHA-256 mismatch for pinned base URL "
             f"(expected {pinned_base.expected_sha256}, got {actual_sha256})"
         )
-        return [diagnostic]
-    return []
+    return diagnostics
 
 
 def discover_harness_files(repo_root: Path = REPO_ROOT) -> list[Path]:
-    """Return YAML harness files directly inside the configured directory."""
+    """Return YAML harness files inside the configured harness directory."""
     directory = repo_root / HARNESS_DIRECTORY
-    return sorted((*directory.glob("*.yaml"), *directory.glob("*.yml")))
+    return sorted((*directory.rglob("*.yaml"), *directory.rglob("*.yml")))
 
 
 def check_harness_files(files: Iterable[Path], online: bool = False) -> list[str]:
@@ -309,6 +877,22 @@ def _ci_is_enabled() -> bool:
     except ImportError:  # imported as ``scripts.<module>``
         from scripts.ci import ci_is_enabled
     return ci_is_enabled()
+
+
+def _file_needs_taxonomy(path: Path) -> bool:
+    """Return True if path is a review harness or references REVIEW_PROTECTED_PATHS."""
+    try:
+        content = path.read_text(encoding="utf-8-sig", errors="ignore")
+    except (OSError, UnicodeError):
+        # Treat unreadable files conservatively so taxonomy integrity runs;
+        # check_harness_files will report the read diagnostic.
+        return True
+    try:
+        if _is_review_harness(path, content):
+            return True
+    except HarnessIntegrityError:
+        return True
+    return _REVIEW_PROTECTED_PATHS_KEY in content
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -340,6 +924,14 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+    needs_taxonomy = any(_file_needs_taxonomy(path) for path in files)
+    if needs_taxonomy:
+        taxonomy_diagnostics = check_taxonomy_integrity()
+        if taxonomy_diagnostics:
+            for diagnostic in taxonomy_diagnostics:
+                print(f"ERROR: {diagnostic}", file=sys.stderr)
+            return 1
 
     diagnostics = check_harness_files(files, online=online)
     if diagnostics:
