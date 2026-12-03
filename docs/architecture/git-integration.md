@@ -672,19 +672,22 @@ report is a view of the Finding Ledger.
   `applies_to` and relationship reference resolution, `depends-on` and
   `supersedes` acyclicity, EARS shape, `@req:<ID>` test tags, and parsed
   requirement text immutability against the comparison base.
-- The comparison-based gate jobs run `scripts/select_comparison_base.py`
-  to select the comparison base from the event:
+- The comparison-based gate jobs use `scripts/select_comparison_base.py`
+  and the event inputs to derive their comparison bases:
   - A `pull_request` event uses `pull_request.base.sha`, reduced to its
     merge base with `HEAD`.
   - A `merge_group` event uses `merge_group.base_sha`, reduced to its
     merge base with `HEAD`.
   - A push to the default branch uses `push.before` as the exact
-    previous tip, so a history rewrite cannot hide approved text.
+    previous tip, so a history rewrite cannot hide approved text. The
+    validator compares against this exact tip. The baseline ratchet
+    reduces `push.before` to its merge base with `HEAD`.
   - A push to another branch uses `push.before`, reduced to its merge
-    base with `HEAD`. Because `push.before` is the previous tip of that
-    branch, a later push cannot revise text introduced in an earlier
-    push. The pull request run compares against the approved base and
-    allows revisions before merge.
+    base with `HEAD`. For a fast-forward push, a later push cannot
+    revise text introduced in an earlier push. A force-push can replace
+    the previous tip with divergent history, so the comparison may not
+    include the replaced tip's text. The pull request run compares
+    against the approved base and allows revisions before merge.
   - A `workflow_dispatch` run uses the required `base_sha` input,
     reduced to its merge base with `HEAD`. A dispatched run has no
     event payload, so the operator must supply the base. The operator
