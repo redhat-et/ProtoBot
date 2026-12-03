@@ -8,9 +8,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 if __package__:
     from scripts import generate_evidence_report as generator
@@ -55,6 +57,36 @@ def _association(
         "scenario": scenario,
         "status": status,
     }
+
+
+def _pid_alive(pid: int) -> bool:
+    """Return whether ``pid`` still refers to a live process."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _can_signal_process_groups() -> bool:
+    """Probe whether this host allows process-group (negative-pid) signals.
+
+    Some sandboxes deny ``killpg``/negative-pid ``kill`` outright (even a
+    signal-0 no-op against the caller's own group), independent of target or
+    permissions. A real descendant-cleanup test is meaningless there, so
+    callers should skip rather than report a false failure.
+    """
+    if not generator._SUPPORTS_PROCESS_GROUPS:
+        return False
+    try:
+        os.killpg(os.getpgid(0), 0)
+    except PermissionError:
+        return False
+    except ProcessLookupError:
+        return True
+    return True
 
 
 def _install_fake_git(root: Path, body: str) -> Path:
@@ -440,7 +472,7 @@ class CollectionTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(
-                generator.subprocess, "run", side_effect=OSError("no interpreter")
+                generator.subprocess, "Popen", side_effect=OSError("no interpreter")
             ),
         ):
             associations, collection = generator.collect_associations(
@@ -451,28 +483,47 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual("incomplete", collection["status"])
         self.assertIn("cannot run Gherkin tests", collection["error"])
 
+    @staticmethod
+    def _fake_process(**attrs: object) -> MagicMock:
+        """Return a ``Popen``-shaped mock usable as a context manager."""
+        process = MagicMock()
+        process.__enter__.return_value = process
+        process.__exit__.return_value = False
+        for name, value in attrs.items():
+            setattr(process, name, value)
+        return process
+
     def test_wrapper_run_uses_timeout_and_utf8_replacement(self) -> None:
-        completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        process = self._fake_process(returncode=0)
+        process.communicate.return_value = ("", "")
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(generator, "_GHERKIN_TIMEOUT_SECONDS", 7),
-            patch.object(generator.subprocess, "run", return_value=completed) as run,
+            patch.object(generator.subprocess, "Popen", return_value=process) as popen,
         ):
             generator.collect_associations(Path(tmp), "features")
 
-        kwargs = run.call_args.kwargs
-        self.assertEqual(7, kwargs["timeout"])
-        self.assertEqual("utf-8", kwargs["encoding"])
-        self.assertEqual("replace", kwargs["errors"])
+        popen_kwargs = popen.call_args.kwargs
+        self.assertEqual("utf-8", popen_kwargs["encoding"])
+        self.assertEqual("replace", popen_kwargs["errors"])
+        self.assertEqual(
+            generator._SUPPORTS_PROCESS_GROUPS,
+            popen_kwargs["start_new_session"],
+        )
+        communicate_kwargs = process.communicate.call_args.kwargs
+        self.assertEqual(7, communicate_kwargs["timeout"])
 
-    def test_wrapper_timeout_is_incomplete(self) -> None:
+    def test_wrapper_timeout_kills_the_process_group(self) -> None:
+        process = self._fake_process(pid=4242)
+        process.communicate.side_effect = [
+            subprocess.TimeoutExpired("wrapper", 120),
+            ("", ""),
+        ]
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.object(
-                generator.subprocess,
-                "run",
-                side_effect=subprocess.TimeoutExpired("wrapper", 120),
-            ),
+            patch.object(generator.subprocess, "Popen", return_value=process),
+            patch.object(generator.os, "getpgid", return_value=4242) as getpgid,
+            patch.object(generator.os, "killpg") as killpg,
         ):
             associations, collection = generator.collect_associations(
                 Path(tmp), "features"
@@ -481,6 +532,144 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual([], associations)
         self.assertEqual("incomplete", collection["status"])
         self.assertIn("cannot run Gherkin tests", collection["error"])
+        getpgid.assert_called_once_with(4242)
+        killpg.assert_called_once_with(4242, generator.signal.SIGKILL)
+        self.assertEqual(2, process.communicate.call_count)
+        first_call, second_call = process.communicate.call_args_list
+        self.assertEqual(120, first_call.kwargs.get("timeout"))
+        self.assertEqual(
+            generator._POST_KILL_TIMEOUT_SECONDS,
+            second_call.kwargs.get("timeout"),
+        )
+
+    def test_wrapper_timeout_falls_back_to_single_kill_when_group_signal_denied(
+        self,
+    ) -> None:
+        for exc in (
+            PermissionError("denied"),
+            ProcessLookupError("no such process"),
+            OSError("other error"),
+        ):
+            with self.subTest(exc=exc):
+                process = self._fake_process(pid=4242)
+                process.communicate.side_effect = [
+                    subprocess.TimeoutExpired("wrapper", 120),
+                    ("", ""),
+                ]
+                with (
+                    tempfile.TemporaryDirectory() as tmp,
+                    patch.object(generator.subprocess, "Popen", return_value=process),
+                    patch.object(generator.os, "getpgid", return_value=4242),
+                    patch.object(generator.os, "killpg", side_effect=exc),
+                ):
+                    associations, collection = generator.collect_associations(
+                        Path(tmp), "features"
+                    )
+
+                self.assertEqual([], associations)
+                self.assertEqual("incomplete", collection["status"])
+                self.assertIn("cannot run Gherkin tests", collection["error"])
+                process.kill.assert_called_once()
+                self.assertEqual(2, process.communicate.call_count)
+                first_call, second_call = process.communicate.call_args_list
+                self.assertEqual(120, first_call.kwargs.get("timeout"))
+                self.assertEqual(
+                    generator._POST_KILL_TIMEOUT_SECONDS,
+                    second_call.kwargs.get("timeout"),
+                )
+
+    def test_wrapper_timeout_descendant_pipe_hang_completes_within_bound(
+        self,
+    ) -> None:
+        stdout_pipe = MagicMock()
+        stderr_pipe = MagicMock()
+        process = self._fake_process(
+            pid=4242,
+            stdout=stdout_pipe,
+            stderr=stderr_pipe,
+        )
+
+        def fake_communicate(*args: Any, **kwargs: Any) -> tuple[str, str]:
+            if process.communicate.call_count == 1:
+                raise subprocess.TimeoutExpired("wrapper", kwargs["timeout"])
+            self.assertEqual(
+                generator._POST_KILL_TIMEOUT_SECONDS, kwargs.get("timeout")
+            )
+            raise subprocess.TimeoutExpired("wrapper", kwargs["timeout"])
+
+        process.communicate.side_effect = fake_communicate
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(generator.subprocess, "Popen", return_value=process),
+            patch.object(generator.os, "getpgid", return_value=4242),
+            patch.object(generator.os, "killpg", side_effect=PermissionError("denied")),
+        ):
+            associations, collection = generator.collect_associations(
+                Path(tmp), "features"
+            )
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("cannot run Gherkin tests", collection["error"])
+        process.kill.assert_called_once()
+        self.assertEqual(2, process.communicate.call_count)
+        stdout_pipe.close.assert_called_once()
+        stderr_pipe.close.assert_called_once()
+
+    def test_wrapper_timeout_kills_single_process_when_process_groups_unsupported(
+        self,
+    ) -> None:
+        process = self._fake_process(pid=4242)
+        process.communicate.side_effect = [
+            subprocess.TimeoutExpired("wrapper", 120),
+            ("", ""),
+        ]
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(generator, "_SUPPORTS_PROCESS_GROUPS", False),
+            patch.object(generator.subprocess, "Popen", return_value=process) as popen,
+            patch.object(generator.os, "getpgid") as getpgid,
+            patch.object(generator.os, "killpg") as killpg,
+        ):
+            associations, collection = generator.collect_associations(
+                Path(tmp), "features"
+            )
+
+        self.assertEqual([], associations)
+        self.assertEqual("incomplete", collection["status"])
+        self.assertIn("cannot run Gherkin tests", collection["error"])
+        self.assertFalse(popen.call_args.kwargs["start_new_session"])
+        getpgid.assert_not_called()
+        killpg.assert_not_called()
+        process.kill.assert_called_once()
+        self.assertEqual(2, process.communicate.call_count)
+        first_call, second_call = process.communicate.call_args_list
+        self.assertEqual(120, first_call.kwargs.get("timeout"))
+        self.assertEqual(
+            generator._POST_KILL_TIMEOUT_SECONDS,
+            second_call.kwargs.get("timeout"),
+        )
+
+    def test_wrapper_keyboard_interrupt_kills_process_group_and_reaps_wrapper(
+        self,
+    ) -> None:
+        process = self._fake_process(pid=4242)
+        process.communicate.side_effect = KeyboardInterrupt
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(generator.subprocess, "Popen", return_value=process),
+            patch.object(generator.os, "getpgid", return_value=4242) as getpgid,
+            patch.object(generator.os, "killpg") as killpg,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            generator.collect_associations(Path(tmp), "features")
+
+        getpgid.assert_called_once_with(4242)
+        killpg.assert_called_once_with(4242, generator.signal.SIGKILL)
+        process.wait.assert_called_once()
+        self.assertEqual(1, process.communicate.call_count)
+        self.assertEqual(120, process.communicate.call_args.kwargs.get("timeout"))
 
     def test_slow_wrapper_is_killed_at_the_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -495,6 +684,40 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual([], associations)
         self.assertEqual("incomplete", collection["status"])
         self.assertIn("cannot run Gherkin tests", collection["error"])
+
+    @unittest.skipUnless(
+        _can_signal_process_groups(),
+        "process-group signaling is unavailable in this sandbox",
+    )
+    def test_wrapper_descendant_is_terminated_at_the_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pid_path = root / "child.pid"
+            self._fake_wrapper(
+                root,
+                "import subprocess\n"
+                "import sys\n"
+                "import time\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                f"pathlib.Path({str(pid_path)!r}).write_text(str(child.pid))\n"
+                "time.sleep(30)\n",
+            )
+
+            with patch.object(generator, "_GHERKIN_TIMEOUT_SECONDS", 1):
+                associations, collection = generator.collect_associations(
+                    root, "features"
+                )
+
+            self.assertEqual([], associations)
+            self.assertEqual("incomplete", collection["status"])
+
+            child_pid = int(pid_path.read_text())
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and _pid_alive(child_pid):
+                time.sleep(0.05)
+            self.assertFalse(
+                _pid_alive(child_pid), "child process survived the timeout"
+            )
 
     def test_invalid_utf8_wrapper_output_is_decoded_with_replacement(self) -> None:
         valid = json.dumps([_association("REQ-A-00001", "passed", "passes")])
