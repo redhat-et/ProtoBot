@@ -880,9 +880,11 @@ negative fixture and placement are:
 | --- | --- | --- | --- |
 | `check-portable-null-device` | `test-check-portable-null-device` | `scripts/nulldevice/main_test.go:97` | `os.DevNull` |
 
-The checker runs the Go toolchain, so both `check-portable-null-device` and its
-test hooks move from the gate configuration to the CI configuration under
-Cause 2 of the placement rule:
+The checker runs the Go toolchain, so `check-portable-null-device` and
+`test-check-portable-null-device` move from the gate configuration to the CI
+configuration under Cause 2 of the placement rule. The new
+`test-check-portable-null-device-wrapper` hook starts in the CI configuration
+under the same cause:
 
 | Hook | Placement | Cause |
 | --- | --- | --- |
@@ -893,7 +895,8 @@ Cause 2 of the placement rule:
 The `test-check-portable-null-device-wrapper` hook runs
 `scripts/test_check_portable_null_device.py`, which also runs the checker
 end to end. This amendment references `.pre-commit-config.yaml`,
-`.github/pre-commit-ci.yaml`, `scripts/check_portable_null_device.py`, and
+`.github/pre-commit-ci.yaml`, `scripts/check_portable_null_device.py`,
+`scripts/test_check_portable_null_device.py`, and
 `scripts/nulldevice/main_test.go`.
 
 ## Related Documents

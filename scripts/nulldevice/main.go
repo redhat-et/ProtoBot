@@ -41,42 +41,48 @@ type violation struct {
 	text string
 }
 
-// atBoundary reports whether /dev/null at idx in s is a standalone path, not
-// a suffix of a longer path (/tmp/dev/null) or an identifier continuation.
-// A flag-attached argument such as -o/dev/null still counts.
-func atBoundary(s string, idx int) bool {
-	isPath := func(c byte) bool {
-		return c == '_' || c == '.' || c == '/' || c == '-' ||
-			c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
-	}
-	if idx > 0 && isPath(s[idx-1]) {
-		start := idx - 1
-		for start > 0 && isPath(s[start-1]) {
-			start--
-		}
-		token := s[start:idx]
-		if s[start] != '-' || strings.Contains(token, "/") {
-			return false
-		}
-	}
-	end := idx + len(nullDevice)
-	if end < len(s) {
-		c := s[end]
-		if c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
-			return false
-		}
-	}
-	return true
+func isPathByte(c byte) bool {
+	return c == '_' || c == '.' || c == '/' || c == '-' || isWordByte(c)
 }
 
-func hasNullDevice(value string) bool {
+func isWordByte(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// precededByPath reports whether the bytes before idx continue a longer
+// path. A flag-attached argument such as -o/dev/null does not count.
+func precededByPath(s string, idx int) bool {
+	if idx == 0 || !isPathByte(s[idx-1]) {
+		return false
+	}
+	start := idx - 1
+	for start > 0 && isPathByte(s[start-1]) {
+		start--
+	}
+	return s[start] != '-' || strings.Contains(s[start:idx], "/")
+}
+
+// followedByWord reports whether an identifier byte follows the match.
+func followedByWord(s string, end int) bool {
+	return end < len(s) && (s[end] == '_' || isWordByte(s[end]))
+}
+
+// atBoundary reports whether /dev/null at idx in s is a standalone path, not
+// a suffix of a longer path (/tmp/dev/null) or an identifier continuation.
+func atBoundary(s string, idx int) bool {
+	return !precededByPath(s, idx) && !followedByWord(s, idx+len(nullDevice))
+}
+
+// nullDeviceIndex returns the byte offset of the first standalone /dev/null
+// in value, or -1.
+func nullDeviceIndex(value string) int {
 	for pos := 0; ; {
 		i := strings.Index(value[pos:], nullDevice)
 		if i < 0 {
-			return false
+			return -1
 		}
 		if atBoundary(value, pos+i) {
-			return true
+			return pos + i
 		}
 		pos += i + len(nullDevice)
 	}
@@ -99,6 +105,76 @@ func stringLit(e ast.Expr) *ast.BasicLit {
 	return nil
 }
 
+// position resolves pos ignoring //line directives, so reported lines and
+// suppression always refer to physical lines of the file.
+func position(fset *token.FileSet, pos token.Pos) token.Position {
+	return fset.PositionFor(pos, false)
+}
+
+// suppressedLines returns the physical lines a pragma comment covers: its own
+// lines and the line immediately after.
+func suppressedLines(fset *token.FileSet, file *ast.File) map[int]bool {
+	suppressed := map[int]bool{}
+	for _, group := range file.Comments {
+		for _, c := range group.List {
+			if !strings.Contains(c.Text, pragma) {
+				continue
+			}
+			start, end := position(fset, c.Pos()).Line, position(fset, c.End()).Line
+			for l := start; l <= end+1; l++ {
+				suppressed[l] = true
+			}
+		}
+	}
+	return suppressed
+}
+
+// exemptLiterals returns the string literals used only in ==/!= comparisons
+// or switch case values.
+func exemptLiterals(file *ast.File) map[*ast.BasicLit]bool {
+	exempt := map[*ast.BasicLit]bool{}
+	mark := func(e ast.Expr) {
+		if lit := stringLit(e); lit != nil {
+			exempt[lit] = true
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.BinaryExpr:
+			if n.Op == token.EQL || n.Op == token.NEQ {
+				mark(n.X)
+				mark(n.Y)
+			}
+		case *ast.CaseClause:
+			for _, e := range n.List {
+				mark(e)
+			}
+		}
+		return true
+	})
+	return exempt
+}
+
+// literalViolation returns the physical line of the first standalone
+// /dev/null in lit, and whether a pragma covers any line the literal spans.
+func literalViolation(fset *token.FileSet, lit *ast.BasicLit, suppressed map[int]bool) (line int, ok bool) {
+	value, err := strconv.Unquote(lit.Value)
+	if err != nil {
+		return 0, false
+	}
+	idx := nullDeviceIndex(value)
+	if idx < 0 {
+		return 0, false
+	}
+	first, last := position(fset, lit.Pos()).Line, position(fset, lit.End()).Line
+	for l := first; l <= last; l++ {
+		if suppressed[l] {
+			return 0, false
+		}
+	}
+	return first + strings.Count(value[:idx], "\n"), true
+}
+
 // findViolations returns the non-portable /dev/null uses in src.
 func findViolations(filename string, src []byte) ([]violation, error) {
 	fset := token.NewFileSet()
@@ -106,40 +182,10 @@ func findViolations(filename string, src []byte) ([]violation, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	suppressed := map[int]bool{}
-	for _, group := range file.Comments {
-		for _, c := range group.List {
-			if strings.Contains(c.Text, pragma) {
-				start, end := fset.Position(c.Pos()).Line, fset.Position(c.End()).Line
-				suppressed[start] = true
-				suppressed[end+1] = true
-			}
-		}
-	}
-
-	exempt := map[*ast.BasicLit]bool{}
-	ast.Inspect(file, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.BinaryExpr:
-			if n.Op == token.EQL || n.Op == token.NEQ {
-				for _, operand := range []ast.Expr{n.X, n.Y} {
-					if lit := stringLit(operand); lit != nil {
-						exempt[lit] = true
-					}
-				}
-			}
-		case *ast.CaseClause:
-			for _, e := range n.List {
-				if lit := stringLit(e); lit != nil {
-					exempt[lit] = true
-				}
-			}
-		}
-		return true
-	})
-
+	suppressed := suppressedLines(fset, file)
+	exempt := exemptLiterals(file)
 	lines := strings.Split(string(src), "\n")
+
 	seen := map[int]bool{}
 	var found []violation
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -147,16 +193,16 @@ func findViolations(filename string, src []byte) ([]violation, error) {
 		if !ok || lit.Kind != token.STRING || exempt[lit] {
 			return true
 		}
-		value, err := strconv.Unquote(lit.Value)
-		if err != nil || !hasNullDevice(value) {
-			return true
-		}
-		line := fset.Position(lit.Pos()).Line
-		if suppressed[line] || seen[line] {
+		line, bad := literalViolation(fset, lit, suppressed)
+		if !bad || seen[line] {
 			return true
 		}
 		seen[line] = true
-		found = append(found, violation{line, strings.TrimSpace(lines[line-1])})
+		text := ""
+		if line >= 1 && line <= len(lines) {
+			text = strings.TrimSpace(lines[line-1])
+		}
+		found = append(found, violation{line, text})
 		return true
 	})
 	sort.Slice(found, func(i, j int) bool { return found[i].line < found[j].line })

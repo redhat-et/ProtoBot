@@ -2079,14 +2079,15 @@ class CheckScriptCliCompatibilityTests(unittest.TestCase):
     script must accept positional file arguments without an argparse
     error rather than fail with exit code 2.
 
-    Six of the ten scripts/check_*.py scripts discovered here do
+    Seven of the ten scripts/check_*.py scripts discovered here do
     not run inside the .pre-commit-config.yaml gate:
     check_adr_amendments.py, check_baseline_ratchet.py,
-    check_gofmt.py, check_govet.py, and check_spec_validator.py are
+    check_gofmt.py, check_govet.py, check_portable_null_device.py,
+    and check_spec_validator.py are
     CI-only, configured in .github/pre-commit-ci.yaml, and
     check_gate_invariant.py runs directly in the gate-rehearsal job
     in .github/workflows/ci-workflow.yaml rather than through either
-    pre-commit configuration. All six remain subject to direct
+    pre-commit configuration. All seven remain subject to direct
     invocation and so are covered here regardless of gate
     membership.
     """

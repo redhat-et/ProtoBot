@@ -46,6 +46,12 @@ func TestFindViolations(t *testing.T) {
 		{"pragma preceding line", pkg + "// portability:allow-null-device\nvar _ = \"a=/dev/null\"\n", nil},
 		{"pragma does not leak", pkg + "// portability:allow-null-device\n\nvar _ = \"a=/dev/null\"\n", []int{4}},
 		{"comparison plus violation", pkg + "var _ = p == \"/dev/null\"\nvar _ = \"a=/dev/null\"\n", []int{3}},
+		{"multiline raw string reports matching line", pkg + "var _ = `first\n/dev/null`\n", []int{3}},
+		{"multiline raw pragma on matching line", pkg + "var _ = `first\n/dev/null` // portability:allow-null-device\n", nil},
+		{"multiline raw pragma preceding", pkg + "// portability:allow-null-device\nvar _ = `first\n/dev/null`\n", nil},
+		{"line directive in range", pkg + "//line gen.go:1\nvar _ = \"/dev/null\"\n", []int{3}},
+		{"line directive out of range", pkg + "//line gen.go:9999\nvar _ = \"/dev/null\"\n", []int{3}},
+		{"line directive pragma collision", pkg + "//line gen.go:1\n// portability:allow-null-device\nvar ok = 1\n//line gen.go:1\nvar bad = \"/dev/null\"\n", []int{6}},
 		{"no literal", pkg + "var _ = \"hello\"\n", nil},
 	}
 	for _, tc := range tests {

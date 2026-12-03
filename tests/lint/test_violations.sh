@@ -27,10 +27,10 @@
 #     wrapper's cache bootstrap);
 #   * this repository's own `repo: local` `language: system` hooks
 #     still run correctly through the full wrapper -> pre-commit ->
-#     local-hook chain. gofmt and go-vet moved to
-#     .github/pre-commit-ci.yaml in the ADR-0005 cutover, so their
-#     wiring is asserted through the CI configuration invocation;
-#     check-portable-null-device stays in the gate.
+#     local-hook chain. gofmt, go-vet, and
+#     check-portable-null-device moved to .github/pre-commit-ci.yaml
+#     (ADR-0005), so their wiring is asserted through the CI
+#     configuration invocation.
 #
 # The last point uses tests/lint/build_fake_pre_commit_cache.py to
 # fabricate a structurally-valid (but non-functional) cache for every
@@ -308,12 +308,10 @@ echo ""
 echo "── Local hook wiring (offline, warm cache) ───────────────"
 
 # The wiring cases run the REAL pre-commit through both
-# configurations. gofmt and go-vet moved to .github/pre-commit-ci.yaml
-# in the ADR-0005 cutover, so their wiring is proven by the CI
-# configuration invocation; check-portable-null-device stays in the
-# gate configuration, so its case proves the gate invocation runs real
-# hooks too. The fake cache neutralizes the third-party tools either
-# way.
+# configurations. gofmt, go-vet, and check-portable-null-device moved to
+# .github/pre-commit-ci.yaml (ADR-0005), so their wiring is proven by
+# the CI configuration invocation. The fake cache neutralizes the
+# third-party tools.
 assert_wiring() {
     local label="$1"
     local relative_path="$2"
@@ -371,11 +369,18 @@ assert_wiring \
     "wrong type"
 
 assert_wiring \
-    "check-portable-null-device fails on a hardcoded null-device path (gate)" \
+    "check-portable-null-device fails on a hardcoded null-device path (CI configuration)" \
     "tests/lint/fixtures/linttest_wiring_null_device.go" \
     $'package linttest\n\nfunc Null() string {\n\treturn "/dev/null"\n}\n' \
     nonzero \
     "use os.DevNull instead"
+
+assert_wiring \
+    "harness-integrity fails on an unpinned base URL (gate)" \
+    ".fullsend/harness/linttest_wiring_unpinned.yaml" \
+    $'base: https://raw.githubusercontent.com/fullsend-ai/agents/main/x.yaml\n' \
+    nonzero \
+    "base"
 
 # ── Deletions do not crash default (bare) mode ────────────────────
 
