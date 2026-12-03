@@ -136,9 +136,10 @@ invocation, because `tests/gherkin` sits outside `go.work`:
   cd "$FULLSEND_TARGET_ROOT"
   python3 scripts/check_harness_integrity.py
   python scripts/lint.py --all-files
+  modules=$(python3 scripts/discover_go_modules.py)
   while IFS= read -r module; do
     (cd "$module" && GOWORK=off go test ./...)
-  done < <(python3 scripts/discover_go_modules.py | jq -r '.[]')
+  done < <(printf '%s\n' "$modules" | jq -r '.[]')
 )
 ```
 
