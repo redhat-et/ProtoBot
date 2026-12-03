@@ -251,9 +251,12 @@ live bindings.
    `--scope=organizations/<ORG_ID>` or `--scope=folders/<FOLDER_ID>`, when
    the operator has `roles/cloudasset.viewer` there. The Asset API search
    covers searchable asset types. Record the asset types checked and state the
-   coverage limit. Record the provider `attributeMapping` so the operator can
-   identify which `principal://` subjects a repository workflow can obtain.
-   Then run:
+   coverage limit. Record each organization, folder, and project scope
+   searched. The authority result covers only those scopes. Authority held on
+   any other resource is unverified. Do not record the authority criterion as
+   met for a resource outside the searched scopes unless another control bounds
+   it. Record the provider `attributeMapping` so the operator can identify
+   which `principal://` subjects a repository workflow can obtain. Then run:
 
    ```bash
    gcloud asset analyze-iam-policy \
