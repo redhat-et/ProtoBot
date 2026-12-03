@@ -30,7 +30,7 @@ done
 """
 STUB_UPSTREAM = (
     "#!/usr/bin/env bash\n"
-    'touch "${MARKER}"\n'
+    'git -C "${REPO_DIR}" rev-parse HEAD > "${MARKER}"\n'
     'if [ "${STUB_EXIT:-0}" != 0 ]; then echo "stub upstream failure" >&2; fi\n'
     'exit "${STUB_EXIT:-0}"\n'
 )
@@ -218,6 +218,15 @@ class BranchSyncTests(unittest.TestCase):
             _git(self.target, "rev-list", "--merges", "origin/main..origin/feature"), ""
         )
 
+    def test_upstream_script_sees_the_rebased_tree(self) -> None:
+        """Upstream resolves tools from the checkout, so it runs after the rebase."""
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        seen = self.marker.read_text().strip()
+        _git(self.target, "fetch", "-q", "origin")
+        self.assertEqual(seen, _git(self.target, "rev-parse", "origin/feature"))
+        _git(self.target, "merge-base", "--is-ancestor", "origin/main", seen)
+
     def test_up_to_date_branch_is_left_alone(self) -> None:
         """A branch that already contains the base tip is not rewritten."""
         _git(self.target, "fetch", "-q", "origin")
@@ -251,11 +260,16 @@ class BranchSyncTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_upstream_failure_stops_before_any_sync(self) -> None:
-        """A failing upstream check, such as the iteration cap, blocks the sync."""
+        """A failing upstream check, such as the iteration cap, blocks the push."""
         before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
         result = self._run(STUB_EXIT="1")
         self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+        self.assertIn("stub upstream failure", result.stderr)
+        self.assertIn("restored", result.stderr)
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
 
     def test_checkout_behind_remote_branch_is_refused(self) -> None:
         """Commits that reached the PR branch after checkout are never dropped."""

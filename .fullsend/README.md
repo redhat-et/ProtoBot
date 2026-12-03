@@ -33,8 +33,9 @@ configurations and needs no cache.
 (issue #549). A local `pre_script` replaces the base value instead of
 chaining, so the wrapper runs the upstream `scripts/pre-fix.sh` itself. It
 downloads that script from the pinned tag, checks it against `UPSTREAM_SHA256`,
-and runs it. A hash mismatch or an upstream failure, such as the iteration cap,
-stops the run before the sync. The `#sha256=` fragment on the harness `base:`
+and runs it. A hash mismatch stops the run before anything else happens. An
+upstream failure, such as the iteration cap, stops the run before the push and
+restores the original `HEAD`. The `#sha256=` fragment on the harness `base:`
 covers the harness YAML only, so this hash is what pins the script content for
 the `fix` harness. The `upgrade-fullsend` skill does not update this pin;
 update `UPSTREAM_SHA256` and the harness `base:` by hand. Pinning the inherited script for other harnesses is tracked
@@ -47,11 +48,15 @@ authorizes the experiment, and its `needs-human` label records that the
 decision is pending. The check that origin's pull request branch is an ancestor
 of the checkout is the guard that preserves remote commits.
 
-After the upstream script passes, the wrapper fetches the pull request base
+The wrapper fetches the pull request base
 branch and the pull request branch, then rebases the workspace onto
-`origin/<base>`. It publishes the result with `--force-with-lease` on the
+`origin/<base>`, then runs the upstream script on the rebased tree, so that it
+resolves pre-commit tools from the synced checkout. Only after the upstream
+script passes does it publish the result with `--force-with-lease` on the
 fetched pull request branch tip. A conflicting rebase aborts, pushes nothing,
-and fails the run with the conflicting files. The wrapper also fails closed on a
+and fails the run with the conflicting files. This is intended by criterion 4 of
+issue #549, and it replaces upstream's default of letting the fix agent
+reconcile a `CONFLICTING` pull request with a merge. The wrapper also fails closed on a
 detached HEAD, uncommitted changes, an empty `PUSH_TOKEN` (the post-script would
 revert a rebase that was never pushed), a checkout that lacks commits already on
 the remote pull request branch, or `GITHUB_SIGNED_COMMITS=true`, because it
