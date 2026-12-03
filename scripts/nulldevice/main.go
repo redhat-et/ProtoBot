@@ -173,18 +173,18 @@ func check(stdout, stderr io.Writer, files []string) int {
 		}
 		src, err := os.ReadFile(path)
 		if err != nil {
-			fmt.Fprintf(stderr, "ERROR: cannot read %s: %v\n", path, err)
+			_, _ = fmt.Fprintf(stderr, "ERROR: cannot read %s: %v\n", path, err)
 			failed = true
 			continue
 		}
 		found, err := findViolations(path, src)
 		if err != nil {
-			fmt.Fprintf(stderr, "ERROR: cannot parse %s: %v\n", path, err)
+			_, _ = fmt.Fprintf(stderr, "ERROR: cannot parse %s: %v\n", path, err)
 			failed = true
 			continue
 		}
 		for _, v := range found {
-			fmt.Fprintf(stdout, "%s:%d: hardcoded %q is not portable "+
+			_, _ = fmt.Fprintf(stdout, "%s:%d: hardcoded %q is not portable "+
 				"(Windows uses %q); use os.DevNull instead: %s\n",
 				path, v.line, nullDevice, "NUL", v.text)
 			failed = true
