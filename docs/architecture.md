@@ -1369,6 +1369,10 @@ contains:
   commit subjects/bodies; squash merge explicitly uses PR-title/PR-body message
   sources, with the same non-closing rule for human edits
   ([Completion and closure](#completion-and-closure));
+- branch protection on the default branch: a required pull request
+  and a single required status check named `CI Workflow - Success`,
+  applied by a human with admin permission
+  ([Branch protection settings][branch-protection-settings]);
 - an empty `Vision.md` and `Architecture.md`.
 
 It does not contain a sample specification set. Sample content is a separate
@@ -1734,3 +1738,4 @@ the selected inference credential mechanism governs inference configuration.
 [phase-privileges]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/internal/harness/privilege.go#L9-L51
 [retro-role]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/internal/mintcore/github.go#L79-L112
 [mint-trust]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/internal/mintcore/claims.go#L105-L237
+[branch-protection-settings]: architecture/git-integration.md#branch-protection-settings
