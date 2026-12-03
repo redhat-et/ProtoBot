@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -48,6 +50,10 @@ _MISSING_TEST_STATUS = "missing"
 _NULL_SCALARS = frozenset({"null", "Null", "NULL", "~"})
 _GIT_TIMEOUT_SECONDS = 30
 _GHERKIN_TIMEOUT_SECONDS = 120
+
+# ``start_new_session`` and process-group signalling are POSIX-only. On other
+# platforms, a timeout terminates only the wrapper process itself.
+_SUPPORTS_PROCESS_GROUPS = sys.platform != "win32"
 
 
 class EvidenceError(RuntimeError):
@@ -333,6 +339,52 @@ def _read_association_report(path: Path) -> list[dict[str, Any]]:
     return associations
 
 
+def _run_wrapper(
+    argv: list[str],
+    repo_root: Path,
+    timeout: float,
+) -> subprocess.CompletedProcess[str]:
+    """Run the Gherkin wrapper, killing its process group on timeout.
+
+    ``run_gherkin_tests.py`` starts ``go run`` descendants of its own, and
+    ``go run`` itself starts the compiled binary as a further descendant.
+    ``subprocess.run``'s timeout handling signals only the direct child, so a
+    timed-out collection can leave those descendants running on the host
+    until the job ends. Starting the wrapper in a new session puts it and
+    every descendant it spawns in one process group, so a timeout can
+    terminate the whole group instead of only the wrapper (POSIX only; see
+    ``_SUPPORTS_PROCESS_GROUPS``).
+    """
+    with subprocess.Popen(
+        argv,
+        cwd=str(repo_root),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=_SUPPORTS_PROCESS_GROUPS,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if _SUPPORTS_PROCESS_GROUPS:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    # The group is already gone, or this host's sandboxing
+                    # denies process-group signals outright. Fall back to
+                    # the single-process kill so the wrapper itself is
+                    # still reaped even though descendants may survive.
+                    proc.kill()
+            else:
+                proc.kill()
+            stdout, stderr = proc.communicate()
+            raise subprocess.TimeoutExpired(
+                argv, timeout, output=stdout, stderr=stderr
+            ) from None
+        return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 def collect_associations(
     repo_root: Path,
     features: str,
@@ -349,7 +401,7 @@ def collect_associations(
     with tempfile.TemporaryDirectory(prefix="protobot-evidence-") as tmp:
         report_path = Path(tmp) / "associations.json"
         try:
-            completed = subprocess.run(
+            completed = _run_wrapper(
                 [
                     sys.executable,
                     str(wrapper),
@@ -358,12 +410,8 @@ def collect_associations(
                     "--out",
                     str(report_path),
                 ],
-                cwd=str(repo_root),
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=_GHERKIN_TIMEOUT_SECONDS,
+                repo_root,
+                _GHERKIN_TIMEOUT_SECONDS,
             )
         except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
             return [], {
