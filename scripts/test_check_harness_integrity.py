@@ -549,5 +549,200 @@ class HarnessIntegrityTests(unittest.TestCase):
         )
 
 
+class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        """Create an isolated repo root with a synthetic taxonomy.go."""
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name)
+        self.harness_dir = self.root / ".fullsend" / "harness"
+        self.harness_dir.mkdir(parents=True)
+        self.path = self.harness_dir / "review.yaml"
+        self.taxonomy_path = (
+            self.root / "validator" / "internal" / "taxonomy" / "taxonomy.go"
+        )
+
+    def write_harness(self, content: str) -> Path:
+        """Write one harness entry and return its path."""
+        self.path.write_text(content, encoding="utf-8")
+        return self.path
+
+    def write_taxonomy(self) -> None:
+        """Write a small, deterministic taxonomy.go fixture."""
+        self.taxonomy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.taxonomy_path.write_text(
+            "package taxonomy\n\n"
+            "var specificationExact = map[string]bool{\n"
+            '\t"Vision.md":       true,\n'
+            '\t"Architecture.md": true,\n'
+            "}\n\n"
+            'var specificationPrefixes = []string{"spec/"}\n\n'
+            "var processExact = map[string]bool{\n"
+            '\t"AGENTS.md": true,\n'
+            "}\n\n"
+            "var processPrefixes = []string{\n"
+            '\t"docs/",\n'
+            '\t".fullsend/",\n'
+            "}\n",
+            encoding="utf-8",
+        )
+
+    # The taxonomy fixture above contributes Vision.md, Architecture.md,
+    # spec/, AGENTS.md, docs/, and .fullsend/; checker.py additionally
+    # requires .cursor/, .pi/, .codex/, CODEOWNERS, .gitattributes, and
+    # .pre-commit-config.yaml (ADDITIONAL_REQUIRED_PROTECTED_PATHS), which
+    # taxonomy.go does not yet classify.
+    COMPLETE_PATHS = (
+        "Vision.md,Architecture.md,spec/,AGENTS.md,docs/,.fullsend/,"
+        ".cursor/,.pi/,.codex/,CODEOWNERS,.gitattributes,"
+        ".pre-commit-config.yaml"
+    )
+
+    def test_review_yaml_with_complete_taxonomy_passes(self) -> None:
+        """A path list covering every required taxonomy prefix passes."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            f'env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual([], diagnostics)
+
+    def test_review_yaml_missing_required_taxonomy_path_fails(self) -> None:
+        """Omitting a required taxonomy path (e.g. docs/) fails with its name."""
+        self.write_taxonomy()
+        missing_paths = self.COMPLETE_PATHS.replace("docs/,", "")
+        path = self.write_harness(
+            f'env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: "{missing_paths}"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("missing required taxonomy path", diagnostics[0])
+        self.assertIn("docs/", diagnostics[0])
+
+    def test_review_yaml_with_disallowed_implementation_path_fails(self) -> None:
+        """Including an Implementation-class directory fails with its name."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            "env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: "
+            f'"{self.COMPLETE_PATHS},scripts/"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("must not include Implementation-class path", diagnostics[0])
+        self.assertIn("scripts/", diagnostics[0])
+
+    def test_review_yaml_malformed_or_empty_protected_paths_fails(self) -> None:
+        """An empty or unquoted REVIEW_PROTECTED_PATHS value fails."""
+        self.write_taxonomy()
+
+        empty_path = self.write_harness(
+            'env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: ""\n'
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(empty_path)
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("must not be empty", diagnostics[0])
+
+        unquoted_path = self.write_harness(
+            "env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: docs/,spec/\n"
+        )
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.parse_review_protected_paths_entries(
+                unquoted_path.read_text(encoding="utf-8")
+            )
+        self.assertIn("must be double-quoted", str(error.exception))
+
+    def test_anchor_and_alias_entries_both_validated(self) -> None:
+        """Validate every entry, resolving a YAML alias to its anchor value."""
+        self.write_taxonomy()
+        missing_paths = self.COMPLETE_PATHS.replace("docs/,", "")
+        path = self.write_harness(
+            "env:\n"
+            "  sandbox:\n"
+            "    REVIEW_PROTECTED_PATHS: &review_protected_paths "
+            f'"{missing_paths}"  # yamllint disable-line rule:line-length\n'
+            "  runner:\n"
+            "    REVIEW_PROTECTED_PATHS: *review_protected_paths\n"
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(2, len(diagnostics))
+        for diagnostic in diagnostics:
+            self.assertIn("docs/", diagnostic)
+
+    def test_undefined_alias_is_rejected(self) -> None:
+        """Reject an alias with no prior anchor definition."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            "env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: *never_defined\n"
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("undefined anchor", diagnostics[0])
+
+    def test_no_review_protected_paths_key_skips_taxonomy_entirely(self) -> None:
+        """A harness file without the key never reads taxonomy.go."""
+        # Deliberately no write_taxonomy() call: taxonomy.go does not exist.
+        path = self.write_harness('base: "not checked by this function"\n')
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual([], diagnostics)
+
+    def test_missing_taxonomy_file_reports_diagnostic(self) -> None:
+        """Report a diagnostic when taxonomy.go cannot be read."""
+        # Deliberately no write_taxonomy() call.
+        path = self.write_harness(
+            f'env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("taxonomy.go", diagnostics[0])
+
+    def test_check_harness_file_combines_base_and_protected_paths_diagnostics(
+        self,
+    ) -> None:
+        """Report both a bad base entry and a protected-paths violation."""
+        self.write_taxonomy()
+        path = self.write_harness(
+            'base: "not a pinned URL"\n'
+            "env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: "
+            f'"{self.COMPLETE_PATHS},scripts/"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_harness_file(path)
+
+        self.assertEqual(2, len(diagnostics))
+        self.assertIn("base must be", diagnostics[0])
+        self.assertIn("must not include Implementation-class path", diagnostics[1])
+
+    def test_real_review_yaml_satisfies_the_real_taxonomy(self) -> None:
+        """The checked-in review.yaml covers the checked-in taxonomy.go."""
+        real_review_yaml = checker.REPO_ROOT / checker.HARNESS_DIRECTORY / "review.yaml"
+
+        diagnostics = checker.check_review_protected_paths(real_review_yaml)
+
+        self.assertEqual([], diagnostics)
+
+
 if __name__ == "__main__":
     unittest.main()
