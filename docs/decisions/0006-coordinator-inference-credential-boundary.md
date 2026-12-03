@@ -347,9 +347,12 @@ live bindings.
    `ALLOWED_WORKFLOW_FILES`, `ALLOWED_ROLES`, `CUSTOM_ROLE_PERMISSIONS`,
    `PER_REPO_WIF_REPOS`, and `WORKFLOW_HOST_REPOS` from that environment. Status
    output alone cannot prove the absence of a caller binding. Confirm whether a
-   configuration key binds the caller workflow ref. If one exists, verify that
-   it covers the coordinator caller. If none exists, record that the current
-   unbound mint requires the fallback controls.
+   configuration key binds the caller workflow ref. If a server-side control
+   exists, verify both outcomes: the control accepts the coordinator caller and
+   it denies an unauthorized same-repository branch caller. Record both results.
+   If none exists, record that the current unbound mint requires the fallback
+   controls. If the maintainer accepts the risk instead of adding a control,
+   record that decision.
 
 4. **Inspect the sandbox configuration after issues #365 and #367 land.**
    Inspect `env.sandbox`, expanded `host_files` contents, `providers`,
