@@ -29,6 +29,11 @@ ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 VERSION_PATTERN = re.compile(
     r"(?<![0-9A-Za-z])v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
 )
+RELEASE_VERSION_PATTERN = re.compile(
+    r"v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
+    r"(?:-(?P<prerelease>[0-9A-Za-z.-]+))?"
+    r"(?:\+[0-9A-Za-z.-]+)?"
+)
 SETUP_FILE_PATTERN = re.compile(
     r"Would commit:\s+(?P<path>\S+)\s+\((?P<size>\d+) bytes\)"
 )
@@ -79,6 +84,13 @@ TEMPLATE_BY_TARGET: dict[str, tuple[str, str]] = {
         "internal/scaffold/fullsend-repo/templates/fork-pr-per-repo.yaml",
         "stub",
     ),
+}
+
+# Managed paths that only exist in Fullsend releases at or above this version.
+# A target version older than the listed minimum never reports the path in
+# `fullsend github setup --dry-run`, so it must not be required there.
+MIN_VERSION_BY_TARGET: dict[str, str] = {
+    ".github/workflows/fullsend-fork-pr.yaml": "v0.58.0",
 }
 
 
@@ -195,8 +207,38 @@ def parse_setup_state(output: str) -> SetupState:
     return SetupState(variables, tuple(secrets))
 
 
+def _parse_release_tuple(
+    version: str,
+) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]]:
+    match = RELEASE_VERSION_PATTERN.fullmatch(version)
+    if match is None:
+        raise UpdateError(
+            f"cannot compare version {version!r}; expected vMAJOR.MINOR.PATCH"
+        )
+    major = int(match.group("major"))
+    minor = int(match.group("minor"))
+    patch = int(match.group("patch"))
+    prerelease = match.group("prerelease")
+    if prerelease is None:
+        # A release without a prerelease tag has higher precedence than any
+        # prerelease with the same major.minor.patch.
+        return (major, minor, patch, 1, ())
+    prerelease_parts = tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in prerelease.split(".")
+    )
+    return (major, minor, patch, 0, prerelease_parts)
+
+
+def _supports_template(version: str, target_path: str) -> bool:
+    minimum = MIN_VERSION_BY_TARGET.get(target_path)
+    if minimum is None:
+        return True
+    return _parse_release_tuple(version) >= _parse_release_tuple(minimum)
+
+
 def run_setup_dry_run(
-    target: str, root: Path, timeout: float
+    target: str, root: Path, timeout: float, *, version: str
 ) -> tuple[str, list[PlannedFile], SetupState]:
     # Keep --dry-run in this literal command construction. Do not add a mode
     # that can call the mutating setup command.
@@ -222,7 +264,9 @@ def run_setup_dry_run(
             "the dry-run reported duplicate generated paths: "
             + ", ".join(sorted(duplicate_paths))
         )
-    expected_paths = set(TEMPLATE_BY_TARGET)
+    expected_paths = {
+        path for path in TEMPLATE_BY_TARGET if _supports_template(version, path)
+    }
     planned_paths = {item.path for item in planned_files}
     unsupported_paths = planned_paths - expected_paths
     if unsupported_paths:
@@ -562,7 +606,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{selected_version}"
             )
         dry_run_output, planned_files, state = run_setup_dry_run(
-            args.target, root, args.timeout
+            args.target, root, args.timeout, version=version
         )
         workflow_sha = resolve_workflow_sha(version, args.timeout)
         runner = resolve_runner(version, args.timeout)

@@ -803,7 +803,7 @@ class FullsendSetupPreviewTests(unittest.TestCase):
 
         with patch.object(setup_preview, "run_command", return_value=output) as run:
             clean_output, files, state = setup_preview.run_setup_dry_run(
-                target, root, timeout=5.0
+                target, root, timeout=5.0, version="v1.2.3"
             )
 
         run.assert_called_once_with(
@@ -835,6 +835,7 @@ class FullsendSetupPreviewTests(unittest.TestCase):
         output = (
             "Would commit: .github/workflows/fullsend.yaml (1 bytes)\n"
             "Would commit: .github/workflows/prioritize.yml (1 bytes)\n"
+            "Would commit: .github/workflows/fullsend-fork-pr.yaml (1 bytes)\n"
             "Would commit: .github/workflows/unexpected.yml (1 bytes)\n"
             "Would set repository variables:\n\n"
             "Would set 0 repository secrets:\n"
@@ -872,6 +873,214 @@ class FullsendSetupPreviewTests(unittest.TestCase):
         runner.assert_not_called()
         comment_separator.assert_not_called()
         render_generated_file.assert_not_called()
+
+    def test_setup_dry_run_rejects_missing_required_path(self) -> None:
+        output = (
+            "Would commit: .github/workflows/fullsend.yaml (1 bytes)\n"
+            "Would commit: .github/workflows/fullsend-fork-pr.yaml (1 bytes)\n"
+            "Would set repository variables:\n\n"
+            "Would set 0 repository secrets:\n"
+        )
+
+        with (
+            patch.object(setup_preview, "run_command", return_value=output),
+            self.assertRaises(setup_preview.UpdateError) as raised,
+        ):
+            setup_preview.run_setup_dry_run(
+                "example-org/example-repo",
+                Path("/offline/repository"),
+                timeout=5.0,
+                version="v1.2.3",
+            )
+
+        self.assertIn("omitted required generated paths", str(raised.exception))
+        self.assertIn(".github/workflows/prioritize.yml", str(raised.exception))
+
+    def test_setup_dry_run_does_not_require_fork_pr_stub_before_v0_58_0(self) -> None:
+        output = (
+            "Would commit: .github/workflows/fullsend.yaml (1 bytes)\n"
+            "Would commit: .github/workflows/prioritize.yml (1 bytes)\n"
+            "Would set repository variables:\n\n"
+            "Would set 0 repository secrets:\n"
+        )
+
+        with patch.object(setup_preview, "run_command", return_value=output):
+            _, files, _ = setup_preview.run_setup_dry_run(
+                "example-org/example-repo",
+                Path("/offline/repository"),
+                timeout=5.0,
+                version="v0.57.1",
+            )
+
+        self.assertEqual(
+            {".github/workflows/fullsend.yaml", ".github/workflows/prioritize.yml"},
+            {item.path for item in files},
+        )
+
+    def test_setup_dry_run_requires_fork_pr_stub_at_boundary_v0_58_0(self) -> None:
+        fork_pr_stub = ".github/workflows/fullsend-fork-pr.yaml"
+        output_complete = (
+            "Would commit: .github/workflows/fullsend.yaml (1 bytes)\n"
+            "Would commit: .github/workflows/prioritize.yml (1 bytes)\n"
+            f"Would commit: {fork_pr_stub} (1 bytes)\n"
+            "Would set repository variables:\n\n"
+            "Would set 0 repository secrets:\n"
+        )
+
+        with patch.object(setup_preview, "run_command", return_value=output_complete):
+            _, files, _ = setup_preview.run_setup_dry_run(
+                "example-org/example-repo",
+                Path("/offline/repository"),
+                timeout=5.0,
+                version="v0.58.0",
+            )
+
+        self.assertEqual(
+            {
+                ".github/workflows/fullsend.yaml",
+                ".github/workflows/prioritize.yml",
+                fork_pr_stub,
+            },
+            {item.path for item in files},
+        )
+
+        output_missing = (
+            "Would commit: .github/workflows/fullsend.yaml (1 bytes)\n"
+            "Would commit: .github/workflows/prioritize.yml (1 bytes)\n"
+            "Would set repository variables:\n\n"
+            "Would set 0 repository secrets:\n"
+        )
+
+        with (
+            patch.object(setup_preview, "run_command", return_value=output_missing),
+            self.assertRaises(setup_preview.UpdateError) as raised,
+        ):
+            setup_preview.run_setup_dry_run(
+                "example-org/example-repo",
+                Path("/offline/repository"),
+                timeout=5.0,
+                version="v0.58.0",
+            )
+
+        self.assertIn("omitted required generated paths", str(raised.exception))
+        self.assertIn(fork_pr_stub, str(raised.exception))
+
+    def test_supports_template_boundary_and_prerelease_semantics(self) -> None:
+        target_path = ".github/workflows/fullsend-fork-pr.yaml"
+
+        # Boundary version v0.58.0 and above support the template.
+        self.assertTrue(setup_preview._supports_template("v0.58.0", target_path))
+        self.assertTrue(
+            setup_preview._supports_template("v0.58.0+build.1", target_path)
+        )
+        self.assertTrue(setup_preview._supports_template("v0.58.1-rc.1", target_path))
+        self.assertTrue(setup_preview._supports_template("v1.0.0", target_path))
+
+        # Versions below the boundary and prereleases of the boundary do not.
+        self.assertFalse(setup_preview._supports_template("v0.57.1", target_path))
+        self.assertFalse(setup_preview._supports_template("v0.58.0-rc.1", target_path))
+        self.assertFalse(
+            setup_preview._supports_template("v0.58.0-alpha.2", target_path)
+        )
+
+        # Targets without a minimum version constraint are supported for all versions.
+        self.assertTrue(
+            setup_preview._supports_template(
+                "v0.1.0", ".github/workflows/fullsend.yaml"
+            )
+        )
+
+        # Reject malformed or unanchored version strings.
+        invalid_versions = ("v0.58.0extra", "0.58.0", "v0.58", "not-a-version")
+        for invalid in invalid_versions:
+            with (
+                self.subTest(invalid=invalid),
+                self.assertRaises(setup_preview.UpdateError),
+            ):
+                setup_preview._parse_release_tuple(invalid)
+
+    def test_preview_succeeds_for_pre_v0_58_0_target_without_fork_pr_stub(
+        self,
+    ) -> None:
+        workflow = b"jobs: {}\n"
+        output = (
+            "Would commit: .github/workflows/fullsend.yaml "
+            f"({len(workflow)} bytes)\n"
+            "Would commit: .github/workflows/prioritize.yml "
+            f"({len(workflow)} bytes)\n"
+            "Would set repository variables:\n\n"
+            "Would set 0 repository secrets:\n"
+        )
+        error = io.StringIO()
+
+        with tempfile.TemporaryDirectory() as root_directory:
+            root = Path(root_directory)
+            workflows_dir = root / ".github" / "workflows"
+            workflows_dir.mkdir(parents=True)
+            (workflows_dir / "fullsend.yaml").write_bytes(workflow)
+            (workflows_dir / "prioritize.yml").write_bytes(workflow)
+
+            with (
+                patch.object(
+                    setup_preview, "resolve_cli_version", return_value="v0.57.1"
+                ),
+                patch.object(setup_preview, "run_command", return_value=output),
+                patch.object(
+                    setup_preview, "resolve_workflow_sha", return_value="a" * 40
+                ),
+                patch.object(
+                    setup_preview, "resolve_runner", return_value="ubuntu-latest"
+                ),
+                patch.object(
+                    setup_preview, "resolve_ref_comment_separator", return_value=" # "
+                ),
+                patch.object(
+                    setup_preview, "render_generated_file", return_value=workflow
+                ),
+                patch.object(setup_preview, "list_current_variables", return_value={}),
+                patch.object(setup_preview, "list_current_secrets", return_value=set()),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(error),
+            ):
+                result = setup_preview.main(
+                    [
+                        "example-org/example-repo",
+                        "--version",
+                        "v0.57.1",
+                        "--root",
+                        root_directory,
+                    ]
+                )
+
+        self.assertEqual(0, result)
+        self.assertNotIn("omitted required generated paths", error.getvalue())
+        self.assertNotIn("ERROR", error.getvalue())
+
+    def test_template_by_target_mapping_is_fully_validated_at_latest_version(
+        self,
+    ) -> None:
+        latest_version = max(
+            (
+                setup_preview.MIN_VERSION_BY_TARGET.get(path, "v0.0.0")
+                for path in setup_preview.TEMPLATE_BY_TARGET
+            ),
+            key=setup_preview._parse_release_tuple,
+        )
+
+        for path in setup_preview.TEMPLATE_BY_TARGET:
+            with self.subTest(path=path):
+                self.assertTrue(setup_preview._supports_template(latest_version, path))
+
+        # Every templated path participates in validation: none is silently
+        # excluded for every version once the minimum-version gate is applied.
+        self.assertEqual(
+            set(setup_preview.TEMPLATE_BY_TARGET),
+            {
+                path
+                for path in setup_preview.TEMPLATE_BY_TARGET
+                if setup_preview._supports_template(latest_version, path)
+            },
+        )
 
     def test_setup_state_rejects_malformed_rows_and_missing_sections(self) -> None:
         invalid_outputs = (
