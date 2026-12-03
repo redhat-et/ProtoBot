@@ -1,5 +1,5 @@
 ---
-base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.57.1/harness/retro.yaml#sha256=89e2b4c57ef53b23b8964edbf204f7ab9bda18a6119803eb5d100b0869bfca53"
+base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/harness/retro.yaml#sha256=3e384fb6fbf87663e673472bad43486082b6ff1e7379904e1e9229deb5a2aa5e"
 
 # Raise the retro budget to 45 minutes so the agent can finish subagent
 # analysis and write its result before the runner deadline.

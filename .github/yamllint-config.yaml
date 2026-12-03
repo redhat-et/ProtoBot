@@ -9,10 +9,12 @@ extends: default
 #   config/**
 #   bundle/**
 
-# fullsend.yaml and prioritize.yaml are managed by fullsend, not editable here.
+# fullsend.yaml, prioritize.yml, and fullsend-fork-pr.yaml are managed by
+# fullsend, not editable here.
 ignore: |
   .github/workflows/fullsend.yaml
   .github/workflows/prioritize.yml
+  .github/workflows/fullsend-fork-pr.yaml
 
 rules:
   comments:  # renovate-bot dosen't put 2 spaces before the version number

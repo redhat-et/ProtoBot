@@ -75,6 +75,10 @@ TEMPLATE_BY_TARGET: dict[str, tuple[str, str]] = {
         "internal/scaffold/fullsend-repo/.github/workflows/prioritize.yml",
         "prioritize",
     ),
+    ".github/workflows/fullsend-fork-pr.yaml": (
+        "internal/scaffold/fullsend-repo/templates/fork-pr-per-repo.yaml",
+        "stub",
+    ),
 }
 
 
@@ -480,7 +484,7 @@ def render_generated_file(
             "__REUSABLE_DISPATCH__",
             f"{FULLSEND_REPOSITORY}/.github/workflows/reusable-dispatch.yml@{ref}",
         )
-    else:
+    elif stage == "prioritize":
         rendered = rendered.replace(
             "__REUSABLE_WORKFLOW__",
             f"{FULLSEND_REPOSITORY}/.github/workflows/reusable-{stage}.yml@{ref}",

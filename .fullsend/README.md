@@ -2,7 +2,7 @@
 
 This directory holds the per-repo Fullsend configuration:
 `config.yaml` and the local harness overlays in `harness/`. See the
-[per-repo installation mode ADR](https://github.com/fullsend-ai/fullsend/blob/v0.57.1/docs/ADRs/0033-per-repo-installation-mode.md)
+[per-repo installation mode ADR](https://github.com/fullsend-ai/fullsend/blob/v0.58.0/docs/ADRs/0033-per-repo-installation-mode.md)
 in the Fullsend repository.
 
 ## Offline lint runs
