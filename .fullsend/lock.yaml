@@ -1,0 +1,87 @@
+---
+# Minimal lock entries pinning the fullsend-ai/agents v0.58.0 base
+# pre_script/post_script content for every local harness that inherits
+# them (code, fix, retro, review, triage; issue #646). These are
+# single-file pins, which Fullsend v0.58.0 supports alongside directory
+# pins. Run `fullsend lock --all --update` with normal network access to
+# replace this file with a complete, tool-generated lock covering every
+# remote dependency.
+# yamllint disable rule:line-length
+version: 1
+generated_at: 2026-12-04T00:43:39Z
+harnesses:
+    code:
+        source: harness/code.yaml
+        sha256: cd067548163592e24679f08ee19d651c6bab4046539ad28e1fd9581dde5be1fc  # pragma: allowlist secret
+        resolved_at: 2026-12-04T00:43:39Z
+        dependencies:
+            - field: pre_script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/pre-code.sh
+              sha256: 5beea3c51b08f7e8a8979d0ad5682fa4acca08e15573a9dad200fed613f0328d  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
+            - field: post_script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/post-code.sh
+              sha256: c4ede753f04129880ced96815f5e1481ab1ecd372492550796073f4b8782b525  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
+    fix:
+        source: harness/fix.yaml
+        sha256: 94004222a12a8a1f212a93fd14ada8cf6820e336d914096db36ecad617d7aae6  # pragma: allowlist secret
+        resolved_at: 2026-12-04T00:43:39Z
+        dependencies:
+            - field: pre_script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/pre-fix.sh
+              sha256: f7112d5b3ed82279ec96007ee77e274d61dab93b465128223ebda9065753d1b3  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
+            - field: post_script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/post-fix.sh
+              sha256: daaa96ef60cf99f72482efa1e76601c76b0e4c0ee926f79a8a64625e1a5b3b83  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
+    retro:
+        source: harness/retro.yaml
+        sha256: d7c326ed812768303836541f5ee8300c085ea5bf9bf71b6675e80ed122f47f07  # pragma: allowlist secret
+        resolved_at: 2026-12-04T00:43:39Z
+        dependencies:
+            - field: pre_script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/pre-retro.sh
+              sha256: a06b08a8aec4982f2123b276b13fa730a3f7c87cf2961145182e6b02573fcdc6  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
+            - field: post_script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/post-retro.sh
+              sha256: 4e71a522b021711f91d96a75935b9b15a7deda4b655feb5f640fb7f18efa09ef  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
+    review:
+        source: harness/review.yaml
+        sha256: aad1b3c82e79427be0e01dc4aacceca9ce3100fa8fb4b82ae17bc5b9f030468b  # pragma: allowlist secret
+        resolved_at: 2026-12-04T00:43:39Z
+        dependencies:
+            - field: pre_script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/pre-review.sh
+              sha256: 9874ee5f7d2c3376d545c649a97830ac3749d2d676d2b672beacf19174139e0e  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
+            - field: post_script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/post-review.sh
+              sha256: 82d1061bc00b509d0d6e6358ad3cc8508dc5350c1e0c39fbc2f7b58b095bf732  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
+    triage:
+        source: harness/triage.yaml
+        sha256: f470f02b5ef2fbe75ce2e3f44caa54b5993e026ee40f724c4b1e26720983a0ea  # pragma: allowlist secret
+        resolved_at: 2026-12-04T00:43:39Z
+        dependencies:
+            - field: pre_script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/pre-triage.sh
+              sha256: 00f61f10b603c79a74eb2ca12c46e756d199dc171c576c2d9ac875c204f0b6bf  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
+            - field: post_script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/post-triage.sh
+              sha256: 6297f871b67849fb39237aa871638de939611b99fd8b5919d4e17bfff76eb8b0  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z

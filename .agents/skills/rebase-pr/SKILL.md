@@ -10,7 +10,13 @@ description: >
 When asked to "rebase a PR", follow this structured process:
 
 - Check out the branch associated with the pull request into a local worktree
-- Rebase the branch on the latest `upstream/main`
+- Fetch `upstream`, rebase the branch on `upstream/main`, and verify the result
+  is current:
+  ```bash
+  git fetch upstream
+  git rebase upstream/main
+  git merge-base --is-ancestor upstream/main HEAD
+  ```
 - Resolve any merge conflicts that arise during the rebase process
 - Ensure all pre-commit checks pass before creating any commit for conflict
   resolution, and ensure all tests pass locally after the rebase

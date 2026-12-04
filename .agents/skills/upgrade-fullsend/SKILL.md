@@ -203,6 +203,12 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT" --write
 ```
 
+A `--write` run also refreshes an existing `.fullsend/lock.yaml` by running
+`fullsend lock --all --update`, re-pinning every inherited base
+`pre_script`/`post_script` (issue #646) to the new release. A missing or
+failing `fullsend` fails the whole upgrade; pass `--skip-lock-refresh` to
+update pins without it, or `--fullsend-bin` for a non-default executable.
+
 Use `--check` in CI with the same explicit target root to report stale pins
 without modifying files:
 

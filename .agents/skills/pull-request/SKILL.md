@@ -10,8 +10,23 @@ description: >
 When asked to "make a PR" or "create a pull request", follow this structured
 process:
 
-- Rebase your branch on the latest `upstream/main` to ensure it is up to date
+## Start from upstream
+
+- Before implementing, fetch `upstream` and create the branch from
+  `upstream/main`; never branch from local `main`, `origin/main`, or an
+  existing feature branch. Syncing a fork does not move branches created
+  from it.
+  ```bash
+  git fetch upstream
+  git switch -c agent/<issue>-<topic> upstream/main
+  git merge-base --is-ancestor upstream/main HEAD
+  ```
+- Rebase your branch on the latest `upstream/main` before every push to
+  ensure it is up to date
 - Ensure all tests pass and the code is ready for review
+
+## Open and monitor
+
 - Create the Pull Request on GitHub
 - Monitor CI checks and address any issues
 - Await coderabbit's review and thoughtfully address any feedback. You can
@@ -22,8 +37,12 @@ process:
     explanation of your decision. Start your response with "(AI generated)".
 - Also address feedback from `fullsend-ai-review[bot]` if applicable, and
   respond to their comments in the same manner.
-- Once all checks and reviews are passed, perform a final rebase of the branch
-  on the latest `upstream/main`
+
+## Finalize
+
+- Once all checks and reviews are passed, run `git fetch upstream`, perform a
+  final rebase of the branch on `upstream/main`, and re-run
+  `git merge-base --is-ancestor upstream/main HEAD`
 - Ensure CI checks pass after rebasing
 - Wait for the post-rebase CodeRabbit and `fullsend-ai-review[bot]` checks,
   addressing and responding to any feedback as described above.

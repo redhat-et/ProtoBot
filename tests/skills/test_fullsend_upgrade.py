@@ -141,7 +141,14 @@ class FullsendPinUpdaterTests(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             result = updater.main(
-                ["--version", "v1.2.3", "--root", str(self.root), "--write"]
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
             )
 
         self.assertEqual(0, result)
@@ -201,7 +208,14 @@ class FullsendPinUpdaterTests(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()) as error,
         ):
             result = updater.main(
-                ["--version", "v1.2.3", "--root", str(self.root), "--write"]
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
             )
 
         self.assertEqual(2, result)
@@ -230,7 +244,14 @@ class FullsendPinUpdaterTests(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()) as error,
         ):
             result = updater.main(
-                ["--version", "v1.2.3", "--root", str(self.root), "--write"]
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
             )
 
         self.assertEqual(2, result)
@@ -413,7 +434,14 @@ class FullsendPinUpdaterTests(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()) as error,
         ):
             result = updater.main(
-                ["--version", "v1.2.3", "--root", str(self.root), "--write"]
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
             )
 
         self.assertEqual(2, result)
@@ -454,7 +482,14 @@ class FullsendPinUpdaterTests(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()) as error,
         ):
             result = updater.main(
-                ["--version", "v1.2.3", "--root", str(self.root), "--write"]
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
             )
 
         self.assertEqual(2, result)
@@ -564,7 +599,14 @@ class FullsendPinUpdaterTests(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             result = updater.main(
-                ["--version", version, "--root", str(self.root), "--write"]
+                [
+                    "--version",
+                    version,
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
             )
 
         self.assertEqual(0, result)
@@ -578,6 +620,155 @@ class FullsendPinUpdaterTests(unittest.TestCase):
             parsed.fetch_url,
         )
         self.assertEqual(expected_digest, parsed.expected_sha256)
+
+
+class FullsendLockRefreshTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name).resolve()
+        self.harness = self.root / ".fullsend" / "harness" / "review.yaml"
+        self.workflow = self.root / ".github" / "workflows" / "review.yml"
+        self.harness.parent.mkdir(parents=True)
+        self.workflow.parent.mkdir(parents=True)
+        self.harness.write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v0.9.0/harness/review.yaml#sha256={"a" * 64}"\n',
+            encoding="utf-8",
+        )
+        self.workflow.write_text(
+            "uses: fullsend-ai/fullsend/.github/workflows/reusable-ci.yml@"
+            f"{'b' * 40} # v0.9.0\n",
+            encoding="utf-8",
+        )
+        self.harness_body = b"updated harness content\n"
+        self.workflow_sha = "c" * 40
+
+    def run_write(self, extra_args: list[str] | None = None) -> tuple[int, str, str]:
+        with (
+            patch.object(updater, "fetch_bytes", return_value=self.harness_body),
+            patch.object(
+                updater, "resolve_workflow_sha", return_value=self.workflow_sha
+            ),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            result = updater.main(
+                ["--version", "v1.2.3", "--root", str(self.root), "--write"]
+                + (extra_args or [])
+            )
+        return result, out.getvalue(), err.getvalue()
+
+    def test_write_refreshes_lock_by_default(self) -> None:
+        """Run `fullsend lock --all --update` after writing pins."""
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="Locked 2 harness(es).\n", stderr=""
+        )
+
+        with patch.object(updater.subprocess, "run", return_value=completed) as run:
+            result, out, _ = self.run_write()
+
+        self.assertEqual(0, result)
+        self.assertIn("Refreshed .fullsend/lock.yaml.", out)
+        run.assert_called_once()
+        command = run.call_args.args[0]
+        self.assertEqual(
+            [
+                "fullsend",
+                "lock",
+                "--all",
+                "--update",
+                "--fullsend-dir",
+                str(self.root / ".fullsend"),
+            ],
+            command,
+        )
+
+    def test_custom_fullsend_binary_is_used_for_refresh(self) -> None:
+        """Pass --fullsend-bin through instead of assuming `fullsend`."""
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="", stderr=""
+        )
+
+        with patch.object(updater.subprocess, "run", return_value=completed) as run:
+            result, _, _ = self.run_write(["--fullsend-bin", "/opt/fullsend"])
+
+        self.assertEqual(0, result)
+        self.assertEqual("/opt/fullsend", run.call_args.args[0][0])
+
+    def test_skip_lock_refresh_does_not_invoke_fullsend(self) -> None:
+        """Honor --skip-lock-refresh by never shelling out to fullsend."""
+        with patch.object(updater.subprocess, "run") as run:
+            result, out, _ = self.run_write(["--skip-lock-refresh"])
+
+        self.assertEqual(0, result)
+        self.assertNotIn("Refreshed .fullsend/lock.yaml.", out)
+        run.assert_not_called()
+
+    def test_lock_refresh_failure_reports_status_two(self) -> None:
+        """Surface a non-zero fullsend lock exit as an ERROR, not success."""
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=1, stdout="", stderr="loading harness: boom\n"
+        )
+
+        with patch.object(updater.subprocess, "run", return_value=completed):
+            result, _, err = self.run_write()
+
+        self.assertEqual(2, result)
+        self.assertIn("refreshing .fullsend/lock.yaml failed", err)
+        self.assertIn("loading harness: boom", err)
+
+    def test_lock_refresh_missing_binary_reports_status_two(self) -> None:
+        """Report a missing fullsend executable instead of a raw traceback."""
+        with patch.object(updater.subprocess, "run", side_effect=FileNotFoundError):
+            result, _, err = self.run_write()
+
+        self.assertEqual(2, result)
+        self.assertIn("fullsend is required to refresh", err)
+        self.assertIn("--skip-lock-refresh", err)
+
+    def test_lock_refresh_timeout_reports_status_two(self) -> None:
+        """Report a lock refresh timeout instead of letting it propagate."""
+        with patch.object(
+            updater.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(cmd=["fullsend"], timeout=30.0),
+        ):
+            result, _, err = self.run_write()
+
+        self.assertEqual(2, result)
+        self.assertIn("timed out refreshing .fullsend/lock.yaml", err)
+
+    def test_lock_refresh_skipped_without_fullsend_directory(self) -> None:
+        """No-op cleanly when the target has no .fullsend directory at all."""
+        with tempfile.TemporaryDirectory() as root_directory:
+            self.assertIsNone(
+                updater.refresh_lock(Path(root_directory), "fullsend", 30.0)
+            )
+
+    def test_already_current_pins_still_refresh_lock(self) -> None:
+        """Refresh the lock even when no harness/workflow pin needed updating."""
+        current_harness = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
+            f"harness/review.yaml#sha256={hashlib.sha256(self.harness_body).hexdigest()}"
+        )
+        self.harness.write_text(f'base: "{current_harness}"\n', encoding="utf-8")
+        self.workflow.write_text(
+            "uses: fullsend-ai/fullsend/.github/workflows/reusable-ci.yml@"
+            f"{self.workflow_sha} # v1.2.3\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="", stderr=""
+        )
+
+        with patch.object(updater.subprocess, "run", return_value=completed) as run:
+            result, out, _ = self.run_write()
+
+        self.assertEqual(0, result)
+        self.assertIn("already match the target release", out)
+        self.assertIn("Refreshed .fullsend/lock.yaml.", out)
+        run.assert_called_once()
 
 
 class FullsendSetupPreviewTests(unittest.TestCase):

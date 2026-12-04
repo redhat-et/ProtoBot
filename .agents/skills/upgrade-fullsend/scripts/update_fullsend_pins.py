@@ -382,6 +382,50 @@ def relative_path(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
+def refresh_lock(root: Path, fullsend_bin: str, timeout: float) -> str | None:
+    """Refresh .fullsend/lock.yaml via `fullsend lock --all --update`.
+
+    Returns the command's stdout, or None when there is no .fullsend
+    directory (nothing to lock). Raises UpdateError when fullsend is not
+    installed, times out, or exits non-zero, so a human upgrading sees why
+    a pinned base pre_script/post_script pin (issue #646) was not refreshed
+    instead of silently leaving it stale.
+    """
+    fullsend_dir = root / ".fullsend"
+    if not fullsend_dir.is_dir():
+        return None
+
+    command = [
+        fullsend_bin,
+        "lock",
+        "--all",
+        "--update",
+        "--fullsend-dir",
+        str(fullsend_dir),
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            cwd=root,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except FileNotFoundError as exc:
+        raise UpdateError(
+            f"{fullsend_bin} is required to refresh .fullsend/lock.yaml "
+            "(pass --skip-lock-refresh to update pins without it)"
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise UpdateError("timed out refreshing .fullsend/lock.yaml") from exc
+
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip() or "unknown error"
+        raise UpdateError(f"refreshing .fullsend/lock.yaml failed: {detail}")
+    return result.stdout
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Update Fullsend harness hashes and reusable workflow commit pins."
@@ -424,6 +468,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=30.0,
         help="network and git timeout in seconds (default: 30)",
+    )
+    parser.add_argument(
+        "--skip-lock-refresh",
+        action="store_true",
+        help="do not run 'fullsend lock --all --update' after writing pins",
+    )
+    parser.add_argument(
+        "--fullsend-bin",
+        default="fullsend",
+        help="fullsend executable used to refresh .fullsend/lock.yaml (default: fullsend)",
     )
     return parser
 
@@ -489,7 +543,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
     else:
         print("All discovered Fullsend pins already match the target release.")
-        return 0
+        if not args.write:
+            return 0
 
     if args.check:
         print("Fullsend pins are stale.", file=sys.stderr)
@@ -498,23 +553,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Dry run only; rerun with --write to apply these updates.")
         return 0
 
-    for plan in plans:
-        try:
-            if plan.path.read_bytes() != plan.original:
+    if plans:
+        for plan in plans:
+            try:
+                if plan.path.read_bytes() != plan.original:
+                    print(
+                        f"ERROR: {relative_path(plan.path, root)} changed since planning; "
+                        "re-run the updater to plan again",
+                        file=sys.stderr,
+                    )
+                    return 2
+                atomic_write(plan.path, plan.updated)
+            except OSError as exc:
                 print(
-                    f"ERROR: {relative_path(plan.path, root)} changed since planning; "
-                    "re-run the updater to plan again",
+                    f"ERROR: failed to write {relative_path(plan.path, root)}: {exc}",
                     file=sys.stderr,
                 )
                 return 2
-            atomic_write(plan.path, plan.updated)
-        except OSError as exc:
-            print(
-                f"ERROR: failed to write {relative_path(plan.path, root)}: {exc}",
-                file=sys.stderr,
-            )
+        print(f"Updated {len(plans)} file(s).")
+
+    if not args.skip_lock_refresh:
+        try:
+            lock_stdout = refresh_lock(root, args.fullsend_bin, args.timeout)
+        except UpdateError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
             return 2
-    print(f"Updated {len(plans)} file(s).")
+        if lock_stdout is not None:
+            print("Refreshed .fullsend/lock.yaml.")
     return 0
 
 
