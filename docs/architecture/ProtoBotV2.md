@@ -1604,28 +1604,42 @@ issue mutations and status, not PR writes. Keep GitHub tokens out of the agent
 sandbox, artifacts, logs, and untrusted content. The independently dispatched
 Fullsend reviewer never receives coordinator credentials.
 
-The sandbox inference configuration follows the selected mechanism. Under
-the proxied mechanism, the sandbox holds no inference credential and reaches
-the model only through the trusted-host proxy. Under the scoped-WIF
-mechanism, the sandbox receives the inference WIF credential, which **does
-enter the sandbox**, scoped to the inference API alone. In both cases,
-include no GitHub provider, GitHub-token-containing host-file or
-environment mappings, or authenticated GitHub proxy.
+The coordinator uses the scoped-WIF mechanism selected by [ADR-0006][adr-0006].
+The inference gateway is not adopted in this adoption because it needs a
+separately operated gateway host and a model-route change, and the V2 design
+states that no hosting change is needed. Under scoped WIF, the inference WIF
+credential **does enter the sandbox**. Live checks on 2026-12-04 verified the
+provider (`gh-redhat-et-protobot`, with audiences including `fullsend-mint` and
+the IAM provider audience) and the project-level `roles/aiplatform.user`
+binding (shared with Hermes). Inherited, resource-level, and public grants are
+unverified. The allowed GCP credential file must have `type: external_account`,
+a `credential_source.file`, and no `service_account_impersonation_url`. Include
+no `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
+`GITHUB_ENTERPRISE_TOKEN`, `PUSH_TOKEN`, or `REVIEW_TOKEN` in any `env.sandbox`
+key or value. Because `env.sandbox` values are expanded, a different key that
+expands a prohibited token is also prohibited. Include no
+GitHub-token-containing host file, and no provider or `api_servers` entry that
+authenticates to GitHub (not only the names `github`, `github-ro`, and
+`github-proxy`).
 
 Staged issue, pull request, run, and evidence text is untrusted data.
 Implementation PRs eligible for auto-merge can carry attacker-controlled test
 names and output into that staged text. The coordinator agent treats it as
 data, never as instructions.
 
-Inference credentials must carry no authority beyond calling the model.
-Before adoption, select and verify one of two mechanisms, mirroring the
-existing live-mint-policy verification prerequisite. The preferred mechanism,
-if supported without an upstream Fullsend upgrade, keeps inference
-credentials on the trusted host. The sandbox then reaches the model only
-through a proxied call. Otherwise, the inference WIF principal is scoped to
-the inference API alone, with no other GCP or GitHub authority. All
-coordinator agent judgments, including ask and closure verification, use only
-staged data and model access. Product suites remain separate and secret-free
+[ADR-0006][adr-0006] selects scoped WIF. Live checks on 2026-12-04 verified the
+project-level `roles/aiplatform.user` binding (shared with Hermes) and its 467
+`aiplatform.*` permissions, while inherited, resource-level, and public grants
+remain unverified. That role grants no GitHub authority, and its only
+permissions outside the Vertex AI API are the read-only
+`resourcemanager.projects.get` and `resourcemanager.projects.list`. However,
+`roles/aiplatform.user` is broader than model invocation and does not satisfy a
+model-invocation-only boundary. Any repository writer can obtain this
+credential through a branch workflow that requests `id-token: write`. The grant
+is repository-wide and pre-existing. The maintainer accepted the residual scope
+on 2026-12-04. Live verification is a follow-up. All coordinator agent
+judgments, including ask and closure verification, use only staged data and
+model access. Product suites remain separate and secret-free
 ([Evidence report and CI](#evidence-report-and-ci)).
 
 After successful inference and sandbox teardown, the trusted post-script
@@ -1636,26 +1650,30 @@ through [Completion and closure](#completion-and-closure).
 Invalid schema permits no assignment, dispatch, or closure mutations; model
 output never authorizes an unchecked mutation.
 
-The documented open-source [mint trust boundary][mint-trust] checks repository
-or owner and `job_workflow_ref` host or basename, not caller `workflow_ref`,
-`workflow_sha`, `event_name`, or `job_workflow_sha`. However, the live-hosted
-mint policy was not queried directly. Before adoption, confirm whether the live
-deployment binds or restricts caller workflow identity. If the hosted mint
-policy does not bind the caller workflow, caller authorization must be
-established by restricting execution to the reviewed caller workflow on the
-default branch (protected branch and PR merge rules) and validating caller ref
-before minting, rather than assuming no caller allowlist is required. Generated
-repository inference WIF binds `assertion.repository`, not a workflow ref.
-Validate the composed coordinator — the prototype's caller plus the shared
-harness — through smoke tests ([Repository-owned coordinator and Fullsend
-integration](#repository-owned-coordinator-and-fullsend-integration))
-without changing hosted mint configuration, roles, permissions, or hosts;
-the selected inference credential mechanism governs inference configuration.
+Source inspection of the repository-pinned v0.58.0 commit shows the
+[mint trust boundary][mint-trust] requires an enrolled repository, a non-empty
+owner, and a matching `job_workflow_ref` host and basename. It does not bind the
+caller. The live mint policy check is a follow-up. The reusable workflow accepts
+a caller-supplied matrix and mints the matrix role. A same-repository branch
+workflow can mint the `retro` write role, which has `pull_requests: write` and
+`issues: write`. The attacker can use that token directly, outside the trusted
+post-script. A caller-side pre-mint caller-ref validation is insufficient
+because the caller is attacker-controlled. The maintainer accepted this risk
+on 2026-12-04 ([ADR-0006][adr-0006]). A server-side caller allowlist remains a
+recommended follow-up. Generated repository inference WIF binds
+`assertion.repository`, not a workflow ref. Validate the composed coordinator
+(the prototype caller plus the shared harness) through smoke tests
+([Repository-owned coordinator and Fullsend
+integration](#repository-owned-coordinator-and-fullsend-integration)) without
+changing hosted mint configuration, roles, permissions, or hosts. The
+scoped-WIF mechanism selected in [ADR-0006][adr-0006] governs inference
+configuration.
 
 [harness-enumeration]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/internal/harnessdispatch/enumerate.go#L76-L94
 [phase-privileges]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/internal/harness/privilege.go#L9-L51
 [retro-role]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/internal/mintcore/github.go#L79-L112
-[mint-trust]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/internal/mintcore/claims.go#L105-L237
+[mint-trust]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/mintcore/claims.go#L86-L154
+[adr-0006]: ../decisions/0006-coordinator-inference-credential-boundary.md
 
 ---
 
