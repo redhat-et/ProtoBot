@@ -34,12 +34,12 @@
    them, except per Rule 2, when required and
    user-authorized.
 
-2. **New modules receive CI checks.** When introducing a new
-   Go module, package, or tool, implement code, local tests,
-   and module configs (`go.mod`, `.golangci.yml`); discovery adds
-   it to CI automatically, so do not create or modify
-   [`.github/workflows/ci-workflow.yaml`][ci-workflow]
-   — reserved for manual human pull requests.
+2. **New Go modules receive shared checks.** When
+   introducing a new Go module, implement code, local tests, and
+   module configs (`go.mod`, `.golangci.yml`); discovery adds it to
+   the shared Go module checks. Do not create or modify
+   [`.github/workflows/ci-workflow.yaml`][ci-workflow] — reserved
+   for manual human pull requests.
 
 [ci-workflow]: .github/workflows/ci-workflow.yaml
 
