@@ -346,6 +346,20 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("FULLSEND_COORDINATOR_STATUS_ISSUE", result.stderr)
 
+    def test_log_error_sanitizes_ansi_escapes_and_control_characters(self) -> None:
+        """log_error strips ANSI escapes, C0 control characters, and line breaks."""
+        result = self._run(
+            GITHUB_ACTIONS="true",
+            FULLSEND_COORDINATOR_STATUS_ISSUE="owner/other#9\x1b[31mBAD\x1b[0m\x01\x1f",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("::error::", result.stderr)
+        self.assertNotIn("\x1b[31m", result.stderr)
+        self.assertNotIn("\x1b[0m", result.stderr)
+        self.assertNotIn("\x01", result.stderr)
+        self.assertNotIn("\x1f", result.stderr)
+        self.assertIn("BAD", result.stderr)
+
     def test_closed_status_issue_fails_closed(self) -> None:
         """A status issue that resolves but is closed is a hard failure."""
         self._write_json_fixture(
@@ -522,6 +536,57 @@ class CoordinatorPreflightTests(unittest.TestCase):
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.target / ".git-credentials").exists())
+
+    def test_url_insteadof_rewrite_is_stripped(self) -> None:
+        """A persisted url.*.insteadOf entry is removed before staging."""
+        _git(
+            self.target,
+            "config",
+            "url.https://token@github.com/.insteadOf",
+            "https://github.com/",
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        remaining = subprocess.run(
+            [
+                "git",
+                "config",
+                "--name-only",
+                "--get-regexp",
+                r"^url\..*\.(insteadOf|pushInsteadOf)$",
+            ],
+            cwd=self.target,
+            check=False,
+            capture_output=True,
+            text=True,
+            env=_git_env(),
+        )
+        self.assertNotEqual(remaining.returncode, 0, remaining.stdout)
+
+    def test_embedded_remote_credentials_are_stripped(self) -> None:
+        """Embedded credentials in remote URLs are sanitized before staging."""
+        _git(
+            self.target,
+            "remote",
+            "add",
+            "upstream",
+            "https://x-access-token:secret123@github.com/org/repo.git",  # pragma: allowlist secret
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sanitized = _git(self.target, "remote", "get-url", "upstream")
+        self.assertEqual(sanitized, "https://github.com/org/repo.git")
+
+    def test_netrc_and_host_credential_files_are_removed(self) -> None:
+        """Persisted .netrc, _netrc, and .git/credentials are removed."""
+        (self.target / ".netrc").write_text("machine github.com password secret\n")
+        (self.target / "_netrc").write_text("machine github.com password secret\n")
+        (self.target / ".git" / "credentials").write_text("https://x:y@github.com\n")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.target / ".netrc").exists())
+        self.assertFalse((self.target / "_netrc").exists())
+        self.assertFalse((self.target / ".git" / "credentials").exists())
 
     # -- staged-state digest early exit --------------------------------------
 

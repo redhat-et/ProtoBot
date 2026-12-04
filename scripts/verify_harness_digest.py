@@ -53,6 +53,26 @@ class HarnessDigestError(ValueError):
     """The config file or a harness file is malformed in a way that blocks verification."""
 
 
+def _strip_inline_comment(raw_value: str) -> str:
+    """Strip an inline comment (' #...') from *raw_value* when outside quotes."""
+    value = raw_value.strip()
+    if not value:
+        return ""
+    if value[0] in ('"', "'"):
+        quote = value[0]
+        end = value.find(quote, 1)
+        if end != -1:
+            rest = value[end + 1 :].strip()
+            if rest.startswith("#") or not rest:
+                return value[: end + 1]
+    comment_idx = value.find(" #")
+    if comment_idx != -1:
+        return value[:comment_idx].strip()
+    if value.startswith("#"):
+        return ""
+    return value
+
+
 def read_agent_field(config_text: str, agent_name: str, field: str) -> str | None:
     """Return *field*'s scalar value for the named entry in a config's ``agents:`` list.
 
@@ -64,10 +84,17 @@ def read_agent_field(config_text: str, agent_name: str, field: str) -> str | Non
     other fields 6-space indented) -- the same deliberately narrow style
     ``scripts/generate_evidence_report.py`` uses for requirement
     frontmatter, rather than taking on a YAML dependency for one field.
+
+    When *field* is ``"name"``, returns *agent_name* if a matching entry is
+    found. If *field* is ``"harness_digest"`` and a ``harness_digest:`` key is
+    present in the entry but cannot be parsed as a scalar, raises
+    ``HarnessDigestError`` so callers fail closed rather than treating an
+    unparseable pin as absent.
     """
     lines = config_text.splitlines()
     in_agents = False
     in_matching_item = False
+    saw_harness_digest_key = False
     for line in lines:
         if _AGENTS_KEY_RE.match(line):
             in_agents = True
@@ -79,14 +106,39 @@ def read_agent_field(config_text: str, agent_name: str, field: str) -> str | Non
             break
         item_match = _LIST_ITEM_NAME_RE.match(line)
         if item_match is not None:
+            if in_matching_item:
+                break
             in_matching_item = item_match.group(1) == agent_name
+            if in_matching_item and field == "name":
+                return agent_name
             continue
         if not in_matching_item:
             continue
+        if re.match(r"^ {1,4}- ", line):
+            # Dedented list item starts next agent
+            break
+        if re.search(r"^\s*harness_digest\s*:", line):
+            saw_harness_digest_key = True
         field_match = _ITEM_FIELD_RE.match(line)
         if field_match is not None and field_match.group(1) == field:
-            return _unquote_scalar(field_match.group(2))
+            raw_val = _strip_inline_comment(field_match.group(2))
+            val = _unquote_scalar(raw_val)
+            if not val:
+                raise HarnessDigestError(
+                    f"agent '{agent_name}' has an empty {field} value"
+                )
+            return val
+
+    if in_matching_item and field == "harness_digest" and saw_harness_digest_key:
+        raise HarnessDigestError(
+            f"agent '{agent_name}' has an unparseable harness_digest pin"
+        )
     return None
+
+
+def has_agent(config_text: str, agent_name: str) -> bool:
+    """Return whether *agent_name* is registered in the config's ``agents:`` list."""
+    return read_agent_field(config_text, agent_name, "name") is not None
 
 
 def _unquote_scalar(value: str) -> str:
@@ -156,13 +208,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: could not read {args.config}: {exc}", file=sys.stderr)
         return 1
 
-    pin = read_agent_field(config_text, args.agent_name, "harness_digest")
+    if not has_agent(config_text, args.agent_name):
+        print("NO_AGENT")
+        return 0
+
+    try:
+        pin = read_agent_field(config_text, args.agent_name, "harness_digest")
+    except HarnessDigestError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
     if pin is None:
-        agent_registered = (
-            read_agent_field(config_text, args.agent_name, "source") is not None
-            or read_agent_field(config_text, args.agent_name, "runtime") is not None
-        )
-        print("NO_AGENT" if not agent_registered else "NO_PIN")
+        print("NO_PIN")
         return 0
 
     try:

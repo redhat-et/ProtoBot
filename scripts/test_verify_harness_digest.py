@@ -60,6 +60,61 @@ class ReadAgentFieldTests(unittest.TestCase):
             "harness/code.yaml",
         )
 
+    def test_reads_name_field_on_existing_entry(self) -> None:
+        """Querying field='name' returns the agent name if registered."""
+        self.assertEqual(
+            checker.read_agent_field(CONFIG_NO_COORDINATOR, "code", "name"),
+            "code",
+        )
+        self.assertIsNone(
+            checker.read_agent_field(
+                CONFIG_NO_COORDINATOR, "protobot-coordinator", "name"
+            )
+        )
+
+    def test_has_agent_predicate(self) -> None:
+        """has_agent returns True for registered agents and False otherwise."""
+        self.assertTrue(checker.has_agent(CONFIG_NO_COORDINATOR, "code"))
+        self.assertTrue(checker.has_agent(CONFIG_NO_COORDINATOR, "retro"))
+        self.assertFalse(
+            checker.has_agent(CONFIG_NO_COORDINATOR, "protobot-coordinator")
+        )
+        self.assertTrue(
+            checker.has_agent(CONFIG_WITH_COORDINATOR_NO_PIN, "protobot-coordinator")
+        )
+
+    def test_reads_field_with_inline_comment(self) -> None:
+        """An inline comment after a quoted or unquoted value is ignored."""
+        config = """\
+version: "1"
+agents:
+    - name: protobot-coordinator
+      harness_digest: "sha256:1234" # recorded digest pin
+      source: harness/coordinator.yaml # path to harness
+"""
+        self.assertEqual(
+            checker.read_agent_field(config, "protobot-coordinator", "harness_digest"),
+            "sha256:1234",
+        )
+        self.assertEqual(
+            checker.read_agent_field(config, "protobot-coordinator", "source"),
+            "harness/coordinator.yaml",
+        )
+
+    def test_unparseable_harness_digest_raises_error(self) -> None:
+        """An unparseable harness_digest key raises HarnessDigestError to fail closed."""
+        malformed = """\
+version: "1"
+agents:
+    - name: protobot-coordinator
+      harness_digest:
+        sha256: nested_map
+"""
+        with self.assertRaises(checker.HarnessDigestError):
+            checker.read_agent_field(
+                malformed, "protobot-coordinator", "harness_digest"
+            )
+
     def test_missing_entry_returns_none(self) -> None:
         """A name with no matching entry returns None."""
         self.assertIsNone(
@@ -224,6 +279,20 @@ class MainTests(unittest.TestCase):
         status, output = self._run()
         self.assertEqual(status, 1)
         self.assertIn("MISSING_FILE", output)
+
+    def test_unparseable_pin_fails_closed_in_main(self) -> None:
+        """An unparseable harness_digest key in config causes main() to exit 1."""
+        malformed_config = """\
+version: "1"
+agents:
+    - name: protobot-coordinator
+      harness_digest:
+        invalid: block
+"""
+        self.config_path.write_text(malformed_config, encoding="utf-8")
+        status, output = self._run()
+        self.assertEqual(status, 1)
+        self.assertIn("ERROR:", output)
 
 
 if __name__ == "__main__":

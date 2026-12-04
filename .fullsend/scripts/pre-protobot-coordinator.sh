@@ -58,8 +58,18 @@ set -euo pipefail
 
 log_error() {
   local message="$*"
-  message="${message//$'\r'/ }"
-  message="${message//$'\n'/ }"
+  if command -v python3 >/dev/null 2>&1; then
+    message="$(python3 -c '
+import re, sys
+msg = sys.argv[1]
+msg = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x1b\x07]*(?:\x1b\\|\x07)", "", msg)
+msg = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", msg)
+print(msg)
+' "${message}")"
+  else
+    message="${message//$'\r'/ }"
+    message="${message//$'\n'/ }"
+  fi
   if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
     echo "::error::${message}" >&2
   else
@@ -278,13 +288,41 @@ esac
 # Appendix C, "Trusted state and credential boundary": "exclude or strip
 # persisted Git checkout credentials, token-bearing configuration or
 # helper files, and host credential files" before upload.
+#
+# Stripped credential persistence mechanisms:
+#   1. http.*.extraheader configuration entries (e.g. Authorization headers)
+#   2. credential.helper configuration entries
+#   3. url.*.insteadOf and url.*.pushInsteadOf URL rewrites
+#   4. Embedded credentials in remote URLs (remote.*.url, remote.*.pushurl)
+#   5. Stray credential files (.git-credentials, .netrc, _netrc,
+#      .git/credentials, runner CLI config files)
 while read -r extraheader_key; do
   [ -n "${extraheader_key}" ] || continue
   git_repo config --unset-all "${extraheader_key}" || true
 done < <(git_repo config --name-only --get-regexp '^http\..*\.extraheader$' 2>/dev/null || true)
 git_repo config --unset-all credential.helper >/dev/null 2>&1 || true
+
+while read -r insteadof_key; do
+  [ -n "${insteadof_key}" ] || continue
+  git_repo config --unset-all "${insteadof_key}" || true
+done < <(git_repo config --name-only --get-regexp '^url\..*\.(insteadOf|pushInsteadOf)$' 2>/dev/null || true)
+
+while read -r remote_key remote_url; do
+  [ -n "${remote_key}" ] || continue
+  if [[ "${remote_url}" =~ ^([a-zA-Z]+://)[^/@]+@(.*)$ ]]; then
+    sanitized_url="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+    if [ -n "${sanitized_url}" ] && [ "${sanitized_url}" != "${remote_url}" ]; then
+      git_repo config "${remote_key}" "${sanitized_url}" || true
+    fi
+  fi
+done < <(git_repo config --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null || true)
+
 rm -f "${target_repo}/.git-credentials"
 rm -f "${target_repo}/.netrc"
+rm -f "${target_repo}/_netrc"
+rm -f "${target_repo}/.git/credentials"
+rm -rf "${target_repo}/.gh"
+rm -rf "${target_repo}/.config/gh"
 echo "Stripped persisted Git credentials from the staged checkout"
 
 # --- 6. Assemble the staged snapshot and check for an unchanged state ------
