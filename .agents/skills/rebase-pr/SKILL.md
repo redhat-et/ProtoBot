@@ -9,10 +9,20 @@ description: >
 
 When asked to "rebase a PR", follow this structured process:
 
+## Prepare
+
 - Check out the branch associated with the pull request into a local worktree
 - Ensure the `upstream` remote names `redhat-et/ProtoBot`. If it is missing,
   stop and add it with
   `git remote add upstream https://github.com/redhat-et/ProtoBot.git`.
+- Before rebasing, fetch the PR branch and record its remote head SHA:
+  ```bash
+  git fetch origin <branch> &&
+  expected_remote_head=$(git rev-parse FETCH_HEAD)
+  ```
+
+## Rebase
+
 - Fetch `upstream`, rebase the branch on `upstream/main`, and verify the result
   is current:
   ```bash
@@ -23,11 +33,18 @@ When asked to "rebase a PR", follow this structured process:
 - Resolve any merge conflicts that arise during the rebase process
 - Ensure all pre-commit checks pass before creating any commit for conflict
   resolution, and ensure all tests pass locally after the rebase
-- Before pushing, verify that the expected remote branch state still points to
-  the commit recorded before the rebase; stop if the remote branch has changed
-- Push the rebased branch back to the remote repository with
-  `git push --force-with-lease`, which will update the pull request; stop if the
-  lease check fails and do not fall back to an unqualified force push
+
+## Push and verify
+
+- Push the rebased branch back to the remote repository with the recorded SHA
+  in an explicit ref-specific lease:
+  ```bash
+  git push \
+    --force-with-lease="refs/heads/<branch>:${expected_remote_head}" \
+    origin HEAD:refs/heads/<branch>
+  ```
+  The push fails if the remote branch changed after the SHA was recorded; stop
+  if the lease check fails and do not fall back to an unqualified force push.
 - Monitor CI checks and address any issues that arise after pushing the
   rebased branch
 - Clean up the local worktree after the rebase process is complete

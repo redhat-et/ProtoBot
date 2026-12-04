@@ -33,10 +33,10 @@ process:
   git rebase upstream/main &&
   git merge-base --is-ancestor upstream/main HEAD
   ```
-- After the branch is published, a rebase rewrites remote commits. Before
-  pushing, verify the expected remote head and use the lease-checked
-  `git push --force-with-lease` procedure in the `rebase-pr` skill; never use
-  an unqualified force push.
+- After the branch is published, a rebase rewrites remote commits. Record its
+  remote head SHA before each rebase and use that recorded SHA in the explicit
+  ref-specific `git push --force-with-lease` procedure in the `rebase-pr`
+  skill; never use an unqualified force push.
 - Ensure all tests pass and the code is ready for review
 
 ## Open and monitor
@@ -54,16 +54,19 @@ process:
 
 ## Finalize
 
-- Once all checks and reviews are passed, run `git fetch upstream`, perform a
-  final rebase of the branch on `upstream/main`, and verify ancestry:
+- Once all checks and reviews are passed, record the PR branch's remote head
+  SHA, perform a final rebase on `upstream/main`, and verify ancestry:
   ```bash
+  git fetch origin <branch> &&
+  expected_remote_head=$(git rev-parse FETCH_HEAD) &&
   git fetch upstream &&
   git rebase upstream/main &&
   git merge-base --is-ancestor upstream/main HEAD
   ```
 - Push the rebased branch before waiting for CI or review checks. When the
-  rebase rewrote published commits, use the lease-checked
-  `git push --force-with-lease` procedure in the `rebase-pr` skill.
+  rebase rewrote published commits, use the recorded SHA in the explicit
+  ref-specific `git push --force-with-lease` procedure in the `rebase-pr`
+  skill.
 - Ensure CI checks pass after pushing the rebased branch
 - Wait for the post-rebase CodeRabbit and `fullsend-ai-review[bot]` checks,
   addressing and responding to any feedback as described above.
