@@ -193,6 +193,127 @@ class HarnessIntegrityTests(unittest.TestCase):
 
         build_opener.assert_not_called()
 
+    def test_missing_base_in_nested_subdirectory_is_rejected(self) -> None:
+        """Reject a missing-base protobot-coordinator.yaml in a nested subdirectory."""
+        nested_dir = self.harness_dir / "subdir"
+        nested_dir.mkdir(parents=True, exist_ok=True)
+        path = nested_dir / "protobot-coordinator.yaml"
+        path.write_text(
+            "role: retro\nagent: agents/protobot-coordinator.md\n",
+            encoding="utf-8",
+        )
+
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.load_pinned_base(path)
+        self.assertIn("missing top-level base entry", str(error.exception))
+
+        diagnostic = checker.check_harness_file(path)[0]
+        self.assertIn("missing top-level base entry", diagnostic)
+
+    def test_empty_base_entry_is_rejected(self) -> None:
+        """Reject base entries with no value."""
+        for entry in ("base:", 'base: ""', "base:   "):
+            with self.subTest(entry=entry):
+                path = self.write_harness(entry + "\n")
+                with self.assertRaises(checker.HarnessIntegrityError) as error:
+                    checker.load_pinned_base(path)
+                self.assertIn("base entry has no value", str(error.exception))
+                diagnostic = checker.check_harness_file(path)[0]
+                self.assertIn("base entry has no value", diagnostic)
+
+    @staticmethod
+    def _parse_simple_yaml(content: str) -> dict[str, object]:
+        """Parse simple top-level YAML keys, mappings, and lists without PyYAML."""
+        data: dict[str, object] = {}
+        current_map: dict[str, str] | None = None
+        current_list: list[str] | None = None
+        for line in content.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped == "---" or stripped.startswith("#"):
+                continue
+            if stripped.startswith("- "):
+                if current_list is not None:
+                    current_list.append(stripped[2:].strip().strip("\"'"))
+                continue
+            current_list = None
+            if line.startswith("  ") and current_map is not None:
+                if ":" in stripped:
+                    k, v = stripped.split(":", 1)
+                    current_map[k.strip()] = v.strip().strip("\"'")
+                continue
+            current_map = None
+            if ":" in stripped:
+                k, v = stripped.split(":", 1)
+                k = k.strip()
+                v = v.strip().strip("\"'")
+                if not v:
+                    if k == "providers":
+                        current_list = []
+                        data[k] = current_list
+                    elif k == "privilege_levels":
+                        current_map = {}
+                        data[k] = current_map
+                else:
+                    data[k] = v
+        return data
+
+    def test_real_protobot_coordinator_yaml(self) -> None:
+        """Verify the checked-in protobot-coordinator.yaml contract."""
+        import importlib
+
+        try:
+            yaml = importlib.import_module("yaml")
+        except ImportError:
+            yaml = None
+
+        real_coordinator = (
+            checker.REPO_ROOT / checker.HARNESS_DIRECTORY / "protobot-coordinator.yaml"
+        )
+        content = real_coordinator.read_text(encoding="utf-8")
+        if yaml is not None:
+            data = yaml.safe_load(content)
+        else:
+            data = self._parse_simple_yaml(content)
+
+        self.assertEqual("retro", data.get("role"))
+        self.assertEqual("agents/protobot-coordinator.md", data.get("agent"))
+        self.assertEqual("scripts/pre-protobot-coordinator.sh", data.get("pre_script"))
+        self.assertEqual(
+            "scripts/post-protobot-coordinator.sh", data.get("post_script")
+        )
+        privilege_levels = data.get("privilege_levels", {})
+        self.assertEqual("read", privilege_levels.get("pre_script"))
+        self.assertEqual("read", privilege_levels.get("runtime"))
+        self.assertEqual("write", privilege_levels.get("post_script"))
+        self.assertEqual(
+            {
+                "pre_script": "read",
+                "runtime": "read",
+                "post_script": "write",
+            },
+            data.get("privilege_levels"),
+        )
+        expected_policy = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/"
+            "policies/base.yaml#sha256="
+            "3ed634401d87a1327fffe5e266272d930321484ce8a91dfa5fe447d4f2e00470"  # pragma: allowlist secret
+        )
+        self.assertEqual(expected_policy, data.get("policy"))
+        image = data.get("image", "")
+        self.assertEqual(
+            "ghcr.io/fullsend-ai/fullsend-sandbox@sha256:bbad1fb38a2345a232bf49b6edb24ac63c4210780ea63ea89f820ba328e0dea4",  # pragma: allowlist secret
+            image,
+        )
+        self.assertIn(
+            "bbad1fb38a2345a232bf49b6edb24ac63c4210780ea63ea89f820ba328e0dea4",  # pragma: allowlist secret
+            image,
+        )
+        self.assertEqual(["vertex-ai"], data.get("providers"))
+        self.assertNotIn("base", data)
+        self.assertNotIn("trigger", data)
+        self.assertNotIn("overlays", data)
+        self.assertEqual([], checker.check_harness_file(real_coordinator))
+
     def test_duplicate_base_entries_are_rejected(self) -> None:
         """Reject duplicate top-level base entries with line numbers."""
         base = (

@@ -16,8 +16,8 @@
 #
 # This file is the ProtoBot-authored source of the shared, versioned
 # coordinator harness (Appendix C "Shared agent and standalone harness"):
-# a prototype repository pins its `.fullsend/config.yaml` registration to
-# a digest of this content; it never authors its own copy.
+# a prototype repository records the digest of the harness version it runs in
+# its `.fullsend/config.yaml` registration; it never authors its own copy.
 #
 # No `base:`: the coordinator inherits no default retro trigger, script,
 # or prompt. No `trigger:`: the custom-poller matrix dispatch

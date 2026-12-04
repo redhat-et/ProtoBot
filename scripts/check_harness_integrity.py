@@ -124,7 +124,7 @@ _ENV_VAR_LINE = re.compile(
 
 
 class HarnessIntegrityError(ValueError):
-    """A harness file does not have one safe, pinned base URL."""
+    """A harness file declares a base that is not one safe, pinned base URL."""
 
 
 class _ResponseTooLargeError(ValueError):
@@ -210,6 +210,8 @@ def _decode_base_scalar(raw_value: str) -> str:
         raise HarnessIntegrityError("malformed double-quoted base value") from error
     if not isinstance(decoded, str):
         raise HarnessIntegrityError("base value must be a string")
+    if not decoded.strip():
+        raise HarnessIntegrityError("base entry has no value")
     if "\\" in value[:end]:
         raise HarnessIntegrityError("base URL must use literal characters")
     _check_quoted_suffix(value[end:])
@@ -264,7 +266,10 @@ def parse_pinned_base_from_content(
 
 def _is_standalone_harness(path: Path) -> bool:
     """Return True if the harness path designates an approved standalone harness."""
-    lower_name = Path(path).name.lower().lstrip(".")
+    p = Path(path)
+    if p.parent.name != "harness" or p.parent.parent.name != ".fullsend":
+        return False
+    lower_name = p.name.lower().lstrip(".")
     return lower_name in _STANDALONE_HARNESS_BASENAMES
 
 
