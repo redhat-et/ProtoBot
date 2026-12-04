@@ -28,6 +28,12 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(0, checker.check(["notes.txt", "script.py"]))
         run.assert_not_called()
 
+    def test_go_test_files_skip_the_go_tool(self) -> None:
+        """Ignore ``_test.go`` files so Go-less runs on them still pass."""
+        with mock.patch.object(checker.subprocess, "run") as run:
+            self.assertEqual(0, checker.check(["pkg/a_test.go"]))
+        run.assert_not_called()
+
     def test_go_files_are_resolved_and_filtered(self) -> None:
         """Pass only absolute .go paths to ``go run`` from the module dir."""
         completed = subprocess.CompletedProcess([], 0)

@@ -878,7 +878,8 @@ negative fixture and placement are:
 
 | Hook | Test hook | Negative test | Expected diagnostic |
 | --- | --- | --- | --- |
-| `check-portable-null-device` | `test-check-portable-null-device` | `scripts/nulldevice/main_test.go:97` | `os.DevNull` |
+| `check-portable-null-device` | `test-check-portable-null-device` | `scripts/nulldevice/main_test.go:108` | `os.DevNull` |
+| `test-check-portable-null-device-wrapper` | itself | `scripts/test_check_portable_null_device.py:100` | `os.DevNull` |
 
 The checker runs the Go toolchain, so `check-portable-null-device` and
 `test-check-portable-null-device` move from the gate configuration to the CI

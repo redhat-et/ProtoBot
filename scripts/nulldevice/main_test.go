@@ -52,6 +52,11 @@ func TestFindViolations(t *testing.T) {
 		{"line directive in range", pkg + "//line gen.go:1\nvar _ = \"/dev/null\"\n", []int{3}},
 		{"line directive out of range", pkg + "//line gen.go:9999\nvar _ = \"/dev/null\"\n", []int{3}},
 		{"line directive pragma collision", pkg + "//line gen.go:1\n// portability:allow-null-device\nvar ok = 1\n//line gen.go:1\nvar bad = \"/dev/null\"\n", []int{6}},
+		{"prose mention does not suppress", pkg + "// The portability:allow-null-device pragma suppresses calls.\nvar _ = \"a=/dev/null\"\n", []int{3}},
+		{"block pragma suppresses", pkg + "/* portability:allow-null-device */\nvar _ = \"a=/dev/null\"\n", nil},
+		{"escaped newline keeps line", pkg + "var _ = \"first\\n/dev/null\"\n", []int{2}},
+		{"escaped hex newline keeps line", pkg + "var _ = \"first\\x0a/dev/null\"\n", []int{2}},
+		{"escaped unicode newline keeps line", pkg + "var _ = \"first\\u000a/dev/null\"\n", []int{2}},
 		{"no literal", pkg + "var _ = \"hello\"\n", nil},
 	}
 	for _, tc := range tests {
@@ -136,6 +141,22 @@ func assertContains(t *testing.T, stream, got string, want []string) {
 	for _, sub := range want {
 		if !strings.Contains(got, sub) {
 			t.Fatalf("%s %q does not contain %q", stream, got, sub)
+		}
+	}
+}
+
+func TestFindViolationsText(t *testing.T) {
+	src := "package main\nvar a = \"first\\n/dev/null\"\nvar b = \"x=/dev/null\"\n"
+	got, err := findViolations("x.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %v, want two violations", got)
+	}
+	for i, want := range []string{`var a = "first\n/dev/null"`, `var b = "x=/dev/null"`} {
+		if got[i].line != i+2 || got[i].text != want {
+			t.Fatalf("violation %d = %+v, want line %d text %q", i, got[i], i+2, want)
 		}
 	}
 }

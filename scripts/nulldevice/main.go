@@ -26,6 +26,7 @@ import (
 	"go/token"
 	"io"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,6 +36,10 @@ const (
 	nullDevice = "/dev/null" // portability:allow-null-device
 	pragma     = "portability:allow-null-device"
 )
+
+// pragmaPattern requires the pragma to start the comment, so prose that only
+// mentions it does not suppress anything.
+var pragmaPattern = regexp.MustCompile(`^(?://|/\*)\s*` + regexp.QuoteMeta(pragma))
 
 type violation struct {
 	line int
@@ -117,7 +122,7 @@ func suppressedLines(fset *token.FileSet, file *ast.File) map[int]bool {
 	suppressed := map[int]bool{}
 	for _, group := range file.Comments {
 		for _, c := range group.List {
-			if !strings.Contains(c.Text, pragma) {
+			if !pragmaPattern.MatchString(c.Text) {
 				continue
 			}
 			start, end := position(fset, c.Pos()).Line, position(fset, c.End()).Line
@@ -171,6 +176,11 @@ func literalViolation(fset *token.FileSet, lit *ast.BasicLit, suppressed map[int
 		if suppressed[l] {
 			return 0, false
 		}
+	}
+	if lit.Value[0] != '`' {
+		// An interpreted string cannot span lines; escapes such as \n
+		// do not move the literal's physical line.
+		return first, true
 	}
 	return first + strings.Count(value[:idx], "\n"), true
 }
