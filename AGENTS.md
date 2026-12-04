@@ -1,38 +1,35 @@
 # AGENTS
 
 - All gate checks must pass before committing. Run
-  `pre-commit run --files FILE [FILE ...]` against the gate
-  configuration (`.pre-commit-config.yaml`, the default); it needs no
-  VCS access. CI runs [scripts/lint.py](scripts/lint.py) over both
-  configurations with
-  `--all-files`, `--files`, or `--check-parity`; `--online-if-ci`
-  allows network when CI=true. Go checks, cloned hooks,
-  `adr-amendments`, `baseline-ratchet`, and the validator run at merge
-  time in CI.
-- When creating, modifying, or moving a `.pre-commit-config.yaml`
-  hook, run `python3 scripts/rehearse_gate.py` before pushing;
-  `pre-commit run --files` on configuration files does not exercise
-  newly gated hooks; report and never hide a failed rehearsal.
+  `pre-commit run --files FILE [FILE ...]` against
+  `.pre-commit-config.yaml`, the default gate configuration. This run
+  needs no VCS access. [scripts/lint.py](scripts/lint.py) runs on both
+  configurations with `--all-files`, `--files`, or `--check-parity`.
+  `--online-if-ci` allows network when CI=true. Go checks, cloned
+  hooks, `adr-amendments`,
+  `baseline-ratchet`, and the validator run at merge time in CI.
+- After creating, modifying, or moving a `.pre-commit-config.yaml`
+  hook, run `python3 scripts/rehearse_gate.py` before pushing, since
+  `pre-commit run --files` on configuration files skips newly gated
+  hooks. Report and never hide a failed rehearsal.
 - Pull requests target the `redhat-et/protobot` upstream repository.
-- Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
-  there. Do not add them under `.claude/` directly.
-- Do not claim merge-time-only checks passed after a gate pass, because
-  they commonly need network/Go toolchain access; a CI-configuration
-  run covers only hooks that ran. If a gate check
-  fails, do not hand-format files. If
-  `pre-commit run --files FILE [FILE ...]` cannot run, do not claim
-  gate checks passed; if [scripts/lint.py](scripts/lint.py) cannot run,
-  do not claim the CI configuration passed, even if the gate did.
-  If either cannot run, list the failing command, why, and each
+- Agent skills live in `.agents/skills/`, and `.claude/skills`
+  symlinks there. Do not add them under `.claude/` directly.
+- Never claim merge-time-only checks passed after a gate pass (they
+  commonly need network or Go toolchain access). A CI-configuration run covers
+  only hooks that ran. Never hand-format files on gate failure. Never
+  claim gate checks passed if `pre-commit run --files FILE [FILE ...]`
+  cannot run, or CI configuration passed if
+  [scripts/lint.py](scripts/lint.py) cannot run, even if the gate did.
+  If either cannot run, list the failing command, reason, and each
   skipped check in the pull request body.
 
 ## Workflow files and CI boundaries
 
-1. **Workflow file restrictions.** Fullsend agents running via
-   GitHub workflows must not create or modify files under
+1. **Workflow file restrictions.** Fullsend agents in GitHub
+   workflows must not create or modify files under
    `.github/workflows/`. Local coding agents may create or modify
-   them, except per Rule 2, when required and
-   user-authorized.
+   them when required and user-authorized, except per Rule 2.
 
 2. **New Go modules receive shared checks.** When
    introducing a new Go module, implement code, local tests, and
@@ -41,40 +38,43 @@
    [`.github/workflows/ci-workflow.yaml`][ci-workflow] — reserved
    for manual human pull requests.
 
+3. **Protect Specification-class and Process-class paths.**
+   [.fullsend/harness/review.yaml](.fullsend/harness/review.yaml) must
+   list required `REVIEW_PROTECTED_PATHS` including `docs/`. Never protect
+   Implementation-class directories `scripts/`, `validator/`, `tests/`.
+   See [protected-paths skill](.agents/skills/protected-paths/SKILL.md).
+
 [ci-workflow]: .github/workflows/ci-workflow.yaml
 
 ## Context budget and prompt efficiency
 
-The `context-budget` rule's `agents-md` warn limit in `.skillsaw.yaml`
-triggers the finding;
+`.skillsaw.yaml` (`context-budget`, `agents-md` warn limit) triggers
+the finding.
 [`scripts/check_baseline_ratchet.py`](scripts/check_baseline_ratchet.py)
 rejects `.skillsaw-baseline.json` ceiling increases.
 
-1. **Respect the prompt context budget.** Never raise or delete a
-   `.skillsaw-baseline.json` ceiling row for an existing file. After a
+1. **Respect the prompt context budget.** Never raise or delete an
+   existing file's `.skillsaw-baseline.json` ceiling row. After a
    genuine prose shrink, lower the `agents-md` warn limit and run
    `skillsaw baseline`.
 2. **Consolidate or extract when adding prose.** Offset new rules by
-   consolidating prose or extracting detail into an on-demand
-   `.agents/skills/` skill.
-3. **Review agents must recognize budget consolidation.** Treat prose
-   consolidation offsetting an `AGENTS.md` addition as budget compliance,
-   not scope creep, if it omits no governance requirement, defined
-   keyword, or diagnostic name and introduces no undeclared alias or
-   terminology drift. Consolidation does not exempt entries from
-   sibling-entry or intra-entry terminology rules.
+   consolidating prose or moving detail to an on-demand `.agents/skills/`
+   skill.
+3. **Review agents must recognize budget consolidation.** Treat
+   offsetting `AGENTS.md` consolidation as budget compliance, not scope
+   creep, when it preserves every governance requirement, defined
+   keyword, and diagnostic name without undeclared aliases or
+   terminology drift. Sibling-entry and intra-entry terminology rules
+   still apply.
 
 ## Rules for creating or modifying sibling entries
 
-A governed scope's list or collection defines the sibling
-set. A **module README** is
-a directory's top-level `README.md` with a `go.mod`.
-
-When creating or modifying a numbered rule in `AGENTS.md`, specification
-document under `docs/`, skill file under `.agents/skills/`, module
-README, or entry in a future governed scope, these rules apply.
-Review agents enforce them reflexively on PRs creating, modifying,
-or consolidating entries within `AGENTS.md` itself.
+A governed scope's list or collection defines the sibling set. A
+**module README** is a directory's top-level `README.md` with a
+`go.mod`. These rules govern numbered rules in `AGENTS.md`, `docs/`
+specification documents, `.agents/skills/` skills, module READMEs, and
+future governed-scope entries. Review agents enforce them reflexively on
+`AGENTS.md` PRs creating, modifying, or consolidating entries.
 
 1. **Read all sibling entries first.** Read every other entry
    before drafting or revising one.
@@ -83,29 +83,28 @@ or consolidating entries within `AGENTS.md` itself.
    the same concepts. An undeclared alias for a term used in the
    same list or governed collection is a defect.
 
-3. **Review agents must check sibling-entry terminology.** When reviewing
-   a PR creating or modifying an entry in a governed scope, verify
-   the new or changed entry reuses established sibling terminology
-   rather than inventing an alias. In a module README, check for
-   drift between neighboring paragraphs and between a CLI flag and its
-   description. Findings must include terminology drift within the
-   same list or governed collection, not only specification-hierarchy
-   checks. When `AGENTS.md` itself is modified, verify prose
-   consolidations do not introduce undeclared aliases for established
-   terms or omit grammatical referents in requirement clauses.
+3. **Review agents must check sibling-entry terminology.** When
+   reviewing a PR creating or modifying a governed-scope entry, verify
+   it reuses established sibling terminology, not an alias. In a module
+   README, check for drift between neighboring paragraphs, and between
+   each CLI flag and its description. Findings must include terminology
+   drift in the same list or governed collection, not only
+   specification-hierarchy checks. On `AGENTS.md` PRs, verify
+   consolidations keep grammatical referents in requirement clauses and
+   introduce no undeclared aliases for established terms.
 
-4. **Match intra-entry restatement terminology.** When an entry
-   restates a requirement's cases in a separate enforcement or
-   consequence clause, both must use identical terminology.
-   An undeclared alias or omitted term is a defect. Review agents must
-   check this restatement. Findings must include intra-entry
-   terminology drift, not only sibling-entry terminology matching.
+4. **Match intra-entry restatement terminology.** If an entry restates
+   a requirement's cases in an enforcement or consequence clause, both must
+   use identical terminology. An undeclared alias or omitted term is a
+   defect. Review agents must check this restatement. Findings must
+   include intra-entry terminology drift, not only sibling-entry
+   terminology matching.
 
 ### Examples of sibling entries
 
-Siblings: rules in `AGENTS.md`; governed `docs/` files;
-`.agents/skills/` files; module READMEs and specification
-documents under `docs/` describing the module.
+Siblings: rules in `AGENTS.md`, governed `docs/` files,
+`.agents/skills/` files, module READMEs, and `docs/` specification
+documents describing the module.
 
 ## Specification document hierarchy
 
@@ -207,34 +206,34 @@ When creating or modifying documents under `docs/`:
 
 ### Rules for creating or modifying skill files
 
-When creating or modifying skill files under `.agents/skills/`:
+For `.agents/skills/` skill files:
 
 1. **Follow sibling formatting and structural conventions; keep
    behavioral fields independent.** Match sibling skills'
-   backtick-quoting of refs (e.g., `` `upstream/main` ``), command
-   syntax, and structure; inconsistent sibling formatting is
-   a defect. Behavioral fields like dispatch parameters must follow
-   the skill's requirements, not copied configuration.
+   backtick-quoted refs (e.g., `` `upstream/main` ``), command
+   syntax, and structure. Inconsistent sibling formatting is a defect.
+   Behavioral fields (like dispatch parameters) must follow the skill's
+   requirements, not copied configuration.
 
-2. **Link a GitHub issue or justify why none is needed.**
-   When reversing or correcting a business rule, link an issue
-   describing incorrect prior behavior and impact, or justify why none
-   was filed in the PR description with that substance; comments do
-   not qualify; omitting both or a vacuous justification is a defect.
-   Gating-condition or gated-action diffs are in scope; other edits are
-   not (default in-scope if uncertain).
+2. **Link a GitHub issue or justify why none is needed.** Reversing
+   or correcting a business rule requires a linked issue describing
+   incorrect prior behavior and impact, or a substantive PR-description
+   justification of why no issue was filed. Comments do not qualify.
+   Omitting both or giving a vacuous justification is a defect.
+   Gating-condition or gated-action diffs are in scope. Other edits
+   are not (default in-scope if uncertain).
 
 3. **Keep frontmatter descriptions complete.** `description` must
    enumerate skill-body operations, lifecycle transitions, and
-   diagnostic or hook rejection triggers; an omission is a defect.
+   diagnostic or hook rejection triggers. An omission is a defect.
 
 4. **Review agents must check for a linked issue or
    justification.** When reviewing a PR creating or modifying a skill
-   file, verify the PR meets Rule 2's issue-or-justification
-   requirement; reject comments, vacuous justifications, and
-   non-substantive issues (default in-scope if uncertain). Findings
-   must include missing or inadequate issues and justifications, not
-   only formatting and specification-hierarchy checks.
+   file, verify Rule 2's issue-or-justification requirement. Reject
+   comments, vacuous justifications, and non-substantive issues
+   (default in-scope if uncertain). Findings must include missing or
+   inadequate issues and justifications, not only formatting and
+   specification-hierarchy checks.
 
 5. **Review agents must check frontmatter descriptions.** When
    reviewing a PR creating or modifying a skill file, verify Rule 3's
@@ -246,35 +245,34 @@ A skill implementing or describing a ProtoBot or Specification
 Toolkit capability must be consistent with every governed `docs/`
 document. When creating, modifying, or reviewing one:
 
-1. **Register new Toolkit capabilities.** Add the capability to
-   `components.md` and distinguish it from repository process
-   skills.
+1. **Register new Toolkit capabilities.** Add them to `components.md`,
+   distinct from repository process skills.
 
-2. **Keep Toolkit frontmatter harness-agnostic.** Use `name`
-   and `description` only, as required by the
-   [Agent Harness Adapter Contract][agent-harness-doc]. Do not
-   add harness-specific fields or placeholders (e.g.,
-   `user-invocable`, `allowed-tools`, `$ARGUMENTS`).
+2. **Keep Toolkit frontmatter harness-agnostic.** Use `name` and
+   `description` only, per the
+   [Agent Harness Adapter Contract][agent-harness-doc]. Never add
+   harness-specific fields or placeholders (e.g., `user-invocable`,
+   `allowed-tools`, `$ARGUMENTS`).
 
-3. **Use ProtoBot's defined vocabulary.** State-driven EARS
-   uses `While`, not undeclared aliases. Skills persisting
-   records use ADR-0002 relationships (`depends-on`,
-   `conflicts-with`, `supersedes`, `related-to`); host-independent
-   skills use non-persisted companion-role labels for companions.
+3. **Use ProtoBot's defined vocabulary.** State-driven EARS uses
+   `While`, not undeclared aliases. Skills persisting records use
+   ADR-0002 relationships (`depends-on`, `conflicts-with`, `supersedes`,
+   `related-to`). Host-independent skills use non-persisted
+   companion-role labels for companions.
 
-4. **Emit machine-separable fields.** Distinguish vocabulary
-   by layer: host-independent elicitation skills emit portable-response
+4. **Emit machine-separable fields.** Distinguish vocabulary by
+   layer: host-independent elicitation skills emit portable-response
    fields in [`ears-and-review.md`][ears-and-review-doc] ("Portable
    Response", including `Responsible system`). Cite the [Adapter
-   Contract][agent-harness-doc] only when mapping named fields
-   (`Affected interfaces`, `Observable at the named boundary alone`)
-   onto ADR-0002 persistence fields (`applies_to`, `verification.mode`).
-   Do not demand persistence fields from host-independent skills;
-   emit required properties as fields, not only as prose.
+   Contract][agent-harness-doc] only when mapping named fields (`Affected
+   interfaces`, `Observable at the named boundary alone`) onto ADR-0002
+   persistence fields (`applies_to`, `verification.mode`). Never
+   demand persistence fields from host-independent skills. Emit
+   required properties as fields, not only as prose.
 
 5. **Review agents must check skill-to-spec alignment.** When
-   reviewing a PR creating or modifying a skill file, verify the skill
+   reviewing a PR creating or modifying a skill file, verify it
    against the specification hierarchy, not only sibling skills.
    Findings must include capability-registration gaps, harness-specific
-   frontmatter that violates Toolkit skill rules, and terminology
+   frontmatter violating Toolkit skill rules, and terminology
    conflicting with `overview.md` or `components.md`.
