@@ -145,6 +145,11 @@ if [ "${digest_status}" -ne 0 ]; then
   exit 1
 fi
 echo "Harness digest check: ${digest_output}"
+if [ "${digest_output}" = "NO_AGENT" ] || [ "${digest_output}" = "NO_PIN" ]; then
+  if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    echo "::warning::Coordinator harness digest check is a no-op (${digest_output}); no pin configured"
+  fi
+fi
 
 # --- 2. Caller / checkout / latest-main SHA alignment -----------------------
 checkout_head="$(git_repo rev-parse HEAD)"
@@ -233,6 +238,9 @@ artifact_digest="$(echo "${artifacts_json}" | jq -r --arg name "${artifact_name}
   '[.artifacts[] | select(.name == $name and (.expired | not))][0].digest // empty')"
 if [ -z "${artifact_id}" ]; then
   defer_run "no non-expired ${artifact_name} artifact found on evidence run ${run_id}"
+fi
+if [ -z "${artifact_digest}" ]; then
+  defer_run "evidence artifact ${artifact_id} (${artifact_name}) has no reported digest yet"
 fi
 
 artifact_zip="${work_dir}/evidence-report.zip"
@@ -336,10 +344,16 @@ set -e
 last_recorded_digest=""
 if [ "${comments_status}" -eq 0 ] && [ -n "${status_comments_stream}" ]; then
   last_recorded_digest="$(echo "${status_comments_stream}" | jq -s -r '
-      map(select(.body | test("<!-- protobot-coordinator:state-digest:sha256:[0-9a-f]{64} -->")))
+      map(
+        select(
+          ((.author_association // "") as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a)) and
+          ((.body // "") | test("<!-- protobot-coordinator:state-digest:sha256:[0-9a-f]{64} -->"))
+        )
+      )
       | sort_by(.created_at)
-      | (last.body // "")
-    ' | grep -oE 'sha256:[0-9a-f]{64}' | tail -n1 || true)"
+      | (last // null)
+      | if . != null then (.body | capture("<!-- protobot-coordinator:state-digest:(?<digest>sha256:[0-9a-f]{64}) -->") | .digest) else "" end
+    ' 2>/dev/null || true)"
 fi
 
 if [ -n "${last_recorded_digest}" ] && [ "${last_recorded_digest}" = "${staged_digest}" ]; then

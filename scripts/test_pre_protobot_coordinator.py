@@ -9,6 +9,7 @@ already uses for the sibling `fix` harness pre-script.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -136,7 +137,6 @@ def _evidence_artifact_zip(report: dict) -> tuple[bytes, str]:
     """Return (zip bytes, digest) for a single-file evidence report artifact."""
     content = json.dumps(report).encode("utf-8")
     digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
-    import io
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -449,6 +449,26 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("skipped=true", self.prescript_output.read_text())
 
+    def test_missing_artifact_digest_defers(self) -> None:
+        """An evidence artifact with no reported digest defers instead of failing."""
+        self._write_json_fixture(
+            "artifacts",
+            {
+                "artifacts": [
+                    {
+                        "id": 42,
+                        "name": f"evidence-report-{self.commit_sha}",
+                        "expired": False,
+                        "digest": None,
+                    }
+                ]
+            },
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("skipped=true", self.prescript_output.read_text())
+        self.assertIn("no reported digest", self.prescript_output.read_text())
+
     def test_artifact_digest_mismatch_fails_closed(self) -> None:
         """A downloaded artifact that fails its API-reported digest check hard-fails."""
         self._write_json_fixture(
@@ -518,7 +538,54 @@ class CoordinatorPreflightTests(unittest.TestCase):
             [
                 {
                     "created_at": "2026-01-01T00:00:00Z",
+                    "author_association": "MEMBER",
                     "body": f"state recorded\n<!-- protobot-coordinator:state-digest:{digest} -->",
+                }
+            ],
+        )
+        second = self._run()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("skipped=true", self.prescript_output.read_text())
+        self.assertIn("unchanged", self.prescript_output.read_text())
+
+    def test_unprivileged_author_recorded_digest_ignored(self) -> None:
+        """A state-digest marker from an unprivileged author is ignored and does not defer."""
+        first = self._run()
+        self.assertEqual(first.returncode, 0, first.stdout)
+        match = re.search(r"\(digest (sha256:[0-9a-f]{64})\)", first.stdout)
+        self.assertIsNotNone(match, first.stdout)
+        digest = match.group(1)
+
+        self._write_jq_stream_fixture(
+            "status_comments",
+            [
+                {
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "author_association": "NONE",
+                    "body": f"state recorded\n<!-- protobot-coordinator:state-digest:{digest} -->",
+                }
+            ],
+        )
+        second = self._run()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.prescript_output.read_text(), "")
+
+    def test_recorded_digest_with_trailing_sha_extracts_marker_digest(self) -> None:
+        """A comment containing subsequent sha256 hashes still extracts the marker digest."""
+        first = self._run()
+        self.assertEqual(first.returncode, 0, first.stdout)
+        match = re.search(r"\(digest (sha256:[0-9a-f]{64})\)", first.stdout)
+        self.assertIsNotNone(match, first.stdout)
+        digest = match.group(1)
+
+        trailing_hash = "sha256:" + "f" * 64
+        self._write_jq_stream_fixture(
+            "status_comments",
+            [
+                {
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "author_association": "MEMBER",
+                    "body": f"state recorded\n<!-- protobot-coordinator:state-digest:{digest} -->\nsome other hash {trailing_hash}",
                 }
             ],
         )
@@ -534,6 +601,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
             [
                 {
                     "created_at": "2026-01-01T00:00:00Z",
+                    "author_association": "MEMBER",
                     "body": "state recorded\n<!-- protobot-coordinator:state-digest:sha256:"
                     + "0" * 64
                     + " -->",

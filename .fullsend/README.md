@@ -161,8 +161,8 @@ leaves an implementation detail open, are documented here rather than in
 
 The preflight verifies the configured status issue and stages its number so
 the write-privileged post-script and the coordinator agent can honor the
-exclusion; it does not itself enforce closure or label exclusions (#369,
-#371) -- see the exclusions table below.
+exclusion; it does not itself enforce closure or label exclusions
+(#369, #371) -- see the exclusions table below.
 
 ## Version pin
 

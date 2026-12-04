@@ -134,7 +134,8 @@ def main(argv: list[str] | None = None) -> int:
     Prints exactly one of ``NO_AGENT``, ``NO_PIN``, ``MATCH``,
     ``MISMATCH:<recorded>:<computed>``, or ``MISSING_FILE:<message>``, and
     exits ``0`` for the first three (nothing to verify, or verified) and
-    ``1`` for the last two (fail closed).
+    ``1`` for the last two (fail closed). If the config file cannot be read,
+    reports the error on stderr and exits ``1``.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -152,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config_text = args.config.read_text(encoding="utf-8")
     except OSError as exc:
-        print(f"::error::could not read {args.config}: {exc}", file=sys.stderr)
+        print(f"ERROR: could not read {args.config}: {exc}", file=sys.stderr)
         return 1
 
     pin = read_agent_field(config_text, args.agent_name, "harness_digest")
@@ -179,4 +180,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -169,9 +171,6 @@ class MainTests(unittest.TestCase):
         self.relative_paths = [".fullsend/harness/protobot-coordinator.yaml"]
 
     def _run(self) -> tuple[int, str]:
-        import contextlib
-        import io
-
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             status = checker.main(

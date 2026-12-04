@@ -162,13 +162,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         zip_bytes = args.zip_path.read_bytes()
     except OSError as exc:
-        print(f"::error::could not read evidence artifact: {exc}", file=sys.stderr)
+        print(f"ERROR: could not read evidence artifact: {exc}", file=sys.stderr)
         return 1
 
     try:
         report = verify_and_extract(zip_bytes, args.expected_digest)
     except EvidenceArtifactError as exc:
-        print(f"::error::{exc}", file=sys.stderr)
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -184,4 +184,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
