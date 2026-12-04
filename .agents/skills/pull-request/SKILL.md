@@ -30,7 +30,8 @@ process:
   `git push --force-with-lease` procedure in the `rebase-pr` skill.
   ```bash
   git fetch origin <branch> &&
-  expected_remote_head=$(git rev-parse FETCH_HEAD) &&
+  git rev-parse FETCH_HEAD > "$(git rev-parse --absolute-git-dir)/rebase-pr-expected-head" &&
+  expected_remote_head=$(cat "$(git rev-parse --absolute-git-dir)/rebase-pr-expected-head") &&
   git switch <branch> &&
   git merge-base --is-ancestor "$expected_remote_head" HEAD &&
   git fetch upstream &&
@@ -79,7 +80,8 @@ process:
   SHA, perform a final rebase on `upstream/main`, and verify ancestry:
   ```bash
   git fetch origin <branch> &&
-  expected_remote_head=$(git rev-parse FETCH_HEAD) &&
+  git rev-parse FETCH_HEAD > "$(git rev-parse --absolute-git-dir)/rebase-pr-expected-head" &&
+  expected_remote_head=$(cat "$(git rev-parse --absolute-git-dir)/rebase-pr-expected-head") &&
   git merge-base --is-ancestor "$expected_remote_head" HEAD &&
   git fetch upstream &&
   git rebase upstream/main &&

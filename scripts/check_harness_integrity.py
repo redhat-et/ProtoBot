@@ -224,6 +224,14 @@ class HarnessLockCoverage:
     locked_by_field: dict[str, dict] = dataclass_field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class PinnedBaseFetch:
+    """Verified bytes for one pinned base, or its fetch diagnostics."""
+
+    content: bytes | None
+    diagnostics: list[str]
+
+
 def parse_pinned_base(value: str) -> PinnedBase:
     """Parse the strict Fullsend raw URL form and reject unsafe paths."""
     match = _PINNED_BASE_URL.fullmatch(value)
@@ -278,6 +286,23 @@ def _decode_base_scalar(raw_value: str) -> str:
     return decoded
 
 
+def _parsed_yaml_has_base(content: str) -> bool | None:
+    """Report whether parsed YAML has a ``base`` mapping key.
+
+    Returns ``None`` when PyYAML is unavailable. The line parser below only
+    recognizes the supported ``base: "<pinned-url>"`` form; this check catches
+    equivalent YAML spellings such as an explicit ``? base`` key, flow style,
+    or a merge key so they cannot silently bypass the standalone exemption.
+    """
+    if yaml is None:
+        return None
+    try:
+        data = yaml.safe_load(content)
+    except yaml.YAMLError as error:
+        raise HarnessIntegrityError(f"cannot parse harness YAML: {error}") from error
+    return isinstance(data, dict) and "base" in data
+
+
 def parse_pinned_base_from_content(
     content: str, *, allow_missing: bool = False
 ) -> PinnedBase | None:
@@ -307,7 +332,17 @@ def parse_pinned_base_from_content(
         entries.append((line_number, match.group("value")))
 
     if not entries:
+        parsed_base = _parsed_yaml_has_base(content)
+        if parsed_base:
+            raise HarnessIntegrityError(
+                "top-level base entry must use the supported "
+                "'base: \"<pinned-url>\"' form"
+            )
         if allow_missing:
+            if parsed_base is None:
+                raise HarnessIntegrityError(
+                    "PyYAML is required to confirm a standalone harness omits base"
+                )
             return None
         raise HarnessIntegrityError("missing top-level base entry")
     if len(entries) > 1:
@@ -1557,6 +1592,27 @@ def _fetch_pinned_content(
         return None, [f"{display_path}: failed to fetch pinned base URL"]
 
 
+def _fetch_verified_pinned_base(
+    pinned_base: PinnedBase, display_path: str
+) -> PinnedBaseFetch:
+    """Fetch one pinned base once and verify its SHA-256 digest."""
+    content, diagnostics = _fetch_pinned_content(pinned_base.fetch_url, display_path)
+    if content is None:
+        return PinnedBaseFetch(None, diagnostics)
+    actual_sha256 = hashlib.sha256(content).hexdigest()
+    if actual_sha256 != pinned_base.expected_sha256:
+        return PinnedBaseFetch(
+            None,
+            [
+                (
+                    f"{display_path}: SHA-256 mismatch for pinned base URL "
+                    f"(expected {pinned_base.expected_sha256}, got {actual_sha256})"
+                )
+            ],
+        )
+    return PinnedBaseFetch(content, [])
+
+
 def _fetch_and_verify_sha256(url: str, expected_sha256: str) -> list[str]:
     """Fetch url and return a diagnostic if its SHA-256 does not match.
 
@@ -1595,40 +1651,20 @@ def _fetch_and_verify_sha256(url: str, expected_sha256: str) -> list[str]:
 
 
 def _fetch_pinned_base_yaml(
-    pinned_base: PinnedBase, display_path: str
+    pinned_base: PinnedBase,
+    display_path: str,
+    content: bytes | None = None,
 ) -> tuple[str | None, list[str]]:
-    """Fetch, verify, and decode the pinned base YAML."""
-    try:
-        opener = urllib.request.build_opener(_NoRedirectHandler())
-        with opener.open(
-            pinned_base.fetch_url,
-            timeout=NETWORK_TIMEOUT_SECONDS,
-        ) as response:
-            response_url = _response_url(response)
-            if response_url != pinned_base.fetch_url:
-                raise _UnexpectedRedirectError(
-                    "final response URL is missing or differs from pinned base URL"
-                )
-            content = _read_response_content(response)
-    except _UnexpectedRedirectError as error:
-        return None, [f"{display_path}: {error}"]
-    except _ResponseTooLargeError as error:
-        return None, [f"{display_path}: {error}"]
-    except _ResponseReadDeadlineError as error:
-        return None, [f"{display_path}: {error}"]
-    except TimeoutError:
-        return None, [f"{display_path}: timed out while fetching pinned base URL"]
-    except (OSError, http.client.HTTPException):
-        return None, [f"{display_path}: failed to fetch pinned base URL"]
+    """Fetch, verify, and decode the pinned base YAML.
 
-    actual_sha256 = hashlib.sha256(content).hexdigest()
-    if actual_sha256 != pinned_base.expected_sha256:
-        return None, [
-            (
-                f"{display_path}: SHA-256 mismatch for pinned base URL "
-                f"(expected {pinned_base.expected_sha256}, got {actual_sha256})"
-            )
-        ]
+    ``content`` may be passed when a caller already fetched and verified the
+    same pinned URL, so one harness check does not download its base twice.
+    """
+    if content is None:
+        fetch = _fetch_verified_pinned_base(pinned_base, display_path)
+        if fetch.content is None:
+            return None, fetch.diagnostics
+        content = fetch.content
     try:
         return content.decode("utf-8-sig"), []
     except UnicodeDecodeError:
@@ -1654,6 +1690,7 @@ def check_harness_lock_online(
     lock_data: dict | None,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
     coverage: HarnessLockCoverage | None = None,
+    base_fetch: PinnedBaseFetch | None = None,
 ) -> list[str]:
     """Verify each inherited, locked script's exact bytes against its pin.
 
@@ -1671,7 +1708,15 @@ def check_harness_lock_online(
     if pinned_base is None:
         return []
     display_path = _display_path(path)
-    base_yaml, base_diagnostics = _fetch_pinned_base_yaml(pinned_base, display_path)
+    if base_fetch is not None:
+        if base_fetch.content is None:
+            return base_fetch.diagnostics
+        base_content = base_fetch.content
+    else:
+        base_content = None
+    base_yaml, base_diagnostics = _fetch_pinned_base_yaml(
+        pinned_base, display_path, content=base_content
+    )
     if base_diagnostics:
         return base_diagnostics
     if yaml is None:
@@ -1745,6 +1790,7 @@ def check_harness_file(
     path: Path,
     online: bool = False,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+    base_fetch: PinnedBaseFetch | None = None,
 ) -> list[str]:
     """Return file-specific diagnostics for one harness file."""
     display_path = _display_path(path)
@@ -1763,19 +1809,9 @@ def check_harness_file(
     if pinned_base is None or not online:
         return diagnostics
 
-    content, fetch_diagnostics = _fetch_pinned_content(
-        pinned_base.fetch_url, display_path
-    )
-    diagnostics.extend(fetch_diagnostics)
-    if content is None:
-        return diagnostics
-
-    actual_sha256 = hashlib.sha256(content).hexdigest()
-    if actual_sha256 != pinned_base.expected_sha256:
-        diagnostics.append(
-            f"{display_path}: SHA-256 mismatch for pinned base URL "
-            f"(expected {pinned_base.expected_sha256}, got {actual_sha256})"
-        )
+    if base_fetch is None:
+        base_fetch = _fetch_verified_pinned_base(pinned_base, display_path)
+    diagnostics.extend(base_fetch.diagnostics)
     return diagnostics
 
 
@@ -1867,8 +1903,20 @@ def check_harness_files(
     if lock_error is not None:
         diagnostics.append(lock_error)
     for path in sorted(files):
+        display_path = _display_path(path)
+        base_fetch = None
+        if online:
+            try:
+                pinned_base = load_pinned_base(path, harness_root=harness_root)
+            except HarnessIntegrityError:
+                pinned_base = None
+            if pinned_base is not None:
+                base_fetch = _fetch_verified_pinned_base(pinned_base, display_path)
         harness_diagnostics = check_harness_file(
-            path, online=online, harness_root=harness_root
+            path,
+            online=online,
+            harness_root=harness_root,
+            base_fetch=base_fetch,
         )
         diagnostics.extend(harness_diagnostics)
         coverage = _check_harness_lock_coverage(
@@ -1882,6 +1930,7 @@ def check_harness_files(
                     lock_data,
                     harness_root=harness_root,
                     coverage=coverage,
+                    base_fetch=base_fetch,
                 )
             )
     return diagnostics

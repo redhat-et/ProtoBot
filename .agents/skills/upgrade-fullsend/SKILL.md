@@ -210,11 +210,12 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
 A `--write` run also refreshes the lock for any target that has a `.fullsend`
 directory by running `fullsend lock --all --update`, re-pinning every inherited
 base script (issue #646) to the new release. If `fullsend` is missing, times
-out, or exits non-zero, the command returns status `2` after writing any pin
-files it already planned; it does not roll those files back. Fix `fullsend`
-and rerun, pass `--skip-lock-refresh`, or pass `--fullsend-bin` for a non-default
-executable. Use `--skip-lock-refresh` only when no harness `base:` changed;
-after a version upgrade the rewritten base URLs make every lock hash stale.
+out, or exits non-zero, the command returns status `2` after writing any
+planned pin files, without rolling them back. Fix `fullsend` and rerun, raise
+`--lock-timeout <seconds>`, pass `--skip-lock-refresh`, or pass
+`--fullsend-bin` for a non-default executable. Use `--skip-lock-refresh` only
+when no harness `base:` changed; after a version upgrade the rewritten base
+URLs make every lock hash stale.
 
 Use `--check` in CI with the same explicit target root to report stale pins
 without modifying files:

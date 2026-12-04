@@ -205,6 +205,94 @@ class HarnessIntegrityTests(unittest.TestCase):
             [], checker.check_harness_file(path, harness_root=self.harness_dir)
         )
 
+    def test_standalone_harness_with_explicit_base_key_is_rejected(self) -> None:
+        """Reject an explicit ``? base`` key that hides a composed base."""
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(
+            "? base\n"
+            f': "{base}"\n'
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n",
+            filename="protobot-coordinator.yaml",
+        )
+
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.load_pinned_base(path, harness_root=self.harness_dir)
+        self.assertIn("supported", str(error.exception))
+
+        diagnostics = checker.check_harness_file(path, harness_root=self.harness_dir)
+        self.assertTrue(
+            any("supported" in diagnostic for diagnostic in diagnostics),
+            f"Expected hidden base diagnostic, got: {diagnostics}",
+        )
+
+    def test_standalone_harness_with_flow_style_base_is_rejected(self) -> None:
+        """Reject a flow-style mapping that hides a composed base."""
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(
+            f'{{base: "{base}", role: retro}}\n',
+            filename="protobot-coordinator.yaml",
+        )
+
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.load_pinned_base(path, harness_root=self.harness_dir)
+        self.assertIn("supported", str(error.exception))
+
+    def test_standalone_harness_with_merged_base_is_rejected(self) -> None:
+        """Reject a base inherited through a YAML merge key."""
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(
+            "defaults: &defaults\n"
+            f'  base: "{base}"\n'
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n"
+            "<<: *defaults\n",
+            filename="protobot-coordinator.yaml",
+        )
+
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.load_pinned_base(path, harness_root=self.harness_dir)
+        self.assertIn("supported", str(error.exception))
+
+    def test_standalone_exemption_requires_pyyaml(self) -> None:
+        """Refuse to grant the standalone exemption when PyYAML is unavailable."""
+        path = self.write_harness(
+            "role: retro\n",
+            filename="protobot-coordinator.yaml",
+        )
+
+        with (
+            patch.object(checker, "yaml", None),
+            self.assertRaises(checker.HarnessIntegrityError) as error,
+        ):
+            checker.load_pinned_base(path, harness_root=self.harness_dir)
+        self.assertIn("PyYAML is required", str(error.exception))
+
+    def test_hidden_base_review_role_check_fails_closed(self) -> None:
+        """Use the hidden-base parse result when detecting review harnesses."""
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
+            "harness/review.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(f'? base\n: "{base}"\n')
+
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker._is_review_harness(path, harness_root=self.harness_dir)
+        self.assertIn("cannot determine harness role", str(error.exception))
+
     def test_missing_base_is_accepted_without_network_request_online(self) -> None:
         """Skip the pin fetch entirely for a base-less standalone harness, even online."""
         path = self.write_harness(
@@ -959,11 +1047,11 @@ class HarnessIntegrityTests(unittest.TestCase):
 
         self.assertEqual(0, result)
         self.assertIn("online integrity", stdout.getvalue())
-        self.assertEqual(2, build_opener.call_count)
+        self.assertEqual(1, build_opener.call_count)
         self.assertIsInstance(
             build_opener.call_args.args[0], checker._NoRedirectHandler
         )
-        self.assertEqual(2, opener.open.call_count)
+        self.assertEqual(1, opener.open.call_count)
         opener.open.assert_called_with(
             fetch_url,
             timeout=checker.NETWORK_TIMEOUT_SECONDS,
@@ -1000,7 +1088,7 @@ class HarnessIntegrityTests(unittest.TestCase):
 
         self.assertEqual(0, result)
         self.assertIn("online integrity", stdout.getvalue())
-        self.assertEqual(2, opener.open.call_count)
+        self.assertEqual(1, opener.open.call_count)
         opener.open.assert_called_with(
             fetch_url,
             timeout=checker.NETWORK_TIMEOUT_SECONDS,

@@ -25,7 +25,7 @@ When asked to "rebase a PR", follow this structured process:
 - Before rebasing, fetch the PR branch and record its remote head SHA:
   ```bash
   git fetch origin <branch> &&
-  expected_remote_head=$(git rev-parse FETCH_HEAD)
+  git rev-parse FETCH_HEAD > "$(git rev-parse --absolute-git-dir)/rebase-pr-expected-head"
   ```
 
 ## Rebase
@@ -33,6 +33,9 @@ When asked to "rebase a PR", follow this structured process:
 - Fetch `upstream`, rebase the branch on `upstream/main`, and verify the result
   is current:
   ```bash
+  git fetch origin <branch> &&
+  git rev-parse FETCH_HEAD > "$(git rev-parse --absolute-git-dir)/rebase-pr-expected-head" &&
+  expected_remote_head=$(cat "$(git rev-parse --absolute-git-dir)/rebase-pr-expected-head") &&
   git merge-base --is-ancestor "$expected_remote_head" HEAD &&
   git fetch upstream &&
   git rebase upstream/main &&
@@ -52,10 +55,13 @@ When asked to "rebase a PR", follow this structured process:
 - Push the rebased branch back to the remote repository with the recorded SHA
   in an explicit ref-specific lease:
   ```bash
+  expected_remote_head=$(cat "$(git rev-parse --absolute-git-dir)/rebase-pr-expected-head") &&
   git push \
     --force-with-lease="refs/heads/<branch>:${expected_remote_head}" \
     origin HEAD:refs/heads/<branch>
   ```
+  The recorded SHA is written under the Git directory so it survives across
+  separate shell invocations; each block can run as its own command.
   The push fails if the remote branch changed after the SHA was recorded; stop
   if the lease check fails and do not fall back to an unqualified force push.
 - Monitor CI checks and address any issues that arise after pushing the
