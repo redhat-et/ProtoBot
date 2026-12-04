@@ -1823,6 +1823,40 @@ class HarnessLockCoverageTests(unittest.TestCase):
 
         self.assertEqual(1, inherited.call_count)
 
+    def test_lock_online_honors_local_overlay_and_forge_overrides(self) -> None:
+        """Do not expect base pins for script fields the local overlay sets."""
+        base_yaml = (
+            "overlays:\n"
+            "  - pre_script: scripts/pre-overlay.sh\n"
+            "forge:\n"
+            "  github:\n"
+            "    pre_script: scripts/pre-forge.sh\n"
+        )
+        base = (
+            self.base_fetch_url
+            + "#sha256="
+            + hashlib.sha256(base_yaml.encode()).hexdigest()
+        )
+        path = self.write_harness(
+            f'base: "{base}"\n'
+            "overlays:\n"
+            "  - pre_script: scripts/local-overlay.sh\n"
+            "forge:\n"
+            "  github:\n"
+            "    pre_script: scripts/local-forge.sh\n"
+        )
+
+        with patch.object(checker.urllib.request, "build_opener") as build_opener:
+            build_opener.return_value.open.return_value = _TestResponse(
+                base_yaml.encode(), self.base_fetch_url
+            )
+            diagnostics = checker.check_harness_lock_online(
+                path, self.fresh_lock_data()
+            )
+
+        self.assertEqual([], diagnostics)
+        build_opener.assert_called_once()
+
     def test_lock_online_skips_when_pinned_base_invalid(self) -> None:
         """Skip online fetches when the harness base entry is invalid."""
         path = self.write_harness('base: "https://invalid"\n')

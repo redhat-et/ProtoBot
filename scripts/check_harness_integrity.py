@@ -219,7 +219,7 @@ class HarnessLockCoverage:
     pinned_base: PinnedBase | None = None
     inherited: tuple[str, ...] = ()
     locked_by_field: dict[str, dict] = dataclass_field(default_factory=dict)
-    local_validation_script: str | None = None
+    local_script_fields: frozenset[str] = frozenset()
 
 
 def parse_pinned_base(value: str) -> PinnedBase:
@@ -571,21 +571,19 @@ def collect_base_script_fields(base_data: object) -> dict[str, str]:
     return fields
 
 
-def _local_validation_loop_script(path: Path) -> str | None:
-    """Return a locally overriding ``validation_loop.script``, if any."""
+def _local_script_fields(path: Path) -> frozenset[str]:
+    """Return script fields the local harness overlay declares itself."""
     if yaml is None:
-        return None
+        return frozenset()
     try:
         content = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError):
-        return None
+        return frozenset()
     try:
         data = yaml.safe_load(content)
     except yaml.YAMLError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    return _nonempty_script_value(data.get("validation_loop"), "script")
+        return frozenset()
+    return frozenset(collect_base_script_fields(data))
 
 
 def _compute_tree_hash(files: dict[str, str]) -> str:
@@ -697,7 +695,7 @@ def _check_harness_lock_coverage(
 
     display_path = _display_path(path)
     inherited = tuple(inherited_script_fields(path))
-    local_validation_script = _local_validation_loop_script(path)
+    local_script_fields = _local_script_fields(path)
 
     harness_name = path.stem
     lock_display = LOCK_FILE_PATH.as_posix()
@@ -707,7 +705,7 @@ def _check_harness_lock_coverage(
         return HarnessLockCoverage(
             [],
             pinned_base=pinned_base,
-            local_validation_script=local_validation_script,
+            local_script_fields=local_script_fields,
         )
 
     if lock_data is None:
@@ -726,7 +724,7 @@ def _check_harness_lock_coverage(
             [diagnostic],
             pinned_base=pinned_base,
             inherited=inherited,
-            local_validation_script=local_validation_script,
+            local_script_fields=local_script_fields,
         )
 
     harnesses = lock_data.get("harnesses")
@@ -736,7 +734,7 @@ def _check_harness_lock_coverage(
             return HarnessLockCoverage(
                 [],
                 pinned_base=pinned_base,
-                local_validation_script=local_validation_script,
+                local_script_fields=local_script_fields,
             )
         diagnostic = (
             f"{display_path}: {lock_display} has no entry for harness "
@@ -746,7 +744,7 @@ def _check_harness_lock_coverage(
             [diagnostic],
             pinned_base=pinned_base,
             inherited=inherited,
-            local_validation_script=local_validation_script,
+            local_script_fields=local_script_fields,
         )
 
     try:
@@ -756,7 +754,7 @@ def _check_harness_lock_coverage(
             [f"{display_path}: cannot read harness file ({type(error).__name__})"],
             pinned_base=pinned_base,
             inherited=inherited,
-            local_validation_script=local_validation_script,
+            local_script_fields=local_script_fields,
         )
 
     if inherited and entry.get("sha256") != current_hash:
@@ -768,7 +766,7 @@ def _check_harness_lock_coverage(
             [diagnostic],
             pinned_base=pinned_base,
             inherited=inherited,
-            local_validation_script=local_validation_script,
+            local_script_fields=local_script_fields,
         )
 
     dependencies = entry.get("dependencies")
@@ -784,7 +782,7 @@ def _check_harness_lock_coverage(
             diagnostics,
             pinned_base=pinned_base,
             locked_by_field=locked_by_field,
-            local_validation_script=local_validation_script,
+            local_script_fields=local_script_fields,
         )
     script_fields = list(inherited)
     for dep in dep_list:
@@ -836,7 +834,7 @@ def _check_harness_lock_coverage(
         pinned_base=pinned_base,
         inherited=inherited,
         locked_by_field=locked_by_field,
-        local_validation_script=local_validation_script,
+        local_script_fields=local_script_fields,
     )
 
 
@@ -1722,7 +1720,7 @@ def check_harness_lock_online(
         field: declared_path
         for field, declared_path in declared_fields.items()
         if (field not in INHERITABLE_SCRIPT_FIELDS or field in inherited)
-        and not (field == "validation_loop.script" and coverage.local_validation_script)
+        and field not in coverage.local_script_fields
     }
     if not expected_fields:
         return []
