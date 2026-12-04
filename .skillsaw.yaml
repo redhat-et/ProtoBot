@@ -13,6 +13,7 @@ strict: true
 fail-on: info
 exclude:
   - ".worktrees/**"
+  - ".claude/worktrees/**"
 rules:
   context-budget:
     # AGENTS.md is injected into every dispatched agent's prompt.
