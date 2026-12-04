@@ -1277,7 +1277,7 @@ The change keeps existing check profile, tag-push, new-branch-push, and
 default-branch skip rules. The `test-ci-workflow-trusted-source` hook in
 `.github/pre-commit-ci.yaml` statically checks the workflow wiring.
 
-Two limits remain outside the trusted-revision checkout. First, the
+Three limits remain outside the trusted-revision checkout. First, the
 trusted evaluator consumes the `split-gate` job's `profile` output.
 Profile selection uses `ci/run.py`, the split-gate classifier under
 `validator/`, and base selection under `scripts/`. The `validator/` and
@@ -1287,6 +1287,13 @@ checkout does not cover `.github/workflows/ci-workflow.yaml`, because a
 `pull_request` run uses the workflow definition from the pull request's
 merge commit. Human review of `.github/workflows/` changes remains the
 control for that surface.
+
+Third, for a `push` event, the trusted revision is the pushed commit
+(`github.sha`). A push that changes `ci/aggregate.py` therefore runs its
+own aggregate logic. The merge gate runs on `pull_request` and
+`merge_group` runs, which use the base revision. A push requires
+repository write access, and the gate cannot block a commit that is
+already on the branch or tagged.
 
 Rationale: Running the aggregate from the pull request checkout allowed
 a pull request to change the `ci/` gate logic that judged it.
