@@ -69,12 +69,13 @@ Rules (ADR-0005):
   script neither imports nor exercises (issue #731, Rule 2 from
   issue #687). A listed script is related when the entry script
   imports it (directly or transitively), when a directory scan in the
-  entry script requires it (the rule above), or when it is a declared
-  consumer of a shared helper the entry script reaches
-  (``HELPER_CONSUMERS``); a required script's companion test script is
-  related alongside it. A hook with no hook-level ``files:`` key, or
-  with ``always_run: true``, is exempt: neither names a specific
-  script.
+  entry script requires it (the rule above), when it is declared in the
+  entry module's ``COVERS`` tuple, or when it belongs to a shared
+  helper cluster the entry script reaches (``HELPER_CONSUMERS``); a
+  required script's companion test script is related alongside it.
+  Candidate checks inspect top-level ``scripts/*.py`` files. A hook
+  with no hook-level ``files:`` key, or with ``always_run: true``, is
+  exempt: neither names a specific script at the hook level.
 
 PyYAML is used because this script runs only in CI, where the rehearsal
 environment installs it; the script is not itself a gate hook.
@@ -1360,6 +1361,28 @@ def _selection_patterns(
     return includes, excludes, None
 
 
+def _resolve_glob_files(
+    repo_root: Path, directory: str, glob_pattern: str
+) -> list[str]:
+    """Return sorted repo-relative files matching a glob pattern."""
+    try:
+        matches = sorted(
+            (repo_root / directory).glob(glob_pattern),
+            key=lambda path: path.as_posix(),
+        )
+    except (OSError, ValueError, NotImplementedError):
+        return []
+    files: list[str] = []
+    for match in matches:
+        if not match.is_file():
+            continue
+        try:
+            files.append(match.relative_to(repo_root).as_posix())
+        except ValueError:
+            continue
+    return files
+
+
 def _unmatched_scanned_files(
     repo_root: Path,
     directory: str,
@@ -1368,21 +1391,8 @@ def _unmatched_scanned_files(
 ) -> list[str]:
     """Return the files a glob selects that the hook's selection skips."""
     includes, excludes = selection
-    try:
-        matches = sorted(
-            (repo_root / directory).glob(glob_pattern),
-            key=lambda path: path.as_posix(),
-        )
-    except (OSError, ValueError, NotImplementedError):
-        return []
     unmatched: list[str] = []
-    for match in matches:
-        if not match.is_file():
-            continue
-        try:
-            relative = match.relative_to(repo_root).as_posix()
-        except ValueError:
-            continue
+    for relative in _resolve_glob_files(repo_root, directory, glob_pattern):
         included = all(pattern.search(relative) for pattern in includes)
         excluded = any(pattern.search(relative) for pattern in excludes)
         if not included or excluded:
@@ -1464,19 +1474,35 @@ def _glob_scan_files(repo_root: Path, directory: str, glob_pattern: str) -> set[
     to a hook's required triggers instead of comparing it against the
     hook's selection.
     """
-    try:
-        matches = (repo_root / directory).glob(glob_pattern)
-    except (OSError, ValueError, NotImplementedError):
-        return set()
-    files: set[str] = set()
-    for match in matches:
-        if not match.is_file():
+    return set(_resolve_glob_files(repo_root, directory, glob_pattern))
+
+
+def _module_covers(tree: ast.Module) -> set[str]:
+    """Return repository-relative paths declared in module-level COVERS."""
+    covered: set[str] = set()
+    for statement in tree.body:
+        value = None
+        if (
+            isinstance(statement, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "COVERS"
+                for target in statement.targets
+            )
+        ) or (
+            isinstance(statement, ast.AnnAssign)
+            and isinstance(statement.target, ast.Name)
+            and statement.target.id == "COVERS"
+        ):
+            value = statement.value
+        if value is None:
             continue
-        try:
-            files.add(match.relative_to(repo_root).as_posix())
-        except ValueError:
-            continue
-    return files
+        if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
+            for element in value.elts:
+                if isinstance(element, ast.Constant) and isinstance(element.value, str):
+                    covered.add(element.value)
+        elif isinstance(value, ast.Constant) and isinstance(value.value, str):
+            covered.add(value.value)
+    return covered
 
 
 def _is_test_script(script: str) -> bool:
@@ -1495,7 +1521,8 @@ def _required_trigger_scripts(
     name only a script the entry script imports directly or
     transitively (``_scan_entry_imports``), a script a directory scan
     in the entry script requires (ADR-0005 Rule 1,
-    ``_scripts_scan_patterns``), or a declared consumer of a shared
+    ``_scripts_scan_patterns``), a script declared in the entry
+    module's ``COVERS`` tuple, or a declared consumer of a shared
     helper the entry script reaches (``HELPER_CONSUMERS``). A required
     script's own companion test script (``_companion_test_script``) is
     required alongside it, so a hook may trigger on a checker and its
@@ -1509,8 +1536,10 @@ def _required_trigger_scripts(
             required |= cluster
     for directory, glob_pattern in _scripts_scan_patterns(tree, script):
         required |= _glob_scan_files(repo_root, directory, glob_pattern)
+    required |= _module_covers(tree)
     for member in list(required):
-        required.add(_companion_test_script(member))
+        if not _is_test_script(member):
+            required.add(_companion_test_script(member))
     return required
 
 
@@ -1522,7 +1551,7 @@ def _trigger_precision_message(script: str, unrelated: list[str]) -> str:
     return (
         f'the files: trigger also matches {shown}, which "{script}" '
         "neither imports nor exercises; narrow files: to the related "
-        "scripts, or declare the relationship in HELPER_CONSUMERS "
+        "scripts, or declare the relationship in COVERS "
         "(ADR-0005)"
     )
 
@@ -1541,9 +1570,11 @@ def _check_trigger_precision(
     ``files:`` regex must not list a ``scripts/*.py`` file the entry
     script neither imports nor exercises (``_required_trigger_scripts``).
     An unrelated trigger makes pre-commit run the hook on commits that
-    cannot affect its outcome (issue #673). A hook with no hook-level
-    ``files:`` key names no specific script, so this rule does not
-    apply; ``always_run: true`` likewise runs with no file match.
+    cannot affect its outcome (issue #673). Candidate checks inspect
+    top-level ``scripts/*.py`` files. A hook with no hook-level
+    ``files:`` key names no specific script at the hook level, so this
+    rule does not apply; ``always_run: true`` likewise runs with no file
+    match.
     """
     script = _hook_entry_script(hook)
     if script is None or not isinstance(hook, dict) or not _is_test_script(script):
@@ -1564,10 +1595,7 @@ def _check_trigger_precision(
         return []
     required = _required_trigger_scripts(script, tree, repo_root)
     unrelated: list[str] = []
-    for candidate in sorted((repo_root / SCRIPTS_DIRECTORY).glob("*.py")):
-        if not candidate.is_file():
-            continue
-        relative = candidate.relative_to(repo_root).as_posix()
+    for relative in _resolve_glob_files(repo_root, SCRIPTS_DIRECTORY, "*.py"):
         if relative in required:
             continue
         included = all(pattern.search(relative) for pattern in includes)

@@ -1190,44 +1190,55 @@ from the rule, when any of the following holds:
    `_scripts_scan_patterns`): `test-lint-wrapper` globs `scripts/*.py`,
    so every script stays a legitimate trigger for it regardless of
    import graph.
-3. It is a declared consumer of a shared helper the entry script
-   reaches, per the module-level `HELPER_CONSUMERS` allowlist in
-   `scripts/check_gate_invariant.py`. A consumer that only imports the
+3. It belongs to a helper cluster reachable from the entry script:
+   reaching any member of a helper cluster (the shared helper or any of
+   its declared consumers in `HELPER_CONSUMERS`) exempts the helper and
+   all of its declared consumers. A consumer that only imports the
    helper inside a function body -- guarded, per this ADR, because the
    import resolves differently when the module is reached as
    `scripts.<name>` rather than run directly -- is invisible to the
-   module-scope scan in point 1, so `HELPER_CONSUMERS` names it
-   explicitly instead. The allowlist holds three entries today:
+   module-scope scan in point 1, so `HELPER_CONSUMERS` groups them into
+   clusters explicitly. The allowlist holds three entries today:
    `scripts/git_base.py` (consumers: `check_adr_amendments.py`,
    `check_spec_validator.py`, `check_baseline_ratchet.py`),
    `scripts/ci.py` (consumers: `check_harness_integrity.py`,
    `lint.py`, `check_spec_validator.py`), and
    `scripts/markdown_fence.py` (consumer: `check_validator_spec_parity.py`).
    Keep this allowlist small; a new entry needs an amendment here.
-4. It is the companion test script of a script already covered by
-   points 1-3 (`_companion_test_script`), so a hook may trigger on a
+4. It is declared in the test module's module-level `COVERS` tuple,
+   which explicitly names scripts the test exercises without importing
+   (such as scripts copied into a test checkout or executed by a shell
+   wrapper or subprocess).
+5. It is the companion test script of a script already covered by
+   points 1-4 (`_companion_test_script`), so a hook may trigger on a
    checker and its test together.
 
-A hook with no hook-level `files:` key matches every path without
-naming one, so Rule 2 does not apply to it; `always_run: true` is
-exempt for the same reason Rule 1 exempts it.
+Rule 2 evaluates hook-level `files:` keys only. A hook with no
+hook-level `files:` key names no specific script, matching every path
+when no top-level `files:` key is present. Top-level `files:` keys are
+left to Rule 1 because repository hooks narrow their triggers at the
+hook level. Candidate checks inspect top-level `scripts/*.py` files,
+matching Rule 1's non-recursive directory scan scope. Hooks with
+`always_run: true` are exempt for the same reason Rule 1 exempts them.
 
 Implementing Rule 2 against `main`'s actual configuration found one
-stale trigger predicted by this exemption list: `test-select-comparison-base`
-listed `scripts/host_tool.py`, added when `scripts/test_select_comparison_base.py`
-called `host_tool.require_host_binary` (commit `7fe17fa0`), but issue
-#380's follow-up work (commit `12fc5cd6`) removed that call without
-pruning the trigger. This amendment removes `host_tool` from that
-hook's `files:` pattern, which is exactly the class of regression
-issue #673 and this rule exist to catch.
+stale trigger predicted by this exemption list:
+`test-select-comparison-base` listed `scripts/host_tool.py`, added
+when `scripts/test_select_comparison_base.py` called
+`host_tool.require_host_binary` (commit `7fe17fa0`), but the
+follow-up work for issue #380 (commit `12fc5cd6`) removed that call
+without pruning the trigger. This amendment removes `host_tool` from
+that hook's `files:` pattern, which is exactly the class of
+regression issue #673 and this rule exist to catch.
 
 The positive and negative fixtures are in
 `scripts/test_check_gate_invariant.py`'s `CheckConfigTests`, named
 `test_trigger_precision_*`: a directly imported script passes, a
-declared `HELPER_CONSUMERS` consumer passes alongside a genuinely
-unrelated script added to the same `files:` pattern, which fails, and a
-scan-required script, a hook with no `files:` key, an `always_run: true`
-hook, and a non-test entry script are all exempt.
+declared `COVERS` script passes for a script exercised through a
+copied path, a declared `HELPER_CONSUMERS` consumer passes alongside a
+genuinely unrelated script added to the same `files:` pattern, which
+fails, and a scan-required script, a hook with no `files:` key, an
+`always_run: true` hook, and a non-test entry script are all exempt.
 
 Affected files are `scripts/check_gate_invariant.py`,
 `scripts/test_check_gate_invariant.py`, `.pre-commit-config.yaml`, and

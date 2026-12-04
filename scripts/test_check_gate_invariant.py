@@ -1332,6 +1332,31 @@ class CheckConfigTests(unittest.TestCase):
 
         self.assertEqual([], self.run_checker().diagnostics)
 
+    def test_trigger_precision_accepts_script_exercised_through_copied_path(
+        self,
+    ) -> None:
+        """Accept a script exercised through a copied path via COVERS.
+
+        When a test script exercises another script without importing
+        it directly -- for example by copying it into a test fixture
+        checkout or running it through a subprocess or shell wrapper --
+        a module-level ``COVERS`` tuple declares the relationship so
+        Rule 2 accepts the trigger (issue #731).
+        """
+        self.write_config(
+            gate_config(widget_test_hook(r"^scripts/(test_widget|exercised_tool)\.py$"))
+        )
+        self.write_script(
+            "scripts/test_widget.py",
+            (
+                "from __future__ import annotations\n"
+                'COVERS = ("scripts/exercised_tool.py",)\n'
+            ),
+        )
+        self.write_script("scripts/exercised_tool.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
     def test_trigger_precision_accepts_declared_helper_consumer(self) -> None:
         """Accept a known consumer of a shared helper the entry imports.
 
