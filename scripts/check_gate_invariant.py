@@ -53,10 +53,15 @@ Rules (ADR-0005):
   that runs ``scripts/test_check_NAME.py``, so its negative fixtures
   run in the rehearsal.
 * A hook whose entry script globs a directory under ``scripts/`` must
-  set a ``files:`` regex that matches every file the glob selects.
-  ``scripts/test_lint.py`` scans ``scripts/*.py`` to prove a
-  repository-wide property, so a hand-maintained list of script names
-  would silently skip that proof for an omitted script (issue #687).
+  select every file the glob matches, through ``always_run: true`` or
+  through ``files:`` and the top-level ``files:`` without a hook-level
+  or top-level ``exclude:`` match. ``scripts/test_lint.py`` scans
+  ``scripts/*.py`` to prove a repository-wide property, so a
+  hand-maintained list of script names would silently skip that proof
+  for an omitted script (issue #687). Detection covers ``Path.glob``,
+  ``Path.rglob``, ``glob.glob``, and ``glob.iglob`` calls with a
+  constant pattern; a computed pattern, and the ``types:`` filters, are
+  not evaluated.
 
 PyYAML is used because this script runs only in CI, where the rehearsal
 environment installs it; the script is not itself a gate hook.
@@ -85,6 +90,7 @@ GATE_STAGE = "pre-commit"
 ENTRY_INTERPRETERS = ("python", "python3")
 PATH_CHAIN_METHODS = ("resolve", "absolute")
 SCAN_REQUESTERS = ("glob", "rglob")
+MODULE_GLOB_FUNCTIONS = ("glob", "iglob")
 SCRIPTS_DIRECTORY = "scripts"
 EXACT_PIN_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+$")
 THIRD_PARTY_FIX = (
@@ -980,63 +986,76 @@ def _hook_entry_script(hook: object) -> str | None:
     return _parse_entry_script(entry, ENTRY_INTERPRETERS)
 
 
-def _name_bindings(tree: ast.Module) -> dict[str, ast.expr]:
-    """Return the value bound to each plain name in the script.
+def _name_bindings(tree: ast.Module) -> dict[str, list[ast.expr]]:
+    """Return every value bound to each plain name in the script.
 
     The glob receiver is usually a local alias, such as
-    ``scripts_dir = Path(__file__).resolve().parent``. Following the
-    alias is enough to know which directory a glob scans; a name bound
-    more than once keeps the last binding found.
+    ``scripts_dir = Path(__file__).resolve().parent``. A name can be
+    bound in several functions to unrelated paths, so every binding is
+    kept as a candidate instead of letting the last one win: a scan
+    through any candidate that resolves under ``scripts/`` counts.
     """
-    bindings: dict[str, ast.expr] = {}
+    bindings: dict[str, list[ast.expr]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name):
-                    bindings[target.id] = node.value
+                    bindings.setdefault(target.id, []).append(node.value)
         elif (
             isinstance(node, ast.AnnAssign)
             and isinstance(node.target, ast.Name)
             and node.value is not None
         ):
-            bindings[node.target.id] = node.value
+            bindings.setdefault(node.target.id, []).append(node.value)
     return bindings
 
 
-def _resolve_name(
+def _candidates(
     expression: ast.expr,
-    bindings: dict[str, ast.expr],
-    seen: set[str],
-) -> ast.expr:
-    """Return the expression one plain-name alias stands for."""
-    while isinstance(expression, ast.Name) and expression.id in bindings:
-        if expression.id in seen:
-            break
-        seen.add(expression.id)
-        expression = bindings[expression.id]
-    return expression
+    bindings: dict[str, list[ast.expr]],
+    seen: frozenset[str],
+) -> list[tuple[ast.expr, frozenset[str]]]:
+    """Return each expression a plain-name alias can stand for.
+
+    Every candidate carries the names already followed on its path, so
+    a cyclic alias chain ends instead of recursing forever.
+    """
+    if not isinstance(expression, ast.Name):
+        return [(expression, seen)]
+    if expression.id in seen or expression.id not in bindings:
+        return [(expression, seen)]
+    followed = seen | {expression.id}
+    resolved: list[tuple[ast.expr, frozenset[str]]] = []
+    for value in bindings[expression.id]:
+        resolved.extend(_candidates(value, bindings, followed))
+    return resolved
 
 
 def _denotes_entry_file(
     expression: ast.expr,
-    bindings: dict[str, ast.expr],
-    seen: set[str],
+    bindings: dict[str, list[ast.expr]],
+    seen: frozenset[str],
 ) -> bool:
-    """Return True when *expression* evaluates to the script's ``__file__``."""
-    expression = _resolve_name(expression, bindings, seen)
-    if not isinstance(expression, ast.Call):
-        return False
-    function = expression.func
-    if isinstance(function, ast.Name):
-        return (
-            function.id == "Path"
-            and len(expression.args) == 1
-            and not expression.keywords
-            and isinstance(expression.args[0], ast.Name)
-            and expression.args[0].id == "__file__"
-        )
-    if isinstance(function, ast.Attribute) and function.attr in PATH_CHAIN_METHODS:
-        return _denotes_entry_file(function.value, bindings, seen)
+    """Return True when *expression* can evaluate to the script's ``__file__``."""
+    for candidate, followed in _candidates(expression, bindings, seen):
+        if not isinstance(candidate, ast.Call):
+            continue
+        function = candidate.func
+        if isinstance(function, ast.Name):
+            if (
+                function.id == "Path"
+                and len(candidate.args) == 1
+                and not candidate.keywords
+                and isinstance(candidate.args[0], ast.Name)
+                and candidate.args[0].id == "__file__"
+            ):
+                return True
+        elif (
+            isinstance(function, ast.Attribute)
+            and function.attr in PATH_CHAIN_METHODS
+            and _denotes_entry_file(function.value, bindings, followed)
+        ):
+            return True
     return False
 
 
@@ -1061,21 +1080,33 @@ def _join_directory(base: str, part: str) -> str | None:
     return _normalize_directory(posixpath.join(base, part))
 
 
-def _directory_expression(
+def _directory_candidates(
     expression: ast.expr,
-    bindings: dict[str, ast.expr],
+    bindings: dict[str, list[ast.expr]],
     script: str,
-    seen: set[str],
-) -> str | None:
-    """Return the repo-relative directory a path expression denotes.
+    seen: frozenset[str],
+) -> list[str]:
+    """Return the repo-relative directories a path expression can denote.
 
     The supported forms are the ones gate scripts use to reach the
     ``scripts/`` directory: ``Path("scripts")``, the ``parent`` of the
     script's ``__file__`` path, a ``resolve``/``absolute`` chain around
     either, and a constant path segment joined with ``/``. Anything
-    else returns None and is ignored rather than guessed at.
+    else yields no candidate and is ignored rather than guessed at.
     """
-    expression = _resolve_name(expression, bindings, seen)
+    directories: list[str] = []
+    for candidate, followed in _candidates(expression, bindings, seen):
+        directories.extend(_directory_of(candidate, bindings, script, followed))
+    return list(dict.fromkeys(directories))
+
+
+def _directory_of(
+    expression: ast.expr,
+    bindings: dict[str, list[ast.expr]],
+    script: str,
+    seen: frozenset[str],
+) -> list[str]:
+    """Return the directories one already-resolved expression can denote."""
     if isinstance(expression, ast.Call):
         function = expression.func
         if isinstance(function, ast.Name) and function.id == "Path":
@@ -1085,27 +1116,29 @@ def _directory_expression(
                 and isinstance(expression.args[0], ast.Constant)
                 and isinstance(expression.args[0].value, str)
             ):
-                return _normalize_directory(expression.args[0].value)
-            return None
+                directory = _normalize_directory(expression.args[0].value)
+                return [] if directory is None else [directory]
+            return []
         if isinstance(function, ast.Attribute) and function.attr in PATH_CHAIN_METHODS:
-            return _directory_expression(function.value, bindings, script, seen)
-        return None
+            return _directory_candidates(function.value, bindings, script, seen)
+        return []
     if isinstance(expression, ast.Attribute) and expression.attr == "parent":
+        directories: list[str] = []
         if _denotes_entry_file(expression.value, bindings, seen):
-            return _parent_directory(script)
-        base = _directory_expression(expression.value, bindings, script, seen)
-        if base is None:
-            return None
-        return _parent_directory(base)
+            directories.append(_parent_directory(script))
+        for base in _directory_candidates(expression.value, bindings, script, seen):
+            directories.append(_parent_directory(base))
+        return directories
     if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Div):
         part = expression.right
         if not (isinstance(part, ast.Constant) and isinstance(part.value, str)):
-            return None
-        base = _directory_expression(expression.left, bindings, script, seen)
-        if base is None:
-            return None
-        return _join_directory(base, part.value)
-    return None
+            return []
+        joined = [
+            _join_directory(base, part.value)
+            for base in _directory_candidates(expression.left, bindings, script, seen)
+        ]
+        return [directory for directory in joined if directory is not None]
+    return []
 
 
 def _is_scripts_scope(directory: str) -> bool:
@@ -1115,18 +1148,87 @@ def _is_scripts_scope(directory: str) -> bool:
     )
 
 
+def _is_glob_magic(part: str) -> bool:
+    """Return True when a path segment holds a glob metacharacter."""
+    return any(character in part for character in "*?[")
+
+
+def _split_module_glob(pattern: str) -> tuple[str, str] | None:
+    """Split a ``glob.glob`` pattern into a literal directory and a glob.
+
+    ``glob.glob("scripts/*.py")`` becomes ``("scripts", "*.py")``. A
+    pattern with no metacharacter names one file, and one that starts
+    with a metacharacter has no literal directory, so neither is a
+    directory scan.
+    """
+    parts = pattern.split("/")
+    magic = next((i for i, part in enumerate(parts) if _is_glob_magic(part)), None)
+    if magic is None or magic == 0:
+        return None
+    directory = _normalize_directory("/".join(parts[:magic]))
+    if directory is None:
+        return None
+    return directory, "/".join(parts[magic:])
+
+
+def _module_glob_scan(node: ast.Call) -> tuple[str, str] | None:
+    """Return the scan one ``glob.glob``/``glob.iglob`` call makes, or None.
+
+    The pattern is relative to the repository root, where pre-commit
+    runs every hook, and must be a constant string. Both ``glob.glob``
+    and a ``from glob import glob`` name call are recognized.
+    """
+    function = node.func
+    is_module_call = (
+        isinstance(function, ast.Attribute)
+        and function.attr in MODULE_GLOB_FUNCTIONS
+        and isinstance(function.value, ast.Name)
+        and function.value.id == "glob"
+    )
+    is_name_call = (
+        isinstance(function, ast.Name) and function.id in MODULE_GLOB_FUNCTIONS
+    )
+    if not (is_module_call or is_name_call):
+        return None
+    if not node.args or not (
+        isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
+    ):
+        return None
+    recursive = any(
+        keyword.arg == "recursive"
+        and isinstance(keyword.value, ast.Constant)
+        and keyword.value.value is True
+        for keyword in node.keywords
+    )
+    if any(keyword.arg != "recursive" for keyword in node.keywords):
+        return None
+    if "**" in node.args[0].value and not recursive:
+        return None
+    split = _split_module_glob(node.args[0].value)
+    if split is None or not _is_scripts_scope(split[0]):
+        return None
+    return split
+
+
 def _scripts_scan_patterns(tree: ast.Module, script: str) -> list[tuple[str, str]]:
     """Return the ``(directory, glob pattern)`` scans an entry script makes.
 
-    Only a ``glob``/``rglob`` over a directory under ``scripts/`` counts:
-    the invariant protects a hook's coverage of repository gate scripts,
-    not unrelated directory reads. The pattern must be a constant string;
-    a computed pattern is ignored rather than guessed at.
+    Only a scan of a directory under ``scripts/`` counts: the invariant
+    protects a hook's coverage of repository gate scripts, not unrelated
+    directory reads. The scan is a ``Path.glob``/``rglob`` call or a
+    ``glob.glob``/``glob.iglob`` call. The pattern must be a constant
+    string; a computed pattern is ignored rather than guessed at.
     """
     bindings = _name_bindings(tree)
     scans: list[tuple[str, str]] = []
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+        if not isinstance(node, ast.Call):
+            continue
+        module_scan = _module_glob_scan(node)
+        if module_scan is not None:
+            scans.append(module_scan)
+            continue
+        if not isinstance(node.func, ast.Attribute):
             continue
         if node.func.attr not in SCAN_REQUESTERS:
             continue
@@ -1135,23 +1237,56 @@ def _scripts_scan_patterns(tree: ast.Module, script: str) -> list[tuple[str, str
         pattern = node.args[0]
         if not (isinstance(pattern, ast.Constant) and isinstance(pattern.value, str)):
             continue
-        directory = _directory_expression(node.func.value, bindings, script, set())
-        if directory is None or not _is_scripts_scope(directory):
-            continue
         effective = pattern.value
         if node.func.attr == "rglob":
             effective = posixpath.join("**", effective)
-        scans.append((directory, effective))
+        for directory in _directory_candidates(
+            node.func.value, bindings, script, frozenset()
+        ):
+            if _is_scripts_scope(directory):
+                scans.append((directory, effective))
     return list(dict.fromkeys(scans))
+
+
+def _selection_patterns(
+    hook: dict[str, object],
+    config: dict[str, object],
+) -> tuple[list[re.Pattern[str]], list[re.Pattern[str]], str | None]:
+    """Return the include and exclude regexes pre-commit applies to a hook.
+
+    pre-commit keeps a file when it matches the hook ``files:`` and the
+    top-level ``files:`` and matches neither ``exclude:``. The third
+    value is a diagnostic message for an unusable value, or None.
+    """
+    includes: list[re.Pattern[str]] = []
+    excludes: list[re.Pattern[str]] = []
+    sources = (
+        ("files", hook, includes),
+        ("exclude", hook, excludes),
+        ("top-level files", config, includes),
+        ("top-level exclude", config, excludes),
+    )
+    for label, source, target in sources:
+        value = source.get(label.removeprefix("top-level "))
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            return [], [], f"{label} must be a string regular expression"
+        try:
+            target.append(re.compile(value))
+        except re.error:
+            return [], [], f"{label} is not a valid Python regular expression"
+    return includes, excludes, None
 
 
 def _unmatched_scanned_files(
     repo_root: Path,
     directory: str,
     glob_pattern: str,
-    files_pattern: re.Pattern[str],
+    selection: tuple[list[re.Pattern[str]], list[re.Pattern[str]]],
 ) -> list[str]:
-    """Return the files a glob selects that the ``files:`` regex misses."""
+    """Return the files a glob selects that the hook's selection skips."""
+    includes, excludes = selection
     try:
         matches = sorted(
             (repo_root / directory).glob(glob_pattern),
@@ -1167,7 +1302,9 @@ def _unmatched_scanned_files(
             relative = match.relative_to(repo_root).as_posix()
         except ValueError:
             continue
-        if files_pattern.search(relative) is None:
+        included = all(pattern.search(relative) for pattern in includes)
+        excluded = any(pattern.search(relative) for pattern in excludes)
+        if not included or excluded:
             unmatched.append(relative)
     return unmatched
 
@@ -1182,26 +1319,32 @@ def _scanned_files_message(
     if len(unmatched) > 3:
         shown += f", and {len(unmatched) - 3} more"
     return (
-        f'files pattern does not match {shown}, which "{script}" scans '
-        f'with glob "{glob_pattern}"; widen files to cover every file '
-        "the scan reads (ADR-0005)"
+        f"the files:/exclude: selection skips {shown}, which "
+        f'"{script}" scans with glob "{glob_pattern}"; widen files:, '
+        "narrow exclude:, or set always_run: true so the hook runs for "
+        "every file the scan reads (ADR-0005)"
     )
 
 
 def _check_file_triggers(
     hook: object,
+    config: dict[str, object],
     subject: str,
     display: str,
     repo_root: Path,
 ) -> list[str]:
-    """Require a hook's ``files:`` regex to cover every script its entry scans.
+    """Require a hook's effective trigger to cover every script its entry scans.
 
-    A hook without a ``files:`` key matches every path, so it needs no
-    check. The compiled regex is applied the way pre-commit applies it:
-    ``re.search`` against the repo-relative POSIX path.
+    The effective trigger is ``always_run: true``, or a file that
+    matches ``files:`` and the top-level ``files:`` and matches neither
+    ``exclude:`` (hook or top-level). A hook with no ``files:`` key
+    matches every path. Each regex is applied the way pre-commit
+    applies it: ``re.search`` against the repo-relative POSIX path.
     """
     script = _hook_entry_script(hook)
-    if script is None:
+    if script is None or not isinstance(hook, dict):
+        return []
+    if hook.get("always_run") is True:
         return []
     path = repo_root / script
     if not _is_inside_scripts(path, repo_root):
@@ -1213,23 +1356,13 @@ def _check_file_triggers(
     scans = _scripts_scan_patterns(tree, script)
     if not scans:
         return []
-    files = hook.get("files") if isinstance(hook, dict) else None
-    if files is None:
-        return []
-    if not isinstance(files, str):
-        message = (
-            "files must be a string regular expression to cover the scanned scripts"
-        )
-        return [_violation(display, subject, message)]
-    try:
-        files_pattern = re.compile(files)
-    except re.error:
-        message = "files is not a valid Python regular expression"
-        return [_violation(display, subject, message)]
+    includes, excludes, error = _selection_patterns(hook, config)
+    if error is not None:
+        return [_violation(display, subject, error)]
     diagnostics: list[str] = []
     for directory, glob_pattern in scans:
         unmatched = _unmatched_scanned_files(
-            repo_root, directory, glob_pattern, files_pattern
+            repo_root, directory, glob_pattern, (includes, excludes)
         )
         if unmatched:
             diagnostics.append(
@@ -1272,7 +1405,9 @@ def check_config(config_path: Path, repo_root: Path = REPO_ROOT) -> GateReport:
         hooks_checked += 1
         subject = _hook_subject(hook, repo_value)
         diagnostics.extend(_check_hook(hook, subject, display, repo_root))
-        diagnostics.extend(_check_file_triggers(hook, subject, display, repo_root))
+        diagnostics.extend(
+            _check_file_triggers(hook, data, subject, display, repo_root)
+        )
         script = _system_script(hook)
         if script is not None:
             entry_scripts.add(script)

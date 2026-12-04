@@ -1111,11 +1111,22 @@ Updated documents are `docs/architecture/git-integration.md`
 
 On 2026-12-02, `scripts/check_gate_invariant.py` gained a hook
 `files:` trigger invariant. The checker parses every hook whose entry
-runs a `python` or `python3` script under `scripts/`, detects a
-`glob`/`rglob` call whose receiver resolves to a directory under
-`scripts/`, and requires the hook's `files:` regex to match every file
-that glob selects. A hook without a `files:` key matches every path, so
-it satisfies the invariant without a check.
+runs a `python` or `python3` script under `scripts/` and detects each
+`Path.glob`, `Path.rglob`, `glob.glob`, or `glob.iglob` call whose
+directory resolves under `scripts/`. It requires the hook's effective
+trigger to select every file that glob matches.
+
+The effective trigger follows pre-commit's file selection. A hook with
+`always_run: true` runs without a file match, so it satisfies the
+invariant. Otherwise a file is selected when it matches the hook's
+`files:` regex and the top-level `files:` regex, and matches neither the
+hook's `exclude:` regex nor the top-level `exclude:` regex. A hook
+without a `files:` key matches every path. The checker applies each
+regex with `re.search` against the repository-relative path.
+
+A script can bind the same alias name in several functions, so the
+checker keeps every binding of a name as a candidate and reports a scan
+when any candidate resolves under `scripts/`.
 
 The rule closes the bypass that issue #673 corrected by hand. The
 `test-lint-wrapper` gate hook runs `scripts/test_lint.py`, which globs
@@ -1133,13 +1144,18 @@ uses one to snapshot a worktree) and a glob of `docs/decisions/*.md`
 (`scripts/test_check_adr_amendments.py` reads the decision records) do
 not claim that the hook must run for every repository file, so the rule
 ignores them. Only a constant glob pattern is evaluated; a computed
-pattern is ignored rather than guessed at.
+pattern is ignored rather than guessed at, and the hook `types:` and
+`exclude_types:` filters are not evaluated.
 
 The negative fixture is
 `CheckConfigTests.test_hook_files_pattern_must_cover_globbed_scripts`
-(`scripts/test_check_gate_invariant.py:966`). It declares a hook whose
+(`scripts/test_check_gate_invariant.py:1019`). It declares a hook whose
 entry globs `scripts/*.py` while its `files:` regex names one script,
 and asserts one diagnostic naming the hook and the mismatched files.
+Further fixtures cover a hook-level and a top-level `exclude:`, a
+top-level `files:`, `always_run: true`, an alias rebound in another
+function, and the `glob.glob`, `glob.iglob`, and `from glob import glob`
+forms.
 
 Affected files are `scripts/check_gate_invariant.py`,
 `scripts/test_check_gate_invariant.py`, and this record. No document
