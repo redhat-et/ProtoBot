@@ -2,18 +2,18 @@
 name: "upgrade-fullsend"
 description: >
   Use when an interactive contributor needs to upgrade the Fullsend CLI,
-  synchronize a repository's generated workflow files and integrity pins,
-  and apply repository-setting changes only after individual approval.
+  synchronize a repository's generated workflow files, integrity pins, and
+  doc commit/tag references, and apply repository-setting changes only
+  after individual approval.
 ---
 
 # Upgrading Fullsend
 
 Use this skill only in interactive contributor sessions. Fullsend agents running
-via GitHub workflows must not modify files under `.github/workflows/`; their
-GitHub App tokens lack `workflows: write`, and GitHub rejects those commits.
-Workflow-file changes here are for local coding agents or human contributors,
-as permitted by `AGENTS.md`. Fullsend agents running via GitHub workflows must
-not invoke this skill. When upgrading another repository, do not copy this
+via GitHub workflows must not invoke this skill or modify files under
+`.github/workflows/`; their GitHub App tokens lack `workflows: write`.
+Workflow changes are reserved for local coding agents or human contributors
+per `AGENTS.md`. When upgrading another repository, do not copy this
 skill into that repository's `.agents/skills/`.
 
 Use this skill to upgrade the Fullsend CLI and a repository's Fullsend
@@ -28,6 +28,13 @@ pin updater changes only:
   resolved from the matching `fullsend-ai/fullsend` tag, including
   `fullsend.yaml` and `prioritize.yml`; the latter
   references Fullsend's upstream `reusable-prioritize.yml` workflow.
+- Fullsend reusable-workflow commit/tag references in Markdown files under
+  `docs/` — workflow-file blob permalinks (under `/.github/workflows/`) and
+  backtick-SHA-plus-`(vX.Y.Z)` pairs, as in `docs/architecture/ProtoBotV2.md`
+  Appendix C — to the same resolved values as the workflow pins above.
+  Repositories without these references are unaffected. Non-workflow source
+  permalinks (such as `/internal/...` with line-range anchors) are excluded
+  from automatic rewriting to prevent stale line anchors and require manual audit.
 
 The pin updater does not regenerate workflow logic or change permissions,
 event filters, secrets, comments, or harness overlays; workflow synchronization
@@ -149,20 +156,17 @@ python3 "$FULLSEND_SKILL_DIR/scripts/show_fullsend_setup_diff.py" \
   --root "$FULLSEND_TARGET_ROOT"
 ```
 
-The helper invokes `fullsend github setup <target> --dry-run`, reconstructs
-every upstream-generated workflow file for the selected release, verifies
-their byte counts, and prints the raw output, complete unified diff, and
-settings report. Never invoke setup without `--dry-run`. It reconstructs
-upstream templates only. Review the complete current-versus-generated diff,
-inventory the target's local workflow additions, and preserve each reviewed
-addition unless its removal is explicitly approved; never silently delete
-local behavior. See the [workflow synchronization
+The helper runs `fullsend github setup <target> --dry-run`, reconstructs
+every upstream-generated workflow file for the release, verifies byte counts,
+and prints the raw output, complete unified diff, and settings report. Never
+run setup without `--dry-run`. Review
+the current-versus-generated diff, inventory local workflow additions, and
+preserve reviewed additions unless removal is explicitly approved; never
+silently delete local behavior. See the [workflow synchronization
 contract](references/github-setup.md#generated-workflow-synchronization) for
-ProtoBot's `stop-fix` job and dispatch customizations. Do not apply ProtoBot's
+ProtoBot's `stop-fix` job and dispatch customizations; do not apply ProtoBot's
 dispatch rules verbatim to another repository. Every generated workflow file
 and the complete set of integrity pins are required upgrade changes.
-Synchronize every workflow to the selected-release content while retaining
-reviewed local additions.
 
 Review repository settings separately. Follow
 [the setup reference](references/github-setup.md) for report interpretation,
@@ -174,15 +178,13 @@ compatibility plan with its dependency and timing documented.
 
 ## Step 4: Apply approved repository settings
 
-Apply only individually approved setting rows for the same explicit target.
-Use the [settings application and readback
-procedure](references/github-setup.md#applying-approved-settings).
-Keep secret values out of chat, command arguments, logs, and committed files;
-use an approved private file outside the worktree or an interactive local
-prompt. Never bulk-import or delete settings solely because workflow
-references changed. Verify variables by value and secrets by presence/update
-metadata only. Stop on a failed write rather than taking an unapproved
-fallback.
+Apply only individually approved setting rows for the same explicit target
+per the [settings application and readback
+procedure](references/github-setup.md#applying-approved-settings). Keep secrets
+out of chat, arguments, logs, and committed files; use an approved private
+file or local prompt. Never bulk-import or delete settings solely because
+workflow references changed. Verify variables by value and secrets by
+presence/update metadata only. Stop on a failed write.
 
 ## Step 5: Update repository pins
 
@@ -211,15 +213,20 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT" --check
 ```
 
-Pass `--harness-file` / `--workflow-file` only when the target uses non-default
-paths. Default discovery confines selected directories and files to `--root`,
-rejecting symlink escapes before reading file contents.
-Invalid release strings and file-read
-errors during planning produce a controlled error (status `2`) before writes. Each
-harness path is validated before fetching it. The script resolves
-all requested pins before writing, so validation or resolution failures leave
-files unchanged. It then atomically replaces each changed file separately,
-not as a multi-file filesystem transaction.
+These invocations also resync the same commit/tag in `*.md` files under
+`docs/`, when present, keeping docs like `docs/architecture/ProtoBotV2.md`
+Appendix C current; `--check` reports stale doc references like any other pin.
+The updater synchronizes Fullsend workflow blob permalinks (under
+`/.github/workflows/`) and inline workflow pin references; non-workflow source
+permalinks (such as `/internal/...` with line-range anchors) are deliberately not
+rewritten automatically because line anchors shift across releases, and should
+be audited manually.
+
+Pass `--harness-file`, `--workflow-file`, or `--doc-file` only for non-default
+paths. Default discovery confines selected paths to `--root`, rejecting
+symlink escapes. Planning validates harness paths, release strings, and file
+reads, failing with status `2` before any writes occur. The script resolves
+all pins before writing, then atomically replaces each changed file.
 
 For reusable-workflow pins, the target matches when both the 40-character
 commit SHA and release tag match. Single- and double-quoted references retain
@@ -234,5 +241,7 @@ On ProtoBot, also compare `FULLSEND_PRE_COMMIT_VERSION` in
 ## Step 6: Verify and document the upgrade
 
 Read [the verification reference](references/verification.md) and run its
-release-specific config audit, inherited-value check, and applicable repository
-checks. Do not report the upgrade complete until every required check passes.
+checks: the release-specific config audit, inherited-value check, applicable
+repository checks, manual workflow parameter audit, and Step 5's `--check`
+(`--check` verifies commit and tag pins only; fix reported stale references
+via `--write`). Do not report the upgrade complete until every check passes.
