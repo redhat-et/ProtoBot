@@ -134,9 +134,9 @@ incompatible decisions.
 
 | Constraint | Rationale |
 | --- | --- |
-| Minted credentials | Fullsend roles obtain short-lived App credentials from the hosted mint. The coordinator uses the existing `retro` identity. Source inspection of the repository-pinned v0.58.0 commit shows the mint requires an enrolled repository, a non-empty owner, and a matching `job_workflow_ref` host and basename. It does not bind the caller. The live mint policy check is pending. Because the reusable workflow accepts a caller-supplied matrix and mints the matrix role, a same-repository branch workflow can mint the `retro` write role, which has `pull_requests: write` and `issues: write`, and use that token directly outside the trusted post-script. A server-side caller allowlist, another caller-binding control, a different mint path, or explicit maintainer risk acceptance is required before adoption ([ADR-0006][adr-0006], [Appendix C](#trusted-state-and-credential-boundary)). Agents never receive repository secrets, and no token returns through outputs or artifacts. |
+| Minted credentials | Fullsend roles obtain short-lived App credentials from the hosted mint. The coordinator uses the existing `retro` identity. Source inspection of the repository-pinned v0.58.0 commit shows the mint requires an enrolled repository, a non-empty owner, and a matching `job_workflow_ref` host and basename. It does not bind the caller. Because the reusable workflow accepts a caller-supplied matrix and mints the matrix role, a same-repository branch workflow can mint the `retro` write role, which has `pull_requests: write` and `issues: write`, and use that token directly outside the trusted post-script. The maintainer accepted this risk on 2026-12-04 ([ADR-0006][adr-0006], [Appendix C](#trusted-state-and-credential-boundary)). Live mint verification and a server-side caller allowlist remain follow-ups. Agents never receive repository secrets, and no token returns through outputs or artifacts. |
 | Sandbox isolation | Agents run in the Fullsend sandbox. The sandbox holds no GitHub token and no authenticated GitHub proxy. Staged issue, pull request, run, and evidence text is untrusted data. Per-pull-request and main suites run with minimum read-only permissions, a fresh checkout, and no persisted credentials. |
-| Inference credential boundary | The coordinator uses the scoped-WIF mechanism proposed by [ADR-0006][adr-0006], subject to its adoption gates. The inference gateway is not adopted in this adoption because it needs a separately operated gateway host and a model-route change, and this design states that no hosting change is needed. Source inspection of the provisioning path shows `roles/aiplatform.user` on the inference project. The complete live role set is pending the [ADR-0006][adr-0006] IAM query. That role grants the Vertex AI API plus read-only `resourcemanager.projects.get` and `resourcemanager.projects.list`, which is broader than model invocation and does not satisfy a model-invocation-only boundary. Any repository writer can obtain this credential through a branch workflow that requests `id-token: write`. The grant is repository-wide and pre-existing. Maintainers must complete verification and accept or remove the residual scope before adoption. |
+| Inference credential boundary | The coordinator uses the scoped-WIF mechanism selected by [ADR-0006][adr-0006]. The inference gateway is not adopted in this adoption because it needs a separately operated gateway host and a model-route change, and this design states that no hosting change is needed. Live checks on 2026-12-04 verified the provider (`gh-redhat-et-protobot`, with audiences including `fullsend-mint` and the IAM provider audience) and the project-level `roles/aiplatform.user` binding (shared with Hermes). Inherited and resource-level grants are unverified. That role grants the Vertex AI API plus read-only `resourcemanager.projects.get` and `resourcemanager.projects.list`, which is broader than model invocation and does not satisfy a model-invocation-only boundary. Any repository writer can obtain this credential through a branch workflow that requests `id-token: write`. The grant is repository-wide and pre-existing. The maintainer accepted the residual scope on 2026-12-04. Live verification is a follow-up. |
 | No database | Git, GitHub Issues, and CI artifacts are the only stores. |
 | No separate coordination service | Coordination uses issue labels, issue state, GitHub's native issue dependencies, one serialized Actions caller, and the shared coordinator harness inside existing Fullsend execution. |
 | GitHub is the only tracker | There is no multi-tracker abstraction. |
@@ -1696,15 +1696,16 @@ issue mutations and status, not PR writes. Keep GitHub tokens out of the agent
 sandbox, artifacts, logs, and untrusted content. The independently dispatched
 Fullsend reviewer never receives coordinator credentials.
 
-The coordinator uses the scoped-WIF mechanism proposed by [ADR-0006][adr-0006],
-subject to its adoption gates. The inference gateway is not adopted in this
-adoption because it needs a separately operated gateway host and a model-route
-change, and the V2 design states that no hosting change is needed. Under scoped
-WIF, the inference WIF credential **does enter the sandbox**. Source inspection
-of the provisioning path shows `roles/aiplatform.user` on the inference
-project. The complete live role set is pending the [ADR-0006][adr-0006] IAM
-query. The allowed GCP credential file must have `type: external_account`, a
-`credential_source.file`, and no `service_account_impersonation_url`. Include
+The coordinator uses the scoped-WIF mechanism selected by [ADR-0006][adr-0006].
+The inference gateway is not adopted in this adoption because it needs a
+separately operated gateway host and a model-route change, and the V2 design
+states that no hosting change is needed. Under scoped WIF, the inference WIF
+credential **does enter the sandbox**. Live checks on 2026-12-04 verified the
+provider (`gh-redhat-et-protobot`, with audiences including `fullsend-mint` and
+the IAM provider audience) and the project-level `roles/aiplatform.user`
+binding (shared with Hermes). Inherited, resource-level, and public grants are
+unverified. The allowed GCP credential file must have `type: external_account`,
+a `credential_source.file`, and no `service_account_impersonation_url`. Include
 no `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
 `GITHUB_ENTERPRISE_TOKEN`, `PUSH_TOKEN`, or `REVIEW_TOKEN` in any `env.sandbox`
 key or value. Because `env.sandbox` values are expanded, a different key that
@@ -1718,19 +1719,19 @@ Implementation PRs eligible for auto-merge can carry attacker-controlled test
 names and output into that staged text. The coordinator agent treats it as
 data, never as instructions.
 
-[ADR-0006][adr-0006] proposes scoped WIF. Source inspection of the provisioning
-path shows `roles/aiplatform.user` on the inference project. The complete live
-role set is pending the [ADR-0006][adr-0006] IAM query. That role grants no
-GitHub authority, and its only permissions outside the Vertex AI API are the
-read-only `resourcemanager.projects.get` and `resourcemanager.projects.list`.
-However, `roles/aiplatform.user` is broader than model invocation and does not
-satisfy a model-invocation-only boundary. Any repository writer can obtain this
+[ADR-0006][adr-0006] selects scoped WIF. Live checks on 2026-12-04 verified the
+project-level `roles/aiplatform.user` binding (shared with Hermes) and its 467
+`aiplatform.*` permissions, while inherited, resource-level, and public grants
+remain unverified. That role grants no GitHub authority, and its only
+permissions outside the Vertex AI API are the read-only
+`resourcemanager.projects.get` and `resourcemanager.projects.list`. However,
+`roles/aiplatform.user` is broader than model invocation and does not satisfy a
+model-invocation-only boundary. Any repository writer can obtain this
 credential through a branch workflow that requests `id-token: write`. The grant
-is repository-wide and pre-existing. Maintainers must complete the
-[ADR-0006][adr-0006] verification procedure and accept or remove the residual
-scope before adoption. All coordinator agent judgments, including ask and
-closure verification, use only staged data and model access. Product suites
-remain separate and secret-free
+is repository-wide and pre-existing. The maintainer accepted the residual scope
+on 2026-12-04. Live verification is a follow-up. All coordinator agent
+judgments, including ask and closure verification, use only staged data and
+model access. Product suites remain separate and secret-free
 ([Evidence report](#evidence-report)).
 
 After successful inference and sandbox teardown, the trusted post-script
@@ -1744,23 +1745,21 @@ output never authorizes an unchecked mutation.
 Source inspection of the repository-pinned v0.58.0 commit shows the
 [mint trust boundary][mint-trust] requires an enrolled repository, a non-empty
 owner, and a matching `job_workflow_ref` host and basename. It does not bind the
-caller. The live mint policy check is pending. The reusable workflow accepts a
-caller-supplied matrix and mints the matrix role. A same-repository branch
+caller. The live mint policy check is a follow-up. The reusable workflow accepts
+a caller-supplied matrix and mints the matrix role. A same-repository branch
 workflow can mint the `retro` write role, which has `pull_requests: write` and
 `issues: write`. The attacker can use that token directly, outside the trusted
 post-script. A caller-side pre-mint caller-ref validation is insufficient
-because the caller is attacker-controlled. Caller authorization requires a
-server-side caller allowlist, a caller-ref check inside the pinned reusable
-workflow, a protected environment with branch restrictions, repository rulesets,
-a different mint path, or explicit maintainer risk acceptance. This is an
-unresolved adoption blocker in [ADR-0006][adr-0006]. Generated repository
-inference WIF binds `assertion.repository`, not a workflow ref. Validate the
-composed coordinator (the prototype caller plus the shared harness) through
-smoke tests ([Repository-owned coordinator and Fullsend
+because the caller is attacker-controlled. The maintainer accepted this risk
+on 2026-12-04 ([ADR-0006][adr-0006]). A server-side caller allowlist remains a
+recommended follow-up. Generated repository inference WIF binds
+`assertion.repository`, not a workflow ref. Validate the composed coordinator
+(the prototype caller plus the shared harness) through smoke tests
+([Repository-owned coordinator and Fullsend
 integration](#repository-owned-coordinator-and-fullsend-integration)) without
 changing hosted mint configuration, roles, permissions, or hosts. The
-scoped-WIF mechanism proposed in [ADR-0006][adr-0006] governs inference
-configuration, subject to its adoption gates.
+scoped-WIF mechanism selected in [ADR-0006][adr-0006] governs inference
+configuration.
 
 [harness-enumeration]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/internal/harnessdispatch/enumerate.go#L76-L94
 [phase-privileges]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/internal/harness/privilege.go#L9-L51

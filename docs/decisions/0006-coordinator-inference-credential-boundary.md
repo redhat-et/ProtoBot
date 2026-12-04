@@ -1,9 +1,10 @@
 # ADR-0006: Coordinator Inference Credential Boundary and Mint Trust
 
-> Status: **Proposed** — December 2026
+> Status: **Accepted** — December 2026
 
-This proposed record blocks adoption until maintainers resolve the gates in the
-[Consequences](#consequences) section.
+Accepted on 2026-12-04. The maintainer accepted the two recorded risks. Adoption
+remains gated on the implementation and smoke-test items in
+[Adoption gates](#adoption-gates). Live IAM and mint checks are follow-ups.
 
 **Contents:**
 
@@ -14,9 +15,10 @@ This proposed record blocks adoption until maintainers resolve the gates in the
   - [Sandbox credential exclusions](#sandbox-credential-exclusions)
   - [Mint trust and caller authorization](#mint-trust-and-caller-authorization)
 - [Verification](#verification)
-  - [Source inspection results](#source-inspection-results)
+  - [Verification results](#verification-results)
   - [Maintainer verification procedure](#maintainer-verification-procedure)
 - [Consequences](#consequences)
+  - [Accepted risks](#accepted-risks)
   - [Adoption gates](#adoption-gates)
 - [Related Documents](#related-documents)
 
@@ -51,9 +53,10 @@ section ([ProtoBotV2.md][v2-coord-integration] and
 > Fullsend version are needed."
 
 The repository configuration routes existing agents through this Workload
-Identity Federation (WIF) provider. The live grant is pending the ADR-0006 IAM
-query. The coordinator adds no new principal. Any disposition on the
-repository inference route affects all agents that use it.
+Identity Federation (WIF) provider. Live checks on 2026-12-04 verified the
+provider and the project-level `roles/aiplatform.user` binding (shared with
+the Hermes principal set). The coordinator adds no new principal. Any
+disposition on the repository inference route affects all agents that use it.
 
 Under the threat model, staged issue, pull request, run, and evidence text is
 untrusted data. Any repository writer can add or edit a branch workflow. Do not
@@ -99,34 +102,45 @@ App token.
    ADR. The inference gateway does not fix the mint caller-binding blocker,
    because the GitHub App mint is separate from inference.
 
-2. **Record WIF binding and authority from source inspection.** At the pinned
-   Fullsend commit, `internal/dispatch/gcf/provisioner.go` sets the provider
-   attribute condition from `p.cfg.Repo` ([lines
-   1556-1570][provisioner-cond]), which binds
+2. **Record WIF binding and authority from source inspection and live
+   checks.** At the pinned Fullsend commit,
+   `internal/dispatch/gcf/provisioner.go` sets the provider attribute condition
+   from `p.cfg.Repo` ([lines 1556-1570][provisioner-cond]), which binds
    `assertion.repository == 'redhat-et/ProtoBot'` for this repository. The
    repository provisioning path adds `roles/aiplatform.user` on project
    `it-gcp-octo-fullsend` for the repository `principalSet` ([lines
    1410-1416][provisioner-grant]). Because `SetProjectIAMBinding` is additive,
-   source inspection shows only the role that this provisioning path adds, not
-   the complete live role set. The live IAM query must show whether any other
-   roles exist.
+   source inspection shows only the role that this provisioning path adds. On
+   2026-12-04, live `gcloud` queries confirmed the `gh-redhat-et-protobot`
+   condition, attribute mapping (`google.subject`, `attribute.repository`,
+   `attribute.repository_owner`, and `attribute.actor`), and audiences
+   (`fullsend-mint` and the IAM provider audience), alongside
+   `gh-redhat-et-hermes` (bound to `redhat-et/hermes`) in
+   `fullsend-inference`. Live `gcloud` also confirmed one unconditional
+   project-level `roles/aiplatform.user` binding for the ProtoBot principal
+   set, shared with the Hermes principal set. Inherited, folder, organization,
+   resource-level, and public bindings remain unverified because the Cloud
+   Asset API is disabled in `it-gcp-octo-fullsend`.
 
 3. **Record role breadth and the unmet strict criterion.** The official Google
-   Cloud IAM reference ([Agent Platform roles][gcp-aiplatform-roles]) shows
-   that `roles/aiplatform.user` grants permissions in the `aiplatform`
-   namespace. It grants no GitHub authority. Its only permissions outside the
-   Vertex AI API are the read-only `resourcemanager.projects.get` and
+   Cloud IAM reference ([Agent Platform roles][gcp-aiplatform-roles]) and the
+   live `gcloud iam roles describe` output from 2026-12-04 show that
+   `roles/aiplatform.user` grants 467 `aiplatform.*` permissions. It grants no
+   GitHub authority. Its only permissions outside the Vertex AI API are the
+   read-only `resourcemanager.projects.get` and
    `resourcemanager.projects.list`. Within the Vertex AI API, the role includes
-   `aiplatform.customJobs.create`, plus dataset, endpoint, model, pipeline,
-   notebook, and tuning permissions. Google documents
+   `aiplatform.customJobs.create`, `aiplatform.batchPredictionJobs.create`,
+   `aiplatform.datasets.create`, `aiplatform.models.upload`,
+   `aiplatform.notebookExecutionJobs.create`, `aiplatform.pipelineJobs.create`,
+   and `aiplatform.tuningJobs.create`. Google documents
    `aiplatform.customJobs.create` as highly privileged and warns on the
    [Agent Platform access-control page][gcp-agent-platform-ac] that custom
    training jobs can grant effective editor-level access to other activated
-   services. Maintainers must verify the execution service account and whether
-   the principal can select one. Therefore, the credential covers only the
-   Vertex AI API plus read-only project metadata, but it is broader than model
-   invocation. The strict issue #373 criterion ("no authority beyond invoking
-   Google Vertex AI model endpoints") is **not met**.
+   services. Therefore, the credential covers only the Vertex AI API plus
+   read-only project metadata, but it is broader than model invocation. The
+   strict issue #373 criterion ("no authority beyond invoking Google Vertex AI
+   model endpoints") is **not met**. On 2026-12-04, the maintainer accepted this
+   risk in [Accepted risks](#accepted-risks).
 
 ### Sandbox credential exclusions
 
@@ -177,12 +191,13 @@ App token.
    `pull_requests: write`, `issues: write`, and `metadata: read`. The attacker
    can use the token directly, so the trusted post-script restriction does not
    apply. Caller-side pre-mint caller-ref validation cannot prevent this
-   because the attacker controls the caller. This is an **unresolved adoption
-   blocker**. The known safe options are a server-side caller allowlist in the
-   hosted mint, a caller-ref check inside the pinned reusable workflow, a
-   protected environment with branch restrictions, repository rulesets, a
-   different mint path, or explicit maintainer risk acceptance. Do not treat
-   any option as sufficient without completing the live policy check.
+   because the attacker controls the caller. This is an **accepted risk**
+   recorded in [Accepted risks](#accepted-risks). The known safe options are a
+   server-side caller allowlist in the hosted mint, a caller-ref check inside
+   the pinned reusable workflow, a protected environment with branch
+   restrictions, repository rulesets, a different mint path, or explicit
+   maintainer risk acceptance. A server-side caller allowlist remains a
+   recommended follow-up, and live mint verification remains a follow-up.
 
 2. **Record the mint configuration surface and access boundary.** The mint
    configuration surface (`PER_REPO_WIF_REPOS`, `WORKFLOW_HOST_REPOS`,
@@ -195,22 +210,23 @@ App token.
 
 ## Verification
 
-No live GCP or hosted mint command ran during this decision. Source inspection
-shows the code path. It cannot prove the live policy or the absence of other
-live bindings.
+Live GCP checks ran on 2026-12-04 for the provider, the project-level IAM
+binding, and the role permissions. The Asset Inventory, Cloud Run, and live
+mint checks are blocked by disabled APIs or by the mint project. No live mint
+policy check ran.
 
-### Source inspection results
+### Verification results
 
 | Requirement | Method | Evidence | Status |
 | --- | --- | --- | --- |
-| WIF provider binds this repository | Source inspection | Attribute condition is set from `p.cfg.Repo` in [provisioner.go][provisioner-cond] | Code path only, live pending. |
-| Inference authority limited to the Vertex AI API plus project metadata | Source inspection plus Google IAM reference | Repository provisioning path adds `roles/aiplatform.user` in [provisioner.go][provisioner-grant]. Google IAM reference lists `aiplatform` permissions plus `resourcemanager.projects.get` and `resourcemanager.projects.list`. | Code path only, live pending. |
-| Inference authority limited to model invocation | Source inspection plus Google IAM reference | `roles/aiplatform.user` includes `aiplatform.customJobs.create` (high privilege) plus dataset, endpoint, model, pipeline, notebook, and tuning permissions. | Not met by inspected source; live IAM pending. |
+| WIF provider binds this repository | Source inspection and live `gcloud` describe | `gh-redhat-et-protobot` binds `assertion.repository == 'redhat-et/ProtoBot'`, maps `google.subject`, `attribute.repository`, `attribute.repository_owner`, and `attribute.actor`, and accepts `fullsend-mint` and IAM provider audiences. Pool also holds `gh-redhat-et-hermes` (`redhat-et/hermes`). | Verified live on 2026-12-04. |
+| Inference authority limited to the Vertex AI API plus project metadata | Source inspection, IAM reference, and live `gcloud` queries | Project-level query confirmed one unconditional `roles/aiplatform.user` binding shared with Hermes. `roles/aiplatform.user` has 467 `aiplatform.*` permissions plus `resourcemanager.projects.get` and `.list`. Asset API is disabled. | Project-level binding verified live on 2026-12-04. Inherited, resource-level, and public grants are pending. |
+| Inference authority limited to model invocation | Source inspection, IAM reference, and live `gcloud iam roles describe` | `roles/aiplatform.user` includes `customJobs.create`, `batchPredictionJobs.create`, `datasets.create`, `models.upload`, `notebookExecutionJobs.create`, `pipelineJobs.create`, and `tuningJobs.create`. | Not met. Accepted risk on 2026-12-04. |
 | Sandbox receives the WIF credential files | Source inspection | External-account credentials file and OIDC token file delivered via `host_files` in [render.go][render-hostfiles]. Runner OIDC variables blocked in [run.go][run-oidc-deny]. | Code path only, harness pending. |
 | No raw GitHub token in `env.sandbox` | Source inspection plus harness review | `GH_TOKEN` stays in `env.runner` in [render.go][render-env]. Harness and #367 pre-script review pending. | Code path only, harness pending. |
 | No GitHub provider or authenticated GitHub proxy | Harness review | Coordinator harness (#365) and pre-script (#367) not yet merged. | Pending #365. |
-| Mint caller binding | Source inspection plus live policy check | Mint requires an enrolled repository, a non-empty owner, and a matching `job_workflow_ref` host and basename in [claims.go][claims-validate]. Same-repository branch caller controls `matrix` and ref. | Not met by inspected source; live policy pending. |
-| Live IAM policy, WIF provider condition, and mint status | Maintainer queries | Live `gcloud`, Asset API, and `fullsend mint status` commands not run. | Pending operator. |
+| Mint caller binding | Source inspection plus live policy check | Mint requires an enrolled repository, a non-empty owner, and a matching `job_workflow_ref` host and basename in [claims.go][claims-validate]. Same-repository branch caller controls `matrix` and ref. | Not met. Accepted risk on 2026-12-04. |
+| Live IAM policy, WIF provider condition, and mint status | Maintainer queries | Provider, project-level binding, and role verified. `cloudasset.googleapis.com` and `run.googleapis.com` disabled in `it-gcp-octo-fullsend`. `fullsend 0.58.0` reported `Mint discovery failed` (Cloud Functions API disabled; mint is likely in a different project). | Partial. Provider, project-level binding, and role verified. Asset Inventory, Cloud Run, and mint status blocked. |
 
 ### Maintainer verification procedure
 
@@ -384,39 +400,60 @@ live bindings.
 
 ## Consequences
 
-- **Adoption blocked on two independent gaps.** Coordinator adoption is
-  blocked until maintainers resolve both the `roles/aiplatform.user` role
-  breadth and the mint caller-binding gap.
+- **Risk acceptance and remaining gates.** On 2026-12-04, the maintainer
+  accepted the recorded risks for coordinator adoption. Adoption remains gated
+  on the implementation and smoke-test items in
+  [Adoption gates](#adoption-gates).
 - **Inference gateway tradeoff.** The inference gateway remains the preferred
   security option if a hosting change is authorized, but it does not fix the
   mint caller-binding gap.
-- **Shared role breadth.** The inference WIF exposure is repository-wide and
-  pre-existing. Any repository writer can obtain the credential through a
-  branch workflow now. The adoption decision must accept or remove that
-  exposure.
 - **Mechanism changes.** Any future change to the inference credential
   mechanism requires a new ADR.
-- **Follow-up issue.** Open a follow-up issue for a server-side caller
-  allowlist in the hosted mint.
+- **Follow-up issues.** Open follow-up work for a server-side caller
+  allowlist in the hosted mint and for the blocked Asset Inventory, Cloud Run,
+  and mint status checks.
+
+### Accepted risks
+
+On 2026-12-04, the maintainer accepted these risks for the coordinator
+adoption:
+
+- **Broad inference role.** The repository principal set has
+  `roles/aiplatform.user`. The role grants the Vertex AI API plus read-only
+  project metadata, including `aiplatform.customJobs.create` and other
+  capabilities beyond model invocation. The strict issue #373 criterion is not
+  met. The grant is pre-existing and shared with existing agents (and the
+  project-level binding is shared with Hermes). The coordinator adds no new
+  principal.
+- **Mint caller binding.** The hosted mint does not bind the caller workflow.
+  Any repository writer can add a branch workflow that mints an enrolled role,
+  including the `retro` write role with `pull_requests: write` and
+  `issues: write`. The gap is pre-existing and shared. The coordinator adds no
+  new role or mint path. The `retro` token cannot push code.
+- **Unverified residual state.** Inherited, folder, organization,
+  resource-level, public, and individual-principal IAM grants, and the live
+  mint configuration, are unverified because the Cloud Asset API, the Cloud
+  Run Admin API, and the mint project are not accessible. This uncertainty is
+  accepted as part of the risk acceptance.
+
+The same repository inference route and hosted mint are shared with existing
+agents. This acceptance covers the coordinator adoption. It does not re-decide
+the risk disposition for existing agents.
 
 ### Adoption gates
 
-1. Maintainer accepts or removes the broader `roles/aiplatform.user` scope,
-   including the `aiplatform.customJobs.create` risk.
-2. Maintainer resolves the mint caller-binding gap with a server-side control
-   or explicit risk acceptance.
-3. Maintainer aligns the coordinator caller pin in Appendix C with the
-   inspected v0.58.0 commit or inspects the pinned version.
-4. [Issue #365][issue-365] (coordinator harness) and [issue #367][issue-367]
-   (trusted pre-script) implement the WIF delivery and GitHub exclusions.
-5. Step 4 sandbox inspection confirms that the WIF credential file is
-   `external_account` with no service account impersonation, and that no GitHub
-   token, token-bearing host file, GitHub-authenticating provider, or
-   authenticated GitHub proxy is present.
-6. Live IAM, WIF provider, role, and mint checks complete, plus the Step 5
-   live API boundary test.
-7. Smoke test [issue #374][issue-374] completes, followed by smoke test
+1. Align the coordinator caller pin in Appendix C with the inspected v0.58.0
+   commit, or inspect the pinned version.
+2. [Issue #365][issue-365] and [issue #367][issue-367] implement the WIF
+   delivery and GitHub exclusions.
+3. The Step 4 sandbox inspection confirms the allowed WIF credential files and
+   no GitHub token, token-bearing host file, GitHub-authenticating provider, or
+   authenticated GitHub proxy.
+4. The [issue #374][issue-374] smoke test completes, followed by
    [issue #375][issue-375].
+
+Live IAM and mint checks are follow-ups, not blocking after the 2026-12-04 risk
+acceptance.
 
 ## Related Documents
 
@@ -438,7 +475,7 @@ live bindings.
 
 Note: The remaining Appendix C link definitions in
 [ProtoBotV2.md][v2-appendix-c] and [architecture.md][arch-appendix-c] still
-point to v0.45.0 (`3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74`). Adoption gate 3
+point to v0.45.0 (`3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74`). Adoption gate 1
 requires aligning them with v0.58.0 or re-inspecting the pinned version.
 
 [v2-coord-integration]: ../architecture/ProtoBotV2.md#repository-owned-coordinator-and-fullsend-integration
