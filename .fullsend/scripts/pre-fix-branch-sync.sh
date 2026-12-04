@@ -8,8 +8,9 @@
 # pinned tag and verified against UPSTREAM_SHA256. It first rebases the
 # workspace onto origin/<base>, so the upstream script resolves pre-commit tools
 # from the rebased tree, then runs the upstream script, and only then publishes
-# the result with a lease. A conflicting rebase or an upstream failure aborts
-# the run before any push; an upstream failure also restores the original HEAD.
+# the result with a lease. If the upstream script moved origin/<base>, it
+# rebases once more before publishing. A conflicting rebase or an upstream
+# failure aborts the run before any push and restores the original HEAD.
 #
 # UPSTREAM_TAG must equal the tag in the `base:` URL of harness/fix.yaml.
 # When the tag changes, update UPSTREAM_SHA256 with:
@@ -86,6 +87,16 @@ if [ "${pr_branch}" = "${base_branch}" ]; then
   log_error "The workspace is on the base branch ${base_branch}; refusing to rewrite it"
   exit 1
 fi
+# A same-repository pull request can have a default branch as its head, such as
+# main into develop. The upstream post-script never pushes those branches, so
+# the lease push below must not either.
+default_branch="$(git_repo symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+default_branch="${default_branch#origin/}"
+if [ "${pr_branch}" = "main" ] || [ "${pr_branch}" = "master" ] \
+  || { [ -n "${default_branch}" ] && [ "${pr_branch}" = "${default_branch}" ]; }; then
+  log_error "The workspace is on ${pr_branch}, a default branch; refusing to rewrite it"
+  exit 1
+fi
 if [ -n "$(git_repo status --porcelain --untracked-files=no)" ]; then
   log_error "The workspace has uncommitted changes; refusing to rebase"
   exit 1
@@ -135,33 +146,57 @@ fi
 # --- 4. Rebase; a conflict stops the run before any push ------------------
 original_head="$(git_repo rev-parse HEAD)"
 rebased=false
-if git_repo merge-base --is-ancestor "${base_ref}" HEAD; then
-  echo "${pr_branch} already contains origin/${base_branch}; nothing to sync"
-elif git_repo merge-base --is-ancestor HEAD "${base_ref}"; then
-  # Rebasing would fast-forward the branch to the base tip and force-push it.
-  echo "${pr_branch} is already contained in origin/${base_branch}; nothing to sync"
-else
-  # A plain rebase does not replay merge commits, so a conflict resolution that
-  # a merge commit recorded would vanish without any conflict. The fix harness
-  # default strategy is `merge`, so such commits are expected; hand them back.
+
+# Put the checkout back after a failure that follows a rewrite, and say so
+# when that fails, because the checkout would still hold the rebased history.
+restore_original_head() {
+  [ "${rebased}" = "true" ] || return 0
+  if git_repo reset --hard --quiet "${original_head}"; then
+    echo "Restored ${pr_branch} to ${original_head}" >&2
+  else
+    log_error "Could not restore ${pr_branch} to ${original_head}; the checkout still holds the rebased history. Nothing was pushed."
+  fi
+}
+
+# Rebase the checkout onto the current origin/<base> unless one already
+# contains the other. Returns non-zero after logging when it must stop the run.
+rebase_onto_base() {
+  if git_repo merge-base --is-ancestor "${base_ref}" HEAD; then
+    echo "${pr_branch} already contains origin/${base_branch}; nothing to sync"
+    return 0
+  fi
+  if git_repo merge-base --is-ancestor HEAD "${base_ref}"; then
+    # The base holds every commit of the branch, so no pull request content is
+    # at risk, and rewriting would only fast-forward and force-push the branch.
+    echo "${pr_branch} is already contained in origin/${base_branch}; nothing to sync"
+    return 0
+  fi
+
+  # A plain rebase does not replay merge commits, so any conflict resolution
+  # that a merge commit recorded would vanish without a conflict. The overlay
+  # sets FIX_CONFLICT_UPDATE_STRATEGY to `rebase`, so such commits are not
+  # expected; hand them back.
   if [ -n "$(git_repo rev-list --merges "${base_ref}..HEAD")" ]; then
-    log_error "${pr_branch} has merge commits that are not in origin/${base_branch}; a rebase would drop their conflict resolutions. Rebase or merge by hand; nothing was pushed."
-    exit 1
+    log_error "${pr_branch} has merge commits that are not in origin/${base_branch}; a plain rebase drops merge commits and any conflict resolutions they record. Rebase or merge by hand; nothing was pushed."
+    return 1
   fi
 
   # A local-only rewrite would be reverted by the post-script, which rebases
   # onto the unchanged remote branch, so refuse before rewriting anything.
   if [ -z "${PUSH_TOKEN:-}" ]; then
     log_error "PUSH_TOKEN is not set; a rebase that cannot be pushed would be reverted by the post-script. Nothing was rewritten."
-    exit 1
+    return 1
   fi
 
+  local identity_name identity_email rebase_status=0 rebase_output conflicts
   identity_name="${GIT_COMMITTER_NAME:-$(git_repo config user.name || true)}"
   identity_email="${GIT_COMMITTER_EMAIL:-$(git_repo config user.email || true)}"
-  rebase_status=0
+  # --reapply-cherry-picks keeps a commit whose patch the base already holds
+  # in its history, for example one that the base cherry-picked and reverted.
+  # Without it, git drops that commit before replaying and exits 0.
   rebase_output="$(git_repo -c "user.name=${identity_name:-fullsend-fix}" \
     -c "user.email=${identity_email:-fullsend-fix@users.noreply.github.com}" \
-    rebase --empty=keep "${base_ref}" 2>&1)" || rebase_status=$?
+    rebase --empty=keep --reapply-cherry-picks "${base_ref}" 2>&1)" || rebase_status=$?
   if [ "${rebase_status}" -ne 0 ]; then
     # --git-path is relative to the checkout, so ask for an absolute path.
     if [ -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-merge)" ] \
@@ -172,10 +207,13 @@ else
     else
       log_error "Rebasing ${pr_branch} onto origin/${base_branch} failed: ${rebase_output}. Nothing was pushed."
     fi
-    exit 1
+    return 1
   fi
   rebased=true
-fi
+}
+
+rebase_onto_base || exit 1
+synced_base_sha="$(git_repo rev-parse --verify "${base_ref}")"
 
 # --- 5. Run the pinned upstream pre-script on the synced tree -------------
 # It resolves pre-commit tools from the checkout, so it must see the rebased
@@ -183,11 +221,20 @@ fi
 upstream_status=0
 bash "${upstream}" || upstream_status=$?
 if [ "${upstream_status}" -ne 0 ]; then
-  if [ "${rebased}" = "true" ]; then
-    git_repo reset --hard --quiet "${original_head}"
-    log_error "Upstream pre-fix.sh failed (exit ${upstream_status}); restored ${pr_branch} to ${original_head}. Nothing was pushed."
-  fi
+  log_error "Upstream pre-fix.sh failed (exit ${upstream_status}); nothing was pushed."
+  restore_original_head
   exit "${upstream_status}"
+fi
+
+# When the forge reports a conflict, the upstream script fetches the base
+# branch itself. If that moved origin/<base>, the sync above is stale, so sync
+# again before publishing.
+if [ "$(git_repo rev-parse --verify "${base_ref}")" != "${synced_base_sha}" ]; then
+  echo "origin/${base_branch} moved while the upstream script ran; syncing again"
+  if ! rebase_onto_base; then
+    restore_original_head
+    exit 1
+  fi
 fi
 
 # --- 6. Publish the rebased branch with a lease ---------------------------

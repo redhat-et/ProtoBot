@@ -52,27 +52,44 @@ The check that origin's pull request branch is an ancestor of the checkout is
 the guard that preserves remote commits.
 
 The wrapper fetches the pull request base branch and the pull request branch,
-then rebases the workspace onto `origin/<base>` with `--empty=keep`. It then
-runs the upstream script on the rebased tree, so that it resolves pre-commit
-tools from the synced checkout. Only after the upstream script passes does it
-publish the result with `--force-with-lease` on the fetched pull request
-branch tip. A conflicting rebase aborts, pushes nothing, and fails the run
-with the conflicting files. This is intended by criterion 4 of issue #549,
-and it replaces upstream's default of letting the fix agent reconcile a
-`CONFLICTING` pull request with a merge.
+then rebases the workspace onto `origin/<base>` with `--empty=keep` and
+`--reapply-cherry-picks`. The second flag keeps a commit whose patch the base
+already holds, for example one that the base cherry-picked and reverted, which
+a default rebase drops without a conflict. It then runs the upstream script on
+the rebased tree, so that it resolves pre-commit tools from the synced
+checkout. When the upstream script moved `origin/<base>`, which it does for a
+forge-reported conflict, the wrapper rebases once more. Only after that does it
+publish the result with `--force-with-lease` on the fetched pull request branch
+tip. A conflicting rebase aborts, pushes nothing, restores the original `HEAD`,
+and fails the run with the conflicting files. This is intended by criterion 4
+of issue #549, and it replaces upstream's default of letting the fix agent
+reconcile a `CONFLICTING` pull request with a merge.
+
+`harness/fix.yaml` sets `FIX_CONFLICT_UPDATE_STRATEGY` to `rebase` for the
+runner and the sandbox, replacing the upstream default `merge`. A merge commit
+that the agent created would otherwise make the next sync refuse the branch.
 
 The wrapper leaves the branch alone, and runs only the upstream script, when
-the branch already contains the base or the base already contains the branch.
-It fails closed on:
+the branch already contains the base. It does the same when the base already
+contains the branch. In that second case the branch holds no pull request
+content, and rewriting it would only fast-forward and force-push it, so the
+agent starts on a tree behind the base. That deviates from criterion 1 of
+issue #549 on purpose.
+
+Before it rewrites the branch, the wrapper fails closed on:
 
 - a detached HEAD or uncommitted changes;
+- a checkout on the base branch, `main`, `master`, or the forge default
+  branch, because the upstream post-script never pushes those either;
 - an empty `PUSH_TOKEN`, because the post-script would revert a rebase that
   was never pushed;
 - a checkout that lacks commits already on the remote pull request branch;
-- a merge commit between the base and `HEAD`, because a plain rebase would
-  drop its conflict resolution;
-- `GITHUB_SIGNED_COMMITS=true`, because it publishes with a plain
-  `git push`.
+- a merge commit between the base and `HEAD`, because a plain rebase drops
+  merge commits and any conflict resolutions they record.
+
+It also refuses `GITHUB_SIGNED_COMMITS=true` before any work, because it
+publishes with a plain `git push`. An upstream failure on any path logs a
+wrapper message, and a failed restore of the original `HEAD` is reported.
 
 It reads the base branch from `TARGET_BRANCH`, the value that the post-script
 uses. It limits the upstream download to HTTPS, including redirects. It

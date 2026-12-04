@@ -12,9 +12,10 @@ import unittest
 from pathlib import Path
 
 if __package__:
-    from scripts import host_tool
+    from scripts import host_tool, rehearse_gate
 else:
     import host_tool
+    import rehearse_gate
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WRAPPER = REPO_ROOT / ".fullsend" / "scripts" / "pre-fix-branch-sync.sh"
@@ -32,6 +33,14 @@ done
 STUB_UPSTREAM = (
     "#!/usr/bin/env bash\n"
     'git -C "${REPO_DIR}" rev-parse HEAD > "${MARKER}"\n'
+    'if [ -n "${STUB_ADVANCE:-}" ]; then\n'
+    '  git -C "${STUB_ADVANCE}" commit -q --allow-empty -m moved\n'
+    '  git -C "${STUB_ADVANCE}" push -q origin main\n'
+    '  git -C "${REPO_DIR}" fetch -q origin +refs/heads/main:refs/remotes/origin/main\n'
+    "fi\n"
+    'if [ -n "${STUB_LOCK:-}" ]; then\n'
+    '  touch "$(git -C "${REPO_DIR}" rev-parse --absolute-git-dir)/index.lock"\n'
+    "fi\n"
     'if [ "${STUB_EXIT:-0}" != 0 ]; then echo "stub upstream failure" >&2; fi\n'
     'exit "${STUB_EXIT:-0}"\n'
 )
@@ -81,7 +90,7 @@ IDENTITY = {
 
 def _git_env() -> dict[str, str]:
     """Return the process environment with a git identity filled in."""
-    env = {**os.environ, **HERMETIC_GIT}
+    env = {**rehearse_gate.without_untrusted_variables(os.environ), **HERMETIC_GIT}
     for key, value in IDENTITY.items():
         env.setdefault(key, value)
     return env
@@ -124,7 +133,7 @@ class BranchSyncTests(unittest.TestCase):
         (tmp / "stub.sh").write_text(STUB_UPSTREAM)
         self.stub = tmp / "stub.sh"
         self.env = {
-            **os.environ,
+            **rehearse_gate.without_untrusted_variables(os.environ),
             **IDENTITY,
             **HERMETIC_GIT,
             "PATH": str(bin_dir),
@@ -268,7 +277,7 @@ class BranchSyncTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(self.marker.exists(), "upstream script did not run")
         self.assertIn("stub upstream failure", result.stderr)
-        self.assertIn("restored", result.stderr)
+        self.assertIn("Restored", result.stderr)
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
         self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
 
@@ -378,7 +387,7 @@ class BranchSyncTests(unittest.TestCase):
         before_head = _git(self.target, "rev-parse", "HEAD")
         result = self._run()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("merge commits", result.stderr)
+        self.assertIn("drops merge commits", result.stderr)
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
         self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
         self.assertEqual((self.target / "feature.txt").read_text(), "resolved\n")
@@ -458,6 +467,89 @@ class BranchSyncTests(unittest.TestCase):
         result = self._run()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("uncommitted", result.stderr)
+
+    def test_upstream_failure_on_a_synced_branch_is_logged(self) -> None:
+        """An upstream failure with nothing rewritten still names the wrapper."""
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        result = self._run(STUB_EXIT="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Upstream pre-fix.sh failed (exit 1)", result.stderr)
+
+    def test_failed_restore_is_reported(self) -> None:
+        """A restore that git refuses is named instead of skipped silently."""
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run(STUB_EXIT="1", STUB_LOCK="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Upstream pre-fix.sh failed (exit 1)", result.stderr)
+        self.assertIn("Could not restore", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+
+    def test_default_branch_head_is_refused(self) -> None:
+        """A pull request whose head is main is never rewritten."""
+        _git(self.other, "push", "-q", "origin", "main:develop")
+        _git(self.target, "checkout", "-q", "main")
+        before_remote = _git(self.origin, "rev-parse", "main")
+        result = self._run(TARGET_BRANCH="develop")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("default branch", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "main"), before_remote)
+
+    def test_forge_default_branch_head_is_refused(self) -> None:
+        """The forge default branch is protected even when it is not main."""
+        _git(self.target, "checkout", "-q", "-b", "trunk")
+        _git(self.target, "push", "-q", "origin", "trunk")
+        _git(self.target, "remote", "set-head", "origin", "trunk")
+        before_remote = _git(self.origin, "rev-parse", "trunk")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("default branch", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "trunk"), before_remote)
+
+    def test_cherry_picked_and_reverted_commit_is_kept(self) -> None:
+        """A commit that the base cherry-picked and reverted is not dropped."""
+        _git(self.other, "fetch", "-q", "origin")
+        _git(self.other, "cherry-pick", "origin/feature")
+        _git(self.other, "revert", "--no-edit", "HEAD")
+        _git(self.other, "push", "-q", "origin", "main")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "cat-file", "-e", "origin/feature:feature.txt")
+
+    def test_base_moved_by_upstream_is_synced_again(self) -> None:
+        """A base that the upstream script advanced is rebased onto before the push."""
+        result = self._run(STUB_ADVANCE=str(self.other))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("moved while the upstream script ran", result.stdout)
+        _git(self.target, "fetch", "-q", "origin")
+        _git(
+            self.target, "merge-base", "--is-ancestor", "origin/main", "origin/feature"
+        )
+        self.assertEqual(
+            _git(self.target, "diff", "--name-only", "origin/main...origin/feature"),
+            "feature.txt",
+        )
+
+    def test_base_moved_by_upstream_after_a_no_op_sync_is_synced(self) -> None:
+        """A branch that was current is rebased when the upstream moves the base."""
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        result = self._run(STUB_ADVANCE=str(self.other))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _git(self.target, "fetch", "-q", "origin")
+        _git(
+            self.target, "merge-base", "--is-ancestor", "origin/main", "origin/feature"
+        )
+
+    def test_harness_reconciles_conflicts_by_rebase(self) -> None:
+        """The overlay replaces the upstream merge default for runner and sandbox."""
+        values = re.findall(
+            r"FIX_CONFLICT_UPDATE_STRATEGY:\s*\"?(\w+)\"?", FIX_HARNESS.read_text()
+        )
+        self.assertEqual(values, ["rebase", "rebase"])
 
     def test_pinned_tag_matches_harness_base(self) -> None:
         """The wrapper's upstream tag equals the tag pinned in fix.yaml."""

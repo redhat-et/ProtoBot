@@ -1020,6 +1020,34 @@ def check_standalone_privilege_levels(
     return []
 
 
+def _fetch_pinned_content(
+    fetch_url: str, display_path: str
+) -> tuple[bytes | None, list[str]]:
+    """Fetch one pinned raw URL; return its bytes, or None with diagnostics."""
+    try:
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        with opener.open(
+            fetch_url,
+            timeout=NETWORK_TIMEOUT_SECONDS,
+        ) as response:
+            response_url = _response_url(response)
+            if response_url != fetch_url:
+                raise _UnexpectedRedirectError(
+                    "final response URL is missing or differs from pinned base URL"
+                )
+            return _read_response_content(response), []
+    except (
+        _UnexpectedRedirectError,
+        _ResponseTooLargeError,
+        _ResponseReadDeadlineError,
+    ) as error:
+        return None, [f"{display_path}: {error}"]
+    except TimeoutError:
+        return None, [f"{display_path}: timed out while fetching pinned base URL"]
+    except (OSError, http.client.HTTPException):
+        return None, [f"{display_path}: failed to fetch pinned base URL"]
+
+
 def check_harness_file(
     path: Path,
     online: bool = False,
@@ -1042,32 +1070,11 @@ def check_harness_file(
     if pinned_base is None or not online:
         return diagnostics
 
-    try:
-        opener = urllib.request.build_opener(_NoRedirectHandler())
-        with opener.open(
-            pinned_base.fetch_url,
-            timeout=NETWORK_TIMEOUT_SECONDS,
-        ) as response:
-            response_url = _response_url(response)
-            if response_url != pinned_base.fetch_url:
-                raise _UnexpectedRedirectError(
-                    "final response URL is missing or differs from pinned base URL"
-                )
-            content = _read_response_content(response)
-    except _UnexpectedRedirectError as error:
-        diagnostics.append(f"{display_path}: {error}")
-        return diagnostics
-    except _ResponseTooLargeError as error:
-        diagnostics.append(f"{display_path}: {error}")
-        return diagnostics
-    except _ResponseReadDeadlineError as error:
-        diagnostics.append(f"{display_path}: {error}")
-        return diagnostics
-    except TimeoutError:
-        diagnostics.append(f"{display_path}: timed out while fetching pinned base URL")
-        return diagnostics
-    except (OSError, http.client.HTTPException):
-        diagnostics.append(f"{display_path}: failed to fetch pinned base URL")
+    content, fetch_diagnostics = _fetch_pinned_content(
+        pinned_base.fetch_url, display_path
+    )
+    diagnostics.extend(fetch_diagnostics)
+    if content is None:
         return diagnostics
 
     actual_sha256 = hashlib.sha256(content).hexdigest()
@@ -1077,6 +1084,70 @@ def check_harness_file(
             f"(expected {pinned_base.expected_sha256}, got {actual_sha256})"
         )
     return diagnostics
+
+
+_WRAPPER_PIN_PATH = Path(".fullsend") / "scripts" / "pre-fix-branch-sync.sh"
+_WRAPPER_TAG = re.compile(r'^UPSTREAM_TAG="(?P<tag>[^"]+)"', re.MULTILINE)
+_WRAPPER_SHA256 = re.compile(
+    r'^UPSTREAM_SHA256="(?P<sha256>[0-9a-f]{64})"', re.MULTILINE
+)
+_BASE_TAG = re.compile(r"/fullsend-ai/agents/(?P<tag>v[^/]+)/")
+_UPSTREAM_PRE_FIX_URL = (
+    "https://raw.githubusercontent.com/fullsend-ai/agents/{tag}/scripts/pre-fix.sh"
+)
+
+
+def check_branch_sync_pin(
+    repo_root: Path = REPO_ROOT, online: bool = False
+) -> list[str]:
+    """Check the branch-sync wrapper's pin against the fix harness base.
+
+    Offline, the wrapper's ``UPSTREAM_TAG`` must equal the tag in the
+    ``fix.yaml`` ``base:`` URL. Online, the wrapper's ``UPSTREAM_SHA256``
+    must equal the digest of the upstream ``pre-fix.sh`` at that tag, because
+    a stale digest passes every local test and fails the first live run.
+    """
+    wrapper = repo_root / _WRAPPER_PIN_PATH
+    if not wrapper.is_file():
+        return []
+    display_path = _display_path(wrapper)
+    content = wrapper.read_text(encoding="utf-8")
+    tag_match = _WRAPPER_TAG.search(content)
+    sha_match = _WRAPPER_SHA256.search(content)
+    if tag_match is None or sha_match is None:
+        return [f"{display_path}: missing UPSTREAM_TAG or UPSTREAM_SHA256 pin"]
+    tag = tag_match.group("tag")
+
+    harness = repo_root / HARNESS_DIRECTORY / "fix.yaml"
+    try:
+        pinned_base = load_pinned_base(harness, harness_root=harness.parent)
+    except HarnessIntegrityError as error:
+        return [f"{_display_path(harness)}: {error}"]
+    base_tag = _BASE_TAG.search(pinned_base.fetch_url) if pinned_base else None
+    if base_tag is None:
+        return [f"{_display_path(harness)}: no pinned base tag to compare with"]
+    if base_tag.group("tag") != tag:
+        message = (
+            f"{display_path}: UPSTREAM_TAG {tag} differs from the "
+            f"{_display_path(harness)} base tag {base_tag.group('tag')}"
+        )
+        return [message]
+
+    if not online:
+        return []
+    fetched, diagnostics = _fetch_pinned_content(
+        _UPSTREAM_PRE_FIX_URL.format(tag=tag), display_path
+    )
+    if fetched is None:
+        return diagnostics
+    actual_sha256 = hashlib.sha256(fetched).hexdigest()
+    if actual_sha256 != sha_match.group("sha256"):
+        message = (
+            f"{display_path}: UPSTREAM_SHA256 mismatch for pre-fix.sh at {tag} "
+            f"(expected {sha_match.group('sha256')}, got {actual_sha256})"
+        )
+        return [message]
+    return []
 
 
 def discover_harness_files(repo_root: Path = REPO_ROOT) -> list[Path]:
@@ -1171,6 +1242,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     diagnostics = check_harness_files(files, online=online)
+    diagnostics.extend(check_branch_sync_pin(REPO_ROOT, online=online))
     if diagnostics:
         for diagnostic in diagnostics:
             print(f"ERROR: {diagnostic}", file=sys.stderr)
