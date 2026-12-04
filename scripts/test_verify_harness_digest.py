@@ -180,6 +180,12 @@ class ComputeHarnessDigestTests(unittest.TestCase):
         second = checker.compute_harness_digest(self.root, self.relative_paths)
         self.assertEqual(first, second)
 
+    def test_digest_accepts_sequence(self) -> None:
+        """compute_harness_digest accepts any Sequence[str], not only lists."""
+        as_list = checker.compute_harness_digest(self.root, self.relative_paths)
+        as_tuple = checker.compute_harness_digest(self.root, tuple(self.relative_paths))
+        self.assertEqual(as_list, as_tuple)
+
     def test_digest_changes_when_a_file_changes(self) -> None:
         """Editing one harness file changes the aggregate digest."""
         before = checker.compute_harness_digest(self.root, self.relative_paths)

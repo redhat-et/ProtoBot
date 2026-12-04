@@ -40,6 +40,7 @@ import argparse
 import hashlib
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 _DIGEST_PREFIX = "sha256:"
@@ -159,7 +160,7 @@ def file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def compute_harness_digest(repo_root: Path, relative_paths: list[str]) -> str:
+def compute_harness_digest(repo_root: Path, relative_paths: Sequence[str]) -> str:
     """Return the ``sha256:<hex>`` aggregate digest over *relative_paths*.
 
     Raises ``HarnessDigestError`` naming the first missing or unreadable

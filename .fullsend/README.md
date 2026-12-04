@@ -213,7 +213,7 @@ stop a triage run that already started.
 
 Store the issue number in the repository variable
 `FULLSEND_COORDINATOR_STATUS_ISSUE`. `scripts/pre-protobot-coordinator.sh`
-(see "Coordinator preflight" below) reads it and fails closed when it is
+(see "Coordinator preflight" above) reads it and fails closed when it is
 missing, malformed, or does not resolve to an open issue in this repository;
 no other workflow reads the variable yet. The caller (#371) will also read it
 and pass `status_number` in the dispatch payload. Do not hard-code the number
@@ -227,7 +227,7 @@ in workflows or scripts.
 | Backlog and prioritization | No in-repo guard. Project #35 auto-add cannot exclude a label, so the issue can reappear in the backlog. Treat it as non-delivery. | accepted limitation |
 | `ready-to-code` dispatch | Not enforced. A direct label or `/fs-code` has no guard. | #710 |
 | `assignment-active` | Not enforced. | #369 |
-| Source-issue closure | Not enforced. | #367 and #371 |
+| Source-issue closure | Not enforced. | #369 and #371 |
 | Managed-implementation-issue closure | Not enforced. | #369 and #371 |
 
 A human `/fs-triage` command overrides the skip labels. Do not run it on #705.
@@ -240,4 +240,4 @@ tracks that guard.
 `TRIAGE_SKIP_LABELS` replaces the base value. Re-read the base value when you
 upgrade the Fullsend pin.
 
-The pending exclusions are tracked in #367, #369, #371, and #710.
+The pending exclusions are tracked in #369, #371, and #710.

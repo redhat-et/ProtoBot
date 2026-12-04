@@ -59,20 +59,29 @@
 #      honor the exclusion.
 set -euo pipefail
 
-log_error() {
-  local message="$*"
+sanitize_log_text() {
+  local raw="$1"
+  local max_len="${2:-256}"
   if command -v python3 >/dev/null 2>&1; then
-    message="$(python3 -c '
+    python3 -c '
 import re, sys
 msg = sys.argv[1]
+max_len = int(sys.argv[2])
 msg = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x1b\x07]*(?:\x1b\\|\x07)", "", msg)
 msg = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", msg)
-print(msg)
-' "${message}")"
+msg = re.sub(r"(?i)(bearer\s+|gh[pousr]_[A-Za-z0-9_]{10,}|token\s*[:=]\s*)[A-Za-z0-9_./+=:-]+", "[REDACTED]", msg)
+print(msg[:max_len].strip())
+' "${raw}" "${max_len}"
   else
-    message="${message//$'\r'/ }"
-    message="${message//$'\n'/ }"
+    local clean="${raw//$'\r'/ }"
+    clean="${clean//$'\n'/ }"
+    printf '%s' "${clean:0:${max_len}}"
   fi
+}
+
+log_error() {
+  local message
+  message="$(sanitize_log_text "$*" 512)"
   if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
     echo "::error::${message}" >&2
   else
@@ -100,9 +109,8 @@ trap 'rm -rf "${work_dir}"' EXIT
 prescript_output="${FULLSEND_PRESCRIPT_OUTPUT:-}"
 
 defer_run() {
-  local reason="$1"
-  reason="${reason//$'\r'/ }"
-  reason="${reason//$'\n'/ }"
+  local reason
+  reason="$(sanitize_log_text "$1" 512)"
   echo "Deferring: ${reason}"
   if [ -n "${prescript_output}" ]; then
     {
@@ -263,7 +271,8 @@ gh api "repos/${repo}/actions/artifacts/${artifact_id}/zip" >"${artifact_zip}" 2
 download_status=$?
 set -e
 if [ "${download_status}" -ne 0 ]; then
-  defer_run "could not download evidence artifact ${artifact_id}: $(cat "${work_dir}/artifact-download.err")"
+  download_err="$(sanitize_log_text "$(cat "${work_dir}/artifact-download.err")" 256)"
+  defer_run "could not download evidence artifact ${artifact_id}: ${download_err}"
 fi
 
 report_json="${work_dir}/evidence-report.json"
@@ -274,6 +283,8 @@ verify_output="$(python3 "${target_repo}/scripts/verify_evidence_artifact.py" "$
   --out "${report_json}" 2>&1)"
 verify_status=$?
 set -e
+
+verify_output="$(sanitize_log_text "${verify_output}" 256)"
 
 case "${verify_status}" in
 0)

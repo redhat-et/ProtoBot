@@ -21,10 +21,11 @@ import zipfile
 from pathlib import Path
 
 if __package__:
-    from scripts import host_tool, rehearse_gate
+    from scripts import host_tool, rehearse_gate, verify_harness_digest
 else:
     import host_tool
     import rehearse_gate
+    import verify_harness_digest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / ".fullsend" / "scripts" / "pre-protobot-coordinator.sh"
@@ -458,6 +459,77 @@ class CoordinatorPreflightTests(unittest.TestCase):
         result = self._run(GITHUB_SHA=new_sha)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("MISMATCH", result.stderr)
+
+    def test_matching_harness_digest_pin_proceeds(self) -> None:
+        """A recorded harness_digest pin matching materialized files proceeds."""
+        fullsend_dir = self.target / ".fullsend"
+        (fullsend_dir / "agents").mkdir(parents=True, exist_ok=True)
+        (fullsend_dir / "agents" / "protobot-coordinator.md").write_text(
+            "# Coordinator agent\n", encoding="utf-8"
+        )
+        (fullsend_dir / "scripts" / "post-protobot-coordinator.sh").write_text(
+            "#!/bin/sh\nexit 0\n", encoding="utf-8"
+        )
+        (fullsend_dir / "scripts" / "post-protobot-coordinator.sh").chmod(0o755)
+        harness_files = [
+            ".fullsend/harness/protobot-coordinator.yaml",
+            ".fullsend/agents/protobot-coordinator.md",
+            ".fullsend/scripts/pre-protobot-coordinator.sh",
+            ".fullsend/scripts/post-protobot-coordinator.sh",
+        ]
+        matching_pin = verify_harness_digest.compute_harness_digest(
+            self.target, harness_files
+        )
+        config = fullsend_dir / "config.yaml"
+        config.write_text(
+            'version: "1"\n'
+            "agents:\n"
+            "    - name: protobot-coordinator\n"
+            "      runtime: pi\n"
+            f'      harness_digest: "{matching_pin}"\n',
+            encoding="utf-8",
+        )
+        _git(self.target, "add", "-A")
+        _git(self.target, "commit", "-q", "-m", "pin matching harness digest")
+        new_sha = _git(self.target, "rev-parse", "HEAD")
+        self._write_fixture("main_sha", new_sha)
+        self._write_json_fixture(
+            "runs",
+            {
+                "workflow_runs": [
+                    {
+                        "id": 1,
+                        "head_sha": new_sha,
+                        "head_branch": "main",
+                        "repository": {"full_name": REPO_SLUG},
+                    }
+                ]
+            },
+        )
+        report = _complete_report(new_sha)
+        artifact_zip, artifact_digest = _evidence_artifact_zip(report)
+        self._write_json_fixture(
+            "artifacts",
+            {
+                "artifacts": [
+                    {
+                        "id": 42,
+                        "name": f"evidence-report-{new_sha}",
+                        "expired": False,
+                        "digest": artifact_digest,
+                    }
+                ]
+            },
+        )
+        (self.fixtures / "artifact.zip").write_bytes(artifact_zip)
+        result = self._run(GITHUB_SHA=new_sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Harness digest check: MATCH", result.stdout)
+        self.assertNotIn("NO_AGENT", result.stdout)
+        self.assertNotIn("NO_PIN", result.stdout)
+        self.assertEqual(self.prescript_output.read_text(), "")
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self.assertTrue((snapshot_dir / "snapshot.json").is_file())
 
     # -- evidence run and report -------------------------------------------
 
