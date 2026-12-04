@@ -51,8 +51,9 @@ names and formats; read only what it has staged in this checkout.
   command. You hold no credential for any of them, and the sandbox
   inference configuration for this role provides none.
 - Never attempt to write a file other than your single structured output
-  document. You have no write privilege, and a write attempt would not
-  change any coordination state even if the sandbox allowed it.
+  document. Beyond that one output document, you have no write privilege,
+  and a write attempt would not change any coordination state even if the
+  sandbox allowed it.
 - If a judgment would require data that is not present in the staged
   snapshot, do not guess it from issue or comment prose. Report the
   requirement, finding, or issue as unassigned, unresolved, or needing a
@@ -273,7 +274,6 @@ self-executes. Use this shape:
       "dependencies": [456],
       "coordination_label": "queued",
       "evidence_links": ["<spec PR, report SHA, run, or PR reference from staged data>"],
-      "replacement_issues": [],
       "rationale": "<grounded justification citing staged evidence or specification text>"
     },
     {
