@@ -49,3 +49,43 @@ from the overlay inheritance model described above.
 `FULLSEND_PRE_COMMIT_VERSION` in `scripts/lint.py` must equal the
 `PRECOMMIT_VERSION` in Fullsend's `images/sandbox/Containerfile`. Update the
 constant when Fullsend changes the sandbox pre-commit version.
+
+## Coordinator status issue
+
+The repository has one stable coordinator status issue, #705. It is runner
+execution context, never delivery work. Do not apply `triaged`,
+`ready-for-triage`, `ready-to-code`, or `assignment-active` to it, and never
+close it.
+
+`coordinator-status` is a custom label. Create it before you create the status
+issue; Fullsend does not create custom labels. Apply `coordinator-status` and
+`skip-triage` when you create the issue. Adding a skip label later does not
+stop a triage run that already started.
+
+Store the issue number in the repository variable
+`FULLSEND_COORDINATOR_STATUS_ISSUE`. No workflow reads the variable yet. The
+caller (#371) will read it and pass `status_number` in the dispatch payload. Do
+not hard-code the number in workflows or scripts.
+
+### Exclusions
+
+| Exclusion | Status today | Owner |
+| --- | --- | --- |
+| Triage | Enforced for automatic paths. `TRIAGE_AUTO_CODE: off` stops promotion for every issue; the skip labels stop triage and keep promotion withheld. `/fs-triage` overrides the skip. | this configuration |
+| Backlog and prioritization | No in-repo guard. Project #35 auto-add cannot exclude a label, so the issue can reappear in the backlog. Treat it as non-delivery. | accepted limitation |
+| `ready-to-code` dispatch | Not enforced. A direct label or `/fs-code` has no guard. | #710 |
+| `assignment-active` | Not enforced. | #369 |
+| Source-issue closure | Not enforced. | #367 and #371 |
+| Managed-implementation-issue closure | Not enforced. | #369 and #371 |
+
+A human `/fs-triage` command overrides the skip labels. Do not run it on #705.
+The override can apply `triaged` or category labels, remove the skip labels, or
+close the issue as duplicate, not-planned, or completed. It can also split the
+issue into sub-issues and close the original as completed. The Fullsend shim
+and the triage and code harnesses have no status-issue guard today. Issue #710
+tracks that guard.
+
+`TRIAGE_SKIP_LABELS` replaces the base value. Re-read the base value when you
+upgrade the Fullsend pin.
+
+The pending exclusions are tracked in #367, #369, #371, and #710.
