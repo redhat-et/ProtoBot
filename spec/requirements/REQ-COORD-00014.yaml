@@ -2,12 +2,9 @@
 id: REQ-COORD-00014
 type: unwanted-behavior
 text: >-
-  If the dependency graph of scoped work contains a cycle, or a scoped
-  requirement retires or is replaced, then the coordinator shall block new
-  dispatch, mark the involved managed issues needs-replan, notify the coder and
-  reviewer, report the cycle for human replanning, keep any live assignment
-  active until its live run and open pull request are closed or completed, and
-  not transfer old evidence, assignment, or test tags to a replacement ID.
+  If the dependency graph of scoped work contains a cycle, then the coordinator
+  shall block new dispatch, mark the involved managed issues needs-replan, and
+  report the cycle for human replanning.
 applies_to:
   scopes:
     - coordinator
