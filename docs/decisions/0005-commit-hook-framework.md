@@ -1180,15 +1180,14 @@ the trusted checkout or the aggregate task cannot run.
 
 The trusted copy of `ci/aggregate.py` enforces its own `ALL_JOBS`
 membership through a membership handshake. An unrecognized job in
-`NEEDS_JSON` passes only when it reports `success`, or `skipped` when
-the check profile or event permits expected skips. Any other result
-fails the aggregate, and any `ALL_JOBS` member missing from `NEEDS_JSON`
-is an error. One pull request can add a job to both `needs` and
-`ci/aggregate.py`. The base evaluator requires the newcomer to report
-`success`, or a permitted check-profile or event skip, until a later base
-revision names it. A new job must run on the default branch, because a
-skip there fails the default-branch aggregate, just as
-`discover-go-modules` runs on the default branch.
+`NEEDS_JSON` must report `success`. A skipped, failed, or cancelled
+unrecognized member fails the gate, and any `ALL_JOBS` member missing
+from `NEEDS_JSON` is an error. To add a job, land both `needs` and
+`ci/aggregate.py` edits in a process-only pull request so it runs under
+the implementation profile. The base evaluator requires the newcomer to
+report `success` until a later base revision names it. The new job must
+also run on the default branch, because a skip there fails the
+default-branch aggregate, as `discover-go-modules` does.
 
 The change keeps existing check profile, tag-push, new-branch-push, and
 default-branch skip rules. The `test-ci-workflow-trusted-source` hook in

@@ -243,17 +243,14 @@ class AggregateTests(unittest.TestCase):
         self.assertIn("newcomer: success (not in trusted membership)", stdout)
         self.assertIn("ALL REQUIRED JOBS PASSED", stdout)
 
-    def test_unrecognized_member_skipped_is_accepted_in_specification(self) -> None:
+    def test_unrecognized_member_skipped_is_rejected_in_specification(self) -> None:
         environ = _environ("specification")
         environ["NEEDS_JSON"] = _needs_with_extra({"newcomer": {"result": "skipped"}})
         code, stdout = _evaluate(environ)
 
-        self.assertEqual(0, code)
-        self.assertIn(
-            "newcomer: skipped (not in trusted membership; skip permitted)",
-            stdout,
-        )
-        self.assertIn("ALL REQUIRED JOBS PASSED", stdout)
+        self.assertEqual(1, code)
+        self.assertIn("::error::", stdout)
+        self.assertIn("newcomer was skipped", stdout)
 
     def test_unrecognized_member_skipped_is_rejected_in_implementation(self) -> None:
         environ = _environ("implementation")
@@ -264,19 +261,16 @@ class AggregateTests(unittest.TestCase):
         self.assertIn("::error::", stdout)
         self.assertIn("newcomer was skipped", stdout)
 
-    def test_unrecognized_member_skipped_is_accepted_for_a_tag_push(self) -> None:
+    def test_unrecognized_member_skipped_is_rejected_for_a_tag_push(self) -> None:
         environ = _environ("")
         environ["REF"] = "refs/tags/v1.0.0"
         environ["EVENT_NAME"] = "push"
         environ["NEEDS_JSON"] = _needs_with_extra({"newcomer": {"result": "skipped"}})
         code, stdout = _evaluate(environ)
 
-        self.assertEqual(0, code)
-        self.assertIn(
-            "newcomer: skipped (not in trusted membership; skip permitted)",
-            stdout,
-        )
-        self.assertIn("ALL REQUIRED JOBS PASSED", stdout)
+        self.assertEqual(1, code)
+        self.assertIn("::error::", stdout)
+        self.assertIn("newcomer was skipped", stdout)
 
     def test_unrecognized_member_skipped_is_rejected_on_the_default_branch(
         self,

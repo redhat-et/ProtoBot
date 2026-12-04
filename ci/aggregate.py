@@ -12,14 +12,12 @@ human-reviewed.
 The trusted checkout's ``ALL_JOBS`` is authoritative. A job present in
 ``NEEDS_JSON`` that is not in ``ALL_JOBS`` is an unrecognized member.
 The aggregate accepts an unrecognized member only when its ``result``
-is ``success``, or ``skipped`` when the current ``expected_skips(...)``
-set is non-empty. A failed, cancelled, or otherwise non-success
-unrecognized member fails the aggregate. A member named in ``ALL_JOBS``
+is ``success``. A skipped, failed, or cancelled unrecognized member
+fails the aggregate. A member named in ``ALL_JOBS``
 but missing from ``NEEDS_JSON`` stays a hard ``AggregateError``. This
 lets a pull request add a job to the ``needs`` list and to ``ALL_JOBS``
 in one diff without fail-open: the base evaluator requires the newcomer
-to report ``success`` or a permitted skip, and the next base revision
-knows it.
+to report ``success``, and the next base revision knows it.
 
 The specification profile skips the implementation-only jobs. The
 aggregate accepts those skips and still rejects a failed, cancelled, or
@@ -162,11 +160,6 @@ def evaluate(
         line = f"{job}: {result} (not in trusted membership)"
         if result == "success":
             print(line, file=out)
-            continue
-        if result == "skipped" and skips:
-            print(
-                f"{job}: skipped (not in trusted membership; skip permitted)", file=out
-            )
             continue
         print(line, file=out)
         failures.append(f"{job} was {result} (not in trusted membership)")

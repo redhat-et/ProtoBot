@@ -457,8 +457,8 @@ jobs:
   # request, so a pull request cannot change the aggregate logic that
   # judges it. The workflow definition itself remains human-reviewed.
   # The trusted evaluator's ALL_JOBS is authoritative; a member of
-  # NEEDS_JSON that it does not know is accepted only when that member
-  # succeeded, or skipped while an expected-skip set is non-empty. The
+  # NEEDS_JSON that it does not know must succeed. A skipped, failed,
+  # or cancelled unrecognized member fails the gate. The
   # specification profile skips the implementation-only jobs. A tag push
   # runs the comparison-based gate jobs and skips only the split-gate
   # job. A new non-default branch push skips the comparison-based gate
