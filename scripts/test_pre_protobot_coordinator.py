@@ -420,7 +420,16 @@ class CoordinatorPreflightTests(unittest.TestCase):
 
     def test_harness_digest_mismatch_fails_closed(self) -> None:
         """A recorded harness_digest pin that does not match is a hard failure."""
-        config = self.target / ".fullsend" / "config.yaml"
+        fullsend_dir = self.target / ".fullsend"
+        (fullsend_dir / "agents").mkdir(parents=True, exist_ok=True)
+        (fullsend_dir / "agents" / "protobot-coordinator.md").write_text(
+            "# Coordinator agent\n", encoding="utf-8"
+        )
+        (fullsend_dir / "scripts" / "post-protobot-coordinator.sh").write_text(
+            "#!/bin/sh\nexit 0\n", encoding="utf-8"
+        )
+        (fullsend_dir / "scripts" / "post-protobot-coordinator.sh").chmod(0o755)
+        config = fullsend_dir / "config.yaml"
         config.write_text(
             'version: "1"\n'
             "agents:\n"
@@ -448,7 +457,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
         )
         result = self._run(GITHUB_SHA=new_sha)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("digest", result.stderr.lower())
+        self.assertIn("MISMATCH", result.stderr)
 
     # -- evidence run and report -------------------------------------------
 

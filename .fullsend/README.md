@@ -119,10 +119,11 @@ all agree; verifies `FULLSEND_COORDINATOR_STATUS_ISSUE` (see "Coordinator
 status issue" below); downloads and verifies the latest completed main
 evidence run's report; strips persisted Git credentials from the checkout;
 and assembles a credential-free snapshot (evidence report, open issues, open
-pull requests, live workflow runs, review comments) for sandbox upload. It uses the pre-script output protocol
-(`FULLSEND_PRESCRIPT_OUTPUT`, `skipped=true`) to defer -- not fail -- a run
-that is merely stale or whose evidence is not ready yet, and fails closed
-(non-zero exit) only on integrity or configuration problems. Pure,
+pull requests, live workflow runs, review comments) for sandbox upload.
+It uses the pre-script output protocol (`FULLSEND_PRESCRIPT_OUTPUT`,
+`skipped=true`) to defer -- not fail -- a run that is merely stale or whose
+evidence is not ready yet, and fails closed (non-zero exit) only on
+integrity or configuration problems. Pure,
 network-free verification logic lives in `scripts/verify_harness_digest.py`
 and `scripts/verify_evidence_artifact.py` so it can be unit tested without a
 GitHub API double; `scripts/test_pre_protobot_coordinator.py` exercises the
@@ -170,15 +171,27 @@ exclusion; it does not itself enforce closure or label exclusions
 
 ### Staged snapshot files
 
-The preflight writes the credential-free snapshot to `.fullsend-coordinator-snapshot/`:
+The preflight writes the credential-free snapshot to
+`.fullsend-coordinator-snapshot/`:
 
-- `snapshot.json`: Top-level metadata (`main_sha`, `status_issue_number`, `generated_at`).
-- `evidence-report.json`: The verified evidence report JSON from the latest completed main evidence run.
-- `open-issues.json`: Open repository issues excluding the coordinator status issue (`number`, `title`, `state`, `labels`, `pull_request`).
-- `open-pull-requests.json`: Open repository pull requests (`number`, `title`, `state`, `head`, `base`, `draft`).
-- `live-runs.json`: Active workflow runs in progress or queued (`id`, `name`, `head_branch`, `head_sha`, `status`, `conclusion`, `workflow_id`, `created_at`, `updated_at`, `html_url`).
-- `review-comments.json`: Pull request review comments with author identity (`id`, `pull_request_number`, `pull_request_url`, `path`, `line`, `author`, `user`, `author_association`, `body`, `created_at`, `updated_at`, `html_url`).
-- `state-digest.txt`: SHA-256 digest over the material snapshot inputs (`evidence-report.json`, `open-issues.json`, `open-pull-requests.json`, `live-runs.json`, `review-comments.json`, `main_sha`, `status_issue`), used for early-exit comparison against the status issue's recorded digest marker.
+- `snapshot.json`: Top-level metadata (`main_sha`, `status_issue_number`,
+  `generated_at`).
+- `evidence-report.json`: The verified evidence report JSON from the latest
+  completed main evidence run.
+- `open-issues.json`: Open repository issues excluding the coordinator status
+  issue (`number`, `title`, `state`, `labels`, `pull_request`).
+- `open-pull-requests.json`: Open repository pull requests (`number`, `title`,
+  `state`, `head`, `base`, `draft`).
+- `live-runs.json`: Active workflow runs in progress or queued (`id`, `name`,
+  `head_branch`, `head_sha`, `status`, `conclusion`, `workflow_id`,
+  `created_at`, `updated_at`, `html_url`).
+- `review-comments.json`: Pull request review comments with author identity
+  (`id`, `pull_request_number`, `pull_request_url`, `path`, `line`, `author`,
+  `user`, `author_association`, `body`, `created_at`, `updated_at`, `html_url`).
+- `state-digest.txt`: SHA-256 digest over the material snapshot inputs
+  (`evidence-report.json`, `open-issues.json`, `open-pull-requests.json`,
+  `live-runs.json`, `review-comments.json`, `main_sha`, `status_issue`), used
+  for early-exit comparison against the status issue's recorded digest marker.
 
 ## Version pin
 

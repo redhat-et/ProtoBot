@@ -159,6 +159,7 @@ if [ "${digest_status}" -ne 0 ]; then
 fi
 echo "Harness digest check: ${digest_output}"
 if [ "${digest_output}" = "NO_AGENT" ] || [ "${digest_output}" = "NO_PIN" ]; then
+  echo "WARNING: Coordinator harness digest check is a no-op (${digest_output}); no pin configured" >&2
   if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
     echo "::warning::Coordinator harness digest check is a no-op (${digest_output}); no pin configured"
   fi
