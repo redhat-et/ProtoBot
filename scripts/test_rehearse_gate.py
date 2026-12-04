@@ -917,6 +917,34 @@ class PrepareCopyTests(TemporaryDirectoryTestCase):
 
 
 class CopyConfigurationTests(TemporaryDirectoryTestCase):
+    def test_copy_repository_excludes_nested_claude_worktrees(self) -> None:
+        # shutil.ignore_patterns matches a basename at any depth, so
+        # ``.worktrees`` excludes a top-level directory but never a
+        # nested ``.claude/worktrees/`` Claude Code session worktree:
+        # its basename is ``worktrees`` (no leading dot). Both are host
+        # state and must be excluded from the rehearsal copy (#734),
+        # while the rest of ``.claude/`` and tracked files survive.
+        source = self.temporary_directory() / "source"
+        source.mkdir()
+        (source / ".worktrees" / "session1").mkdir(parents=True)
+        (source / ".worktrees" / "session1" / "file.txt").write_text(
+            "data", encoding="utf-8"
+        )
+        (source / ".claude" / "worktrees" / "session2").mkdir(parents=True)
+        (source / ".claude" / "worktrees" / "session2" / "file.txt").write_text(
+            "data", encoding="utf-8"
+        )
+        (source / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+        (source / "tracked.txt").write_text("ok", encoding="utf-8")
+
+        destination = self.temporary_directory() / "destination"
+        rehearsal.copy_repository(source, destination)
+
+        self.assertTrue((destination / "tracked.txt").exists())
+        self.assertTrue((destination / ".claude" / "settings.json").exists())
+        self.assertFalse((destination / ".worktrees").exists())
+        self.assertFalse((destination / ".claude" / "worktrees").exists())
+
     def test_hooks_and_hook_settings_are_removed_before_the_checkout(self) -> None:
         # A developer's core.hooksPath, core.fsmonitor, core.worktree, or
         # .git/hooks entry could run a command or redirect the working
