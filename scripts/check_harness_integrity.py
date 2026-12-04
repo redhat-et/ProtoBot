@@ -366,7 +366,9 @@ def inherited_script_fields(path: Path) -> list[str]:
         try:
             data = yaml.safe_load(content)
         except yaml.YAMLError:
-            return []
+            # A tagged scalar can be valid to Fullsend's decoder but invalid to
+            # PyYAML. Fail closed instead of treating the field as overridden.
+            return list(INHERITABLE_SCRIPT_FIELDS)
         if not isinstance(data, dict):
             return []
 
@@ -376,7 +378,7 @@ def inherited_script_fields(path: Path) -> list[str]:
                 inherited.append(field)
                 continue
             value = data[field]
-            if value is None or (isinstance(value, str) and not value.strip()):
+            if value is None or (isinstance(value, (str, bytes)) and not value.strip()):
                 inherited.append(field)
         return inherited
 

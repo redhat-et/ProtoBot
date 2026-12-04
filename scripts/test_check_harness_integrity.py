@@ -1076,6 +1076,26 @@ class HarnessLockCoverageTests(unittest.TestCase):
             ["pre_script", "post_script"], checker.inherited_script_fields(path)
         )
 
+    def test_inherited_script_fields_treats_empty_binary_as_inherited(self) -> None:
+        """Treat empty YAML binary scalars like empty script values."""
+        path = self.write_harness(
+            f'base: "{self.base}"\npre_script: !!binary ""\npost_script: !!binary ""\n'
+        )
+
+        self.assertEqual(
+            ["pre_script", "post_script"], checker.inherited_script_fields(path)
+        )
+
+    def test_inherited_script_fields_fails_closed_on_yaml_error(self) -> None:
+        """Require both pins when PyYAML cannot parse a Fullsend scalar."""
+        path = self.write_harness(f'base: "{self.base}"\npre_script: !literal ""\n')
+
+        self.assertEqual(
+            ["pre_script", "post_script"], checker.inherited_script_fields(path)
+        )
+        diagnostics = checker.check_harness_lock_coverage(path, None)
+        self.assertTrue(any("no .fullsend/lock.yaml" in d for d in diagnostics))
+
     def test_inherited_script_fields_fails_closed_without_pyyaml(self) -> None:
         """Require both script pins when YAML parsing is unavailable."""
         path = self.write_harness(f'base: "{self.base}"\n')

@@ -15,10 +15,12 @@ process:
 - Ensure the `upstream` remote names `redhat-et/ProtoBot`. If it is missing,
   stop and add it with
   `git remote add upstream https://github.com/redhat-et/ProtoBot.git`.
-- Before implementing, fetch `upstream` and create the branch from
-  `upstream/main`; never branch from local `main`, `origin/main`, or an
-  existing feature branch. Syncing a fork does not move branches created
-  from it.
+- Before implementing, fetch `upstream`. If the requested work is already
+  committed on a feature branch, keep that branch and rebase it instead of
+  creating a new branch, which would omit the existing commits. For new work,
+  create the branch from `upstream/main`; never branch from local `main`,
+  `origin/main`, or an existing feature branch. Syncing a fork does not move
+  branches created from it.
   ```bash
   git fetch upstream &&
   git switch -c agent/<issue>-<topic> upstream/main &&
@@ -31,6 +33,10 @@ process:
   git rebase upstream/main &&
   git merge-base --is-ancestor upstream/main HEAD
   ```
+- After the branch is published, a rebase rewrites remote commits. Before
+  pushing, verify the expected remote head and use the lease-checked
+  `git push --force-with-lease` procedure in the `rebase-pr` skill; never use
+  an unqualified force push.
 - Ensure all tests pass and the code is ready for review
 
 ## Open and monitor
