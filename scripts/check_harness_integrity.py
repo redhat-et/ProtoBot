@@ -781,10 +781,8 @@ def check_review_protected_paths(
             (str(TAXONOMY_RELATIVE_PATH), f"cannot read {TAXONOMY_RELATIVE_PATH}")
         ):
             diagnostics.append(message)
-        elif "duplicates taxonomy.go" in message:
-            diagnostics.append(f"{TAXONOMY_RELATIVE_PATH}: {message}")
         else:
-            diagnostics.append(f"{display_path}: {message}")
+            diagnostics.append(f"{TAXONOMY_RELATIVE_PATH}: {message}")
         return diagnostics
 
     for entry in entries:

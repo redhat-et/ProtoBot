@@ -1160,6 +1160,33 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
         self.assertEqual(1, len(diagnostics))
         self.assertIn("taxonomy.go", diagnostics[0])
 
+    def test_check_review_protected_paths_attributes_malformed_taxonomy_to_taxonomy_file(
+        self,
+    ) -> None:
+        """Attribute structural taxonomy.go parse errors to taxonomy.go.
+
+        A taxonomy.go missing a required classification variable raises a
+        ``HarnessIntegrityError`` from ``_extract_go_string_literals`` whose
+        message starts with "cannot find 'var ...'" rather than the taxonomy
+        path or "cannot read ...". ``check_review_protected_paths`` must still
+        attribute the diagnostic to ``taxonomy.go``, not to the harness file
+        under test.
+        """
+        self.taxonomy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.taxonomy_path.write_text(
+            "package taxonomy\n\n// missing var declarations\n",
+            encoding="utf-8",
+        )
+        path = self.write_harness(
+            f'env:\n  sandbox:\n    REVIEW_PROTECTED_PATHS: "{self.COMPLETE_PATHS}"\n'
+        )
+
+        with patch.object(checker, "REPO_ROOT", self.root):
+            diagnostics = checker.check_review_protected_paths(path)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertTrue(diagnostics[0].startswith(f"{checker.TAXONOMY_RELATIVE_PATH}:"))
+
     def test_check_harness_file_combines_base_and_protected_paths_diagnostics(
         self,
     ) -> None:
