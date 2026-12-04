@@ -1,8 +1,12 @@
 # Fullsend configuration
 
 This directory holds the per-repo Fullsend configuration:
-`config.yaml`, local harness overlays in `harness/`, and standalone
-harness specifications (such as `protobot-coordinator.yaml`). See the
+`config.yaml`, local harness overlays in `harness/`, standalone harness
+specifications (such as `protobot-coordinator.yaml`), and `lock.yaml`, which
+pins inherited base scripts. The committed lock is a hand-assembled partial
+bootstrap pinning inherited `pre_script`/`post_script`, validation-loop, and
+overlay scripts until the first `fullsend lock --all --update` replaces it with
+a complete tool-generated lock. See the
 [per-repo installation mode ADR](https://github.com/fullsend-ai/fullsend/blob/v0.58.0/docs/ADRs/0033-per-repo-installation-mode.md)
 in the Fullsend repository.
 
@@ -40,8 +44,7 @@ the harness `base:` covers the harness YAML only, so this hash is what pins
 the script content for the `fix` harness. The `upgrade-fullsend` skill updates
 the harness `base:` pin. It does not update the wrapper's `UPSTREAM_TAG` and
 `UPSTREAM_SHA256`; update those by hand. Pinning the inherited script for
-other harnesses is tracked in
-[issue #646](https://github.com/redhat-et/ProtoBot/issues/646).
+other harnesses uses the lock file described in the next section (issue #646).
 
 Upstream `docs/fix.md` reserves rebasing for a human `/fs-fix rebase` request
 and leaves history rewrites to the post-script. This pre-script deliberately
@@ -100,6 +103,30 @@ When the `base:` tag in `harness/fix.yaml` changes, update `UPSTREAM_TAG` and
 `UPSTREAM_SHA256` in the wrapper. `scripts/test_pre_fix_branch_sync.py` fails
 when the tags differ. The rebase and push behavior needs one live `/fs-fix`
 run on a stale branch, which the local tests cannot cover.
+
+## Inherited script pins
+
+Every local harness overlay except `harness/fix.yaml` sets no `pre_script` or
+`post_script`, so the pinned base harness values apply. `harness/fix.yaml`
+replaces the base `pre_script` with `scripts/pre-fix-branch-sync.sh`, whose
+wrapper runs the pinned upstream script. A local `pre_script` replaces the base
+value instead of chaining, so a new pre-script must run the base script itself.
+Fullsend fetches the base `pre_script` from the pinned tag. The `#sha256=`
+fragment covers the harness YAML only, not the script. `.fullsend/lock.yaml`
+therefore pins each inherited `pre_script`/`post_script`, validation-loop,
+overlay, and forge script by exact URL and SHA-256; Fullsend verifies those pins
+when it composes a harness.
+`scripts/check_harness_integrity.py` requires a fresh lock entry for every
+inherited script and, with `--online`, reads the pinned base YAML to verify
+declared paths and fetches each pinned script or directory manifest to compare
+its bytes.
+
+When Fullsend is upgraded, refresh `.fullsend/lock.yaml` with
+`fullsend lock --all --update` (the `upgrade-fullsend` skill does this on
+every `--write` unless `--skip-lock-refresh` is passed). The initial committed
+lock is hand-assembled; after the first tool refresh, do not hand-edit it.
+Then run `python3 scripts/check_harness_integrity.py --online` to verify the
+refreshed lock and inherited scripts.
 
 Standalone harnesses (such as `protobot-coordinator.yaml`) omit `base:` and
 define their own `pre_script`, `post_script`, and runner configuration

@@ -134,7 +134,7 @@ invocation, because `tests/gherkin` sits outside `go.work`:
 (
   set -euo pipefail
   cd "$FULLSEND_TARGET_ROOT"
-  python3 scripts/check_harness_integrity.py
+  python3 scripts/check_harness_integrity.py --online
   python scripts/lint.py --all-files
   modules=$(python3 scripts/discover_go_modules.py)
   module_list=$(jq -r '.[]' <<<"$modules")
@@ -149,6 +149,10 @@ If a category has no applicable command or a check cannot run, record that
 limitation; never report it as passed. Record each command's actual result.
 If any check fails or cannot run, report the failure or blocker; do not claim
 the upgrade is verified.
+
+Every harness-integrity mode, including `--online` and the pre-commit hook
+path, needs PyYAML. Run it through the repository's gate environment when the
+local interpreter does not provide PyYAML.
 
 ## PR description
 

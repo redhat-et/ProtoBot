@@ -27,6 +27,18 @@ pinned base. Such a file has no pinned content to verify, so it skips the
 base pin fetch, but it must explicitly declare ``privilege_levels`` with
 ``pre_script: read``, ``runtime: read``, and ``post_script: write``. All other
 harness files require an explicit top-level ``base`` entry.
+
+When a harness overlay does not set its own script fields, the inherited base
+script applies, but the harness's ``#sha256=`` fragment covers only the
+composed YAML, not that separate script file (issue #646). This module
+requires a fresh ``.fullsend/lock.yaml`` entry pinning each inherited
+``pre_script``/``post_script``, top-level and overlay ``validation_loop.script``,
+and overlay/forge script field, mirroring the pins fullsend's own
+``checkLockedHash`` enforces at run time. With ``--online``, the checker reads
+the pinned base YAML to use its declared script paths instead of guessing them.
+Offline mode enforces lock freshness and top-level ``pre_script``/
+``post_script`` coverage; ``--online`` additionally requires every
+base-declared validation-loop, overlay, and forge script pin.
 """
 
 from __future__ import annotations
@@ -35,22 +47,40 @@ import argparse
 import hashlib
 import http.client
 import json
+import posixpath
 import re
 import sys
 import urllib.request
 from collections.abc import Iterable
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from time import monotonic
 from typing import NamedTuple
 
+try:
+    import yaml
+except ImportError:  # pragma: no cover - PyYAML is a declared hook dependency
+    yaml = None
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS_DIRECTORY = Path(".fullsend") / "harness"
+LOCK_FILE_PATH = Path(".fullsend") / "lock.yaml"
+# Base script fields a harness overlay can inherit from its pinned base
+# instead of setting locally. Mirrors the field names fullsend's own
+# resolveBaseScripts records in lock.yaml (internal/harness/compose.go).
+INHERITABLE_SCRIPT_FIELDS = ("pre_script", "post_script")
+LOCK_FILE_VERSION = 1
 TAXONOMY_RELATIVE_PATH = Path("validator") / "internal" / "taxonomy" / "taxonomy.go"
 NETWORK_TIMEOUT_SECONDS = 10
 NETWORK_READ_DEADLINE_SECONDS = 30
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 RESPONSE_READ_CHUNK_BYTES = 64 * 1024
+_SCRIPT_DEPENDENCY_FIELD = re.compile(
+    r"^(?:pre_script|post_script|validation_loop\.script|"
+    r"forge\.[A-Za-z0-9_-]+\.(?:pre_script|post_script|validation_loop\.script)|"
+    r"overlays\[\d+\]\.(?:pre_script|post_script|validation_loop\.script))$"
+)
 
 # Assistant-harness roots and governance files that ``REVIEW_PROTECTED_PATHS``
 # must cover but that ``validator/internal/taxonomy/taxonomy.go`` does not yet
@@ -106,7 +136,14 @@ _PINNED_BASE_URL = re.compile(
     r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?/"
     r"(?P<path>[^?#]+)#sha256=(?P<sha256>[0-9a-f]{64})"
 )
+_PINNED_DEP_URL = re.compile(
+    r"https://raw\.githubusercontent\.com/fullsend-ai/agents/"
+    r"v[0-9]+\.[0-9]+\.[0-9]+"
+    r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?/"
+    r"(?P<path>[^?#]+)"
+)
 _SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+_LOCK_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 _REVIEW_HARNESS_BASENAMES = frozenset({"review.yaml", "review.yml"})
 _STANDALONE_HARNESS_BASENAMES = frozenset(
@@ -134,6 +171,10 @@ _ENV_VAR_LINE = re.compile(
 
 class HarnessIntegrityError(ValueError):
     """A harness file declares a base that is not one safe, pinned base URL."""
+
+
+class LockFileError(ValueError):
+    """.fullsend/lock.yaml exists but cannot be read, parsed, or used."""
 
 
 class _ResponseTooLargeError(ValueError):
@@ -171,6 +212,24 @@ class PinnedBase:
     fetch_url: str
     expected_sha256: str
     base_path: str = ""
+
+
+@dataclass(frozen=True)
+class HarnessLockCoverage:
+    """Lock state captured while validating one harness overlay."""
+
+    diagnostics: list[str]
+    pinned_base: PinnedBase | None = None
+    inherited: tuple[str, ...] = ()
+    locked_by_field: dict[str, dict] = dataclass_field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PinnedBaseFetch:
+    """Verified bytes for one pinned base, or its fetch diagnostics."""
+
+    content: bytes | None
+    diagnostics: list[str]
 
 
 def parse_pinned_base(value: str) -> PinnedBase:
@@ -227,6 +286,23 @@ def _decode_base_scalar(raw_value: str) -> str:
     return decoded
 
 
+def _parsed_yaml_has_base(content: str) -> bool | None:
+    """Report whether parsed YAML has a ``base`` mapping key.
+
+    Returns ``None`` when PyYAML is unavailable. The line parser below only
+    recognizes the supported ``base: "<pinned-url>"`` form; this check catches
+    equivalent YAML spellings such as an explicit ``? base`` key, flow style,
+    or a merge key so they cannot silently bypass the standalone exemption.
+    """
+    if yaml is None:
+        return None
+    try:
+        data = yaml.safe_load(content)
+    except yaml.YAMLError as error:
+        raise HarnessIntegrityError(f"cannot parse harness YAML: {error}") from error
+    return isinstance(data, dict) and "base" in data
+
+
 def parse_pinned_base_from_content(
     content: str, *, allow_missing: bool = False
 ) -> PinnedBase | None:
@@ -256,7 +332,17 @@ def parse_pinned_base_from_content(
         entries.append((line_number, match.group("value")))
 
     if not entries:
+        parsed_base = _parsed_yaml_has_base(content)
+        if parsed_base:
+            raise HarnessIntegrityError(
+                "top-level base entry must use the supported "
+                "'base: \"<pinned-url>\"' form"
+            )
         if allow_missing:
+            if parsed_base is None:
+                raise HarnessIntegrityError(
+                    "PyYAML is required to confirm a standalone harness omits base"
+                )
             return None
         raise HarnessIntegrityError("missing top-level base entry")
     if len(entries) > 1:
@@ -316,6 +402,464 @@ def _display_path(path: Path) -> str:
         return path.relative_to(REPO_ROOT).as_posix()
     except ValueError:
         return path.as_posix()
+
+
+def inherited_script_fields(path: Path) -> list[str]:
+    """Return base script fields this harness overlay does not set itself.
+
+    A harness overlay that declares its own ``pre_script``/``post_script``
+    replaces the base value instead of chaining to it (see
+    ``.fullsend/README.md``), so only fields absent, null, or exactly empty
+    here fall through to the pinned base and need a lock entry. Fullsend
+    treats a whitespace-only string as an override, so this check does too.
+    """
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return list(INHERITABLE_SCRIPT_FIELDS)
+
+    if yaml is not None:
+        try:
+            data = yaml.safe_load(content)
+        except yaml.YAMLError:
+            # A tagged scalar can be valid to Fullsend's decoder but invalid to
+            # PyYAML. Fail closed instead of treating the field as overridden.
+            return list(INHERITABLE_SCRIPT_FIELDS)
+        if not isinstance(data, dict):
+            return []
+
+        inherited: list[str] = []
+        for field in INHERITABLE_SCRIPT_FIELDS:
+            if field not in data:
+                inherited.append(field)
+                continue
+            value = data[field]
+            if value is None or (isinstance(value, (str, bytes)) and len(value) == 0):
+                inherited.append(field)
+        return inherited
+
+    # Without PyYAML, key presence cannot distinguish a local override from a
+    # null or empty value that inherits the base script. Require lock coverage
+    # for both fields rather than silently skipping enforcement.
+    return list(INHERITABLE_SCRIPT_FIELDS)
+
+
+def _is_lock_version(value: object) -> bool:
+    """Accept only the integer lock format version, excluding booleans."""
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value == LOCK_FILE_VERSION
+    )
+
+
+def load_lock_file(repo_root: Path = REPO_ROOT) -> dict | None:
+    """Load .fullsend/lock.yaml. Returns None when the file does not exist."""
+    path = repo_root / LOCK_FILE_PATH
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError) as error:
+        raise LockFileError(
+            f"cannot read {LOCK_FILE_PATH.as_posix()} ({type(error).__name__})"
+        ) from None
+
+    if yaml is None:
+        raise LockFileError(f"PyYAML is required to parse {LOCK_FILE_PATH.as_posix()}")
+
+    try:
+        data = yaml.safe_load(content)
+    except yaml.YAMLError as error:
+        raise LockFileError(
+            f"{LOCK_FILE_PATH.as_posix()} is not valid YAML: {error}"
+        ) from None
+
+    if not isinstance(data, dict):
+        raise LockFileError(f"{LOCK_FILE_PATH.as_posix()} must contain a YAML mapping")
+    if not _is_lock_version(data.get("version")):
+        raise LockFileError(
+            f"{LOCK_FILE_PATH.as_posix()} must declare version {LOCK_FILE_VERSION}"
+        )
+    return data
+
+
+def _locked_dep_path(url: object) -> str | None:
+    """Return the repository path inside a safe locked dependency URL."""
+    if not isinstance(url, str):
+        return None
+    match = _PINNED_DEP_URL.fullmatch(url)
+    if match is None:
+        return None
+    path = match.group("path")
+    segments = path.split("/")
+    if any(
+        segment in {"", ".", ".."} or _SAFE_PATH_SEGMENT.fullmatch(segment) is None
+        for segment in segments
+    ):
+        return None
+    return path
+
+
+def _is_script_dependency_field(field: object) -> bool:
+    """Return True for lock fields that fullsend treats as script pins."""
+    return (
+        isinstance(field, str) and _SCRIPT_DEPENDENCY_FIELD.fullmatch(field) is not None
+    )
+
+
+def _index_locked_dependencies(
+    dependencies: object,
+) -> tuple[dict[str, dict], list[str]]:
+    """Index script dependencies by field and report duplicate definitions."""
+    dep_list = dependencies if isinstance(dependencies, list) else []
+    locked_by_field: dict[str, dict] = {}
+    duplicate_fields: list[str] = []
+    for dep in dep_list:
+        if not isinstance(dep, dict) or not isinstance(dep.get("field"), str):
+            continue
+        field = dep["field"]
+        if field in locked_by_field:
+            duplicate_fields.append(field)
+        locked_by_field[field] = dep
+    return locked_by_field, duplicate_fields
+
+
+def _base_scaffold_script_path(declared_path: str, base_path: str = "") -> str | None:
+    """Return the base-declared script path relative to its scaffold root.
+
+    Fullsend resolves a base's relative script paths against the parent of the
+    base's ``harness/`` directory. A declared path that is not a safe relative
+    path returns None; an already-URL script is not lockable and also returns
+    None.
+    """
+    if declared_path.startswith(("http://", "https://")):
+        return None
+    segments = declared_path.split("/")
+    if any(
+        segment in {"", ".", ".."} or _SAFE_PATH_SEGMENT.fullmatch(segment) is None
+        for segment in segments
+    ):
+        return None
+    scaffold_prefix = posixpath.dirname(posixpath.dirname(base_path))
+    if scaffold_prefix in {"", "."}:
+        return declared_path
+    return f"{scaffold_prefix}/{declared_path}"
+
+
+def _nonempty_script_value(mapping: object, key: str) -> str | None:
+    """Return a non-empty string script value from a mapping."""
+    if not isinstance(mapping, dict):
+        return None
+    value = mapping.get(key)
+    if isinstance(value, str) and value != "":
+        return value
+    return None
+
+
+def collect_base_script_fields(base_data: object) -> dict[str, str]:
+    """Return every script field a pinned base declares for lock coverage."""
+    if not isinstance(base_data, dict):
+        return {}
+
+    fields: dict[str, str] = {}
+    for field in INHERITABLE_SCRIPT_FIELDS:
+        value = _nonempty_script_value(base_data, field)
+        if value is not None:
+            fields[field] = value
+
+    validation_loop = base_data.get("validation_loop")
+    value = _nonempty_script_value(validation_loop, "script")
+    if value is not None:
+        fields["validation_loop.script"] = value
+
+    overlays = base_data.get("overlays")
+    if isinstance(overlays, list):
+        for index, overlay in enumerate(overlays):
+            if not isinstance(overlay, dict):
+                continue
+            for field in INHERITABLE_SCRIPT_FIELDS:
+                value = _nonempty_script_value(overlay, field)
+                if value is not None:
+                    fields[f"overlays[{index}].{field}"] = value
+            overlay_loop = overlay.get("validation_loop")
+            value = _nonempty_script_value(overlay_loop, "script")
+            if value is not None:
+                fields[f"overlays[{index}].validation_loop.script"] = value
+
+    forge = base_data.get("forge")
+    if isinstance(forge, dict):
+        for platform, forge_config in forge.items():
+            if not isinstance(platform, str):
+                continue
+            for field in INHERITABLE_SCRIPT_FIELDS:
+                value = _nonempty_script_value(forge_config, field)
+                if value is not None:
+                    fields[f"forge.{platform}.{field}"] = value
+            forge_loop = (
+                forge_config.get("validation_loop")
+                if isinstance(forge_config, dict)
+                else None
+            )
+            value = _nonempty_script_value(forge_loop, "script")
+            if value is not None:
+                fields[f"forge.{platform}.validation_loop.script"] = value
+
+    return fields
+
+
+def _compute_tree_hash(files: dict[str, str]) -> str:
+    """Reproduce Fullsend's deterministic directory-tree SHA-256."""
+    entries = sorted(f"{path}:{digest}" for path, digest in files.items())
+    return hashlib.sha256(("\n".join(entries) + "\n").encode("utf-8")).hexdigest()
+
+
+def _dependency_script_sha256(
+    dependency: dict, dependency_path: str
+) -> tuple[str | None, list[str]]:
+    """Return the pinned script hash from a file or directory lock entry.
+
+    Fullsend supports both a single-file pin (``type: script`` or another
+    non-directory value) and a directory pin whose ``files`` manifest records
+    each script's hash. A directory pin's top-level ``sha256`` covers the whole
+    tree, so the script's own hash must come from that manifest. Fullsend pins
+    the script's containing directory, so the inherited script's manifest key
+    is its basename.
+    """
+    dependency_sha256 = dependency.get("sha256")
+    if (
+        not isinstance(dependency_sha256, str)
+        or _LOCK_SHA256.fullmatch(dependency_sha256) is None
+    ):
+        return None, ["has an invalid sha256"]
+
+    if dependency.get("type") != "directory":
+        return dependency_sha256, []
+
+    manifest, diagnostics = _directory_manifest(dependency)
+    if diagnostics:
+        return None, diagnostics
+
+    actual_tree_sha256 = _compute_tree_hash(manifest)
+    if dependency_sha256 != actual_tree_sha256:
+        diagnostics.append(
+            "directory tree SHA-256 mismatch "
+            f"(expected {dependency_sha256}, got {actual_tree_sha256})"
+        )
+
+    script_name = dependency_path.rsplit("/", maxsplit=1)[-1]
+    script_sha256 = manifest.get(script_name)
+    if script_sha256 is None:
+        diagnostics.append(
+            f"directory pin does not contain inherited script {script_name!r}"
+        )
+    return script_sha256, diagnostics
+
+
+def _directory_manifest(dependency: dict) -> tuple[dict[str, str], list[str]]:
+    """Validate and return a directory pin's file-to-SHA-256 manifest."""
+    files = dependency.get("files")
+    if not isinstance(files, list) or not files:
+        return {}, ["directory pin must include a non-empty files manifest"]
+
+    manifest: dict[str, str] = {}
+    diagnostics: list[str] = []
+    for index, file_entry in enumerate(files):
+        if not isinstance(file_entry, dict):
+            diagnostics.append(f"directory pin files[{index}] must be a mapping")
+            continue
+        file_path = file_entry.get("path")
+        file_sha256 = file_entry.get("sha256")
+        path_is_safe = _is_safe_manifest_path(file_path)
+        digest_is_valid = (
+            isinstance(file_sha256, str)
+            and _LOCK_SHA256.fullmatch(file_sha256) is not None
+        )
+        if not path_is_safe:
+            diagnostics.append(f"directory pin files[{index}] has an unsafe path")
+        if not digest_is_valid:
+            diagnostics.append(f"directory pin files[{index}] has an invalid sha256")
+        if not path_is_safe or not digest_is_valid:
+            continue
+        assert isinstance(file_path, str)
+        assert isinstance(file_sha256, str)
+        if file_path in manifest:
+            diagnostics.append(
+                f"directory pin files[{index}] duplicates path {file_path!r}"
+            )
+            continue
+        manifest[file_path] = file_sha256
+
+    return manifest, diagnostics
+
+
+def _is_safe_manifest_path(value: object) -> bool:
+    """Return True for a safe relative path within a directory pin."""
+    if not isinstance(value, str) or not value or value.startswith("/"):
+        return False
+    return all(
+        segment not in {"", ".", ".."}
+        and _SAFE_PATH_SEGMENT.fullmatch(segment) is not None
+        for segment in value.split("/")
+    )
+
+
+def _check_harness_lock_coverage(
+    path: Path,
+    lock_data: dict | None,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+    lock_error: str | None = None,
+) -> HarnessLockCoverage:
+    """Require a fresh lock entry pinning each inherited base script.
+
+    fullsend's own ``checkLockedHash`` (internal/harness/compose.go) already
+    enforces a locked pre_script/post_script hash at run time once
+    .fullsend/lock.yaml pins it; this is the repo-hygiene check ensuring
+    that pin exists and stays current with the harness overlay.
+    """
+    try:
+        pinned_base = load_pinned_base(path, harness_root=harness_root)
+    except HarnessIntegrityError:
+        return HarnessLockCoverage([])
+    if pinned_base is None and _is_standalone_harness(path, harness_root=harness_root):
+        return HarnessLockCoverage([])
+
+    display_path = _display_path(path)
+    inherited = tuple(inherited_script_fields(path))
+
+    harness_name = path.stem
+    lock_display = LOCK_FILE_PATH.as_posix()
+    fields = ", ".join(inherited)
+    inheritance = f"inherits base {fields}" if inherited else "composes a pinned base"
+
+    if lock_data is None:
+        if lock_error is not None:
+            diagnostic = (
+                f"{display_path}: {inheritance} but {lock_display} cannot "
+                f"be used; fix the lock error reported above and run "
+                f"'fullsend lock {harness_name}' to re-pin it"
+            )
+        else:
+            diagnostic = (
+                f"{display_path}: {inheritance} with no {lock_display}; "
+                f"run 'fullsend lock {harness_name}' to pin it"
+            )
+        return HarnessLockCoverage(
+            [diagnostic],
+            pinned_base=pinned_base,
+            inherited=inherited,
+        )
+
+    harnesses = lock_data.get("harnesses")
+    entry = harnesses.get(harness_name) if isinstance(harnesses, dict) else None
+    if not isinstance(entry, dict):
+        diagnostic = (
+            f"{display_path}: {lock_display} has no entry for harness "
+            f"{harness_name!r}; run 'fullsend lock {harness_name}' to add one"
+        )
+        return HarnessLockCoverage(
+            [diagnostic],
+            pinned_base=pinned_base,
+            inherited=inherited,
+        )
+
+    try:
+        current_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as error:
+        return HarnessLockCoverage(
+            [f"{display_path}: cannot read harness file ({type(error).__name__})"],
+            pinned_base=pinned_base,
+            inherited=inherited,
+        )
+
+    if entry.get("sha256") != current_hash:
+        diagnostic = (
+            f"{display_path}: {lock_display} entry for {harness_name!r} is stale; "
+            f"run 'fullsend lock --update {harness_name}' to refresh it"
+        )
+        return HarnessLockCoverage(
+            [diagnostic],
+            pinned_base=pinned_base,
+            inherited=inherited,
+        )
+
+    dependencies = entry.get("dependencies")
+    dep_list = dependencies if isinstance(dependencies, list) else []
+    locked_by_field, duplicate_fields = _index_locked_dependencies(dep_list)
+    diagnostics: list[str] = [
+        f"{display_path}: {lock_display} entry for {harness_name!r} field "
+        f"{field!r} is pinned more than once"
+        for field in duplicate_fields
+    ]
+    if not inherited:
+        return HarnessLockCoverage(
+            diagnostics,
+            pinned_base=pinned_base,
+            locked_by_field=locked_by_field,
+        )
+    script_fields = list(inherited)
+    for dep in dep_list:
+        if not isinstance(dep, dict):
+            continue
+        field = dep.get("field")
+        if _is_script_dependency_field(field) and field not in script_fields:
+            script_fields.append(field)
+
+    base_dir = None
+    if pinned_base is not None and pinned_base.base_path:
+        base_dir = pinned_base.fetch_url[: -len(pinned_base.base_path)]
+
+    for field in script_fields:
+        dep = locked_by_field.get(field)
+        if dep is None:
+            if field in inherited:
+                diagnostics.append(
+                    f"{display_path}: {lock_display} entry for {harness_name!r} does "
+                    f"not pin inherited {field}; run "
+                    f"'fullsend lock --update {harness_name}' to pin it"
+                )
+            continue
+
+        dep_url = dep.get("url")
+        dep_path = _locked_dep_path(dep_url)
+        if dep_path is None:
+            diagnostics.append(
+                f"{display_path}: {lock_display} entry for {harness_name!r} field "
+                f"{field!r} has no pinned HTTPS URL"
+            )
+            continue
+        if base_dir is not None and not str(dep_url).startswith(base_dir):
+            diagnostics.append(
+                f"{display_path}: {lock_display} field {field!r} is pinned to a "
+                f"URL outside the base version {display_path} pins; run "
+                f"'fullsend lock --update {harness_name}' to re-pin it"
+            )
+            continue
+        _, dependency_diagnostics = _dependency_script_sha256(dep, dep_path)
+        for dependency_diagnostic in dependency_diagnostics:
+            diagnostics.append(
+                f"{display_path}: {lock_display} entry for {harness_name!r} field "
+                f"{field!r} {dependency_diagnostic}"
+            )
+
+    return HarnessLockCoverage(
+        diagnostics,
+        pinned_base=pinned_base,
+        inherited=inherited,
+        locked_by_field=locked_by_field,
+    )
+
+
+def check_harness_lock_coverage(
+    path: Path,
+    lock_data: dict | None,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+    lock_error: str | None = None,
+) -> list[str]:
+    """Return diagnostics from the one-shot harness lock coverage check."""
+    return _check_harness_lock_coverage(
+        path, lock_data, harness_root=harness_root, lock_error=lock_error
+    ).diagnostics
 
 
 @dataclass(frozen=True)
@@ -1046,10 +1590,205 @@ def _fetch_pinned_content(
         return None, [f"{display_path}: failed to fetch pinned base URL"]
 
 
+def _fetch_verified_pinned_base(
+    pinned_base: PinnedBase, display_path: str
+) -> PinnedBaseFetch:
+    """Fetch one pinned base once and verify its SHA-256 digest."""
+    content, diagnostics = _fetch_pinned_content(pinned_base.fetch_url, display_path)
+    if content is None:
+        return PinnedBaseFetch(None, diagnostics)
+    actual_sha256 = hashlib.sha256(content).hexdigest()
+    if actual_sha256 != pinned_base.expected_sha256:
+        return PinnedBaseFetch(
+            None,
+            [
+                (
+                    f"{display_path}: SHA-256 mismatch for pinned base URL "
+                    f"(expected {pinned_base.expected_sha256}, got {actual_sha256})"
+                )
+            ],
+        )
+    return PinnedBaseFetch(content, [])
+
+
+def _fetch_and_verify_sha256(url: str, expected_sha256: str) -> list[str]:
+    """Fetch url and return a diagnostic if its SHA-256 does not match.
+
+    Shares the redirect/size/deadline handling ``check_harness_file`` applies
+    to the pinned base URL, applied here to a locked script URL from
+    .fullsend/lock.yaml.
+    """
+    try:
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        with opener.open(url, timeout=NETWORK_TIMEOUT_SECONDS) as response:
+            response_url = _response_url(response)
+            if response_url != url:
+                raise _UnexpectedRedirectError(
+                    "final response URL is missing or differs from pinned URL"
+                )
+            content = _read_response_content(response)
+    except _UnexpectedRedirectError as error:
+        return [str(error)]
+    except _ResponseTooLargeError as error:
+        return [str(error)]
+    except _ResponseReadDeadlineError as error:
+        return [str(error)]
+    except TimeoutError:
+        return ["timed out while fetching pinned URL"]
+    except (OSError, http.client.HTTPException):
+        return ["failed to fetch pinned URL"]
+
+    actual_sha256 = hashlib.sha256(content).hexdigest()
+    if actual_sha256 != expected_sha256:
+        diagnostic = (
+            "SHA-256 mismatch for pinned URL "
+            f"(expected {expected_sha256}, got {actual_sha256})"
+        )
+        return [diagnostic]
+    return []
+
+
+def _fetch_pinned_base_yaml(
+    pinned_base: PinnedBase,
+    display_path: str,
+    content: bytes | None = None,
+) -> tuple[str | None, list[str]]:
+    """Fetch, verify, and decode the pinned base YAML.
+
+    ``content`` may be passed when a caller already fetched and verified the
+    same pinned URL, so one harness check does not download its base twice.
+    """
+    if content is None:
+        fetch = _fetch_verified_pinned_base(pinned_base, display_path)
+        if fetch.content is None:
+            return None, fetch.diagnostics
+        content = fetch.content
+    try:
+        return content.decode("utf-8-sig"), []
+    except UnicodeDecodeError:
+        return None, [f"{display_path}: pinned base URL is not valid UTF-8"]
+
+
+def _verify_directory_manifest(dependency: dict, dependency_url: str) -> list[str]:
+    """Fetch and verify every file in a directory pin's manifest."""
+    manifest, diagnostics = _directory_manifest(dependency)
+    if diagnostics:
+        return diagnostics
+
+    directory_url = dependency_url.rsplit("/", maxsplit=1)[0] + "/"
+    for file_path, file_sha256 in manifest.items():
+        diagnostics.extend(
+            _fetch_and_verify_sha256(directory_url + file_path, file_sha256)
+        )
+    return diagnostics
+
+
+def check_harness_lock_online(
+    path: Path,
+    lock_data: dict | None,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+    coverage: HarnessLockCoverage | None = None,
+    base_fetch: PinnedBaseFetch | None = None,
+) -> list[str]:
+    """Verify each inherited, locked script's exact bytes against its pin.
+
+    Only called once ``check_harness_lock_coverage`` finds no structural
+    diagnostics, so the lock entry and dependency shape are already known
+    good. The pinned base YAML is read here so declared script paths, including
+    validation-loop and overlay scripts, drive lock coverage instead of a
+    filename convention.
+    """
+    if coverage is None:
+        coverage = _check_harness_lock_coverage(path, lock_data, harness_root)
+        if coverage.diagnostics:
+            return coverage.diagnostics
+    pinned_base = coverage.pinned_base
+    if pinned_base is None:
+        return []
+    display_path = _display_path(path)
+    if base_fetch is not None:
+        if base_fetch.content is None:
+            return base_fetch.diagnostics
+        base_content = base_fetch.content
+    else:
+        base_content = None
+    base_yaml, base_diagnostics = _fetch_pinned_base_yaml(
+        pinned_base, display_path, content=base_content
+    )
+    if base_diagnostics:
+        return base_diagnostics
+    if yaml is None:
+        return [f"{display_path}: PyYAML is required to validate pinned base YAML"]
+    try:
+        base_data = yaml.safe_load(base_yaml)
+    except yaml.YAMLError as error:
+        return [f"{display_path}: pinned base is not valid YAML: {error}"]
+    declared_fields = collect_base_script_fields(base_data)
+    inherited = set(coverage.inherited)
+    expected_fields = {
+        field: declared_path
+        for field, declared_path in declared_fields.items()
+        if (field not in INHERITABLE_SCRIPT_FIELDS or field in inherited)
+    }
+    if not expected_fields:
+        return []
+
+    locked_by_field = coverage.locked_by_field
+    diagnostics: list[str] = []
+    for field, declared_path in expected_fields.items():
+        dep = locked_by_field.get(field)
+        if not isinstance(dep, dict):
+            diagnostics.append(
+                f"{display_path}: {LOCK_FILE_PATH.as_posix()} entry for "
+                f"{path.stem!r} does not pin inherited {field}; run "
+                f"'fullsend lock --update {path.stem}' to pin it"
+            )
+            continue
+        url = dep.get("url")
+        dep_path = _locked_dep_path(url)
+        if dep_path is None:
+            diagnostics.append(
+                f"{display_path}: {LOCK_FILE_PATH.as_posix()} entry for "
+                f"{path.stem!r} field {field!r} has no pinned HTTPS URL"
+            )
+            continue
+        assert isinstance(url, str)
+        expected_path = _base_scaffold_script_path(declared_path, pinned_base.base_path)
+        if expected_path is None:
+            diagnostics.append(
+                f"{display_path}: inherited base script {declared_path!r} for "
+                f"field {field!r} cannot be pinned"
+            )
+            continue
+        if dep_path != expected_path:
+            diagnostics.append(
+                f"{display_path}: {LOCK_FILE_PATH.as_posix()} entry for "
+                f"{path.stem!r} field {field!r} pins {dep_path!r}, but the "
+                f"inherited base script is {expected_path!r}; run "
+                f"'fullsend lock --update {path.stem}' to re-pin it"
+            )
+            continue
+        expected_sha256, dependency_diagnostics = _dependency_script_sha256(
+            dep, dep_path
+        )
+        for diagnostic in dependency_diagnostics:
+            diagnostics.append(f"{display_path}: {field}: {diagnostic}")
+        if expected_sha256 is None:
+            continue
+        if dep.get("type") == "directory":
+            pin_diagnostics = _verify_directory_manifest(dep, url)
+        else:
+            pin_diagnostics = _fetch_and_verify_sha256(url, expected_sha256)
+        for diagnostic in pin_diagnostics:
+            diagnostics.append(f"{display_path}: {field}: {diagnostic}")
+    return diagnostics
+
+
 def check_harness_file(
     path: Path,
     online: bool = False,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+    base_fetch: PinnedBaseFetch | None = None,
 ) -> list[str]:
     """Return file-specific diagnostics for one harness file."""
     display_path = _display_path(path)
@@ -1068,19 +1807,9 @@ def check_harness_file(
     if pinned_base is None or not online:
         return diagnostics
 
-    content, fetch_diagnostics = _fetch_pinned_content(
-        pinned_base.fetch_url, display_path
-    )
-    diagnostics.extend(fetch_diagnostics)
-    if content is None:
-        return diagnostics
-
-    actual_sha256 = hashlib.sha256(content).hexdigest()
-    if actual_sha256 != pinned_base.expected_sha256:
-        diagnostics.append(
-            f"{display_path}: SHA-256 mismatch for pinned base URL "
-            f"(expected {pinned_base.expected_sha256}, got {actual_sha256})"
-        )
+    if base_fetch is None:
+        base_fetch = _fetch_verified_pinned_base(pinned_base, display_path)
+    diagnostics.extend(base_fetch.diagnostics)
     return diagnostics
 
 
@@ -1158,13 +1887,50 @@ def check_harness_files(
     files: Iterable[Path],
     online: bool = False,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+    lock_data: dict | None = None,
+    lock_error: str | None = None,
 ) -> list[str]:
-    """Validate each harness file and collect all diagnostics."""
+    """Validate each harness file and collect all diagnostics.
+
+    lock_error, when set, reports a problem loading .fullsend/lock.yaml once
+    rather than once per harness file; lock_data stays None in that case, so
+    per-file lock-coverage diagnostics still fire (treating the lock as
+    absent), rather than silently skipping lock enforcement.
+    """
     diagnostics: list[str] = []
+    if lock_error is not None:
+        diagnostics.append(lock_error)
     for path in sorted(files):
-        diagnostics.extend(
-            check_harness_file(path, online=online, harness_root=harness_root)
+        display_path = _display_path(path)
+        base_fetch = None
+        if online:
+            try:
+                pinned_base = load_pinned_base(path, harness_root=harness_root)
+            except HarnessIntegrityError:
+                pinned_base = None
+            if pinned_base is not None:
+                base_fetch = _fetch_verified_pinned_base(pinned_base, display_path)
+        harness_diagnostics = check_harness_file(
+            path,
+            online=online,
+            harness_root=harness_root,
+            base_fetch=base_fetch,
         )
+        diagnostics.extend(harness_diagnostics)
+        coverage = _check_harness_lock_coverage(
+            path, lock_data, harness_root=harness_root, lock_error=lock_error
+        )
+        diagnostics.extend(coverage.diagnostics)
+        if online and not harness_diagnostics and not coverage.diagnostics:
+            diagnostics.extend(
+                check_harness_lock_online(
+                    path,
+                    lock_data,
+                    harness_root=harness_root,
+                    coverage=coverage,
+                    base_fetch=base_fetch,
+                )
+            )
     return diagnostics
 
 
@@ -1239,7 +2005,16 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"ERROR: {diagnostic}", file=sys.stderr)
             return 1
 
-    diagnostics = check_harness_files(files, online=online)
+    lock_data: dict | None = None
+    lock_error: str | None = None
+    try:
+        lock_data = load_lock_file(REPO_ROOT)
+    except LockFileError as error:
+        lock_error = str(error)
+
+    diagnostics = check_harness_files(
+        files, online=online, lock_data=lock_data, lock_error=lock_error
+    )
     diagnostics.extend(check_branch_sync_pin(REPO_ROOT, online=online))
     if diagnostics:
         for diagnostic in diagnostics:
