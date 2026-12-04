@@ -122,11 +122,12 @@ issue](../../docs/architecture.md#managed-implementation-issue)).
   is a label-only proposal, not a queued-only scope rewrite. It is
   explicitly exempt from the no-open-PR / no-live-run rule when handling
   a `review-bad-plan` finding (which arises on an open PR) or a replaced
-  active assignment. For `relabel` proposals, `issue`, `coordination_label`,
-  and `rationale` are specified; scope fields (`intent`, `requirements`,
-  `dependencies`) must be omitted or echoed unchanged. The active
-  assignment remains active until its activity settles; substantive
-  scope rewrites remain deferred until the issue is queued.
+  active assignment. For `relabel` proposals, `issue`, `coordination_label`
+  (`needs-replan` only; `relabel` must never be used to set `superseded`
+  or `queued`), and `rationale` are specified; scope fields (`intent`,
+  `requirements`, `dependencies`) must be omitted or echoed unchanged.
+  The active assignment remains active until its activity settles;
+  substantive scope rewrites remain deferred until the issue is queued.
 - **Dispatch authority**: Dispatch itself — applying `ready-to-code` or
   `assignment-active` — belongs to
   [Scoped parallel admission and assignment
@@ -366,10 +367,12 @@ self-executes. Use this shape:
 - For `update`, `issue` is the integer number of the existing managed
   issue to update.
 - For `relabel`, `issue` is the integer number of the existing managed
-  issue to relabel, `coordination_label` is the proposed coordination
-  label (e.g. `needs-replan`), and `rationale` is required; scope fields
-  (`intent`, `requirements`, `dependencies`) must be omitted or echoed
-  unchanged.
+  issue to relabel, `coordination_label` must be `needs-replan` only
+  (explicitly excluding `queued` and `superseded`), and `rationale` is
+  required; scope fields (`intent`, `requirements`, `dependencies`) must
+  be omitted or echoed unchanged. `relabel` must never be used to set
+  `superseded` (which requires `action: "supersede"` and existing
+  replacement issues) or `queued`.
 - For `split`, `issue` is the integer number of the existing managed issue
   being split, and `resulting_issues` is an array of two or more newly defined
   issues; a single-outcome restructuring must use `update` instead.
@@ -383,6 +386,9 @@ self-executes. Use this shape:
 - `coordination_label` in `managed_issue_proposals` (and within each
   `resulting_issues` entry) is one of `queued`, `needs-replan`, or
   `superseded` — never `ready-to-code` or `assignment-active`.
+  Specifically, `relabel` permits only `needs-replan`, `supersede`
+  permits only `superseded`, and `create`, `update`, `split`, and
+  `combine` set `queued`.
 - `unresolved_items` represents items that could not be resolved or that
   require human intervention. `item_type` is one of `requirement`,
   `finding`, `managed_issue`, or `source_issue`; `status` is one of
