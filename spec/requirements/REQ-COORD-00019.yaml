@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00019
+type: event-driven
+text: >-
+  When the coordinator supersedes a managed issue, the coordinator shall mark it
+  superseded rather than completed only after its replacements exist, and record
+  supersession rather than delivery on closure.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

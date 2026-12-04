@@ -1,0 +1,13 @@
+---
+id: REQ-COORD-00024
+type: state-driven
+text: >-
+  While an approved ask of a source issue is neither verified as adequately
+  implemented on current main by the independent reviewer nor covered by a
+  verified human-approved exclusion, the coordinator shall keep the source issue
+  open even when the coordinator agent asserts that the ask is satisfied.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

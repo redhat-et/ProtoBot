@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00026
+type: ubiquitous
+text: >-
+  The coordinator shall serialize each invocation in one fixed repository
+  concurrency group that covers preflight, agent, and post-script execution and
+  does not cancel an in-progress run.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00014
+type: unwanted-behavior
+text: >-
+  If the dependency graph of scoped work contains a cycle, then the coordinator
+  shall block new dispatch, mark the involved managed issues needs-replan, and
+  report the cycle for human replanning.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

@@ -1,0 +1,16 @@
+---
+id: REQ-COORD-00020
+type: event-driven
+text: >-
+  When a scoped requirement retires or is replaced, the coordinator shall stop
+  new dispatch, mark the involved managed issues needs-replan, notify the coder
+  and reviewer, keep any live assignment active until its live run and open pull
+  request are closed or completed, explicitly replan or supersede the old
+  assignment, treat any replacement ID as uncovered until a test demonstrates
+  it, and not transfer old evidence, assignment, or test tags to the replacement
+  ID.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

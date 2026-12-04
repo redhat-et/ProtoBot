@@ -1,0 +1,11 @@
+---
+id: REQ-COORD-00028
+type: unwanted-behavior
+text: >-
+  If the trusted post-script cannot obtain write-level authorization, then the
+  coordinator shall stop without applying coordination mutations.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

@@ -1,0 +1,13 @@
+---
+id: REQ-COORD-00030
+type: event-driven
+text: >-
+  When the coordinator caller starts a run, the coordinator caller shall
+  validate that the configured status issue belongs to the current repository,
+  construct exactly one fixed matrix entry that recovery cannot replace with
+  arbitrary entries or roles, and neither mint nor receive an App token.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

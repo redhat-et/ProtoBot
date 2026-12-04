@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00009
+type: event-driven
+text: >-
+  When successful inference and sandbox teardown complete, the coordinator shall
+  validate the structured grouping, admission, and closure judgments and
+  proposed actions against the result schema before any coordination mutation.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

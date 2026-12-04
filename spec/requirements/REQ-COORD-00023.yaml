@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00023
+type: event-driven
+text: >-
+  When the coordinator closes an issue, the coordinator shall recheck latest
+  main HEAD for that closure and record the evaluated SHA and supporting
+  evidence and reviewer links in the closure rationale or comment.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

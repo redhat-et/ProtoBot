@@ -1,0 +1,15 @@
+---
+id: REQ-COORD-00016
+type: event-driven
+text: >-
+  When the coordinator plans or applies work, the coordinator shall derive
+  grouping, priorities, dependencies, and combine or split proposals from active
+  requirement text, the evidence report, existing managed issues, live runs, and
+  open pull requests, and validate requirement references, scope overlap,
+  current evidence, queued-only rewrites, and dispatch preconditions
+  deterministically before applying the plan.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active
