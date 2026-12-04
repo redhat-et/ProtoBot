@@ -864,6 +864,42 @@ resulting hook count. This amendment supersedes the #560
 statement that the `scm`, `wms`, `validator`, and `drafting-table` jobs
 call the composite action and that `ci-success` lists `drafting-table`.
 
+## Amendment (December 2026, #538)
+
+**[Amended December 2026, #538]**
+
+Issue #538 replaces the regex parser in `scripts/check_portable_null_device.py`
+with a Go standard library AST checker in `scripts/nulldevice/`. The verified
+checker table at commit `4269c68` records the Python negative fixture
+`scripts/test_check_portable_null_device.py:279`. That file now holds only
+tests for the Python wrapper, and the line number no longer identifies the
+negative fixture. The table stays as the historical record. The current
+negative fixture and placement are:
+
+| Hook | Test hook | Negative test | Expected diagnostic |
+| --- | --- | --- | --- |
+| `check-portable-null-device` | `test-check-portable-null-device` | `scripts/nulldevice/main_test.go:108` | `os.DevNull` |
+| `test-check-portable-null-device-wrapper` | itself | `scripts/test_check_portable_null_device.py:100` | `os.DevNull` |
+
+The checker runs the Go toolchain, so `check-portable-null-device` and
+`test-check-portable-null-device` move from the gate configuration to the CI
+configuration under Cause 2 of the placement rule. The new
+`test-check-portable-null-device-wrapper` hook starts in the CI configuration
+under the same cause:
+
+| Hook | Placement | Cause |
+| --- | --- | --- |
+| `check-portable-null-device` | CI | Cause 2: Needs the Go toolchain |
+| `test-check-portable-null-device` | CI | Cause 2: Needs the Go toolchain |
+| `test-check-portable-null-device-wrapper` | CI | Cause 2: Needs the Go toolchain |
+
+The `test-check-portable-null-device-wrapper` hook runs
+`scripts/test_check_portable_null_device.py`, which also runs the checker
+end to end. This amendment references `.pre-commit-config.yaml`,
+`.github/pre-commit-ci.yaml`, `scripts/check_portable_null_device.py`,
+`scripts/test_check_portable_null_device.py`, and
+`scripts/nulldevice/main_test.go`.
+
 ## Related Documents
 
 - [ADR-0001: One-File-Per-Record YAML Storage Format](0001-requirements-storage-format.md)

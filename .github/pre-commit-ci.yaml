@@ -51,6 +51,27 @@ repos:
         language: system
         files: \.go$
         exclude: ^validator/vendor/
+      # The null-device checker parses Go with the standard library
+      # AST, so it needs the Go toolchain and belongs in the CI-only
+      # configuration (ADR-0005).
+      - id: check-portable-null-device
+        name: check-portable-null-device
+        entry: python3 scripts/check_portable_null_device.py
+        language: system
+        files: \.go$
+        exclude: ^validator/vendor/
+      - id: test-check-portable-null-device
+        name: test-check-portable-null-device
+        entry: env GOWORK=off go test -C scripts/nulldevice ./...
+        language: system
+        pass_filenames: false
+        files: ^scripts/nulldevice/.+$
+      - id: test-check-portable-null-device-wrapper
+        name: test-check-portable-null-device-wrapper
+        entry: python3 scripts/test_check_portable_null_device.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(check_portable_null_device|test_check_portable_null_device)\.py$
       - id: spec-validator
         name: spec-validator
         entry: python3 scripts/check_spec_validator.py
