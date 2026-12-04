@@ -1086,6 +1086,22 @@ class HarnessLockCoverageTests(unittest.TestCase):
             },
         }
 
+    def test_compute_tree_hash_matches_fullsend_vector(self) -> None:
+        """Match Fullsend's sorted path:digest format for a nested manifest."""
+        files = {
+            "nested/b.sh": (
+                "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d"  # pragma: allowlist secret
+            ),
+            "a.sh": (
+                "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"  # pragma: allowlist secret
+            ),
+        }
+
+        self.assertEqual(
+            "7a04830f1193a6ad233e4b2c1407f0852ffed57cff25455a11175edd8a46ec86",  # pragma: allowlist secret
+            checker._compute_tree_hash(files),
+        )
+
     def test_inherited_script_fields_reports_both_when_unset(self) -> None:
         """Report both scripts inherited when the overlay sets neither."""
         path = self.write_harness(f'base: "{self.base}"\n')
