@@ -746,6 +746,14 @@ class FullsendLockRefreshTests(unittest.TestCase):
                 updater.refresh_lock(Path(root_directory), "fullsend", 30.0)
             )
 
+    def test_lock_refresh_noop_does_not_report_refresh(self) -> None:
+        """Do not claim a refresh when no .fullsend directory exists to update."""
+        with patch.object(updater, "refresh_lock", return_value=None):
+            result, out, _ = self.run_write()
+
+        self.assertEqual(0, result)
+        self.assertNotIn("Refreshed .fullsend/lock.yaml.", out)
+
     def test_already_current_pins_still_refresh_lock(self) -> None:
         """Refresh the lock even when no harness/workflow pin needed updating."""
         current_harness = (

@@ -550,7 +550,11 @@ def _dependency_script_sha256(
     return script_sha256, diagnostics
 
 
-def check_harness_lock_coverage(path: Path, lock_data: dict | None) -> list[str]:
+def check_harness_lock_coverage(
+    path: Path,
+    lock_data: dict | None,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> list[str]:
     """Require a fresh lock entry pinning each inherited base script.
 
     fullsend's own ``checkLockedHash`` (internal/harness/compose.go) already
@@ -558,6 +562,13 @@ def check_harness_lock_coverage(path: Path, lock_data: dict | None) -> list[str]
     .fullsend/lock.yaml pins it; this is the repo-hygiene check ensuring
     that pin exists and stays current with the harness overlay.
     """
+    try:
+        pinned_base = load_pinned_base(path, harness_root=harness_root)
+    except HarnessIntegrityError:
+        pinned_base = None
+    if pinned_base is None and _is_standalone_harness(path, harness_root=harness_root):
+        return []
+
     display_path = _display_path(path)
     inherited = inherited_script_fields(path)
     if not inherited:
@@ -603,10 +614,6 @@ def check_harness_lock_coverage(path: Path, lock_data: dict | None) -> list[str]
         if isinstance(dep, dict) and isinstance(dep.get("field"), str)
     }
 
-    try:
-        pinned_base = load_pinned_base(path)
-    except HarnessIntegrityError:
-        pinned_base = None
     base_dir = None
     base_harness_name = harness_name
     if pinned_base is not None and pinned_base.base_path:
@@ -1430,7 +1437,11 @@ def _fetch_and_verify_sha256(url: str, expected_sha256: str) -> list[str]:
     return []
 
 
-def check_harness_lock_online(path: Path, lock_data: dict | None) -> list[str]:
+def check_harness_lock_online(
+    path: Path,
+    lock_data: dict | None,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> list[str]:
     """Verify each inherited, locked script's exact bytes against its pin.
 
     Only called once ``check_harness_lock_coverage`` finds no structural
@@ -1440,8 +1451,10 @@ def check_harness_lock_online(path: Path, lock_data: dict | None) -> list[str]:
     if lock_data is None:
         return []
     try:
-        load_pinned_base(path)
+        pinned_base = load_pinned_base(path, harness_root=harness_root)
     except HarnessIntegrityError:
+        return []
+    if pinned_base is None and _is_standalone_harness(path, harness_root=harness_root):
         return []
     inherited = inherited_script_fields(path)
     if not inherited:
@@ -1611,10 +1624,14 @@ def check_harness_files(
             path, online=online, harness_root=harness_root
         )
         diagnostics.extend(harness_diagnostics)
-        lock_diagnostics = check_harness_lock_coverage(path, lock_data)
+        lock_diagnostics = check_harness_lock_coverage(
+            path, lock_data, harness_root=harness_root
+        )
         diagnostics.extend(lock_diagnostics)
         if online and not harness_diagnostics and not lock_diagnostics:
-            diagnostics.extend(check_harness_lock_online(path, lock_data))
+            diagnostics.extend(
+                check_harness_lock_online(path, lock_data, harness_root=harness_root)
+            )
     return diagnostics
 
 

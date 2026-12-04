@@ -1151,6 +1151,65 @@ class HarnessLockCoverageTests(unittest.TestCase):
 
         self.assertEqual([], checker.check_harness_lock_coverage(path, None))
 
+    def test_coverage_skips_base_less_standalone_harness(self) -> None:
+        """Do not require lock coverage for an approved standalone harness."""
+        path = self.harness_dir / "protobot-coordinator.yaml"
+        path.write_text(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n",
+            encoding="utf-8",
+        )
+
+        self.assertEqual(
+            ["pre_script", "post_script"], checker.inherited_script_fields(path)
+        )
+        self.assertEqual(
+            [],
+            checker.check_harness_lock_coverage(
+                path, None, harness_root=self.harness_dir
+            ),
+        )
+
+    def test_online_skips_base_less_standalone_harness(self) -> None:
+        """Never fetch inherited scripts for a base-less standalone harness."""
+        path = self.harness_dir / "protobot-coordinator.yaml"
+        path.write_text(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n",
+            encoding="utf-8",
+        )
+        lock_data = {
+            "version": 1,
+            "harnesses": {
+                "protobot-coordinator": {
+                    "dependencies": [
+                        self.fresh_dependency(
+                            "pre_script", self.pre_script_url, "b" * 64
+                        ),
+                        self.fresh_dependency(
+                            "post_script", self.post_script_url, "c" * 64
+                        ),
+                    ]
+                }
+            },
+        }
+
+        with patch.object(checker.urllib.request, "build_opener") as build_opener:
+            diagnostics = checker.check_harness_lock_online(
+                path, lock_data, harness_root=self.harness_dir
+            )
+
+        self.assertEqual([], diagnostics)
+        build_opener.assert_not_called()
+
     def test_coverage_requires_lock_file(self) -> None:
         """Report a missing lock file when a script is inherited."""
         path = self.write_harness(f'base: "{self.base}"\n')
