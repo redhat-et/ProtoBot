@@ -68,6 +68,14 @@ agents:
       runtime: pi
       model: google-vertex/gemini-3.8-flash
       source: harness/triage.yaml
+    # Standalone harness for the repository-owned coordinator (Appendix C:
+    # Coordinator execution contract). Registered outside the `roles` list
+    # above: the custom-poller matrix invokes it directly, and the
+    # triggerless harness keeps it excluded from shim event dispatch.
+    - name: protobot-coordinator
+      runtime: pi
+      model: google-vertex/gemini-3.8-flash
+      source: harness/protobot-coordinator.yaml
 inference:
     project: it-gcp-octo-fullsend
     wif_provider: projects/554959098399/locations/global/workloadIdentityPools/fullsend-inference/providers/gh-redhat-et-protobot
