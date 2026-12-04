@@ -12,3 +12,8 @@ tests/lint/fixtures/lint_wrapper_*
 wms/linttest_*.go
 __pycache__/
 /evidence-report.json
+
+# Runtime-only coordinator preflight snapshot (issue #367): written by
+# .fullsend/scripts/pre-protobot-coordinator.sh into the checkout for
+# sandbox upload, never committed.
+/.fullsend-coordinator-snapshot/

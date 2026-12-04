@@ -1578,6 +1578,14 @@ pinned harness version. The trusted preflight verifies that the materialized
 files match the recorded digest before anything trusted executes. Advancing
 the pin, and only advancing the pin, changes the harness a prototype runs.
 
+The recorded `harness_digest` uses a composite hashing scheme:
+`sha256:<hex>` computed over the UTF-8 string formed by joining, for
+each harness file path in caller-supplied order, the line
+`<path>:<sha256 of file bytes>\n`. Paths are POSIX-style relative to
+the repository root. Hashing an explicit index of per-file digests
+prevents truncation or insertion across file boundaries and reproduces
+identically across checkouts.
+
 ### Trusted state and credential boundary
 
 The generic job loads configuration and scripts at caller `github.sha`, while

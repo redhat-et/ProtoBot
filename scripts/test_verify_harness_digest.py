@@ -1,0 +1,305 @@
+"""Tests for the coordinator harness digest verifier (issue #367)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+if __package__:
+    from scripts import verify_harness_digest as checker
+else:
+    import verify_harness_digest as checker
+
+CONFIG_NO_COORDINATOR = """\
+version: "1"
+agents:
+    - name: code
+      runtime: pi
+      model: sonnet
+      source: harness/code.yaml
+    - name: retro
+      runtime: pi
+      model: google-vertex/gemini-3.8-flash
+      source: harness/retro.yaml
+"""
+
+CONFIG_WITH_COORDINATOR_NO_PIN = (
+    CONFIG_NO_COORDINATOR
+    + """\
+    - name: protobot-coordinator
+      runtime: pi
+      model: google-vertex/gemini-3.8-flash
+      source: harness/protobot-coordinator.yaml
+"""
+)
+
+
+def _config_with_pin(pin: str) -> str:
+    return (
+        CONFIG_NO_COORDINATOR
+        + f"""\
+    - name: protobot-coordinator
+      runtime: pi
+      model: google-vertex/gemini-3.8-flash
+      source: harness/protobot-coordinator.yaml
+      harness_digest: "{pin}"
+inference:
+    project: example
+"""
+    )
+
+
+class ReadAgentFieldTests(unittest.TestCase):
+    def test_reads_an_existing_entrys_field(self) -> None:
+        """A field on a named entry is returned."""
+        self.assertEqual(
+            checker.read_agent_field(CONFIG_NO_COORDINATOR, "code", "source"),
+            "harness/code.yaml",
+        )
+
+    def test_reads_name_field_on_existing_entry(self) -> None:
+        """Querying field='name' returns the agent name if registered."""
+        self.assertEqual(
+            checker.read_agent_field(CONFIG_NO_COORDINATOR, "code", "name"),
+            "code",
+        )
+        self.assertIsNone(
+            checker.read_agent_field(
+                CONFIG_NO_COORDINATOR, "protobot-coordinator", "name"
+            )
+        )
+
+    def test_has_agent_predicate(self) -> None:
+        """has_agent returns True for registered agents and False otherwise."""
+        self.assertTrue(checker.has_agent(CONFIG_NO_COORDINATOR, "code"))
+        self.assertTrue(checker.has_agent(CONFIG_NO_COORDINATOR, "retro"))
+        self.assertFalse(
+            checker.has_agent(CONFIG_NO_COORDINATOR, "protobot-coordinator")
+        )
+        self.assertTrue(
+            checker.has_agent(CONFIG_WITH_COORDINATOR_NO_PIN, "protobot-coordinator")
+        )
+
+    def test_reads_field_with_inline_comment(self) -> None:
+        """An inline comment after a quoted or unquoted value is ignored."""
+        config = """\
+version: "1"
+agents:
+    - name: protobot-coordinator
+      harness_digest: "sha256:1234" # recorded digest pin
+      source: harness/coordinator.yaml # path to harness
+"""
+        self.assertEqual(
+            checker.read_agent_field(config, "protobot-coordinator", "harness_digest"),
+            "sha256:1234",
+        )
+        self.assertEqual(
+            checker.read_agent_field(config, "protobot-coordinator", "source"),
+            "harness/coordinator.yaml",
+        )
+
+    def test_unparseable_harness_digest_raises_error(self) -> None:
+        """An unparseable harness_digest key raises HarnessDigestError to fail closed."""
+        malformed = """\
+version: "1"
+agents:
+    - name: protobot-coordinator
+      harness_digest:
+        sha256: nested_map
+"""
+        with self.assertRaises(checker.HarnessDigestError):
+            checker.read_agent_field(
+                malformed, "protobot-coordinator", "harness_digest"
+            )
+
+    def test_missing_entry_returns_none(self) -> None:
+        """A name with no matching entry returns None."""
+        self.assertIsNone(
+            checker.read_agent_field(
+                CONFIG_NO_COORDINATOR, "protobot-coordinator", "source"
+            )
+        )
+
+    def test_missing_field_on_existing_entry_returns_none(self) -> None:
+        """An existing entry without the requested field returns None."""
+        self.assertIsNone(
+            checker.read_agent_field(
+                CONFIG_WITH_COORDINATOR_NO_PIN, "protobot-coordinator", "harness_digest"
+            )
+        )
+
+    def test_no_agents_key_returns_none(self) -> None:
+        """A config with no top-level agents: key returns None."""
+        self.assertIsNone(checker.read_agent_field('version: "1"\n', "code", "source"))
+
+    def test_field_after_a_different_entry_is_not_matched(self) -> None:
+        """A field value does not leak from one list item into the next."""
+        config = CONFIG_NO_COORDINATOR + (
+            "    - name: protobot-coordinator\n      runtime: pi\n"
+        )
+        self.assertIsNone(
+            checker.read_agent_field(config, "protobot-coordinator", "source")
+        )
+
+
+class ComputeHarnessDigestTests(unittest.TestCase):
+    def setUp(self) -> None:
+        """Create an isolated repository root with a small harness file set."""
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name)
+        (self.root / ".fullsend" / "harness").mkdir(parents=True)
+        (self.root / ".fullsend" / "scripts").mkdir(parents=True)
+        self.harness_yaml = (
+            self.root / ".fullsend" / "harness" / "protobot-coordinator.yaml"
+        )
+        self.harness_yaml.write_text("role: retro\n", encoding="utf-8")
+        self.pre_script = (
+            self.root / ".fullsend" / "scripts" / "pre-protobot-coordinator.sh"
+        )
+        self.pre_script.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        self.relative_paths = [
+            ".fullsend/harness/protobot-coordinator.yaml",
+            ".fullsend/scripts/pre-protobot-coordinator.sh",
+        ]
+
+    def test_digest_is_sha256_prefixed(self) -> None:
+        """The aggregate digest is formatted sha256:<64 lowercase hex characters>."""
+        digest = checker.compute_harness_digest(self.root, self.relative_paths)
+        self.assertTrue(digest.startswith("sha256:"))
+        hex_part = digest[len("sha256:") :]
+        self.assertEqual(len(hex_part), 64)
+        int(hex_part, 16)  # raises ValueError if not hex
+
+    def test_digest_is_deterministic(self) -> None:
+        """Computing the digest twice over the same files gives the same result."""
+        first = checker.compute_harness_digest(self.root, self.relative_paths)
+        second = checker.compute_harness_digest(self.root, self.relative_paths)
+        self.assertEqual(first, second)
+
+    def test_digest_accepts_sequence(self) -> None:
+        """compute_harness_digest accepts any Sequence[str], not only lists."""
+        as_list = checker.compute_harness_digest(self.root, self.relative_paths)
+        as_tuple = checker.compute_harness_digest(self.root, tuple(self.relative_paths))
+        self.assertEqual(as_list, as_tuple)
+
+    def test_digest_changes_when_a_file_changes(self) -> None:
+        """Editing one harness file changes the aggregate digest."""
+        before = checker.compute_harness_digest(self.root, self.relative_paths)
+        self.pre_script.write_text(
+            "#!/usr/bin/env bash\necho changed\n", encoding="utf-8"
+        )
+        after = checker.compute_harness_digest(self.root, self.relative_paths)
+        self.assertNotEqual(before, after)
+
+    def test_digest_depends_on_file_order(self) -> None:
+        """Swapping the file order changes the digest (order is part of the input)."""
+        forward = checker.compute_harness_digest(self.root, self.relative_paths)
+        backward = checker.compute_harness_digest(
+            self.root, list(reversed(self.relative_paths))
+        )
+        self.assertNotEqual(forward, backward)
+
+    def test_missing_file_raises(self) -> None:
+        """A missing harness file raises HarnessDigestError naming the path."""
+        with self.assertRaises(checker.HarnessDigestError) as context:
+            checker.compute_harness_digest(
+                self.root,
+                [
+                    *self.relative_paths,
+                    ".fullsend/scripts/post-protobot-coordinator.sh",
+                ],
+            )
+        self.assertIn("post-protobot-coordinator.sh", str(context.exception))
+
+
+class MainTests(unittest.TestCase):
+    def setUp(self) -> None:
+        """Create an isolated repository root, config file, and harness files."""
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name)
+        (self.root / ".fullsend" / "harness").mkdir(parents=True)
+        (self.root / ".fullsend" / "scripts").mkdir(parents=True)
+        self.harness_yaml = (
+            self.root / ".fullsend" / "harness" / "protobot-coordinator.yaml"
+        )
+        self.harness_yaml.write_text("role: retro\n", encoding="utf-8")
+        self.config_path = self.root / ".fullsend" / "config.yaml"
+        self.relative_paths = [".fullsend/harness/protobot-coordinator.yaml"]
+
+    def _run(self) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            status = checker.main(
+                [
+                    "--config",
+                    str(self.config_path),
+                    "--repo-root",
+                    str(self.root),
+                    "--agent-name",
+                    "protobot-coordinator",
+                    *self.relative_paths,
+                ]
+            )
+        return status, out.getvalue()
+
+    def test_no_coordinator_agent_is_a_no_op(self) -> None:
+        """An unregistered agent (issue #366 not yet merged) is NO_AGENT, exit 0."""
+        self.config_path.write_text(CONFIG_NO_COORDINATOR, encoding="utf-8")
+        status, output = self._run()
+        self.assertEqual(status, 0)
+        self.assertIn("NO_AGENT", output)
+
+    def test_registered_agent_with_no_pin_is_a_no_op(self) -> None:
+        """A registered agent with no harness_digest field is NO_PIN, exit 0."""
+        self.config_path.write_text(CONFIG_WITH_COORDINATOR_NO_PIN, encoding="utf-8")
+        status, output = self._run()
+        self.assertEqual(status, 0)
+        self.assertIn("NO_PIN", output)
+
+    def test_matching_pin_passes(self) -> None:
+        """A pin that matches the computed digest is MATCH, exit 0."""
+        pin = checker.compute_harness_digest(self.root, self.relative_paths)
+        self.config_path.write_text(_config_with_pin(pin), encoding="utf-8")
+        status, output = self._run()
+        self.assertEqual(status, 0)
+        self.assertIn("MATCH", output)
+
+    def test_mismatched_pin_fails_closed(self) -> None:
+        """A pin that does not match the computed digest is MISMATCH, exit 1."""
+        wrong_pin = "sha256:" + "0" * 64
+        self.config_path.write_text(_config_with_pin(wrong_pin), encoding="utf-8")
+        status, output = self._run()
+        self.assertEqual(status, 1)
+        self.assertIn("MISMATCH", output)
+
+    def test_pin_with_missing_file_fails_closed(self) -> None:
+        """A pin plus an absent harness file is MISSING_FILE, exit 1."""
+        pin = "sha256:" + "a" * 64
+        self.config_path.write_text(_config_with_pin(pin), encoding="utf-8")
+        self.relative_paths.append(".fullsend/scripts/post-protobot-coordinator.sh")
+        status, output = self._run()
+        self.assertEqual(status, 1)
+        self.assertIn("MISSING_FILE", output)
+
+    def test_unparseable_pin_fails_closed_in_main(self) -> None:
+        """An unparseable harness_digest key in config causes main() to exit 1."""
+        malformed_config = """\
+version: "1"
+agents:
+    - name: protobot-coordinator
+      harness_digest:
+        invalid: block
+"""
+        self.config_path.write_text(malformed_config, encoding="utf-8")
+        status, output = self._run()
+        self.assertEqual(status, 1)
+        self.assertIn("ERROR:", output)
+
+
+if __name__ == "__main__":
+    unittest.main()
