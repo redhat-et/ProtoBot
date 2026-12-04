@@ -124,8 +124,8 @@ its bytes.
 When Fullsend is upgraded, refresh `.fullsend/lock.yaml` with
 `fullsend lock --all --update` (the `upgrade-fullsend` skill does this on
 every `--write` unless `--skip-lock-refresh` is passed). The initial committed
-lock is hand-assembled; after the first tool refresh, do not hand-edit it. Then run
-`python3 scripts/check_harness_integrity.py --online` to verify the
+lock is hand-assembled; after the first tool refresh, do not hand-edit it.
+Then run `python3 scripts/check_harness_integrity.py --online` to verify the
 refreshed lock and inherited scripts.
 
 Standalone harnesses (such as `protobot-coordinator.yaml`) omit `base:` and
