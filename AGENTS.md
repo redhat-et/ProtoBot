@@ -15,12 +15,12 @@
   newly gated hooks; report and never hide a failed rehearsal.
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
-  there. Do not add them under `.claude/` directly.
+  there; do not add them under `.claude/` directly.
 - Do not claim merge-time-only checks passed after a gate pass, as
   they commonly need network/Go toolchain access; a CI-configuration
   run covers only hooks that ran. If a gate check
   fails, do not hand-format files. If
-  `pre-commit run --files FILE [FILE ...]` cannot run, do not claim
+  `pre-commit run --files` cannot run, do not claim
   gate checks passed; if [scripts/lint.py](scripts/lint.py) cannot run,
   do not claim the CI configuration passed, even if the gate did.
   If either cannot run, list the failing command, why, and each
@@ -48,7 +48,7 @@
 
 The `context-budget` rule's `agents-md` warn limit in `.skillsaw.yaml`
 triggers the finding;
-[`scripts/check_baseline_ratchet.py`](scripts/check_baseline_ratchet.py)
+[scripts/check_baseline_ratchet.py](scripts/check_baseline_ratchet.py)
 rejects `.skillsaw-baseline.json` ceiling increases.
 
 1. **Respect the prompt context budget.** Never raise or delete a
@@ -69,10 +69,10 @@ rejects `.skillsaw-baseline.json` ceiling increases.
 
 A governed scope's list or collection defines the sibling
 set. A **module README** is
-a directory's top-level `README.md` with a `go.mod`.
+a directory's top-level `README.md` with `go.mod`.
 
-When creating or modifying a numbered rule in `AGENTS.md`, specification
-document under `docs/`, skill file under `.agents/skills/`, module
+When creating or modifying a numbered rule in `AGENTS.md`, `docs/`
+specification document, skill file under `.agents/skills/`, module
 README, or entry in a future governed scope, these rules apply.
 Review agents enforce them reflexively on PRs creating, modifying,
 or consolidating entries within `AGENTS.md` itself.
@@ -99,7 +99,7 @@ or consolidating entries within `AGENTS.md` itself.
    restates a requirement's cases in a separate enforcement or
    consequence clause, both must use identical terminology.
    An undeclared alias or omitted term is a defect. Review agents must
-   check this restatement. Findings must include intra-entry
+   check this restatement; findings must include intra-entry
    terminology drift, not only sibling-entry terminology matching.
 
 ### Examples of sibling entries
@@ -131,7 +131,7 @@ defines membership.
 - `docs/architecture/user-interaction-flow.md` — phase details,
   sequence diagrams, testing strategy.
 - `docs/architecture/drafting-table-ux.md` — stable interaction
-  contract for the first Drafting Table.
+  contract for the first local Drafting Table.
 - [`docs/architecture/agent-harness/`][agent-harness-doc] —
   Adapter Contract and bindings.
 - [`docs/architecture/related-work.md`][related-work-doc] —
@@ -180,7 +180,7 @@ When creating or modifying documents under `docs/`:
    Beyond link freshness and heading alignment:
    register new capabilities where `components.md` enumerates
    them, avoid conflicting with `overview.md` or
-   `components.md` principles (e.g., the harness-agnostic
+   `components.md` principles (e.g., harness-agnostic
    Toolkit principle), and match defined ProtoBot
    keywords and relationship terms; an undeclared alias for a
    defined keyword is a defect.
@@ -188,21 +188,21 @@ When creating or modifying documents under `docs/`:
 4. **Review agents must check for staleness introduced
    elsewhere.** When a PR changes a contract, lifecycle, or
    behavior description in a specification document, search
-   other governed `docs/` documents for
+   every other governed `docs/` document for
    prose describing that behavior and flag any
    not updated to match.
 
 5. **Preserve accepted and superseded architecture decision records.**
    Accepted and superseded records under `docs/decisions/` are
-   immutable: never rewritten in place, deleted, or
+   immutable: never rewritten or replaced in place, deleted, or
    renamed, even after supersession or component retirement. To amend a
    record, append a dated amendment block citing the change,
    rationale, and updated architecture documents. The only authorized
    transition is a dated accepted-to-superseded status-line change per
    the [supersession
    skill](.agents/skills/adr-supersession/SKILL.md). Review agents must
-   verify no in-place rewrite, deletion, or rename, and amendments and
-   transitions match it.
+   verify no in-place rewrite or replacement, deletion, or rename, and
+   amendments and transitions match it.
 
 ## Agent skills
 
@@ -231,7 +231,7 @@ When creating or modifying skill files under `.agents/skills/`:
 
 4. **Review agents must check for a linked issue or
    justification.** When reviewing a PR creating or modifying a skill
-   file, verify Rule 2's issue-or-justification
+   file, verify the PR meets Rule 2's issue-or-justification
    requirement; reject comments, vacuous justifications, and
    non-substantive issues (default in-scope if uncertain). Findings
    must include missing or inadequate issues and justifications, not
@@ -253,7 +253,7 @@ document. When creating, modifying, or reviewing one:
 
 2. **Keep Toolkit frontmatter harness-agnostic.** Use `name`
    and `description` only, as required by the
-   [Agent Harness Adapter Contract][agent-harness-doc]. Do not
+   [Adapter Contract][agent-harness-doc]. Do not
    add harness-specific fields or placeholders (e.g.,
    `user-invocable`, `allowed-tools`, `$ARGUMENTS`).
 
