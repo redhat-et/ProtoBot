@@ -1646,6 +1646,7 @@ and `policy`:
 ```yaml
 policy: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/policies/base.yaml#sha256=3ed634401d87a1327fffe5e266272d930321484ce8a91dfa5fe447d4f2e00470"
 ```
+
 The `harness/`, `agents/`, and `scripts/` values in this appendix are
 relative to `.fullsend/`, so they resolve under `.fullsend/**` (Process
 class in the path taxonomy).

@@ -23,9 +23,10 @@ An approved standalone harness file (matching Appendix C "Shared agent and
 standalone harness", docs/architecture.md, e.g. ``protobot-coordinator.yaml``)
 may omit the top-level ``base`` key entirely: it declares ``agent``, ``role``,
 and the rest of its configuration directly instead of composing it from a
-pinned base. Such a file has no pinned content to verify, so it passes both
-the offline and online checks unconditionally. All other harness files require
-an explicit top-level ``base`` entry.
+pinned base. Such a file has no pinned content to verify, so it skips the
+base pin fetch, but it must explicitly declare ``privilege_levels`` with
+``pre_script: read``, ``runtime: read``, and ``post_script: write``. All other
+harness files require an explicit top-level ``base`` entry.
 """
 
 from __future__ import annotations
@@ -110,6 +111,13 @@ _REVIEW_HARNESS_BASENAMES = frozenset({"review.yaml", "review.yml"})
 _STANDALONE_HARNESS_BASENAMES = frozenset(
     {"protobot-coordinator.yaml", "protobot-coordinator.yml"}
 )
+_PRIVILEGE_LEVELS_KEY = "privilege_levels"
+_PRIVILEGE_LEVELS_LINE = re.compile(r"^privilege_levels:[ \t]*(?P<rest>.*)$")
+_REQUIRED_STANDALONE_PRIVILEGE_LEVELS = {
+    "pre_script": "read",
+    "runtime": "read",
+    "post_script": "write",
+}
 _REVIEW_PROTECTED_PATHS_KEY = "REVIEW_PROTECTED_PATHS"
 _REVIEW_PROTECTED_PATHS_LINE = re.compile(
     r"^[ \t]*REVIEW_PROTECTED_PATHS:[ \t]*(?P<rest>.*)$"
@@ -269,8 +277,7 @@ def _is_standalone_harness(path: Path) -> bool:
     p = Path(path)
     if p.parent.name != "harness" or p.parent.parent.name != ".fullsend":
         return False
-    lower_name = p.name.lower().lstrip(".")
-    return lower_name in _STANDALONE_HARNESS_BASENAMES
+    return p.name.lower() in _STANDALONE_HARNESS_BASENAMES
 
 
 def load_pinned_base(path: Path) -> PinnedBase | None:
@@ -840,6 +847,103 @@ def _response_url(response: object) -> str | None:
     return url if isinstance(url, str) else None
 
 
+def _parse_privilege_levels(content: str) -> dict[str, str] | None:
+    """Parse top-level privilege_levels from harness YAML content."""
+    lines = content.splitlines()
+    found_key = False
+    in_block = False
+    block_indent: int | None = None
+    levels: dict[str, str] = {}
+
+    for line_idx, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped == "---":
+            continue
+
+        if not in_block:
+            m = _PRIVILEGE_LEVELS_LINE.match(line)
+            if m:
+                found_key = True
+                rest = m.group("rest").strip()
+                if rest.startswith("#"):
+                    rest = ""
+                if not rest:
+                    in_block = True
+                    continue
+                if rest.startswith("{"):
+                    flow_content = rest
+                    idx = line_idx
+                    while "}" not in flow_content and idx + 1 < len(lines):
+                        idx += 1
+                        flow_content += " " + lines[idx].strip()
+                    flow_content = flow_content.split("#")[0].strip()
+                    if flow_content.startswith("{") and flow_content.endswith("}"):
+                        flow_body = flow_content[1:-1].strip()
+                        if not flow_body:
+                            return {}
+                        for part in flow_body.split(","):
+                            part = part.strip()
+                            if not part:
+                                continue
+                            if ":" not in part:
+                                return {"__malformed__": "true"}
+                            k, v = part.split(":", 1)
+                            levels[k.strip().strip("\"'")] = v.strip().strip("\"'")
+                        return levels
+                    return {"__malformed__": "true"}
+                return {"__malformed__": "true"}
+        else:
+            indent_len = len(line) - len(line.lstrip())
+            if indent_len == 0:
+                break
+            if block_indent is None:
+                block_indent = indent_len
+            elif indent_len < block_indent:
+                break
+
+            child_line = line.split("#")[0].strip()
+            if not child_line:
+                continue
+            if ":" not in child_line:
+                return {"__malformed__": "true"}
+            k, v = child_line.split(":", 1)
+            levels[k.strip().strip("\"'")] = v.strip().strip("\"'")
+
+    if not found_key:
+        return None
+    return levels
+
+
+def check_standalone_privilege_levels(path: Path) -> list[str]:
+    """Validate privilege_levels for approved standalone harness files.
+
+    For approved standalone harnesses, privilege_levels is mandatory and must
+    explicitly set pre_script: read, runtime: read, and post_script: write.
+    Other harnesses return no diagnostics.
+    """
+    if not _is_standalone_harness(path):
+        return []
+
+    display_path = _display_path(path)
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        return [f"{display_path}: cannot read harness YAML ({type(error).__name__})"]
+
+    levels = _parse_privilege_levels(content)
+    if levels is None:
+        return [f"{display_path}: missing required privilege_levels"]
+
+    if levels != _REQUIRED_STANDALONE_PRIVILEGE_LEVELS:
+        return [
+            (
+                f"{display_path}: invalid privilege_levels "
+                "(expected pre_script: read, runtime: read, post_script: write)"
+            )
+        ]
+    return []
+
+
 def check_harness_file(path: Path, online: bool = False) -> list[str]:
     """Return file-specific diagnostics for one harness file."""
     display_path = _display_path(path)
@@ -851,6 +955,7 @@ def check_harness_file(path: Path, online: bool = False) -> list[str]:
         pinned_base = None
 
     diagnostics.extend(check_review_protected_paths(path))
+    diagnostics.extend(check_standalone_privilege_levels(path))
 
     if pinned_base is None or not online:
         return diagnostics
