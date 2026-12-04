@@ -854,7 +854,7 @@ membership. Next, drop the old name from the aggregate membership while
 the old job still reports `success`. Finally, remove the old job from
 `needs`.
 
-Two limits remain outside this trusted-revision control. First, the
+Three limits remain outside this trusted-revision control. First, the
 trusted evaluator consumes the `split-gate` job's `profile` output.
 Profile selection uses `ci/run.py`, the split-gate classifier under
 `validator/`, and base selection under `scripts/`. Those `validator/`
@@ -864,6 +864,13 @@ trusted checkout does not cover `.github/workflows/ci-workflow.yaml`,
 because a `pull_request` run uses the workflow definition from the pull
 request's merge commit. Human review of `.github/workflows/` changes
 remains the control for that surface.
+
+Third, for a `push` event, the trusted revision is the pushed commit
+(`github.sha`). A push that changes `ci/aggregate.py` therefore runs its
+own aggregate logic. The merge gate runs on `pull_request` and
+`merge_group` runs, which use the base revision. A push requires
+repository write access, and the gate cannot block a commit that is
+already on the branch or tagged.
 
 Changing branch protection settings requires admin permission. A human
 applies these settings as a template-instantiation step. If a
