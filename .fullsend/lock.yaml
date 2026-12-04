@@ -72,8 +72,8 @@ harnesses:
               fetched_at: 2026-12-04T00:43:39Z
     triage:
         source: harness/triage.yaml
-        sha256: f470f02b5ef2fbe75ce2e3f44caa54b5993e026ee40f724c4b1e26720983a0ea  # pragma: allowlist secret
-        resolved_at: 2026-12-04T00:43:39Z
+        sha256: 8bfd9f176ad512cd9f47770861ec0e87db8b74c5bf1040fb5a9770d759023611  # pragma: allowlist secret
+        resolved_at: 2026-12-04T16:18:52Z
         dependencies:
             - field: pre_script
               url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/pre-triage.sh
