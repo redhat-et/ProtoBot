@@ -1218,7 +1218,6 @@ class FullsendSetupPreviewTests(unittest.TestCase):
         )
         prioritize_template = (
             b"uses: __REUSABLE_WORKFLOW__\n"
-            b"install_mode: per-org\n"
             b"ref: __FULLSEND_AI_REF__\n"
             b"runner: __GH_RUNNER__\n"
         )
@@ -1270,7 +1269,6 @@ class FullsendSetupPreviewTests(unittest.TestCase):
             setup_preview.managed_header(prioritize_target)
             + "uses: fullsend-ai/fullsend/.github/workflows/"
             f"reusable-prioritize.yml@{ref}\n"
-            "install_mode: per-repo\n"
             f"ref: {ref}\n"
             "runner: ubuntu-latest\n"
         ).encode("utf-8")
@@ -1282,6 +1280,89 @@ class FullsendSetupPreviewTests(unittest.TestCase):
         self.assertEqual(expected_dispatch, dispatch)
         self.assertEqual(expected_prioritize, prioritize)
         self.assertEqual(expected_stub, stub)
+
+    def test_render_prioritize_retains_install_mode_for_pre_v0_56_1(self) -> None:
+        # `prioritize.yml` carried `install_mode: per-org` only before
+        # v0.56.1 (see references/github-setup.md); the unconditional
+        # string substitution in render_generated_file is a no-op once the
+        # upstream template drops the line. Cover both sides of that
+        # boundary explicitly so a regression in either direction fails here
+        # instead of surfacing as a stale documentation claim.
+        prioritize_target = ".github/workflows/prioritize.yml"
+        workflow_sha = "b" * 40
+
+        legacy_version = "v0.50.0"
+        legacy_template = (
+            b"uses: __REUSABLE_WORKFLOW__\n"
+            b"install_mode: per-org\n"
+            b"ref: __FULLSEND_AI_REF__\n"
+            b"runner: __GH_RUNNER__\n"
+        )
+        with patch.object(setup_preview, "fetch_bytes", return_value=legacy_template):
+            legacy = setup_preview.render_generated_file(
+                prioritize_target,
+                legacy_version,
+                workflow_sha,
+                "ubuntu-latest",
+                " # ",
+                timeout=5.0,
+            )
+        legacy_ref = f"{workflow_sha} # {legacy_version}"
+        expected_legacy = (
+            setup_preview.managed_header(prioritize_target)
+            + "uses: fullsend-ai/fullsend/.github/workflows/"
+            f"reusable-prioritize.yml@{legacy_ref}\n"
+            "install_mode: per-repo\n"
+            f"ref: {legacy_ref}\n"
+            "runner: ubuntu-latest\n"
+        ).encode("utf-8")
+        self.assertEqual(expected_legacy, legacy)
+
+        modern_version = "v0.58.0"
+        modern_template = (
+            b"uses: __REUSABLE_WORKFLOW__\n"
+            b"ref: __FULLSEND_AI_REF__\n"
+            b"runner: __GH_RUNNER__\n"
+        )
+        with patch.object(setup_preview, "fetch_bytes", return_value=modern_template):
+            modern = setup_preview.render_generated_file(
+                prioritize_target,
+                modern_version,
+                workflow_sha,
+                "ubuntu-latest",
+                " # ",
+                timeout=5.0,
+            )
+        modern_ref = f"{workflow_sha} # {modern_version}"
+        expected_modern = (
+            setup_preview.managed_header(prioritize_target)
+            + "uses: fullsend-ai/fullsend/.github/workflows/"
+            f"reusable-prioritize.yml@{modern_ref}\n"
+            f"ref: {modern_ref}\n"
+            "runner: ubuntu-latest\n"
+        ).encode("utf-8")
+        self.assertEqual(expected_modern, modern)
+        self.assertNotIn(b"install_mode", modern)
+
+    def test_prioritize_fixture_omits_install_mode_like_the_live_workflow(
+        self,
+    ) -> None:
+        # Fixture-parity guard: the modern template fixture in
+        # test_render_generated_files_for_each_template must keep matching
+        # the live repository workflow it mocks. If this starts failing
+        # because the live file gained install_mode back, update that
+        # fixture (and the pre/post-v0.56.1 split above) to match, rather
+        # than deleting this assertion.
+        live_workflow = (
+            _REPOSITORY_ROOT / ".github" / "workflows" / "prioritize.yml"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(
+            "install_mode",
+            live_workflow,
+            "live .github/workflows/prioritize.yml gained install_mode back; "
+            "update the modern template fixture in "
+            "test_render_generated_files_for_each_template to match",
+        )
 
     def test_preview_rejects_reconstructed_byte_count_mismatch(self) -> None:
         generated = b"generated"
