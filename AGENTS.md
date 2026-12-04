@@ -2,7 +2,7 @@
 
 - All gate checks must pass before committing. Run
   `pre-commit run --files FILE [FILE ...]` against the gate
-  configuration (`.pre-commit-config.yaml`, the default); it needs no
+  configuration (`.pre-commit-config.yaml`, default); it needs no
   VCS access. CI runs [scripts/lint.py](scripts/lint.py) over both
   configurations with
   `--all-files`, `--files`, or `--check-parity`; `--online-if-ci`
@@ -16,7 +16,7 @@
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
   there. Do not add them under `.claude/` directly.
-- Do not claim merge-time-only checks passed after a gate pass, because
+- Do not claim merge-time-only checks passed after a gate pass, as
   they commonly need network/Go toolchain access; a CI-configuration
   run covers only hooks that ran. If a gate check
   fails, do not hand-format files. If
@@ -37,7 +37,8 @@
 2. **New Go modules receive shared checks.** When
    introducing a new Go module, implement code, local tests, and
    module configs (`go.mod`, `.golangci.yml`); discovery adds it to
-   the shared Go module checks. Do not create or modify
+   shared Go module checks. Keep function cyclomatic complexity at
+   or below 10 (`gocyclo`). Do not create or modify
    [`.github/workflows/ci-workflow.yaml`][ci-workflow] — reserved
    for manual human pull requests.
 
@@ -61,7 +62,7 @@ rejects `.skillsaw-baseline.json` ceiling increases.
    consolidation offsetting an `AGENTS.md` addition as budget compliance,
    not scope creep, if it omits no governance requirement, defined
    keyword, or diagnostic name and introduces no undeclared alias or
-   terminology drift. Consolidation does not exempt entries from
+   terminology drift. Consolidation exempts no entry from
    sibling-entry or intra-entry terminology rules.
 
 ## Rules for creating or modifying sibling entries
@@ -104,8 +105,8 @@ or consolidating entries within `AGENTS.md` itself.
 ### Examples of sibling entries
 
 Siblings: rules in `AGENTS.md`; governed `docs/` files;
-`.agents/skills/` files; module READMEs and specification
-documents under `docs/` describing the module.
+`.agents/skills/` files; module READMEs and `docs/` specification
+documents describing the module.
 
 ## Specification document hierarchy
 
@@ -130,7 +131,7 @@ defines membership.
 - `docs/architecture/user-interaction-flow.md` — phase details,
   sequence diagrams, testing strategy.
 - `docs/architecture/drafting-table-ux.md` — stable interaction
-  contract for the first local Drafting Table.
+  contract for the first Drafting Table.
 - [`docs/architecture/agent-harness/`][agent-harness-doc] —
   Adapter Contract and bindings.
 - [`docs/architecture/related-work.md`][related-work-doc] —
@@ -178,8 +179,8 @@ When creating or modifying documents under `docs/`:
    hierarchy-membership findings for unlisted `docs/` files.
    Beyond link freshness and heading alignment:
    register new capabilities where `components.md` enumerates
-   them, avoid conflicting with principles in `overview.md`
-   or `components.md` (e.g., the harness-agnostic
+   them, avoid conflicting with `overview.md` or
+   `components.md` principles (e.g., the harness-agnostic
    Toolkit principle), and match defined ProtoBot
    keywords and relationship terms; an undeclared alias for a
    defined keyword is a defect.
@@ -187,13 +188,13 @@ When creating or modifying documents under `docs/`:
 4. **Review agents must check for staleness introduced
    elsewhere.** When a PR changes a contract, lifecycle, or
    behavior description in a specification document, search
-   every other governed `docs/` document for
+   other governed `docs/` documents for
    prose describing that behavior and flag any
    not updated to match.
 
 5. **Preserve accepted and superseded architecture decision records.**
    Accepted and superseded records under `docs/decisions/` are
-   immutable: never rewritten or replaced in place, never deleted or
+   immutable: never rewritten in place, deleted, or
    renamed, even after supersession or component retirement. To amend a
    record, append a dated amendment block citing the change,
    rationale, and updated architecture documents. The only authorized
@@ -230,7 +231,7 @@ When creating or modifying skill files under `.agents/skills/`:
 
 4. **Review agents must check for a linked issue or
    justification.** When reviewing a PR creating or modifying a skill
-   file, verify the PR meets Rule 2's issue-or-justification
+   file, verify Rule 2's issue-or-justification
    requirement; reject comments, vacuous justifications, and
    non-substantive issues (default in-scope if uncertain). Findings
    must include missing or inadequate issues and justifications, not
@@ -265,7 +266,7 @@ document. When creating, modifying, or reviewing one:
 4. **Emit machine-separable fields.** Distinguish vocabulary
    by layer: host-independent elicitation skills emit portable-response
    fields in [`ears-and-review.md`][ears-and-review-doc] ("Portable
-   Response", including `Responsible system`). Cite the [Adapter
+   Response", including `Responsible system`). Cite [Adapter
    Contract][agent-harness-doc] only when mapping named fields
    (`Affected interfaces`, `Observable at the named boundary alone`)
    onto ADR-0002 persistence fields (`applies_to`, `verification.mode`).
