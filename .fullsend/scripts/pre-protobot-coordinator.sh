@@ -23,21 +23,20 @@
 #      staged for sandbox upload (Appendix C, "Trusted state and credential
 #      boundary").
 #   6. Assembles a credential-free snapshot (evidence report, open issues,
-#      open pull requests) and exits early -- via the pre-script output
-#      protocol -- when its digest matches the last one a state-mutating
-#      run recorded, so an unchanged run skips model inference
-#      (docs/architecture.md, "Repository-owned coordinator and Fullsend
-#      integration", item 4, and its Notes).
+#      open pull requests, live runs, review comments) and exits early -- via
+#      the pre-script output protocol -- when its digest matches the last
+#      one a state-mutating run recorded, so an unchanged run skips model
+#      inference (docs/architecture.md, "Repository-owned coordinator and
+#      Fullsend integration", item 4, and its Notes).
 #
 # Documented scope decisions (see .fullsend/README.md "Coordinator
 # preflight" for the long form):
 #   * Harness digest pin: ProtoBot is this harness's origin, not a
 #     prototype repository pinning someone else's copy (Appendix C), and
-#     the `protobot-coordinator` agent is not registered in
-#     `.fullsend/config.yaml` yet (#366). There is therefore nothing to pin
-#     today; the check is a documented no-op until a maintainer registers
-#     the agent and opts into a `harness_digest` field. See
-#     scripts/verify_harness_digest.py.
+#     the registered `protobot-coordinator` agent does not configure a
+#     `harness_digest` pin. There is therefore nothing to pin today;
+#     the check is a documented no-op until an optional `harness_digest`
+#     pin is configured. See scripts/verify_harness_digest.py.
 #   * Triggering-event allowlisting (docs/architecture.md lines ~938-939)
 #     is explicitly out of scope here: the native caller that would carry
 #     the original GitHub event through the fixed `workflow_dispatch`
@@ -46,9 +45,13 @@
 #   * The staged-state digest marker convention
 #     (`<!-- protobot-coordinator:state-digest:sha256:<hex> -->` on a
 #     coordinator status issue comment) is this script's own proposal for
-#     the write-privileged post-script (#369) to adopt. Until it does, no
-#     prior digest is ever found, so the early exit never fires -- it
-#     fails open (never incorrectly skips a run), never closed.
+#     the write-privileged post-script (#369) to adopt. Markers are
+#     accepted from privileged authors (OWNER, MEMBER, COLLABORATOR) or
+#     the trusted post-script bot identity (default fullsend-ai-retro[bot],
+#     fullsend-ai-coder[bot], fullsend-ai[bot], or configured via
+#     FULLSEND_COORDINATOR_BOT_LOGIN). Until the post-script posts one, no
+#     prior digest is found, so the early exit fails open (never
+#     incorrectly skips a run).
 #   * "Exclude the status issue from every closure decision and closure
 #      verification" is enforced by the post-script and coordinator agent,
 #      not here: this script's job is to verify the configured issue and
@@ -181,7 +184,7 @@ echo "SHA alignment verified at ${main_sha}"
 
 # --- 3. Coordinator status issue exclusion ----------------------------------
 status_issue_raw="${FULLSEND_COORDINATOR_STATUS_ISSUE:-}"
-if ! [[ "${status_issue_raw}" =~ ^[0-9]+$ ]]; then
+if ! [[ "${status_issue_raw}" =~ ^[1-9][0-9]*$ ]]; then
   log_error "FULLSEND_COORDINATOR_STATUS_ISSUE is missing or not a plain positive integer: '${status_issue_raw}'"
   exit 1
 fi
@@ -326,6 +329,14 @@ rm -rf "${target_repo}/.config/gh"
 echo "Stripped persisted Git credentials from the staged checkout"
 
 # --- 6. Assemble the staged snapshot and check for an unchanged state ------
+# Staged snapshot files in .fullsend-coordinator-snapshot/:
+#   - snapshot.json: metadata ({main_sha, status_issue_number, generated_at})
+#   - evidence-report.json: verified evidence report from CI
+#   - open-issues.json: open issues ([{number, title, state, labels, pull_request}])
+#   - open-pull-requests.json: open PRs ([{number, title, state, head, base, draft}])
+#   - live-runs.json: in-progress/queued workflow runs ([{id, name, head_branch, head_sha, status, conclusion, workflow_id, created_at, updated_at, html_url}])
+#   - review-comments.json: pull request review comments with author identity ([{id, pull_request_number, pull_request_url, path, line, author, user, author_association, body, created_at, updated_at, html_url}])
+#   - state-digest.txt: sha256 of material snapshot inputs (for early-exit detection)
 snapshot_dir="${target_repo}/.fullsend-coordinator-snapshot"
 rm -rf "${snapshot_dir}"
 mkdir -p "${snapshot_dir}"
@@ -355,6 +366,49 @@ echo "${open_prs_stream}" | jq -s \
   '[.[] | {number, title, state, head: .head.ref, base: .base.ref, draft}]' \
   >"${snapshot_dir}/open-pull-requests.json"
 
+set +e
+live_runs_stream="$(gh api "repos/${repo}/actions/runs?status=in_progress&per_page=100" --paginate --jq '.workflow_runs[]' 2>&1)"
+live_runs_status=$?
+queued_runs_stream="$(gh api "repos/${repo}/actions/runs?status=queued&per_page=100" --paginate --jq '.workflow_runs[]' 2>&1)"
+queued_runs_status=$?
+set -e
+if [ "${live_runs_status}" -ne 0 ]; then
+  log_error "Could not list in-progress workflow runs: ${live_runs_stream}"
+  exit 1
+fi
+if [ "${queued_runs_status}" -ne 0 ]; then
+  log_error "Could not list queued workflow runs: ${queued_runs_stream}"
+  exit 1
+fi
+printf '%s\n%s\n' "${live_runs_stream}" "${queued_runs_stream}" | jq -s \
+  '[.[] | {id, name, head_branch, head_sha, status, conclusion, workflow_id, created_at, updated_at, html_url}] | unique_by(.id)' \
+  >"${snapshot_dir}/live-runs.json"
+
+set +e
+review_comments_stream="$(gh api "repos/${repo}/pulls/comments?sort=created&direction=desc&per_page=100" --paginate --jq '.[]' 2>&1)"
+review_comments_status=$?
+set -e
+if [ "${review_comments_status}" -ne 0 ]; then
+  log_error "Could not list pull request review comments: ${review_comments_stream}"
+  exit 1
+fi
+echo "${review_comments_stream}" | jq -s \
+  '[.[] | {
+    id,
+    pull_request_number: ((.pull_request_url // "") | split("/") | last | (try tonumber catch null)),
+    pull_request_url,
+    path,
+    line,
+    author: (.user.login // ""),
+    user: (.user.login // ""),
+    author_association,
+    body,
+    created_at,
+    updated_at,
+    html_url
+  }]' \
+  >"${snapshot_dir}/review-comments.json"
+
 # The digest covers only material content -- not `snapshot.json`'s
 # wall-clock `generated_at` timestamp, which would otherwise make the
 # digest differ on every run and defeat the early-exit comparison below.
@@ -365,6 +419,8 @@ staged_digest_input="$(
   printf 'evidence-report.json:%s\n' "$(content_digest "${snapshot_dir}/evidence-report.json")"
   printf 'open-issues.json:%s\n' "$(content_digest "${snapshot_dir}/open-issues.json")"
   printf 'open-pull-requests.json:%s\n' "$(content_digest "${snapshot_dir}/open-pull-requests.json")"
+  printf 'live-runs.json:%s\n' "$(content_digest "${snapshot_dir}/live-runs.json")"
+  printf 'review-comments.json:%s\n' "$(content_digest "${snapshot_dir}/review-comments.json")"
   printf 'main_sha:%s\n' "${main_sha}"
   printf 'status_issue:%s\n' "${status_issue_raw}"
 )"
@@ -379,12 +435,21 @@ set +e
 status_comments_stream="$(gh api "repos/${repo}/issues/${status_issue_raw}/comments?per_page=100" --paginate --jq '.[]' 2>&1)"
 comments_status=$?
 set -e
+coordinator_bot_login="${FULLSEND_COORDINATOR_BOT_LOGIN:-${FULLSEND_POST_SCRIPT_BOT_LOGIN:-}}"
 last_recorded_digest=""
 if [ "${comments_status}" -eq 0 ] && [ -n "${status_comments_stream}" ]; then
-  last_recorded_digest="$(echo "${status_comments_stream}" | jq -s -r '
+  last_recorded_digest="$(echo "${status_comments_stream}" | jq -s -r --arg configured_bot "${coordinator_bot_login}" '
       map(
         select(
-          ((.author_association // "") as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a)) and
+          (
+            ((.author_association // "") as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a)) or
+            ((.user.login // "") as $u |
+              ($u != "" and (
+                ($configured_bot != "" and $u == $configured_bot) or
+                ($u == "fullsend-ai-retro[bot]" or $u == "fullsend-ai-coder[bot]" or $u == "fullsend-ai[bot]")
+              ))
+            )
+          ) and
           ((.body // "") | test("<!-- protobot-coordinator:state-digest:sha256:[0-9a-f]{64} -->"))
         )
       )

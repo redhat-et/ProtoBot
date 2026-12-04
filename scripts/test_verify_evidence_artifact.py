@@ -51,34 +51,33 @@ class VerifyAndExtractTests(unittest.TestCase):
         """A single-file zip whose digest matches is extracted as JSON."""
         report = _report()
         content = json.dumps(report).encode("utf-8")
-        digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
-        extracted = checker.verify_and_extract(
-            _zip_bytes("evidence-report.json", content), digest
-        )
+        raw_zip = _zip_bytes("evidence-report.json", content)
+        digest = f"sha256:{hashlib.sha256(raw_zip).hexdigest()}"
+        extracted = checker.verify_and_extract(raw_zip, digest)
         self.assertEqual(extracted, report)
 
     def test_digest_mismatch_raises(self) -> None:
         """A digest that does not match the archive content raises."""
         content = json.dumps(_report()).encode("utf-8")
+        raw_zip = _zip_bytes("evidence-report.json", content)
         wrong_digest = "sha256:" + "0" * 64
         with self.assertRaises(checker.EvidenceArtifactError) as context:
-            checker.verify_and_extract(
-                _zip_bytes("evidence-report.json", content), wrong_digest
-            )
+            checker.verify_and_extract(raw_zip, wrong_digest)
         self.assertIn("mismatch", str(context.exception))
 
     def test_malformed_digest_prefix_raises(self) -> None:
         """A digest not using the sha256: prefix raises before any hashing."""
         content = json.dumps(_report()).encode("utf-8")
+        raw_zip = _zip_bytes("evidence-report.json", content)
         with self.assertRaises(checker.EvidenceArtifactError):
-            checker.verify_and_extract(
-                _zip_bytes("evidence-report.json", content), "md5:" + "0" * 32
-            )
+            checker.verify_and_extract(raw_zip, "md5:" + "0" * 32)
 
     def test_not_a_zip_raises(self) -> None:
         """Non-zip bytes raise instead of a traceback leaking out."""
+        raw_bytes = b"not a zip file"
+        digest = f"sha256:{hashlib.sha256(raw_bytes).hexdigest()}"
         with self.assertRaises(checker.EvidenceArtifactError):
-            checker.verify_and_extract(b"not a zip file", "sha256:" + "0" * 64)
+            checker.verify_and_extract(raw_bytes, digest)
 
     def test_multiple_files_in_archive_raises(self) -> None:
         """An archive with more than one file is rejected (unexpected shape)."""
@@ -86,27 +85,27 @@ class VerifyAndExtractTests(unittest.TestCase):
         with zipfile.ZipFile(buffer, "w") as archive:
             archive.writestr("a.json", b"{}")
             archive.writestr("b.json", b"{}")
+        raw_zip = buffer.getvalue()
+        digest = f"sha256:{hashlib.sha256(raw_zip).hexdigest()}"
         with self.assertRaises(checker.EvidenceArtifactError) as context:
-            checker.verify_and_extract(buffer.getvalue(), "sha256:" + "0" * 64)
+            checker.verify_and_extract(raw_zip, digest)
         self.assertIn("exactly one file", str(context.exception))
 
     def test_non_json_content_raises(self) -> None:
         """Valid zip, valid digest, but non-JSON content still raises."""
         content = b"not json"
-        digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
+        raw_zip = _zip_bytes("evidence-report.json", content)
+        digest = f"sha256:{hashlib.sha256(raw_zip).hexdigest()}"
         with self.assertRaises(checker.EvidenceArtifactError):
-            checker.verify_and_extract(
-                _zip_bytes("evidence-report.json", content), digest
-            )
+            checker.verify_and_extract(raw_zip, digest)
 
     def test_json_array_is_rejected(self) -> None:
         """A JSON array (not an object) is rejected."""
         content = b"[1, 2, 3]"
-        digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
+        raw_zip = _zip_bytes("evidence-report.json", content)
+        digest = f"sha256:{hashlib.sha256(raw_zip).hexdigest()}"
         with self.assertRaises(checker.EvidenceArtifactError):
-            checker.verify_and_extract(
-                _zip_bytes("evidence-report.json", content), digest
-            )
+            checker.verify_and_extract(raw_zip, digest)
 
 
 class ReportIsCompleteTests(unittest.TestCase):
@@ -151,9 +150,12 @@ class MainTests(unittest.TestCase):
         self.out_path = self.root / "report.json"
 
     def _run(
-        self, content: bytes, digest: str, commit_sha: str = COMMIT_SHA
+        self, content: bytes, digest: str | None = None, commit_sha: str = COMMIT_SHA
     ) -> tuple[int, str]:
-        self.zip_path.write_bytes(_zip_bytes("evidence-report.json", content))
+        raw_zip = _zip_bytes("evidence-report.json", content)
+        self.zip_path.write_bytes(raw_zip)
+        if digest is None:
+            digest = f"sha256:{hashlib.sha256(raw_zip).hexdigest()}"
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             status = checker.main(
@@ -172,8 +174,7 @@ class MainTests(unittest.TestCase):
     def test_complete_report_exits_zero_and_writes_output(self) -> None:
         """A verified, complete report exits 0 and writes the report file."""
         content = json.dumps(_report()).encode("utf-8")
-        digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
-        status, output = self._run(content, digest)
+        status, output = self._run(content)
         self.assertEqual(status, 0)
         self.assertIn("COMPLETE", output)
         self.assertEqual(
@@ -189,8 +190,7 @@ class MainTests(unittest.TestCase):
         """
         report = _report(status="incomplete")
         content = json.dumps(report).encode("utf-8")
-        digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
-        status, output = self._run(content, digest)
+        status, output = self._run(content)
         self.assertEqual(status, 2)
         self.assertIn("INCOMPLETE", output)
         self.assertTrue(self.out_path.exists())
@@ -199,7 +199,7 @@ class MainTests(unittest.TestCase):
         """An integrity failure exits 1 and never writes the output file."""
         content = json.dumps(_report()).encode("utf-8")
         wrong_digest = "sha256:" + "0" * 64
-        status, _output = self._run(content, wrong_digest)
+        status, _output = self._run(content, digest=wrong_digest)
         self.assertEqual(status, 1)
         self.assertFalse(self.out_path.exists())
 

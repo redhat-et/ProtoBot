@@ -62,8 +62,20 @@ case "${path}" in
   repos/*/issues\?*)
     cat "${FAKE_GH_OPEN_ISSUES_FILE}"
     ;;
+  repos/*/pulls/comments\?*)
+    cat "${FAKE_GH_REVIEW_COMMENTS_FILE}"
+    ;;
   repos/*/pulls\?*)
     cat "${FAKE_GH_OPEN_PRS_FILE}"
+    ;;
+  repos/*/actions/runs\?*status=in_progress*)
+    cat "${FAKE_GH_LIVE_RUNS_FILE}"
+    ;;
+  repos/*/actions/runs\?*status=queued*)
+    cat "${FAKE_GH_QUEUED_RUNS_FILE}"
+    ;;
+  repos/*/actions/runs\?*)
+    cat "${FAKE_GH_LIVE_RUNS_FILE}"
     ;;
   repos/*/actions/workflows/*/runs\?*)
     cat "${FAKE_GH_RUNS_FILE}"
@@ -136,12 +148,12 @@ def _git(cwd: Path, *args: str) -> str:
 def _evidence_artifact_zip(report: dict) -> tuple[bytes, str]:
     """Return (zip bytes, digest) for a single-file evidence report artifact."""
     content = json.dumps(report).encode("utf-8")
-    digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
-
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr(f"evidence-report-{report['commit_sha']}.json", content)
-    return buffer.getvalue(), digest
+    zip_bytes = buffer.getvalue()
+    digest = f"sha256:{hashlib.sha256(zip_bytes).hexdigest()}"
+    return zip_bytes, digest
 
 
 def _complete_report(commit_sha: str = COMMIT_SHA) -> dict:
@@ -246,6 +258,9 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self._write_jq_stream_fixture("open_issues", [])
         self._write_jq_stream_fixture("open_prs", [])
         self._write_jq_stream_fixture("status_comments", [])
+        self._write_jq_stream_fixture("live_runs", [])
+        self._write_jq_stream_fixture("queued_runs", [])
+        self._write_jq_stream_fixture("review_comments", [])
 
         self.env = {
             **rehearse_gate.without_untrusted_variables(os.environ),
@@ -265,6 +280,9 @@ class CoordinatorPreflightTests(unittest.TestCase):
             "FAKE_GH_OPEN_ISSUES_FILE": str(self.fixtures / "open_issues.jq"),
             "FAKE_GH_OPEN_PRS_FILE": str(self.fixtures / "open_prs.jq"),
             "FAKE_GH_STATUS_COMMENTS_FILE": str(self.fixtures / "status_comments.jq"),
+            "FAKE_GH_LIVE_RUNS_FILE": str(self.fixtures / "live_runs.jq"),
+            "FAKE_GH_QUEUED_RUNS_FILE": str(self.fixtures / "queued_runs.jq"),
+            "FAKE_GH_REVIEW_COMMENTS_FILE": str(self.fixtures / "review_comments.jq"),
         }
         for name in ("GITHUB_ACTIONS", "GH_TOKEN"):
             self.env.pop(name, None)
@@ -302,6 +320,8 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self.assertTrue((snapshot_dir / "evidence-report.json").exists())
         self.assertTrue((snapshot_dir / "open-issues.json").exists())
         self.assertTrue((snapshot_dir / "open-pull-requests.json").exists())
+        self.assertTrue((snapshot_dir / "live-runs.json").exists())
+        self.assertTrue((snapshot_dir / "review-comments.json").exists())
         self.assertTrue((snapshot_dir / "state-digest.txt").exists())
         digest = (snapshot_dir / "state-digest.txt").read_text().strip()
         self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
@@ -345,6 +365,12 @@ class CoordinatorPreflightTests(unittest.TestCase):
         result = self._run(FULLSEND_COORDINATOR_STATUS_ISSUE="owner/other#9")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("FULLSEND_COORDINATOR_STATUS_ISSUE", result.stderr)
+
+    def test_status_issue_zero_fails_closed(self) -> None:
+        """A status issue of '0' fails closed as not a positive integer."""
+        result = self._run(FULLSEND_COORDINATOR_STATUS_ISSUE="0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("plain positive integer", result.stderr)
 
     def test_log_error_sanitizes_ansi_escapes_and_control_characters(self) -> None:
         """log_error strips ANSI escapes, C0 control characters, and line breaks."""
@@ -627,6 +653,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
                 {
                     "created_at": "2026-01-01T00:00:00Z",
                     "author_association": "NONE",
+                    "user": {"login": "untrusted-user"},
                     "body": f"state recorded\n<!-- protobot-coordinator:state-digest:{digest} -->",
                 }
             ],
@@ -634,6 +661,134 @@ class CoordinatorPreflightTests(unittest.TestCase):
         second = self._run()
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(self.prescript_output.read_text(), "")
+
+    def test_trusted_bot_recorded_digest_defers(self) -> None:
+        """A state-digest marker posted by a trusted bot with unprivileged association defers."""
+        first = self._run()
+        self.assertEqual(first.returncode, 0, first.stdout)
+        match = re.search(r"\(digest (sha256:[0-9a-f]{64})\)", first.stdout)
+        self.assertIsNotNone(match, first.stdout)
+        digest = match.group(1)
+
+        self._write_jq_stream_fixture(
+            "status_comments",
+            [
+                {
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "author_association": "NONE",
+                    "user": {"login": "fullsend-ai-retro[bot]"},
+                    "body": f"state recorded\n<!-- protobot-coordinator:state-digest:{digest} -->",
+                }
+            ],
+        )
+        second = self._run()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("skipped=true", self.prescript_output.read_text())
+        self.assertIn("unchanged", self.prescript_output.read_text())
+
+    def test_configured_bot_recorded_digest_defers(self) -> None:
+        """A state-digest marker posted by a configured bot login defers."""
+        first = self._run(FULLSEND_COORDINATOR_BOT_LOGIN="custom-post-bot[bot]")
+        self.assertEqual(first.returncode, 0, first.stdout)
+        match = re.search(r"\(digest (sha256:[0-9a-f]{64})\)", first.stdout)
+        self.assertIsNotNone(match, first.stdout)
+        digest = match.group(1)
+
+        self._write_jq_stream_fixture(
+            "status_comments",
+            [
+                {
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "author_association": "CONTRIBUTOR",
+                    "user": {"login": "custom-post-bot[bot]"},
+                    "body": f"state recorded\n<!-- protobot-coordinator:state-digest:{digest} -->",
+                }
+            ],
+        )
+        second = self._run(FULLSEND_COORDINATOR_BOT_LOGIN="custom-post-bot[bot]")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("skipped=true", self.prescript_output.read_text())
+        self.assertIn("unchanged", self.prescript_output.read_text())
+
+    def test_snapshot_stages_live_runs_and_review_comments(self) -> None:
+        """Live workflow runs and review comments (with author identity) are staged."""
+        self._write_jq_stream_fixture(
+            "live_runs",
+            [
+                {
+                    "id": 101,
+                    "name": "fullsend",
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "workflow_id": 55,
+                    "head_branch": "agent/100-work",
+                    "head_sha": "abc1234",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-01T00:05:00Z",
+                    "html_url": "https://example.com/runs/101",
+                }
+            ],
+        )
+        self._write_jq_stream_fixture(
+            "queued_runs",
+            [
+                {
+                    "id": 102,
+                    "name": "fullsend",
+                    "status": "queued",
+                    "conclusion": None,
+                    "workflow_id": 55,
+                    "head_branch": "agent/101-work",
+                    "head_sha": "def5678",
+                    "created_at": "2026-01-01T00:01:00Z",
+                    "updated_at": "2026-01-01T00:01:00Z",
+                    "html_url": "https://example.com/runs/102",
+                }
+            ],
+        )
+        self._write_jq_stream_fixture(
+            "review_comments",
+            [
+                {
+                    "id": 201,
+                    "pull_request_url": "https://api.github.com/repos/octo/example/pulls/42",
+                    "path": "docs/architecture.md",
+                    "line": 50,
+                    "user": {"login": "fullsend-ai-review[bot]"},
+                    "author_association": "NONE",
+                    "body": "review-intent-gap requirement needs revision",
+                    "created_at": "2026-01-01T00:02:00Z",
+                    "updated_at": "2026-01-01T00:02:00Z",
+                    "html_url": "https://example.com/pull/42#discussion_r201",
+                }
+            ],
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        live_runs = json.loads(
+            (snapshot_dir / "live-runs.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(len(live_runs), 2)
+        self.assertEqual(live_runs[0]["id"], 101)
+        self.assertEqual(live_runs[0]["status"], "in_progress")
+        self.assertEqual(live_runs[1]["id"], 102)
+        self.assertEqual(live_runs[1]["status"], "queued")
+
+        review_comments = json.loads(
+            (snapshot_dir / "review-comments.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(len(review_comments), 1)
+        comment = review_comments[0]
+        self.assertEqual(comment["id"], 201)
+        self.assertEqual(comment["pull_request_number"], 42)
+        self.assertEqual(comment["author"], "fullsend-ai-review[bot]")
+        self.assertEqual(comment["user"], "fullsend-ai-review[bot]")
+        self.assertEqual(comment["author_association"], "NONE")
+        self.assertEqual(
+            comment["body"], "review-intent-gap requirement needs revision"
+        )
 
     def test_recorded_digest_with_trailing_sha_extracts_marker_digest(self) -> None:
         """A comment containing subsequent sha256 hashes still extracts the marker digest."""

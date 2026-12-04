@@ -61,10 +61,17 @@ def verify_and_extract(zip_bytes: bytes, expected_digest: str) -> dict[str, Any]
     *expected_digest* is the GitHub Actions Artifacts API ``digest`` field
     for the downloaded artifact, formatted ``sha256:<hex>``. Raises
     ``EvidenceArtifactError`` when the archive is malformed, holds anything
-    other than exactly one file, the extracted content's digest does not
+    other than exactly one file, the artifact zip's digest does not
     match, or the content is not a JSON object.
     """
     expected_hex = _parse_expected_digest(expected_digest)
+
+    actual_hex = hashlib.sha256(zip_bytes).hexdigest()
+    if actual_hex != expected_hex:
+        raise EvidenceArtifactError(
+            f"evidence artifact digest mismatch: expected {expected_hex}, "
+            f"got {actual_hex}"
+        )
 
     try:
         archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
@@ -81,13 +88,6 @@ def verify_and_extract(zip_bytes: bytes, expected_digest: str) -> dict[str, Any]
                 f"{len(names)}: {names}"
             )
         content = archive.read(names[0])
-
-    actual_hex = hashlib.sha256(content).hexdigest()
-    if actual_hex != expected_hex:
-        raise EvidenceArtifactError(
-            f"evidence artifact digest mismatch: expected {expected_hex}, "
-            f"got {actual_hex}"
-        )
 
     try:
         report = json.loads(content.decode("utf-8"))

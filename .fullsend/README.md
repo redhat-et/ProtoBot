@@ -119,7 +119,7 @@ all agree; verifies `FULLSEND_COORDINATOR_STATUS_ISSUE` (see "Coordinator
 status issue" below); downloads and verifies the latest completed main
 evidence run's report; strips persisted Git credentials from the checkout;
 and assembles a credential-free snapshot (evidence report, open issues, open
-pull requests) for sandbox upload. It uses the pre-script output protocol
+pull requests, live workflow runs, review comments) for sandbox upload. It uses the pre-script output protocol
 (`FULLSEND_PRESCRIPT_OUTPUT`, `skipped=true`) to defer -- not fail -- a run
 that is merely stale or whose evidence is not ready yet, and fails closed
 (non-zero exit) only on integrity or configuration problems. Pure,
@@ -135,14 +135,14 @@ leaves an implementation detail open, are documented here rather than in
 - **Harness digest pin.** Appendix C describes a prototype repository
   recording "the digest of the harness version it runs" on its registered
   agent. ProtoBot is this harness's origin, not a prototype pinning someone
-  else's copy, and the `protobot-coordinator` agent is not registered in
-  `config.yaml` yet (#366). A registered agent may set an optional
-  `harness_digest: "sha256:<hex>"` field; until one is registered and opts
-  in, the check is a documented no-op (`NO_AGENT` / `NO_PIN`) -- the same
-  "nothing pinned to verify" treatment `scripts/check_harness_integrity.py`
-  gives an approved standalone harness that omits `base`. Once a pin is set,
-  every harness file (the harness YAML, the agent definition, and the
-  pre/post scripts) must exist and match it, or the run fails closed. See
+  else's copy, and the registered `protobot-coordinator` agent has no
+  recorded `harness_digest` pin. A registered agent may set an optional
+  `harness_digest: "sha256:<hex>"` field; until one opts in, the check is
+  a documented no-op (`NO_AGENT` / `NO_PIN`) -- the same "nothing pinned to
+  verify" treatment `scripts/check_harness_integrity.py` gives an approved
+  standalone harness that omits `base`. Once a pin is set, every harness
+  file (the harness YAML, the agent definition, and the pre/post scripts)
+  must exist and match it, or the run fails closed. See
   `scripts/verify_harness_digest.py` for the digest format.
 - **Triggering-event allowlisting** (docs/architecture.md lines ~938-939) is
   explicitly out of scope: the native caller that would carry the original
@@ -152,17 +152,33 @@ leaves an implementation detail open, are documented here rather than in
   the material parts of the staged snapshot (not the snapshot's own
   generation timestamp) and looks for a marker comment,
   `<!-- protobot-coordinator:state-digest:sha256:<hex> -->`, on the
-  coordinator status issue. A match defers the run without invoking
-  inference (docs/architecture.md, "Repository-owned coordinator and
-  Fullsend integration", item 4 and its Notes). Only a write-privileged
-  stage can post that marker, so this is a proposed convention for the
-  post-script (#369) to adopt; until it does, no prior digest is ever found,
-  and the early exit fails open (never incorrectly skips a run).
+  coordinator status issue. Markers are accepted from privileged authors
+  (`OWNER`, `MEMBER`, `COLLABORATOR`) or the trusted post-script bot
+  identity (by default `fullsend-ai-retro[bot]`, `fullsend-ai-coder[bot]`,
+  `fullsend-ai[bot]`, or configured via `FULLSEND_COORDINATOR_BOT_LOGIN`).
+  A match defers the run without invoking inference (docs/architecture.md,
+  "Repository-owned coordinator and Fullsend integration", item 4 and its
+  Notes). Only a write-privileged stage can post that marker, so this is a
+  proposed convention for the post-script (#369) to adopt; until it does,
+  no prior digest is ever found, and the early exit fails open (never
+  incorrectly skips a run).
 
 The preflight verifies the configured status issue and stages its number so
 the write-privileged post-script and the coordinator agent can honor the
 exclusion; it does not itself enforce closure or label exclusions
 (#369, #371) -- see the exclusions table below.
+
+### Staged snapshot files
+
+The preflight writes the credential-free snapshot to `.fullsend-coordinator-snapshot/`:
+
+- `snapshot.json`: Top-level metadata (`main_sha`, `status_issue_number`, `generated_at`).
+- `evidence-report.json`: The verified evidence report JSON from the latest completed main evidence run.
+- `open-issues.json`: Open repository issues excluding the coordinator status issue (`number`, `title`, `state`, `labels`, `pull_request`).
+- `open-pull-requests.json`: Open repository pull requests (`number`, `title`, `state`, `head`, `base`, `draft`).
+- `live-runs.json`: Active workflow runs in progress or queued (`id`, `name`, `head_branch`, `head_sha`, `status`, `conclusion`, `workflow_id`, `created_at`, `updated_at`, `html_url`).
+- `review-comments.json`: Pull request review comments with author identity (`id`, `pull_request_number`, `pull_request_url`, `path`, `line`, `author`, `user`, `author_association`, `body`, `created_at`, `updated_at`, `html_url`).
+- `state-digest.txt`: SHA-256 digest over the material snapshot inputs (`evidence-report.json`, `open-issues.json`, `open-pull-requests.json`, `live-runs.json`, `review-comments.json`, `main_sha`, `status_issue`), used for early-exit comparison against the status issue's recorded digest marker.
 
 ## Version pin
 
