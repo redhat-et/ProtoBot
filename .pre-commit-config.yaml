@@ -327,6 +327,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^(\.fullsend/scripts/pre-fix-branch-sync\.sh|\.fullsend/harness/fix\.yaml|scripts/host_tool\.py|scripts/test_pre_fix_branch_sync\.py)$
+      - id: test-pre-coordinator-guard
+        name: test-pre-coordinator-guard
+        entry: python3 scripts/test_pre_coordinator_guard.py
+        language: system
+        pass_filenames: false
+        files: ^(\.fullsend/scripts/pre-coordinator-guard\.sh|\.fullsend/harness/(triage|code)\.yaml|scripts/(host_tool|test_pre_coordinator_guard)\.py)$
       - id: test-ci
         name: test-ci
         entry: python3 scripts/test_ci.py
