@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import os
 import shlex
 import shutil
 import subprocess
@@ -13,8 +12,11 @@ from unittest.mock import patch
 
 if __package__:
     from scripts import check_spec_validator as checker
+    from scripts import ci
 else:
     import check_spec_validator as checker
+
+    import ci
 
 REAL_REPO = Path(__file__).resolve().parent.parent
 
@@ -337,12 +339,7 @@ class PreCommitHookTests(unittest.TestCase):
             # base variables that name commits absent from the scratch
             # clone, so the hook would fail closed before the validator
             # prints the diagnostic asserted below.
-            env = {
-                key: value
-                for key, value in os.environ.items()
-                if key != "CI"
-                and not key.startswith(("GITHUB_", "PROTOBOT_", "PRE_COMMIT_"))
-            }
+            env = ci.clean_env()
             result = subprocess.run(
                 ["pre-commit", "run", "spec-validator", "--all-files"],
                 cwd=repo,

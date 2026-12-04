@@ -13,10 +13,11 @@ from unittest.mock import patch
 
 if __package__:
     from scripts import check_baseline_ratchet as checker
-    from scripts import git_base
+    from scripts import ci
 else:
     import check_baseline_ratchet as checker
-    import git_base
+
+    import ci
 
 
 def _ceiling(
@@ -106,30 +107,6 @@ def _skillsaw_config(agents_md_limit: object) -> dict[str, object]:
             }
         }
     }
-
-
-def _clean_env(**overrides: str) -> dict[str, str]:
-    """Return ``os.environ`` without CI base-selection variables.
-
-    PATH and the rest of the ambient environment are kept so git can
-    run. *overrides* is applied last, so tests can opt back into the
-    variables they need. The event-base variables are stripped too:
-    the lint step exports ``PUSH_BEFORE_SHA``, which a push run then
-    inherits.
-    """
-    event_base_vars = (
-        *git_base.EVENT_BASE_ENV_VARS.values(),
-        "WORKFLOW_DISPATCH_BASE_SHA",
-    )
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(("GITHUB_", "PRE_COMMIT_", "BASELINE_"))
-        and key != "CI"
-        and key not in event_base_vars
-    }
-    env.update(overrides)
-    return env
 
 
 class CompareCeilingsTests(unittest.TestCase):
@@ -1380,44 +1357,20 @@ class CiEventBaseForwardingTests(unittest.TestCase):
         )
 
 
-class CleanEnvTests(unittest.TestCase):
-    """Keep ``_clean_env`` free of ambient CI base-selection variables."""
+class CleanEnvRegressionTests(unittest.TestCase):
+    """Keep this suite's fail-closed tests free of ambient pollution.
 
-    _EVENT_BASE_VARS = (
-        "PUSH_BEFORE_SHA",
-        "PULL_REQUEST_BASE_SHA",
-        "MERGE_GROUP_BASE_SHA",
-        "WORKFLOW_DISPATCH_BASE_SHA",
-    )
-
-    def test_strips_all_event_base_variables_github_base_sha_and_ci(self) -> None:
-        """Drop every event-base variable, GITHUB_BASE_SHA, and CI."""
-        ambient = {
-            "PUSH_BEFORE_SHA": "1" * 40,
-            "PULL_REQUEST_BASE_SHA": "2" * 40,
-            "MERGE_GROUP_BASE_SHA": "3" * 40,
-            "WORKFLOW_DISPATCH_BASE_SHA": "4" * 40,
-            "GITHUB_BASE_SHA": "5" * 40,
-            "CI": "true",
-        }
-        with patch.dict(os.environ, ambient, clear=False):
-            env = _clean_env()
-
-        for name in (*self._EVENT_BASE_VARS, "GITHUB_BASE_SHA", "CI"):
-            self.assertNotIn(name, env)
-
-    def test_explicit_overrides_are_applied(self) -> None:
-        """Apply *overrides* after the ambient variables are stripped."""
-        with patch.dict(os.environ, {"PUSH_BEFORE_SHA": "1" * 40}, clear=False):
-            env = _clean_env(PUSH_BEFORE_SHA="override")
-
-        self.assertEqual("override", env["PUSH_BEFORE_SHA"])
+    Unit coverage for ``ci.clean_env`` itself lives in
+    ``scripts/test_ci.py``; this class covers that the real tests in
+    this file still pass when the shared helper is used to isolate
+    them from ambient CI base-selection variables.
+    """
 
     def test_ignored_for_other_event_passes_with_ambient_push_before_sha(self) -> None:
         """Pass with an ambient non-empty PUSH_BEFORE_SHA.
 
         The lint step exports ``PUSH_BEFORE_SHA``, so push CI inherits
-        one. ``_clean_env`` must strip it for tests that exercise the
+        one. ``ci.clean_env`` must strip it for tests that exercise the
         missing-base path.
         """
         case = CheckRepoCiFailClosedTests(
@@ -1493,7 +1446,7 @@ class CheckRepoCiFailClosedTests(unittest.TestCase):
         return result.stdout.strip()
 
     def _run(self, **overrides: str) -> tuple[int, list[str]]:
-        with patch.dict(os.environ, _clean_env(**overrides), clear=True):
+        with ci.isolated_env(**overrides):
             return checker.check_repo(self.root)
 
     def test_ci_missing_event_and_input_fail_closed(self) -> None:
@@ -1602,7 +1555,7 @@ class CheckRepoCiFailClosedTests(unittest.TestCase):
 
     def test_ci_explicit_base_ref_equal_to_head_fails_closed(self) -> None:
         """Fail closed when an explicit ``--base-ref`` equals HEAD in CI."""
-        with patch.dict(os.environ, _clean_env(CI="true"), clear=True):
+        with ci.isolated_env(CI="true"):
             exit_code, messages = checker.check_repo(self.root, base_ref="HEAD")
 
         self.assertEqual(1, exit_code)
@@ -1619,7 +1572,7 @@ class CheckRepoTests(unittest.TestCase):
         """
         temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(temporary_directory.cleanup)
-        environ_patcher = patch.dict(os.environ, _clean_env(), clear=True)
+        environ_patcher = patch.dict(os.environ, ci.clean_env(), clear=True)
         environ_patcher.start()
         self.addCleanup(environ_patcher.stop)
         self.root = Path(temporary_directory.name)
@@ -1938,7 +1891,7 @@ class CheckRepoTests(unittest.TestCase):
             json.dumps(_baseline(_ceiling(value=4100))), encoding="utf-8"
         )
 
-        with patch.dict(os.environ, _clean_env(), clear=True):
+        with ci.isolated_env():
             exit_code, messages = checker.check_repo(other)
 
         self.assertEqual(0, exit_code)
@@ -1948,7 +1901,7 @@ class CheckRepoTests(unittest.TestCase):
         """Reject working-tree ceiling increase when HEAD points to main."""
         self._write_baseline(_baseline(_ceiling(value=4100)))
 
-        with patch.dict(os.environ, _clean_env(), clear=True):
+        with ci.isolated_env():
             exit_code, messages = checker.check_repo(self.root)
 
         self.assertEqual(1, exit_code)
@@ -1967,7 +1920,7 @@ class CheckRepoTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        with patch.dict(os.environ, _clean_env(), clear=True):
+        with ci.isolated_env():
             exit_code, messages = checker.check_repo(other)
 
         self.assertEqual(0, exit_code)
@@ -2059,12 +2012,11 @@ class CheckRepoTests(unittest.TestCase):
         main_tip = self._git("rev-parse", "HEAD").stdout.strip()
         self._git("checkout", "feature")
 
-        env = _clean_env(
+        with ci.isolated_env(
             CI="true",
             GITHUB_EVENT_NAME="pull_request",
             PULL_REQUEST_BASE_SHA=main_tip,
-        )
-        with patch.dict(os.environ, env, clear=True):
+        ):
             exit_code, messages = checker.check_repo(self.root)
 
         self.assertEqual(0, exit_code)
