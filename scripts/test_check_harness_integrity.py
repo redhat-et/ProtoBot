@@ -182,8 +182,10 @@ class HarnessIntegrityTests(unittest.TestCase):
             filename="protobot-coordinator.yaml",
         )
 
-        self.assertIsNone(checker.load_pinned_base(path))
-        self.assertEqual([], checker.check_harness_file(path))
+        self.assertIsNone(checker.load_pinned_base(path, harness_root=self.harness_dir))
+        self.assertEqual(
+            [], checker.check_harness_file(path, harness_root=self.harness_dir)
+        )
 
     def test_missing_base_is_accepted_without_network_request_online(self) -> None:
         """Skip the pin fetch entirely for a base-less standalone harness, even online."""
@@ -198,7 +200,12 @@ class HarnessIntegrityTests(unittest.TestCase):
         )
 
         with patch.object(checker.urllib.request, "build_opener") as build_opener:
-            self.assertEqual([], checker.check_harness_file(path, online=True))
+            self.assertEqual(
+                [],
+                checker.check_harness_file(
+                    path, online=True, harness_root=self.harness_dir
+                ),
+            )
 
         build_opener.assert_not_called()
 
@@ -208,9 +215,11 @@ class HarnessIntegrityTests(unittest.TestCase):
             "role: retro\nagent: agents/protobot-coordinator.md\n",
             filename="..protobot-coordinator.yaml",
         )
-        self.assertFalse(checker._is_standalone_harness(path))
+        self.assertFalse(
+            checker._is_standalone_harness(path, harness_root=self.harness_dir)
+        )
         with self.assertRaises(checker.HarnessIntegrityError) as error:
-            checker.load_pinned_base(path)
+            checker.load_pinned_base(path, harness_root=self.harness_dir)
         self.assertIn("missing top-level base entry", str(error.exception))
 
     def test_standalone_harness_missing_privilege_levels_is_rejected(self) -> None:
@@ -219,12 +228,14 @@ class HarnessIntegrityTests(unittest.TestCase):
             "role: retro\nagent: agents/protobot-coordinator.md\n",
             filename="protobot-coordinator.yaml",
         )
-        diagnostics = checker.check_harness_file(path)
+        diagnostics = checker.check_harness_file(path, harness_root=self.harness_dir)
         self.assertTrue(
             any("missing required privilege_levels" in d for d in diagnostics),
             f"Expected missing privilege_levels diagnostic, got: {diagnostics}",
         )
-        standalone_diagnostics = checker.check_standalone_privilege_levels(path)
+        standalone_diagnostics = checker.check_standalone_privilege_levels(
+            path, harness_root=self.harness_dir
+        )
         self.assertTrue(
             any(
                 "missing required privilege_levels" in d for d in standalone_diagnostics
@@ -245,7 +256,9 @@ class HarnessIntegrityTests(unittest.TestCase):
                     f"role: retro\nagent: agents/protobot-coordinator.md\n{bad_levels}",
                     filename="protobot-coordinator.yaml",
                 )
-                diagnostics = checker.check_harness_file(path)
+                diagnostics = checker.check_harness_file(
+                    path, harness_root=self.harness_dir
+                )
                 self.assertTrue(
                     any("invalid privilege_levels" in d for d in diagnostics),
                     f"Expected invalid privilege_levels diagnostic for {bad_levels}, got: {diagnostics}",
@@ -259,8 +272,94 @@ class HarnessIntegrityTests(unittest.TestCase):
             "privilege_levels: {pre_script: read, runtime: read, post_script: write}\n",
             filename="protobot-coordinator.yaml",
         )
-        self.assertEqual([], checker.check_standalone_privilege_levels(path))
-        self.assertEqual([], checker.check_harness_file(path))
+        self.assertEqual(
+            [],
+            checker.check_standalone_privilege_levels(
+                path, harness_root=self.harness_dir
+            ),
+        )
+        self.assertEqual(
+            [], checker.check_harness_file(path, harness_root=self.harness_dir)
+        )
+
+    def test_check_harness_files_passes_harness_root(self) -> None:
+        """Forward harness_root to individual file checks in check_harness_files."""
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n",
+            filename="protobot-coordinator.yaml",
+        )
+        self.assertEqual(
+            [],
+            checker.check_harness_files([path], harness_root=self.harness_dir),
+        )
+
+    def test_standalone_harness_with_duplicate_privilege_levels_is_rejected(
+        self,
+    ) -> None:
+        """Reject an approved standalone harness declaring duplicate privilege_levels."""
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n",
+            filename="protobot-coordinator.yaml",
+        )
+        diagnostics = checker.check_harness_file(path, harness_root=self.harness_dir)
+        self.assertTrue(
+            any(
+                "duplicate top-level privilege_levels entries" in d for d in diagnostics
+            ),
+            f"Expected duplicate privilege_levels diagnostic, got: {diagnostics}",
+        )
+        standalone_diagnostics = checker.check_standalone_privilege_levels(
+            path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any(
+                "duplicate top-level privilege_levels entries" in d
+                for d in standalone_diagnostics
+            ),
+            f"Expected duplicate privilege_levels diagnostic, got: {standalone_diagnostics}",
+        )
+
+    def test_standalone_harness_nested_privilege_levels_is_ignored(self) -> None:
+        """Reject a standalone harness with nested privilege_levels and no top-level key."""
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "env:\n"
+            "  default:\n"
+            "    privilege_levels:\n"
+            "      pre_script: read\n"
+            "      runtime: read\n"
+            "      post_script: write\n",
+            filename="protobot-coordinator.yaml",
+        )
+        diagnostics = checker.check_harness_file(path, harness_root=self.harness_dir)
+        self.assertTrue(
+            any("missing required privilege_levels" in d for d in diagnostics),
+            f"Expected missing required privilege_levels diagnostic, got: {diagnostics}",
+        )
+        standalone_diagnostics = checker.check_standalone_privilege_levels(
+            path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any(
+                "missing required privilege_levels" in d for d in standalone_diagnostics
+            ),
+            f"Expected missing required privilege_levels diagnostic, got: {standalone_diagnostics}",
+        )
 
     def test_non_standalone_harness_does_not_require_privilege_levels(self) -> None:
         """Do not require privilege_levels on regular harnesses."""
@@ -270,7 +369,12 @@ class HarnessIntegrityTests(unittest.TestCase):
             + "\n",
             filename="code.yaml",
         )
-        self.assertEqual([], checker.check_standalone_privilege_levels(path))
+        self.assertEqual(
+            [],
+            checker.check_standalone_privilege_levels(
+                path, harness_root=self.harness_dir
+            ),
+        )
 
     def test_missing_base_in_nested_subdirectory_is_rejected(self) -> None:
         """Reject a missing-base protobot-coordinator.yaml in a nested subdirectory."""
@@ -283,10 +387,29 @@ class HarnessIntegrityTests(unittest.TestCase):
         )
 
         with self.assertRaises(checker.HarnessIntegrityError) as error:
-            checker.load_pinned_base(path)
+            checker.load_pinned_base(path, harness_root=self.harness_dir)
         self.assertIn("missing top-level base entry", str(error.exception))
 
-        diagnostic = checker.check_harness_file(path)[0]
+        diagnostic = checker.check_harness_file(path, harness_root=self.harness_dir)[0]
+        self.assertIn("missing top-level base entry", diagnostic)
+
+    def test_nested_fullsend_harness_standalone_path_is_rejected(self) -> None:
+        """Reject a nested .fullsend/harness/.../protobot-coordinator.yaml."""
+        nested_dir = self.harness_dir / "x" / ".fullsend" / "harness"
+        nested_dir.mkdir(parents=True, exist_ok=True)
+        path = nested_dir / "protobot-coordinator.yaml"
+        path.write_text(
+            "role: retro\nagent: agents/protobot-coordinator.md\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(
+            checker._is_standalone_harness(path, harness_root=self.harness_dir)
+        )
+        with self.assertRaises(checker.HarnessIntegrityError) as error:
+            checker.load_pinned_base(path, harness_root=self.harness_dir)
+        self.assertIn("missing top-level base entry", str(error.exception))
+
+        diagnostic = checker.check_harness_file(path, harness_root=self.harness_dir)[0]
         self.assertIn("missing top-level base entry", diagnostic)
 
     def test_empty_base_entry_is_rejected(self) -> None:
@@ -414,10 +537,10 @@ class HarnessIntegrityTests(unittest.TestCase):
         )
 
         with self.assertRaises(checker.HarnessIntegrityError) as error:
-            checker.load_pinned_base(path)
+            checker.load_pinned_base(path, harness_root=self.harness_dir)
         self.assertIn("duplicate top-level base entries", str(error.exception))
 
-        diagnostics = checker.check_harness_file(path)
+        diagnostics = checker.check_harness_file(path, harness_root=self.harness_dir)
         self.assertTrue(
             any("duplicate top-level base entries" in d for d in diagnostics),
             f"Expected duplicate base diagnostic, got: {diagnostics}",
@@ -436,9 +559,11 @@ class HarnessIntegrityTests(unittest.TestCase):
                     filename="protobot-coordinator.yaml",
                 )
                 with self.assertRaises(checker.HarnessIntegrityError):
-                    checker.load_pinned_base(path)
+                    checker.load_pinned_base(path, harness_root=self.harness_dir)
 
-                diagnostics = checker.check_harness_file(path)
+                diagnostics = checker.check_harness_file(
+                    path, harness_root=self.harness_dir
+                )
                 self.assertTrue(
                     len(diagnostics) > 0,
                     f"Expected diagnostic for malformed base {bad_base}, got none",
