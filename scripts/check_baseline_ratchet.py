@@ -755,15 +755,17 @@ def load_working_tree_baseline(repo_root: Path) -> dict[str, Any] | None:
 
 def load_base_baseline(
     repo_root: Path, explicit_ref: str | None = None
-) -> tuple[str, dict[str, Any], str | None, bool] | None:
+) -> tuple[str, dict[str, Any], str | None, bool | None] | None:
     """Return ``(source_label, baseline, base_git_ref, is_head)`` for the base.
 
     Returns ``None`` if no base source can be resolved. ``base_git_ref`` is
     the local git ref/commit the baseline was read from, usable with
     :func:`git_path_exists_at_ref` to check base-branch file existence.
-    ``is_head`` is whether ``base_git_ref`` equals ``HEAD``, derived from
-    the resolution this function already performed so :func:`check_repo`
-    does not run its own ``git_commit_sha`` calls to recompute it.
+    ``is_head`` is whether ``base_git_ref`` equals ``HEAD`` (or ``None``
+    when deferred to the caller's CI check, as with an explicit override),
+    derived from the resolution this function already performed so
+    :func:`check_repo` does not run its own ``git_commit_sha`` calls to
+    recompute it.
 
     An explicit ``--base-ref`` that is missing or unsafe is an error, not a
     skip. Auto-detection resolves the comparison base from the event
@@ -780,28 +782,15 @@ def load_base_baseline(
             )
         mb = git_merge_base(repo_root, explicit_ref, "HEAD")
         target_ref = mb if mb is not None else explicit_ref
-        is_head = git_commit_sha(repo_root, target_ref) == git_commit_sha(
-            repo_root, "HEAD"
-        )
         raw = git_show_file(repo_root, target_ref, BASELINE_RELATIVE_PATH)
         source = f"{target_ref}:{BASELINE_RELATIVE_PATH}"
         if raw is None:
-            return source, {"violations": []}, target_ref, is_head
-        return source, parse_baseline(raw, source), target_ref, is_head
+            return source, {"violations": []}, target_ref, None
+        return source, parse_baseline(raw, source), target_ref, None
 
     resolved, is_head = _resolve_base_ref_and_is_head(repo_root)
     if resolved is not None:
-        mb = git_merge_base(repo_root, resolved, "HEAD")
-        target_ref = mb if mb is not None else resolved
-        if target_ref != resolved:
-            # The second reduction landed somewhere other than what
-            # resolve_comparison_base already evaluated against HEAD
-            # (only possible when resolved is not an ancestor of HEAD);
-            # re-derive is_head for target_ref rather than trusting a
-            # value computed for a different commit.
-            is_head = git_commit_sha(repo_root, target_ref) == git_commit_sha(
-                repo_root, "HEAD"
-            )
+        target_ref = resolved
         raw = git_show_file(repo_root, target_ref, BASELINE_RELATIVE_PATH)
         source = f"{target_ref}:{BASELINE_RELATIVE_PATH}"
         if raw is None:

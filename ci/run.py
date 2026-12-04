@@ -88,7 +88,7 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
             "where a default branch resolves"
         )
     if is_head is None:
-        is_head = _is_self_comparison(base)
+        is_head = git_base.is_self_comparison(REPO_ROOT, base)
     try:
         git_base.reject_self_comparison(
             REPO_ROOT,
@@ -100,13 +100,6 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
     except git_base.SelfComparisonError as error:
         raise TaskError(str(error)) from error
     return base, is_head
-
-
-def _is_self_comparison(base: str) -> bool:
-    """Return whether *base* resolves to the same commit as HEAD."""
-    base_commit = git_base.git_commit_sha(REPO_ROOT, base)
-    head_commit = git_base.git_commit_sha(REPO_ROOT, "HEAD")
-    return base_commit is not None and base_commit == head_commit
 
 
 def split_gate_command(base: str, is_head: bool) -> list[str]:

@@ -580,6 +580,20 @@ class RejectSelfComparisonTests(unittest.TestCase):
             self.root, base=self.head, is_ci=True, label="comparison base"
         )
 
+    def test_is_self_comparison(self) -> None:
+        """Return True when base resolves to HEAD, False otherwise."""
+        self.assertTrue(git_base.is_self_comparison(self.root, "HEAD"))
+        self.assertTrue(git_base.is_self_comparison(self.root, self.head))
+        self.assertTrue(git_base.is_self_comparison(self.root, "trunk"))
+
+        (self.root / "b.txt").write_text("b")
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "two")
+
+        self.assertFalse(git_base.is_self_comparison(self.root, self.head))
+        self.assertTrue(git_base.is_self_comparison(self.root, "HEAD"))
+        self.assertFalse(git_base.is_self_comparison(self.root, "nonexistent-ref"))
+
     def test_self_comparison_message_uses_the_label_verbatim(self) -> None:
         """Build the standard diagnostic naming *label*."""
         message = git_base.self_comparison_message("PULL_REQUEST_BASE_SHA")

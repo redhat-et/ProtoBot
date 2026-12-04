@@ -79,16 +79,20 @@ than the base branch's current tip.
     comparison base"`` or a CI input's env var name) as equal to
     ``HEAD``, shared so every check script that rejects a
     self-comparison in CI reports the same wording.
+``is_self_comparison``
+    Return whether a candidate ref or SHA resolves to the same commit
+    as ``HEAD``.
 ``reject_self_comparison``
     Raise ``SelfComparisonError`` when *base* equals ``HEAD`` under CI.
     Accepts the ``is_head`` a caller already computed (typically from
     ``resolve_comparison_base``'s return tuple) so this function runs
     no additional ``git`` subprocess in the common case; it falls back
-    to one ``git_commit_sha`` call each for ``HEAD`` and *base* only
-    when *is_head* is not supplied. This centralizes the self-
-    comparison guard that ``scripts/check_baseline_ratchet.py``,
-    ``scripts/check_spec_validator.py``, ``scripts/select_comparison_base.py``,
-    and ``ci/run.py`` each used to implement separately.
+    to ``is_self_comparison`` only when *is_head* is not supplied. This
+    centralizes the self-comparison guard that
+    ``scripts/check_baseline_ratchet.py``,
+    ``scripts/check_spec_validator.py``,
+    ``scripts/select_comparison_base.py``, and ``ci/run.py`` each used
+    to implement separately.
 """
 
 from __future__ import annotations
@@ -363,6 +367,13 @@ def self_comparison_message(label: str = "comparison base") -> str:
     )
 
 
+def is_self_comparison(repo_root: Path, base: str) -> bool:
+    """Return whether *base* resolves to the same commit as HEAD."""
+    head_sha = git_commit_sha(repo_root, "HEAD")
+    base_sha = git_commit_sha(repo_root, base)
+    return base_sha is not None and head_sha is not None and base_sha == head_sha
+
+
 def reject_self_comparison(
     repo_root: Path,
     base: str,
@@ -377,8 +388,7 @@ def reject_self_comparison(
     this function runs no additional ``git`` subprocess, avoiding the
     redundant ``git_commit_sha`` calls each consumer used to run after
     already computing the same equality. When *is_head* is ``None`` it
-    is computed here with one ``git_commit_sha`` call each for
-    ``HEAD`` and *base*.
+    is computed here using :func:`is_self_comparison`.
 
     *is_ci* defaults to ``None``, which this function treats the same
     as ``False`` (no rejection): a self-comparison is a legitimate
@@ -393,8 +403,6 @@ def reject_self_comparison(
     if not is_ci:
         return
     if is_head is None:
-        head_sha = git_commit_sha(repo_root, "HEAD")
-        base_sha = git_commit_sha(repo_root, base)
-        is_head = base_sha is not None and base_sha == head_sha
+        is_head = is_self_comparison(repo_root, base)
     if is_head:
         raise SelfComparisonError(self_comparison_message(label))
