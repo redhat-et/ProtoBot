@@ -1650,8 +1650,75 @@ class FullsendPinUpdaterTests(unittest.TestCase):
         doc_path.parent.mkdir(parents=True, exist_ok=True)
         doc_path.write_text("# Doc\n", encoding="utf-8")
 
-        discovered = updater._discover_known_shas(doc_path, "", root=self.root)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            discovered = updater._discover_known_shas(doc_path, "", root=self.root)
         self.assertIn("b" * 40, discovered)
+
+    def test_discover_known_shas_warns_on_unreadable_workflow(self) -> None:
+        bad_wf = self.workflow.parent / "invalid.yml"
+        bad_wf.write_bytes(b"\xff\xfe\x00\x00invalid-utf8")
+        doc_path = self.root / "docs" / "doc.md"
+        doc_path.parent.mkdir(parents=True, exist_ok=True)
+        doc_path.write_text("# Doc\n", encoding="utf-8")
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            updater._discover_known_shas(doc_path, "", root=self.root)
+
+        self.assertIn("WARNING: unable to read workflow", stderr.getvalue())
+        self.assertIn("invalid.yml", stderr.getvalue())
+
+    def test_discover_known_shas_climbs_without_root(self) -> None:
+        self.workflow.write_text(
+            f"uses: fullsend-ai/fullsend/.github/workflows/reusable-ci.yml@{'c' * 40}\n",
+            encoding="utf-8",
+        )
+        nested_doc = self.root / "docs" / "sub" / "deep" / "doc.md"
+        nested_doc.parent.mkdir(parents=True, exist_ok=True)
+        nested_doc.write_text("# Doc\n", encoding="utf-8")
+
+        discovered = updater._discover_known_shas(nested_doc, "", root=None)
+        self.assertIn("c" * 40, discovered)
+
+    def test_update_doc_file_resyncs_inline_pin_wrapped_across_multiple_lines(
+        self,
+    ) -> None:
+        fullsend_old_sha = (
+            "3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74"  # pragma: allowlist secret
+        )
+        workflow_sha = "f" * 40
+        doc_path = self.root / "docs" / "doc.md"
+        doc_path.parent.mkdir(parents=True, exist_ok=True)
+        doc_path.write_text(
+            "Call `fullsend-ai/fullsend/.github/workflows/reusable-dispatch.yml`\n"
+            "with custom parameters configured for coordinator execution across multiple lines at\n"
+            f"`{fullsend_old_sha}` (v0.45.0), using its supported custom poller.\n",
+            encoding="utf-8",
+        )
+
+        plan = updater.update_doc_file(doc_path, "v1.2.3", workflow_sha)
+
+        self.assertIsNotNone(plan)
+        assert plan is not None
+        updated = plan.updated.decode("utf-8")
+        self.assertIn(f"`{workflow_sha}` (v1.2.3)", updated)
+        self.assertNotIn(fullsend_old_sha, updated)
+
+    def test_update_doc_file_ignores_inline_pin_with_context_in_different_paragraph(
+        self,
+    ) -> None:
+        sha = "e" * 40
+        doc_path = self.root / "docs" / "doc.md"
+        doc_path.parent.mkdir(parents=True, exist_ok=True)
+        doc_path.write_text(
+            "First paragraph references `fullsend-ai/fullsend` workflows.\n\n"
+            f"Second paragraph mentions unrelated pin `{sha}` (v1.0.0).\n",
+            encoding="utf-8",
+        )
+
+        plan = updater.update_doc_file(doc_path, "v1.2.3", "f" * 40)
+        self.assertIsNone(plan)
 
     def test_build_parser_description_matches_module_docstring(self) -> None:
         parser = updater.build_parser()

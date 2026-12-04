@@ -165,7 +165,9 @@ local interpreter does not provide PyYAML.
 The pin updater's `--check` verifies commit SHA and release tag pins only;
 it cannot detect prose references to removed, modified, or added workflow
 parameters (such as `install_mode` in `docs/architecture/ProtoBotV2.md`
-Appendix C). In addition, source-code blob permalinks (e.g. under `/internal/`
+Appendix C). Inline commit pins are detected when preceded by Fullsend
+context within the enclosing paragraph (bounded by blank lines and sentence
+boundaries). In addition, source-code blob permalinks (e.g. under `/internal/`
 with line-number anchors) are intentionally excluded from automatic rewriting
 because referenced line ranges frequently shift across releases.
 

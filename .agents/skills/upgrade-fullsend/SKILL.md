@@ -181,43 +181,36 @@ presence/update metadata only. Stop on a failed write.
 
 ## Step 5: Update repository pins
 
-Run the pin updater using Step 3's paths (`--write` is required on every
-upgrade, and the default is a dry run):
+Run the updater using Step 3's paths (`--write` is required every
+upgrade; default is a dry run):
 
 ```bash
 python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT"
 ```
 
-Review the plan, then apply it:
+Review the plan, then apply:
 
 ```bash
 python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT" --write
 ```
 
-When `.fullsend` exists, `--write` also runs `fullsend lock --all --update` to
-re-pin inherited base scripts (issue #646). If `fullsend` is missing, times
-out, or fails, the updater exits `2` without rolling back written pin files.
+When `.fullsend` exists, `--write` also runs `fullsend lock --all --update`,
+re-pinning inherited base scripts (issue #646). If `fullsend` is missing, times
+out, or fails, the updater exits `2` without rolling back pin files.
 Fix `fullsend` and rerun, or pass `--lock-timeout <seconds>`,
-`--fullsend-bin`, or `--skip-lock-refresh` (valid only when no `base:`
+`--fullsend-bin`, or `--skip-lock-refresh` (only when no `base:`
 changed).
 
-Use `--check` in CI to report stale pins without writing:
+Use `--check` to flag stale pins without writing:
 
 ```bash
 python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT" --check
 ```
 
-These invocations also resync the same commit/tag in `*.md` files under
-`docs/`, when present, keeping docs like `docs/architecture/ProtoBotV2.md`
-Appendix C current; `--check` reports stale doc references like any other pin.
-The updater synchronizes Fullsend workflow blob permalinks (under
-`/.github/workflows/`) and inline workflow pin references; non-workflow source
-permalinks (such as `/internal/...` with line-range anchors) are deliberately not
-rewritten automatically because line anchors shift across releases, and should
-be audited manually.
+`docs/` Markdown pins resync too; `--check` covers them.
 
 Pass `--harness-file`, `--workflow-file`, or `--doc-file` only for
 non-default paths. Default discovery confines files to `--root` and rejects
@@ -226,7 +219,7 @@ symlink escapes. Invalid releases, read errors, and resolution failures exit
 transaction.
 
 Reusable-workflow pins match when both the 40-character SHA and release tag
-match. Quoted references retain their quotes with the tag comment outside the
+match. Quoted references retain quotes; the tag comment stays outside the
 scalar, preserving any separator or adding ` # `.
 
 The same `--write` run rewrites standalone harness `image:` digests and
@@ -242,8 +235,8 @@ harness file bytes.
 
 On ProtoBot, also compare `FULLSEND_PRE_COMMIT_VERSION` in
 `scripts/lint.py` with `PRECOMMIT_VERSION` in the target release's
-`images/sandbox/Containerfile`, and update `FULLSEND_PRE_COMMIT_VERSION` when
-they differ.
+`images/sandbox/Containerfile`; update it when they
+differ.
 
 ## Step 6: Verify and document the upgrade
 

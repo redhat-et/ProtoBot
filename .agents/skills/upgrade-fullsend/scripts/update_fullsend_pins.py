@@ -74,6 +74,7 @@ DOC_INLINE_SHA_PATTERN = re.compile(
 DOC_INLINE_CONTEXT_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_.-])fullsend-ai/fullsend(?![A-Za-z0-9_.-])"
 )
+PARAGRAPH_BOUNDARY_PATTERN = re.compile(r"\r?\n[ \t]*\r?\n")
 
 NETWORK_READ_DEADLINE_SECONDS = 30
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -618,6 +619,7 @@ def _discover_known_shas(path: Path, text: str, root: Path | None = None) -> set
     try:
         current = path.parent.resolve()
         resolved_root = root.resolve() if root is not None else None
+        depth = 0
         while True:
             if resolved_root is not None and not current.is_relative_to(resolved_root):
                 break
@@ -628,19 +630,27 @@ def _discover_known_shas(path: Path, text: str, root: Path | None = None) -> set
                         _, wf_text = read_utf8(wf)
                         for match in WORKFLOW_PIN_PATTERN.finditer(wf_text):
                             shas.add(match.group("sha").lower())
-                    except (OSError, UpdateError):
-                        pass
+                    except (OSError, UpdateError) as exc:
+                        print(
+                            f"WARNING: unable to read workflow {wf} during known-SHA discovery: {exc}",
+                            file=sys.stderr,
+                        )
                 break
             if resolved_root is not None:
                 if current == resolved_root:
                     break
             else:
-                break
+                depth += 1
+                if depth >= 5:
+                    break
             if current.parent == current:
                 break
             current = current.parent
-    except OSError:
-        pass
+    except OSError as exc:
+        print(
+            f"WARNING: directory traversal error during known-SHA discovery from {path}: {exc}",
+            file=sys.stderr,
+        )
     return shas
 
 
@@ -649,22 +659,20 @@ def _has_fullsend_context(
     match_start: int,
     known_shas: set[str] | None = None,
 ) -> bool:
-    """Return True if match_start is preceded by Fullsend context on the same or preceding line.
+    """Return True if match_start is preceded by Fullsend context in the same paragraph.
 
     Disambiguates candidate pins in the contextual window by:
     - Requiring preceding Fullsend context with no intervening sentence boundaries.
     - If multiple candidate pins exist in the window, resolving by known Fullsend
       workflow commit lineage, closer context mentions, or explicit unrelated-tool markers.
     """
-    line_start = text.rfind("\n", 0, match_start)
-    if line_start == -1:
-        window_start = 0
-    else:
-        prev_line_start = text.rfind("\n", 0, line_start)
-        window_start = 0 if prev_line_start == -1 else prev_line_start + 1
+    prev_blank = -1
+    for m in PARAGRAPH_BOUNDARY_PATTERN.finditer(text[:match_start]):
+        prev_blank = m.end()
+    window_start = 0 if prev_blank == -1 else prev_blank
 
-    line_end = text.find("\n", match_start)
-    window_end = len(text) if line_end == -1 else line_end
+    next_blank = PARAGRAPH_BOUNDARY_PATTERN.search(text[match_start:])
+    window_end = len(text) if next_blank is None else match_start + next_blank.start()
 
     window_before_match = text[window_start:match_start]
     context_matches = list(DOC_INLINE_CONTEXT_PATTERN.finditer(window_before_match))
@@ -759,11 +767,11 @@ def update_doc_file(
     Matches two forms: ``fullsend-ai/fullsend`` workflow-file blob permalinks
     (under ``/.github/workflows/``), whose commit SHA segment is replaced in
     isolation, and inline code-span commit SHAs immediately followed by a
-    parenthesized release tag (for example `` `<sha>` (vX.Y.Z) ``) when preceded
-    by a Fullsend reference on the same or preceding line, whose SHA and tag are
-    both replaced together. Permalinks to source code files (e.g. under
-    ``/internal/``) are left untouched. A doc with no matching references is left
-    untouched; docs are optional.
+    parenthesized release tag (for example ``<sha> (vX.Y.Z)``) when preceded
+    by a Fullsend reference in the same paragraph, whose SHA and tag are both
+    replaced together. Permalinks to source code files (e.g. under ``/internal/``)
+    are left untouched. A doc with no matching references is left untouched;
+    docs are optional.
     """
     original, text = read_utf8(path)
     updated_text = text
@@ -989,9 +997,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             if plan is not None:
                 plans.append(plan)
 
+        known_workflow_shas: set[str] = set()
         for path in workflow_files:
             _, text = read_utf8(path)
-            workflow_match_count += len(list(WORKFLOW_PIN_PATTERN.finditer(text)))
+            matches = list(WORKFLOW_PIN_PATTERN.finditer(text))
+            workflow_match_count += len(matches)
+            for match in matches:
+                known_workflow_shas.add(match.group("sha").lower())
 
         if harness_match_count == 0:
             raise UpdateError(
@@ -1003,17 +1015,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
         workflow_sha = resolve_workflow_sha(version, args.timeout)
-        known_workflow_shas: set[str] = set()
         for path in workflow_files:
             plan = update_workflow_file(path, version, workflow_sha)
             if plan is not None:
                 plans.append(plan)
-            try:
-                _, text = read_utf8(path)
-                for match in WORKFLOW_PIN_PATTERN.finditer(text):
-                    known_workflow_shas.add(match.group("sha").lower())
-            except OSError:
-                pass
 
         doc_files = discover_targets(root, args.doc_file, "doc")
         for path in doc_files:
