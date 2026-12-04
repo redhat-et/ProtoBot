@@ -64,6 +64,18 @@ Rules (ADR-0005):
   ``Path.glob``/``rglob`` also tolerate a ``case_sensitive`` keyword,
   which does not change the pattern. A computed pattern, an
   unrecognized keyword, and the ``types:`` filters, are not evaluated.
+* A hook running a ``scripts/test_*.py`` module with a hook-level
+  ``files:`` regex must not list a ``scripts/*.py`` file the entry
+  script neither imports nor exercises (issue #731, Rule 2 from
+  issue #687). A listed script is related when the entry script
+  imports it (directly or transitively), when a directory scan in the
+  entry script requires it (the rule above), when it is declared in the
+  entry module's ``COVERS`` tuple, or when it belongs to a shared
+  helper cluster the entry script reaches (``HELPER_CONSUMERS``); a
+  required script's companion test script is related alongside it.
+  Candidate checks inspect top-level ``scripts/*.py`` files. A hook
+  with no hook-level ``files:`` key, or with ``always_run: true``, is
+  exempt: neither names a specific script at the hook level.
 
 PyYAML is used because this script runs only in CI, where the rehearsal
 environment installs it; the script is not itself a gate hook.
@@ -104,6 +116,33 @@ THIRD_PARTY_FIX = (
 # redirection, substitution, and expansion; upgrade to a shell tokenizer
 # if an entry ever needs a quoted operator character.
 SHELL_METACHARACTERS = frozenset("&|;><`$\n\r")
+# ADR-0005 Rule 2 (issue #731, following #687/#690): a shared helper
+# reached only through a function-scoped import -- guarded, per
+# ADR-0005, because the helper resolves differently when the module is
+# reached as ``scripts.<name>`` rather than run directly -- is invisible
+# to the module-scope import scan that `_scan_entry_imports` performs.
+# Each entry names one such helper's repository-relative path and the
+# scripts that import it this way. A test hook whose scan reaches any
+# member of a cluster may legitimately trigger on every other member.
+# Keep this allowlist small; document additions in the ADR-0005
+# amendment.
+HELPER_CONSUMERS: dict[str, frozenset[str]] = {
+    "scripts/ci.py": frozenset(
+        {
+            "scripts/check_harness_integrity.py",
+            "scripts/lint.py",
+            "scripts/check_spec_validator.py",
+        }
+    ),
+    "scripts/git_base.py": frozenset(
+        {
+            "scripts/check_adr_amendments.py",
+            "scripts/check_spec_validator.py",
+            "scripts/check_baseline_ratchet.py",
+        }
+    ),
+    "scripts/markdown_fence.py": frozenset({"scripts/check_validator_spec_parity.py"}),
+}
 
 
 @dataclass
@@ -445,14 +484,17 @@ def _check_entry_script(
     ]
 
 
-def _import_diagnostics(script: str, tree: ast.Module, repo_root: Path) -> list[str]:
-    """Return every import violation reachable from *script*.
+def _scan_entry_imports(script: str, tree: ast.Module, repo_root: Path) -> ScanState:
+    """Scan every import reachable from *script* and return the scan state.
 
     The entry script is inspected at any nesting depth, so imports
     nested in functions count. Repository files that any import loads
     are parsed and inspected for their module-scope imports with the
-    same rules. The visited set holds repository-file paths, so each
-    file is inspected once and the recursion stays bounded.
+    same rules. ``state.visited`` holds the entry script and every
+    repository file an import reaches, so each file is inspected once
+    and the recursion stays bounded; the trigger-precision check
+    (issue #731) reuses this set to find a test hook's dependencies
+    without re-running the scan.
     """
     entry = ScanFrame(
         file=script,
@@ -461,7 +503,12 @@ def _import_diagnostics(script: str, tree: ast.Module, repo_root: Path) -> list[
     )
     state = ScanState(repo_root=repo_root, visited={script}, diagnostics=[])
     _scan_imports(_all_imports(tree), (entry,), state)
-    return state.diagnostics
+    return state
+
+
+def _import_diagnostics(script: str, tree: ast.Module, repo_root: Path) -> list[str]:
+    """Return every import violation reachable from *script*."""
+    return _scan_entry_imports(script, tree, repo_root).diagnostics
 
 
 def _scan_imports(
@@ -1314,6 +1361,28 @@ def _selection_patterns(
     return includes, excludes, None
 
 
+def _resolve_glob_files(
+    repo_root: Path, directory: str, glob_pattern: str
+) -> list[str]:
+    """Return sorted repo-relative files matching a glob pattern."""
+    try:
+        matches = sorted(
+            (repo_root / directory).glob(glob_pattern),
+            key=lambda path: path.as_posix(),
+        )
+    except (OSError, ValueError, NotImplementedError):
+        return []
+    files: list[str] = []
+    for match in matches:
+        if not match.is_file():
+            continue
+        try:
+            files.append(match.relative_to(repo_root).as_posix())
+        except ValueError:
+            continue
+    return files
+
+
 def _unmatched_scanned_files(
     repo_root: Path,
     directory: str,
@@ -1322,21 +1391,8 @@ def _unmatched_scanned_files(
 ) -> list[str]:
     """Return the files a glob selects that the hook's selection skips."""
     includes, excludes = selection
-    try:
-        matches = sorted(
-            (repo_root / directory).glob(glob_pattern),
-            key=lambda path: path.as_posix(),
-        )
-    except (OSError, ValueError, NotImplementedError):
-        return []
     unmatched: list[str] = []
-    for match in matches:
-        if not match.is_file():
-            continue
-        try:
-            relative = match.relative_to(repo_root).as_posix()
-        except ValueError:
-            continue
+    for relative in _resolve_glob_files(repo_root, directory, glob_pattern):
         included = all(pattern.search(relative) for pattern in includes)
         excluded = any(pattern.search(relative) for pattern in excludes)
         if not included or excluded:
@@ -1410,6 +1466,147 @@ def _check_file_triggers(
     return diagnostics
 
 
+def _glob_scan_files(repo_root: Path, directory: str, glob_pattern: str) -> set[str]:
+    """Return the repo-relative files one directory glob scan selects.
+
+    Unlike ``_unmatched_scanned_files``, every selected file is
+    returned: the trigger-precision check (Rule 2) adds the whole set
+    to a hook's required triggers instead of comparing it against the
+    hook's selection.
+    """
+    return set(_resolve_glob_files(repo_root, directory, glob_pattern))
+
+
+def _module_covers(tree: ast.Module) -> set[str]:
+    """Return repository-relative paths declared in module-level COVERS."""
+    covered: set[str] = set()
+    for statement in tree.body:
+        value = None
+        if (
+            isinstance(statement, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "COVERS"
+                for target in statement.targets
+            )
+        ) or (
+            isinstance(statement, ast.AnnAssign)
+            and isinstance(statement.target, ast.Name)
+            and statement.target.id == "COVERS"
+        ):
+            value = statement.value
+        if value is None:
+            continue
+        if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
+            for element in value.elts:
+                if isinstance(element, ast.Constant) and isinstance(element.value, str):
+                    covered.add(element.value)
+        elif isinstance(value, ast.Constant) and isinstance(value.value, str):
+            covered.add(value.value)
+    return covered
+
+
+def _is_test_script(script: str) -> bool:
+    """Return True when *script* names a ``scripts/test_NAME.py`` module."""
+    return script.rsplit("/", 1)[-1].startswith("test_")
+
+
+def _required_trigger_scripts(
+    script: str,
+    tree: ast.Module,
+    repo_root: Path,
+) -> set[str]:
+    """Return the scripts/*.py files one test hook may legitimately trigger on.
+
+    ADR-0005 Rule 2 (issue #731): a test hook's effective trigger must
+    name only a script the entry script imports directly or
+    transitively (``_scan_entry_imports``), a script a directory scan
+    in the entry script requires (ADR-0005 Rule 1,
+    ``_scripts_scan_patterns``), a script declared in the entry
+    module's ``COVERS`` tuple, or a declared consumer of a shared
+    helper the entry script reaches (``HELPER_CONSUMERS``). A required
+    script's own companion test script (``_companion_test_script``) is
+    required alongside it, so a hook may trigger on a checker and its
+    test together.
+    """
+    dependencies = _scan_entry_imports(script, tree, repo_root).visited
+    required = set(dependencies)
+    for helper, consumers in HELPER_CONSUMERS.items():
+        cluster = {helper, *consumers}
+        if dependencies & cluster:
+            required |= cluster
+    for directory, glob_pattern in _scripts_scan_patterns(tree, script):
+        required |= _glob_scan_files(repo_root, directory, glob_pattern)
+    required |= _module_covers(tree)
+    for member in list(required):
+        if not _is_test_script(member):
+            required.add(_companion_test_script(member))
+    return required
+
+
+def _trigger_precision_message(script: str, unrelated: list[str]) -> str:
+    """Return the diagnostic for a test hook's unrelated trigger scripts."""
+    shown = ", ".join(f'"{name}"' for name in unrelated[:3])
+    if len(unrelated) > 3:
+        shown += f", and {len(unrelated) - 3} more"
+    return (
+        f'the files: trigger also matches {shown}, which "{script}" '
+        "neither imports nor exercises; narrow files: to the related "
+        "scripts, or declare the relationship in COVERS "
+        "(ADR-0005)"
+    )
+
+
+def _check_trigger_precision(
+    hook: object,
+    config: dict[str, object],
+    subject: str,
+    display: str,
+    repo_root: Path,
+) -> list[str]:
+    """Require a test hook's files: trigger to name only related scripts.
+
+    ADR-0005 Rule 2 (issue #731, following #687/#690): a hook whose
+    entry runs a ``scripts/test_*.py`` module and sets a hook-level
+    ``files:`` regex must not list a ``scripts/*.py`` file the entry
+    script neither imports nor exercises (``_required_trigger_scripts``).
+    An unrelated trigger makes pre-commit run the hook on commits that
+    cannot affect its outcome (issue #673). Candidate checks inspect
+    top-level ``scripts/*.py`` files. A hook with no hook-level
+    ``files:`` key names no specific script at the hook level, so this
+    rule does not apply; ``always_run: true`` likewise runs with no file
+    match.
+    """
+    script = _hook_entry_script(hook)
+    if script is None or not isinstance(hook, dict) or not _is_test_script(script):
+        return []
+    if hook.get("always_run") is True:
+        return []
+    if not isinstance(hook.get("files"), str):
+        return []
+    path = repo_root / script
+    if not _is_inside_scripts(path, repo_root):
+        return []
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, SyntaxError):
+        return []
+    includes, excludes, error = _selection_patterns(hook, config)
+    if error is not None:
+        return []
+    required = _required_trigger_scripts(script, tree, repo_root)
+    unrelated: list[str] = []
+    for relative in _resolve_glob_files(repo_root, SCRIPTS_DIRECTORY, "*.py"):
+        if relative in required:
+            continue
+        included = all(pattern.search(relative) for pattern in includes)
+        excluded = any(pattern.search(relative) for pattern in excludes)
+        if included and not excluded:
+            unrelated.append(relative)
+    if not unrelated:
+        return []
+    return [_violation(display, subject, _trigger_precision_message(script, unrelated))]
+
+
 def check_config(config_path: Path, repo_root: Path = REPO_ROOT) -> GateReport:
     """Check one gate configuration file against the gate invariant.
 
@@ -1442,6 +1639,9 @@ def check_config(config_path: Path, repo_root: Path = REPO_ROOT) -> GateReport:
         diagnostics.extend(_check_hook(hook, subject, display, repo_root))
         diagnostics.extend(
             _check_file_triggers(hook, data, subject, display, repo_root)
+        )
+        diagnostics.extend(
+            _check_trigger_precision(hook, data, subject, display, repo_root)
         )
         script = _system_script(hook)
         if script is not None:

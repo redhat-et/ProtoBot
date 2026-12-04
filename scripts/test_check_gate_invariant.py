@@ -198,6 +198,13 @@ OUTSIDE_MODULE_GLOB_SCRIPT_SOURCE = (
     "import glob\n"
     'MATCHES = glob.glob("docs/*.md")\n'
 )
+WIDGET_HELPER_IMPORT_SCRIPT_SOURCE = (
+    "from __future__ import annotations\n"
+    "if __package__:\n"
+    "    from scripts import widget_helper\n"
+    "else:\n"
+    "    import widget_helper\n"
+)
 
 
 def scanner_hook(files: str | None = None, extra: str = "") -> str:
@@ -209,6 +216,25 @@ def scanner_hook(files: str | None = None, extra: str = "") -> str:
     block = (
         "      - id: test-scanner\n"
         "        entry: python3 scripts/test_scanner.py\n"
+        "        language: system\n"
+        "        pass_filenames: false\n"
+    )
+    if files is not None:
+        block += f"        files: '{files}'\n"
+    return block + extra
+
+
+def widget_test_hook(files: str | None = None, extra: str = "") -> str:
+    """Return one system hook running ``scripts/test_widget.py``.
+
+    *extra* is appended verbatim for hook-level keys such as
+    ``always_run:``. Mirrors ``scanner_hook``, naming the entry script
+    ``test_widget.py`` so the trigger-precision tests (Rule 2, issue
+    #731) do not collide with the Rule 1 scanner fixtures above.
+    """
+    block = (
+        "      - id: test-widget\n"
+        "        entry: python3 scripts/test_widget.py\n"
         "        language: system\n"
         "        pass_filenames: false\n"
     )
@@ -1279,6 +1305,171 @@ class CheckConfigTests(unittest.TestCase):
             "scripts/test_scanner.py", UNSUPPORTED_GLOB_KEYWORD_SCRIPT_SOURCE
         )
         self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_trigger_precision_rejects_unimported_unrelated_script(self) -> None:
+        """Reject a files: trigger naming a script the entry never imports."""
+        self.write_config(
+            gate_config(widget_test_hook(r"^scripts/(test_widget|unrelated)\.py$"))
+        )
+        self.write_script("scripts/test_widget.py", STDLIB_SCRIPT_SOURCE)
+        self.write_script("scripts/unrelated.py", STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("test-widget", diagnostics[0])
+        self.assertIn("scripts/unrelated.py", diagnostics[0])
+
+    def test_trigger_precision_accepts_directly_imported_script(self) -> None:
+        """Accept a files: trigger naming a script the entry imports."""
+        self.write_config(
+            gate_config(widget_test_hook(r"^scripts/(test_widget|widget_helper)\.py$"))
+        )
+        self.write_script("scripts/test_widget.py", WIDGET_HELPER_IMPORT_SCRIPT_SOURCE)
+        self.write_script("scripts/widget_helper.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_trigger_precision_accepts_script_exercised_through_copied_path(
+        self,
+    ) -> None:
+        """Accept a script exercised through a copied path via COVERS.
+
+        When a test script exercises another script without importing
+        it directly -- for example by copying it into a test fixture
+        checkout or running it through a subprocess or shell wrapper --
+        a module-level ``COVERS`` tuple declares the relationship so
+        Rule 2 accepts the trigger (issue #731).
+        """
+        self.write_config(
+            gate_config(widget_test_hook(r"^scripts/(test_widget|exercised_tool)\.py$"))
+        )
+        self.write_script(
+            "scripts/test_widget.py",
+            (
+                "from __future__ import annotations\n"
+                'COVERS = ("scripts/exercised_tool.py",)\n'
+            ),
+        )
+        self.write_script("scripts/exercised_tool.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_trigger_precision_accepts_declared_helper_consumer(self) -> None:
+        """Accept a known consumer of a shared helper the entry imports.
+
+        ``scripts/git_base.py`` is a ``HELPER_CONSUMERS`` key naming
+        ``scripts/check_adr_amendments.py`` as a declared consumer
+        (ADR-0005 Rule 2): a test hook for ``git_base.py`` may legitimately
+        trigger on that consumer and its companion test, even though
+        neither is imported by the test module itself.
+        """
+        hook = (
+            "      - id: test-git-base\n"
+            "        entry: python3 scripts/test_git_base.py\n"
+            "        language: system\n"
+            "        pass_filenames: false\n"
+            "        files: '^scripts/(git_base|test_git_base|check_adr_amendments"
+            "|test_check_adr_amendments)\\.py$'\n"
+        )
+        self.write_config(gate_config(hook))
+        self.write_script(
+            "scripts/test_git_base.py",
+            (
+                "from __future__ import annotations\n"
+                "if __package__:\n"
+                "    from scripts import git_base\n"
+                "else:\n"
+                "    import git_base\n"
+            ),
+        )
+        self.write_script("scripts/git_base.py", STDLIB_SCRIPT_SOURCE)
+        self.write_script("scripts/check_adr_amendments.py", STDLIB_SCRIPT_SOURCE)
+        self.write_script("scripts/test_check_adr_amendments.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_trigger_precision_still_rejects_script_outside_the_cluster(self) -> None:
+        """Reject an unrelated script even when a declared cluster also matches."""
+        hook = (
+            "      - id: test-git-base\n"
+            "        entry: python3 scripts/test_git_base.py\n"
+            "        language: system\n"
+            "        pass_filenames: false\n"
+            "        files: '^scripts/(git_base|test_git_base|check_adr_amendments"
+            "|test_check_adr_amendments|unrelated)\\.py$'\n"
+        )
+        self.write_config(gate_config(hook))
+        self.write_script(
+            "scripts/test_git_base.py",
+            (
+                "from __future__ import annotations\n"
+                "if __package__:\n"
+                "    from scripts import git_base\n"
+                "else:\n"
+                "    import git_base\n"
+            ),
+        )
+        self.write_script("scripts/git_base.py", STDLIB_SCRIPT_SOURCE)
+        self.write_script("scripts/check_adr_amendments.py", STDLIB_SCRIPT_SOURCE)
+        self.write_script("scripts/test_check_adr_amendments.py", STDLIB_SCRIPT_SOURCE)
+        self.write_script("scripts/unrelated.py", STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("test-git-base", diagnostics[0])
+        self.assertIn("scripts/unrelated.py", diagnostics[0])
+
+    def test_trigger_precision_ignores_scan_required_scripts(self) -> None:
+        """Accept a broad trigger a directory scan already requires (Rule 1)."""
+        self.write_config(gate_config(scanner_hook(r"^scripts/[^/]+\.py$")))
+        self.write_script("scripts/test_scanner.py", SCANNING_SCRIPT_SOURCE)
+        self.write_script("scripts/unimported_helper.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_trigger_precision_skips_hooks_without_hook_level_files(self) -> None:
+        """Exempt a hook with no hook-level files: key from Rule 2.
+
+        A missing ``files:`` key matches every path (ADR-0005 Rule 1),
+        but it names no specific script, so Rule 2 has nothing to judge.
+        """
+        self.write_config(gate_config(widget_test_hook()))
+        self.write_script("scripts/test_widget.py", STDLIB_SCRIPT_SOURCE)
+        self.write_script("scripts/unrelated.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_trigger_precision_skips_always_run_hooks(self) -> None:
+        """Exempt an always_run: true hook from Rule 2."""
+        self.write_config(
+            gate_config(
+                widget_test_hook(
+                    r"^scripts/(test_widget|unrelated)\.py$",
+                    "        always_run: true\n",
+                )
+            )
+        )
+        self.write_script("scripts/test_widget.py", STDLIB_SCRIPT_SOURCE)
+        self.write_script("scripts/unrelated.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_trigger_precision_ignores_non_test_entry_scripts(self) -> None:
+        """Exempt a hook whose entry is not a ``test_*.py`` module from Rule 2."""
+        hook = (
+            "      - id: widget-tool\n"
+            "        entry: python3 scripts/widget_tool.py\n"
+            "        language: system\n"
+            "        pass_filenames: false\n"
+            "        files: '^scripts/(widget_tool|unrelated)\\.py$'\n"
+        )
+        self.write_config(gate_config(hook))
+        self.write_script("scripts/widget_tool.py", STDLIB_SCRIPT_SOURCE)
+        self.write_script("scripts/unrelated.py", STDLIB_SCRIPT_SOURCE)
 
         self.assertEqual([], self.run_checker().diagnostics)
 

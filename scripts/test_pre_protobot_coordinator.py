@@ -32,6 +32,8 @@ SCRIPT = REPO_ROOT / ".fullsend" / "scripts" / "pre-protobot-coordinator.sh"
 VERIFY_HARNESS_DIGEST = REPO_ROOT / "scripts" / "verify_harness_digest.py"
 VERIFY_EVIDENCE_ARTIFACT = REPO_ROOT / "scripts" / "verify_evidence_artifact.py"
 
+COVERS = ("scripts/verify_evidence_artifact.py",)
+
 REPO_SLUG = "octo/example"
 STATUS_ISSUE = "705"
 COMMIT_SHA = "c" * 40
