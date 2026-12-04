@@ -201,8 +201,7 @@ def check(repo_root: Path = REPO_ROOT, env: dict[str, str] | None = None) -> int
                 )
             else:
                 print(
-                    f"comparison base {base} equals HEAD; "
-                    "refusing to compare the working tree with itself in CI",
+                    git_base.self_comparison_message(f"comparison base {base}"),
                     file=sys.stderr,
                 )
             return 1

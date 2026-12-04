@@ -57,14 +57,18 @@ class TaskError(Exception):
     """A configuration or environment problem that prevents a task."""
 
 
-def comparison_base(environ: Mapping[str, str] | None = None) -> str:
-    """Return the comparison base for the split gate, or raise.
+def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool]:
+    """Return ``(base, is_head)`` for the split gate, or raise.
 
     The explicit split-gate override wins, then the workflow's
     ``GITHUB_BASE_SHA``. Outside CI the shared resolver supplies a
     default. Nothing resolving is a failure: a silent self-comparison
     would select the implementation profile regardless of the diff.
     In CI a base equal to HEAD is a failure for the same reason.
+
+    ``is_head`` is returned alongside *base* so ``split_gate_command``
+    reuses it instead of re-deriving the same equality with its own
+    ``git_commit_sha`` calls.
     """
     env = os.environ if environ is None else environ
     base = ""
@@ -73,8 +77,9 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> str:
         if value:
             base = value
             break
+    is_head: bool | None = None
     if not base and not ci_is_enabled(env):
-        resolved, _is_head = git_base.resolve_comparison_base(REPO_ROOT, env=dict(env))
+        resolved, is_head = git_base.resolve_comparison_base(REPO_ROOT, env=dict(env))
         base = resolved or ""
     if not base:
         raise TaskError(
@@ -82,22 +87,29 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> str:
             f"{SPLIT_GATE_BASE_ENV} or {GITHUB_BASE_ENV}, or run outside CI "
             "where a default branch resolves"
         )
-    if ci_is_enabled(env) and is_self_comparison(base):
-        raise TaskError(
-            "the comparison base equals HEAD; refusing to compare the working tree "
-            "with itself in CI"
+    if is_head is None:
+        is_head = _is_self_comparison(base)
+    try:
+        git_base.reject_self_comparison(
+            REPO_ROOT,
+            base,
+            is_head=is_head,
+            is_ci=ci_is_enabled(env),
+            label="the comparison base",
         )
-    return base
+    except git_base.SelfComparisonError as error:
+        raise TaskError(str(error)) from error
+    return base, is_head
 
 
-def is_self_comparison(base: str) -> bool:
+def _is_self_comparison(base: str) -> bool:
     """Return whether *base* resolves to the same commit as HEAD."""
     base_commit = git_base.git_commit_sha(REPO_ROOT, base)
     head_commit = git_base.git_commit_sha(REPO_ROOT, "HEAD")
     return base_commit is not None and base_commit == head_commit
 
 
-def split_gate_command(base: str) -> list[str]:
+def split_gate_command(base: str, is_head: bool) -> list[str]:
     """Return the split-gate command for *base*."""
     command = [
         "go",
@@ -109,19 +121,19 @@ def split_gate_command(base: str) -> list[str]:
         "--base",
         base,
     ]
-    if is_self_comparison(base):
+    if is_head:
         command.append("--allow-self-comparison")
     return command
 
 
 def _run_split_gate(
-    base: str, environ: Mapping[str, str]
+    base: str, is_head: bool, environ: Mapping[str, str]
 ) -> subprocess.CompletedProcess[str]:
     """Run the split-gate CLI and capture its JSON output."""
     env = dict(environ)
     env["GOWORK"] = "off"
     return subprocess.run(
-        split_gate_command(base),
+        split_gate_command(base, is_head),
         cwd=str(VALIDATOR_MODULE),
         env=env,
         capture_output=True,
@@ -195,8 +207,8 @@ def format_classification(document: Mapping) -> str:
 
 def classify(environ, stdout, stderr) -> int:
     """Print the changed paths grouped by taxonomy class."""
-    base = comparison_base(environ)
-    result = _run_split_gate(base, environ)
+    base, is_head = comparison_base(environ)
+    result = _run_split_gate(base, is_head, environ)
     _forward_diagnostics(stderr, result)
     document = _decode(result)
     stdout.write(format_classification(document))
@@ -209,8 +221,8 @@ def classify(environ, stdout, stderr) -> int:
 
 def profile(environ, stdout, stderr) -> int:
     """Print and publish the selected check profile."""
-    base = comparison_base(environ)
-    result = _run_split_gate(base, environ)
+    base, is_head = comparison_base(environ)
+    result = _run_split_gate(base, is_head, environ)
     _forward_diagnostics(stderr, result)
     document = _decode(result)
     if document.get("mixed"):

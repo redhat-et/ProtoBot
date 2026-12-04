@@ -506,5 +506,89 @@ class CiMissingBaseMessageTests(unittest.TestCase):
         self.assertNotIn("fetch", message.casefold())
 
 
+@unittest.skipUnless(shutil.which("git"), "git required")
+class RejectSelfComparisonTests(unittest.TestCase):
+    """Exercise the shared self-comparison guard."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self._git("init", "-q", "-b", "trunk")
+        self._git("config", "user.email", "test@example.com")
+        self._git("config", "user.name", "Test")
+        self._git("config", "commit.gpgsign", "false")
+        (self.root / "a.txt").write_text("a")
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "one")
+        self.head = self._git("rev-parse", "HEAD").stdout.strip()
+
+    def _git(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(self.root),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    def test_reject_self_comparison_in_ci(self) -> None:
+        """Raise when the comparison base resolves to HEAD in CI."""
+        head_sha = git_base.git_commit_sha(self.root, "HEAD")
+        with self.assertRaises(git_base.SelfComparisonError) as ctx:
+            git_base.reject_self_comparison(
+                self.root,
+                base=head_sha,
+                is_head=True,
+                is_ci=True,
+                label="comparison base",
+            )
+        self.assertIn(
+            "refusing to compare the working tree with itself", str(ctx.exception)
+        )
+        self.assertIn("comparison base equals HEAD", str(ctx.exception))
+
+    def test_reject_self_comparison_outside_ci_does_not_raise(self) -> None:
+        """Allow a self-comparison outside CI even when is_head is True."""
+        git_base.reject_self_comparison(
+            self.root,
+            base=self.head,
+            is_head=True,
+            is_ci=False,
+            label="comparison base",
+        )
+
+    def test_reject_self_comparison_defaults_is_ci_to_no_rejection(self) -> None:
+        """Treat an unspecified is_ci the same as False."""
+        git_base.reject_self_comparison(
+            self.root, base=self.head, is_head=True, label="comparison base"
+        )
+
+    def test_reject_self_comparison_computes_is_head_when_not_supplied(self) -> None:
+        """Compute the equality from *base* when is_head is not supplied."""
+        with self.assertRaises(git_base.SelfComparisonError):
+            git_base.reject_self_comparison(
+                self.root, base=self.head, is_ci=True, label="comparison base"
+            )
+
+    def test_reject_self_comparison_allows_a_different_base(self) -> None:
+        """Do not raise when the computed base differs from HEAD."""
+        (self.root / "b.txt").write_text("b")
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "two")
+        git_base.reject_self_comparison(
+            self.root, base=self.head, is_ci=True, label="comparison base"
+        )
+
+    def test_self_comparison_message_uses_the_label_verbatim(self) -> None:
+        """Build the standard diagnostic naming *label*."""
+        message = git_base.self_comparison_message("PULL_REQUEST_BASE_SHA")
+        self.assertEqual(
+            "PULL_REQUEST_BASE_SHA equals HEAD; refusing to compare the "
+            "working tree with itself in CI",
+            message,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
