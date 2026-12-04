@@ -80,18 +80,40 @@ class AggregateTests(unittest.TestCase):
         self.assertIn("::error::", stdout)
         self.assertIn("scm was failure", stdout)
 
-    def test_tag_push_allows_skipped_gate_jobs(self) -> None:
-        gate_skips = {job: "skipped" for job in aggregate.GATE_JOBS}
-        environ = _environ("", **gate_skips)
+    def test_tag_push_allows_skipped_split_gate(self) -> None:
+        environ = _environ("", **{"split-gate": "skipped"})
         environ["REF"] = "refs/tags/v1.0.0"
         environ["EVENT_NAME"] = "push"
         code, stdout = _evaluate(environ)
 
         self.assertEqual(0, code)
         self.assertIn("ALL REQUIRED JOBS PASSED", stdout)
-        self.assertIn("pre-commit: skipped (expected)", stdout)
-        self.assertIn("validator: skipped (expected)", stdout)
         self.assertIn("split-gate: skipped (expected)", stdout)
+        self.assertNotIn("pre-commit: skipped", stdout)
+        self.assertNotIn("validator: skipped", stdout)
+
+    def test_tag_push_expected_skips_are_split_gate_only(self) -> None:
+        skips = aggregate.expected_skips(
+            profile="",
+            ref="refs/tags/v1.0.0",
+            default_branch="main",
+            event="push",
+        )
+
+        self.assertEqual({"split-gate"}, skips)
+
+    def test_tag_push_rejects_a_skipped_pre_commit_or_validator(self) -> None:
+        for job in ("pre-commit", "validator"):
+            with self.subTest(job=job):
+                environ = _environ("", **{"split-gate": "skipped", job: "skipped"})
+                environ["REF"] = "refs/tags/v1.0.0"
+                environ["EVENT_NAME"] = "push"
+                code, stdout = _evaluate(environ)
+
+                self.assertEqual(1, code)
+                self.assertIn("::error::", stdout)
+                self.assertIn(f"{job} was skipped", stdout)
+                self.assertIn("split-gate: skipped (expected)", stdout)
 
     def test_workflow_dispatch_on_tag_rejects_skipped_gate_jobs(self) -> None:
         gate_skips = {job: "skipped" for job in aggregate.GATE_JOBS}
@@ -129,8 +151,7 @@ class AggregateTests(unittest.TestCase):
         self.assertIn("split-gate was skipped", stdout)
 
     def test_tag_push_rejects_a_skipped_build_job(self) -> None:
-        skips = {job: "skipped" for job in aggregate.GATE_JOBS}
-        skips["evidence"] = "skipped"
+        skips = {"split-gate": "skipped", "evidence": "skipped"}
         environ = _environ("", **skips)
         environ["REF"] = "refs/tags/v1.0.0"
         environ["EVENT_NAME"] = "push"
@@ -141,12 +162,7 @@ class AggregateTests(unittest.TestCase):
         self.assertIn("evidence was skipped", stdout)
 
     def test_tag_push_rejects_a_failed_gate_job(self) -> None:
-        gate_skips = {
-            "pre-commit": "skipped",
-            "validator": "skipped",
-            "split-gate": "failure",
-        }
-        environ = _environ("", **gate_skips)
+        environ = _environ("", **{"split-gate": "failure"})
         environ["REF"] = "refs/tags/v1.0.0"
         environ["EVENT_NAME"] = "push"
         code, stdout = _evaluate(environ)

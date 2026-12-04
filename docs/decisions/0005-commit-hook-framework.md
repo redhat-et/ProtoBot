@@ -1032,3 +1032,39 @@ Affected documents are `docs/architecture/git-integration.md`,
 `ci/README.md`, and this ADR. See
 [Git and Project-Repository Integration](../architecture/git-integration.md)
 for the updated gate and tag policy.
+
+## Amendment (December 2026, #694)
+
+**[Amended December 2026, #694]**
+
+Issue #694 updates the tag-push policy in the December 2026 (#679) amendment.
+The comparison-based gate (`pre-commit` and `validator`) now runs on a tag
+push. The policy for a push that creates a non-default branch stays unchanged.
+
+For a release tag (`v<major>.<minor>.<patch>`),
+`scripts/select_comparison_base.py` selects the highest ancestor release tag by
+version order. Both the validator and the baseline ratchet use that commit as
+the exact comparison base. When no previous release tag exists, or for a
+non-release tag, base selection uses the default-branch bootstrap. That
+bootstrap uses `HEAD^1` when the tagged commit is on the default branch, and
+otherwise uses the merge base with the default branch. Base selection fails
+closed when a previous release tag cannot resolve, or when release tags exist
+but none is an ancestor of the tagged commit. It also fails closed when the
+selected base equals the tagged commit, or when the bootstrap base cannot
+resolve.
+
+In `.github/workflows/ci-workflow.yaml`, `pre-commit` and `validator` skip only
+a push that creates a non-default branch, and both checkouts set
+`fetch-tags: true`. The `split-gate` job still skips a tag push, because a
+release-to-release diff is a mixed diff by construction and the split gate
+cannot classify it. `ci/aggregate.py` now expects only `split-gate` to skip on
+a tag push. This supersedes the #679 statements that base selection fails
+closed on a tag push and that `pre-commit` and `validator` skip tag pushes.
+
+Rationale: The tag run now certifies approved text and baselines against the
+prior release. CI no longer relies on the assumption that the tag points at a
+commit that passed the gate on the default branch.
+
+Updated documents are `docs/architecture/git-integration.md`
+([Gates and labels](../architecture/git-integration.md#gates-and-labels)),
+`ci/README.md`, `validator/README.md`, and this ADR.

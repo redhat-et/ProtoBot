@@ -29,12 +29,12 @@ permissions:
 jobs:
   pre-commit:
     name: Pre-commit checks
-    # The comparison-based gate does not run on a tag push or on a new
-    # non-default branch push. A tag has no comparison base. A new
-    # branch has no previous tip. A release tag must point at a
-    # commit that passed the gate on the default branch.
+    # The comparison-based gate does not run on a push that creates a
+    # non-default branch. A new branch has no previous tip. A tag push
+    # runs the gate: the base is the previous release tag, or the
+    # default-branch bootstrap base when no release tag exists.
     if: &comparison_gate_runs >-
-      !(github.event_name == 'push' && (github.ref_type == 'tag' || (github.event.before == '0000000000000000000000000000000000000000' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch))))
+      !(github.event_name == 'push' && github.ref_type == 'branch' && github.event.before == '0000000000000000000000000000000000000000' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
 
     steps:
@@ -46,6 +46,9 @@ jobs:
           submodules: recursive
           # Full history so the comparison base resolves locally.
           fetch-depth: 0
+          # Release tags resolve locally so the previous release
+          # tag can be selected on a tag push.
+          fetch-tags: true
 
       - name: Set up Go
         # The pre-commit job now runs the Go hooks through scripts/lint.py
@@ -199,8 +202,8 @@ jobs:
 
   validator:
     name: V2 specification validator
-    # The comparison-based gate does not run on a tag push or on a
-    # new non-default branch push. See the anchor on pre-commit.
+    # The comparison-based gate does not run on a new non-default
+    # branch push. See the anchor on pre-commit.
     if: *comparison_gate_runs
     runs-on: ubuntu-latest
 
@@ -212,6 +215,9 @@ jobs:
           persist-credentials: false
           # Full history so the comparison base resolves locally.
           fetch-depth: 0
+          # Release tags resolve locally so the previous release
+          # tag can be selected on a tag push.
+          fetch-tags: true
 
       - name: Set up Go
         # The shared module checks run in go-module-checks. The validator
@@ -230,9 +236,10 @@ jobs:
       # approved text fail even after a history rewrite. A push to any
       # other branch compares with the merge base of the previous branch
       # tip, so a later push cannot revise text introduced in an earlier
-      # push. A tag push does not run this job. A new non-default branch
-      # push does not run this job either. A base that the event requires
-      # but git cannot provide fails the step
+      # push. A tag push compares with the previous release tag, or with
+      # the default-branch bootstrap base when no release tag exists. A new
+      # non-default branch push does not run this job either. A base that
+      # the event requires but git cannot provide fails the step
       # (scripts/select_comparison_base.py).
       - name: Select the comparison base
         id: base
@@ -255,9 +262,12 @@ jobs:
   # profile is published for later profile-specific jobs.
   split-gate:
     name: Split gate and check profile
-    # The comparison-based gate does not run on a tag push or on a
-    # new non-default branch push. See the anchor on pre-commit.
-    if: *comparison_gate_runs
+    # The split gate stays out of the release gate. A release-to-release
+    # diff is mixed by construction, so the split gate cannot classify
+    # it. A new non-default branch push does not run this job either.
+    # See the anchor on pre-commit for the comparison gate.
+    if: &split_gate_runs >-
+      !(github.event_name == 'push' && (github.ref_type == 'tag' || (github.event.before == '0000000000000000000000000000000000000000' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch))))
     runs-on: ubuntu-latest
     outputs:
       profile: ${{ steps.profile.outputs.profile }}
@@ -443,10 +453,12 @@ jobs:
 
   # This job provides a single status check for merge gates. The
   # specification profile skips the implementation-only jobs. A tag
-  # push and a new non-default branch push skip the comparison-based
-  # gate jobs. The aggregate task accepts those expected skips. It
-  # still fails on a failed, cancelled, or unexpectedly skipped job,
-  # and the default branch always requires every job.
+  # push runs the comparison-based gate jobs and skips only the
+  # split-gate job. A new non-default branch push skips the
+  # comparison-based gate jobs. The aggregate task accepts those
+  # expected skips. It still fails on a failed, cancelled, or
+  # unexpectedly skipped job, and the default branch always requires
+  # every job.
   ci-success:
     name: CI Workflow - Success
     if: always()

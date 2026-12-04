@@ -10,9 +10,12 @@ aggregate accepts those skips and still rejects a failed, cancelled, or
 unexpectedly skipped job. A default-branch run, and an implementation
 profile, require every job.
 
-A tag push and a new non-default branch push have no comparison base.
-The ``pre-commit``, ``validator``, and ``split-gate`` jobs skip on
-those events. The aggregate accepts those skips. A failed gate job
+A tag push runs the comparison-based gate: ``pre-commit`` and
+``validator`` must succeed, ``split-gate`` skips (a release-to-release
+diff is mixed by construction), and the implementation-only jobs must
+run. A new non-default branch push has no previous tip. The
+``pre-commit``, ``validator``, and ``split-gate`` jobs skip on that
+event. The aggregate accepts those skips. A failed gate job
 still fails. A skipped or failed build or evidence job still fails. An
 empty profile is valid on those events.
 
@@ -85,7 +88,9 @@ def expected_skips(
         and bool(default_branch)
         and ref != f"refs/heads/{default_branch}"
     )
-    if event == "push" and (ref.startswith("refs/tags/") or new_branch_push):
+    if event == "push" and ref.startswith("refs/tags/"):
+        return {"split-gate"}
+    if event == "push" and new_branch_push:
         return set(GATE_JOBS)
     if default_branch and ref == f"refs/heads/{default_branch}":
         return set()
