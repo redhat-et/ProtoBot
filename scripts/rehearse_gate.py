@@ -299,8 +299,18 @@ GATE_RUN_ARGUMENTS: tuple[str, ...] = (
 # always built by ``materialize_git_directory``, so the source ``.git``
 # (a directory in a checkout, a link file in a linked worktree) is never
 # copied: a copied configuration could redirect a setup command.
+#
+# ``shutil.ignore_patterns`` matches each entry's basename against every
+# directory level it visits, so ``.worktrees`` excludes a top-level
+# ``.worktrees/`` directory anywhere in the tree. A Claude Code session
+# worktree lives at ``.claude/worktrees/`` instead (issue #734): its
+# basename is ``worktrees`` with no leading dot, which the basename
+# pattern never matches, so ``copy_repository`` needs a second check for
+# the ``.claude`` parent specifically.
 COPY_IGNORE_PATTERNS: tuple[str, ...] = (".worktrees", "__pycache__")
 GIT_DIRECTORY_NAME = ".git"
+CLAUDE_DIRECTORY_NAME = ".claude"
+CLAUDE_WORKTREES_DIRECTORY_NAME = "worktrees"
 
 # A hook id, a skip reason, and a raw log line are repository data. The
 # sanitizer caps each value so one crafted line cannot flood the log.
@@ -687,6 +697,32 @@ def _require_work_root_outside_checkout(work_root: Path) -> None:
         )
 
 
+_STATIC_COPY_IGNORE = shutil.ignore_patterns(*COPY_IGNORE_PATTERNS, GIT_DIRECTORY_NAME)
+
+
+def _ignored_copy_entries(directory: str, names: list[str]) -> set[str]:
+    """Return the entries ``copy_repository`` excludes from *directory*.
+
+    ``shutil.ignore_patterns`` matches a basename at any depth, so it
+    excludes ``.git``, a top-level ``.worktrees/``, and ``__pycache__``
+    wherever they occur. A Claude Code session worktree lives at
+    ``.claude/worktrees/``: its basename is ``worktrees`` (no leading
+    dot), so the basename pattern never matches it, and it is host
+    state the same way ``.worktrees/`` is (issue #734). This adds a
+    second check: a ``worktrees`` entry is excluded when its parent
+    directory is named ``.claude``, which also preserves the rest of
+    ``.claude/`` (such as ``settings.json``).
+    """
+    ignored = _STATIC_COPY_IGNORE(directory, names)
+    if (
+        Path(directory).name == CLAUDE_DIRECTORY_NAME
+        and CLAUDE_WORKTREES_DIRECTORY_NAME in names
+    ):
+        ignored = set(ignored)
+        ignored.add(CLAUDE_WORKTREES_DIRECTORY_NAME)
+    return ignored
+
+
 def copy_repository(source_root: Path, destination: Path) -> None:
     """Copy the working tree, symlinks included, into *destination*.
 
@@ -695,15 +731,17 @@ def copy_repository(source_root: Path, destination: Path) -> None:
     a clone. A copied ``.git/config`` could carry a local
     ``core.worktree`` or include that redirects a setup command at
     another repository. A nested worktree and a bytecode cache are host
-    state, so they are not copied either. Submodules are not copied: the
-    repository has none. A future submodule needs a test, because the
-    copy would otherwise rehearse an absent submodule working tree.
+    state, so they are not copied either, nor is a Claude Code session
+    worktree at ``.claude/worktrees/`` (issue #734). Submodules are not
+    copied: the repository has none. A future submodule needs a test,
+    because the copy would otherwise rehearse an absent submodule
+    working tree.
     """
     shutil.copytree(
         source_root,
         destination,
         symlinks=True,
-        ignore=shutil.ignore_patterns(*COPY_IGNORE_PATTERNS, GIT_DIRECTORY_NAME),
+        ignore=_ignored_copy_entries,
     )
 
 
