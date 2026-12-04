@@ -327,6 +327,24 @@ repos:
         language: system
         pass_filenames: false
         files: ^(\.fullsend/scripts/pre-fix-branch-sync\.sh|\.fullsend/harness/fix\.yaml|scripts/host_tool\.py|scripts/test_pre_fix_branch_sync\.py)$
+      - id: test-verify-harness-digest
+        name: test-verify-harness-digest
+        entry: python3 scripts/test_verify_harness_digest.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(verify_harness_digest|test_verify_harness_digest)\.py$
+      - id: test-verify-evidence-artifact
+        name: test-verify-evidence-artifact
+        entry: python3 scripts/test_verify_evidence_artifact.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(verify_evidence_artifact|test_verify_evidence_artifact)\.py$
+      - id: test-pre-protobot-coordinator
+        name: test-pre-protobot-coordinator
+        entry: python3 scripts/test_pre_protobot_coordinator.py
+        language: system
+        pass_filenames: false
+        files: ^(\.fullsend/scripts/pre-protobot-coordinator\.sh|\.fullsend/harness/protobot-coordinator\.yaml|\.fullsend/config\.yaml|scripts/(verify_harness_digest|verify_evidence_artifact|host_tool|test_pre_protobot_coordinator)\.py)$
       - id: test-ci
         name: test-ci
         entry: python3 scripts/test_ci.py

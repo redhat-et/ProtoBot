@@ -1,0 +1,350 @@
+#!/usr/bin/env bash
+# Trusted preflight for the standalone repository-owned coordinator harness
+# (issue #367; docs/architecture.md "Appendix C: Coordinator execution
+# contract" and "Repository-owned coordinator and Fullsend integration").
+# Runs on the trusted runner before the sandbox exists, at
+# `privilege_levels.pre_script: read` (.fullsend/harness/protobot-coordinator.yaml).
+#
+# What this script does, in order:
+#   1. Verifies the coordinator harness files against their recorded digest
+#      pin, before anything else runs (Appendix C, "Shared agent and
+#      standalone harness").
+#   2. Verifies caller `GITHUB_SHA`, the target checkout HEAD, and the
+#      GitHub API's latest `main` commit all agree (Appendix C, "Trusted
+#      state and credential boundary").
+#   3. Verifies `FULLSEND_COORDINATOR_STATUS_ISSUE` names an open issue in
+#      this repository (2026-12-03 comment on #367; .fullsend/README.md
+#      "Coordinator status issue").
+#   4. Identifies the latest completed main evidence run (the "CI Workflow"
+#      / `evidence` job, .github/workflows/ci-workflow.yaml), downloads its
+#      report artifact, and verifies the artifact's digest and the report's
+#      completeness (docs/architecture.md "Evidence report").
+#   5. Strips persisted Git credentials from the checkout before it is
+#      staged for sandbox upload (Appendix C, "Trusted state and credential
+#      boundary").
+#   6. Assembles a credential-free snapshot (evidence report, open issues,
+#      open pull requests) and exits early -- via the pre-script output
+#      protocol -- when its digest matches the last one a state-mutating
+#      run recorded, so an unchanged run skips model inference
+#      (docs/architecture.md, "Repository-owned coordinator and Fullsend
+#      integration", item 4, and its Notes).
+#
+# Documented scope decisions (see .fullsend/README.md "Coordinator
+# preflight" for the long form):
+#   * Harness digest pin: ProtoBot is this harness's origin, not a
+#     prototype repository pinning someone else's copy (Appendix C), and
+#     the `protobot-coordinator` agent is not registered in
+#     `.fullsend/config.yaml` yet (#366). There is therefore nothing to pin
+#     today; the check is a documented no-op until a maintainer registers
+#     the agent and opts into a `harness_digest` field. See
+#     scripts/verify_harness_digest.py.
+#   * Triggering-event allowlisting (docs/architecture.md lines ~938-939)
+#     is explicitly out of scope here: the native caller that would carry
+#     the original GitHub event through the fixed `workflow_dispatch`
+#     matrix entry does not exist yet (#371). Nothing here assumes its
+#     env var contract.
+#   * The staged-state digest marker convention
+#     (`<!-- protobot-coordinator:state-digest:sha256:<hex> -->` on a
+#     coordinator status issue comment) is this script's own proposal for
+#     the write-privileged post-script (#369) to adopt. Until it does, no
+#     prior digest is ever found, so the early exit never fires -- it
+#     fails open (never incorrectly skips a run), never closed.
+#   * "Exclude the status issue from every closure decision and closure
+#      verification" is enforced by the post-script and coordinator agent,
+#      not here: this script's job is to verify the configured issue and
+#      stage its number so those trusted, write-privileged stages can
+#      honor the exclusion.
+set -euo pipefail
+
+log_error() {
+  local message="$*"
+  message="${message//$'\r'/ }"
+  message="${message//$'\n'/ }"
+  if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    echo "::error::${message}" >&2
+  else
+    echo "error: ${message}" >&2
+  fi
+}
+
+require_tool() {
+  command -v "$1" >/dev/null 2>&1 || {
+    log_error "required tool not found on the runner: $1"
+    exit 1
+  }
+}
+
+require_tool gh
+require_tool jq
+require_tool git
+require_tool python3
+require_tool sha256sum
+
+work_dir="$(mktemp -d)"
+trap 'rm -rf "${work_dir}"' EXIT
+
+# --- pre-script output protocol (fullsend-ai/fullsend docs/normative/prescript-output/v1) ---
+prescript_output="${FULLSEND_PRESCRIPT_OUTPUT:-}"
+
+defer_run() {
+  local reason="$1"
+  reason="${reason//$'\r'/ }"
+  reason="${reason//$'\n'/ }"
+  echo "Deferring: ${reason}"
+  if [ -n "${prescript_output}" ]; then
+    {
+      echo "skipped=true"
+      echo "reason=${reason}"
+    } >>"${prescript_output}"
+  fi
+  exit 0
+}
+
+# --- Locate the checkout (same convention as pre-fix-branch-sync.sh) -------
+workspace_dir="${CI_PROJECT_DIR:-${GITHUB_WORKSPACE:-}}"
+target_repo="${REPO_DIR:-${workspace_dir:-.}/target-repo}"
+if ! git -C "${target_repo}" rev-parse --git-dir >/dev/null 2>&1; then
+  log_error "Target repo not found at ${target_repo}"
+  exit 1
+fi
+git_repo() {
+  git -C "${target_repo}" "$@"
+}
+
+repo="${GITHUB_REPOSITORY:-}"
+if [ -z "${repo}" ]; then
+  log_error "GITHUB_REPOSITORY is not set; cannot verify the caller, main, or evidence state"
+  exit 1
+fi
+caller_sha="${GITHUB_SHA:-}"
+if [ -z "${caller_sha}" ]; then
+  log_error "GITHUB_SHA is not set; cannot verify the caller commit"
+  exit 1
+fi
+
+# --- 1. Harness digest verification ----------------------------------------
+# Must run before anything else (Appendix C, "Shared agent and standalone
+# harness": "verifies that the materialized files match the recorded
+# digest before anything trusted executes").
+harness_files=(
+  ".fullsend/harness/protobot-coordinator.yaml"
+  ".fullsend/agents/protobot-coordinator.md"
+  ".fullsend/scripts/pre-protobot-coordinator.sh"
+  ".fullsend/scripts/post-protobot-coordinator.sh"
+)
+set +e
+digest_output="$(python3 "${target_repo}/scripts/verify_harness_digest.py" \
+  --config "${target_repo}/.fullsend/config.yaml" \
+  --repo-root "${target_repo}" \
+  --agent-name protobot-coordinator \
+  "${harness_files[@]}" 2>&1)"
+digest_status=$?
+set -e
+if [ "${digest_status}" -ne 0 ]; then
+  log_error "Coordinator harness digest verification failed: ${digest_output}"
+  exit 1
+fi
+echo "Harness digest check: ${digest_output}"
+
+# --- 2. Caller / checkout / latest-main SHA alignment -----------------------
+checkout_head="$(git_repo rev-parse HEAD)"
+
+set +e
+api_main_sha="$(gh api "repos/${repo}/commits/main" --jq '.sha' 2>&1)"
+api_status=$?
+set -e
+if [ "${api_status}" -ne 0 ] || [ -z "${api_main_sha}" ]; then
+  log_error "Could not read the latest main commit from the GitHub API: ${api_main_sha}"
+  exit 1
+fi
+
+if [ "${caller_sha}" != "${checkout_head}" ] || [ "${caller_sha}" != "${api_main_sha}" ]; then
+  defer_run "caller/checkout/main SHA mismatch (caller=${caller_sha}, checkout=${checkout_head}, api-main=${api_main_sha}); main likely advanced since dispatch"
+fi
+main_sha="${caller_sha}"
+echo "SHA alignment verified at ${main_sha}"
+
+# --- 3. Coordinator status issue exclusion ----------------------------------
+status_issue_raw="${FULLSEND_COORDINATOR_STATUS_ISSUE:-}"
+if ! [[ "${status_issue_raw}" =~ ^[0-9]+$ ]]; then
+  log_error "FULLSEND_COORDINATOR_STATUS_ISSUE is missing or not a plain positive integer: '${status_issue_raw}'"
+  exit 1
+fi
+
+set +e
+status_issue_json="$(gh api "repos/${repo}/issues/${status_issue_raw}" 2>&1)"
+status_api_status=$?
+set -e
+if [ "${status_api_status}" -ne 0 ]; then
+  log_error "FULLSEND_COORDINATOR_STATUS_ISSUE (#${status_issue_raw}) does not resolve in ${repo}: ${status_issue_json}"
+  exit 1
+fi
+if echo "${status_issue_json}" | jq -e 'has("pull_request")' >/dev/null; then
+  log_error "FULLSEND_COORDINATOR_STATUS_ISSUE (#${status_issue_raw}) is a pull request, not an issue"
+  exit 1
+fi
+status_issue_state="$(echo "${status_issue_json}" | jq -r '.state')"
+if [ "${status_issue_state}" != "open" ]; then
+  log_error "Coordinator status issue #${status_issue_raw} is not open (state: ${status_issue_state})"
+  exit 1
+fi
+echo "Coordinator status issue verified: #${status_issue_raw} (open; excluded from reconciliation and closure)"
+
+# --- 4. Latest completed main evidence run + report verification -----------
+evidence_workflow_file="ci-workflow.yaml" # .github/workflows/ci-workflow.yaml, job "evidence"
+
+set +e
+runs_json="$(gh api "repos/${repo}/actions/workflows/${evidence_workflow_file}/runs?branch=main&status=completed&event=push&per_page=1" 2>&1)"
+runs_status=$?
+set -e
+if [ "${runs_status}" -ne 0 ]; then
+  log_error "Could not list CI Workflow runs: ${runs_json}"
+  exit 1
+fi
+
+run_count="$(echo "${runs_json}" | jq '.workflow_runs | length')"
+if [ "${run_count}" -eq 0 ]; then
+  defer_run "no completed main evidence (CI Workflow) run found yet"
+fi
+
+run_id="$(echo "${runs_json}" | jq -r '.workflow_runs[0].id')"
+run_repo="$(echo "${runs_json}" | jq -r '.workflow_runs[0].repository.full_name')"
+run_branch="$(echo "${runs_json}" | jq -r '.workflow_runs[0].head_branch')"
+run_sha="$(echo "${runs_json}" | jq -r '.workflow_runs[0].head_sha')"
+
+if [ "${run_repo}" != "${repo}" ] || [ "${run_branch}" != "main" ]; then
+  log_error "Latest main evidence run ${run_id} has an unexpected repository or branch: ${run_repo}/${run_branch}"
+  exit 1
+fi
+
+set +e
+artifacts_json="$(gh api "repos/${repo}/actions/runs/${run_id}/artifacts" 2>&1)"
+artifacts_status=$?
+set -e
+if [ "${artifacts_status}" -ne 0 ]; then
+  log_error "Could not list artifacts for evidence run ${run_id}: ${artifacts_json}"
+  exit 1
+fi
+
+artifact_name="evidence-report-${run_sha}"
+artifact_id="$(echo "${artifacts_json}" | jq -r --arg name "${artifact_name}" \
+  '[.artifacts[] | select(.name == $name and (.expired | not))][0].id // empty')"
+artifact_digest="$(echo "${artifacts_json}" | jq -r --arg name "${artifact_name}" \
+  '[.artifacts[] | select(.name == $name and (.expired | not))][0].digest // empty')"
+if [ -z "${artifact_id}" ]; then
+  defer_run "no non-expired ${artifact_name} artifact found on evidence run ${run_id}"
+fi
+
+artifact_zip="${work_dir}/evidence-report.zip"
+set +e
+gh api "repos/${repo}/actions/artifacts/${artifact_id}/zip" >"${artifact_zip}" 2>"${work_dir}/artifact-download.err"
+download_status=$?
+set -e
+if [ "${download_status}" -ne 0 ]; then
+  defer_run "could not download evidence artifact ${artifact_id}: $(cat "${work_dir}/artifact-download.err")"
+fi
+
+report_json="${work_dir}/evidence-report.json"
+set +e
+verify_output="$(python3 "${target_repo}/scripts/verify_evidence_artifact.py" "${artifact_zip}" \
+  --expected-digest "${artifact_digest}" \
+  --expected-commit-sha "${main_sha}" \
+  --out "${report_json}" 2>&1)"
+verify_status=$?
+set -e
+
+case "${verify_status}" in
+0)
+  echo "Evidence report verified: ${verify_output}"
+  ;;
+2)
+  defer_run "evidence report is not usable yet: ${verify_output#INCOMPLETE:}"
+  ;;
+*)
+  log_error "Evidence artifact failed integrity verification: ${verify_output}"
+  exit 1
+  ;;
+esac
+
+# --- 5. Strip persisted credentials before the checkout is staged ----------
+# Appendix C, "Trusted state and credential boundary": "exclude or strip
+# persisted Git checkout credentials, token-bearing configuration or
+# helper files, and host credential files" before upload.
+while read -r extraheader_key; do
+  [ -n "${extraheader_key}" ] || continue
+  git_repo config --unset-all "${extraheader_key}" || true
+done < <(git_repo config --name-only --get-regexp '^http\..*\.extraheader$' 2>/dev/null || true)
+git_repo config --unset-all credential.helper >/dev/null 2>&1 || true
+rm -f "${target_repo}/.git-credentials"
+rm -f "${target_repo}/.netrc"
+echo "Stripped persisted Git credentials from the staged checkout"
+
+# --- 6. Assemble the staged snapshot and check for an unchanged state ------
+snapshot_dir="${target_repo}/.fullsend-coordinator-snapshot"
+rm -rf "${snapshot_dir}"
+mkdir -p "${snapshot_dir}"
+cp "${report_json}" "${snapshot_dir}/evidence-report.json"
+
+set +e
+open_issues_stream="$(gh api "repos/${repo}/issues?state=open&per_page=100" --paginate --jq '.[]' 2>&1)"
+issues_status=$?
+set -e
+if [ "${issues_status}" -ne 0 ]; then
+  log_error "Could not list open issues: ${open_issues_stream}"
+  exit 1
+fi
+echo "${open_issues_stream}" | jq -s --arg status_issue "${status_issue_raw}" \
+  '[.[] | select((.number | tostring) != $status_issue) | {number, title, state, labels: [.labels[].name], pull_request: has("pull_request")}]' \
+  >"${snapshot_dir}/open-issues.json"
+
+set +e
+open_prs_stream="$(gh api "repos/${repo}/pulls?state=open&per_page=100" --paginate --jq '.[]' 2>&1)"
+prs_status=$?
+set -e
+if [ "${prs_status}" -ne 0 ]; then
+  log_error "Could not list open pull requests: ${open_prs_stream}"
+  exit 1
+fi
+echo "${open_prs_stream}" | jq -s \
+  '[.[] | {number, title, state, head: .head.ref, base: .base.ref, draft}]' \
+  >"${snapshot_dir}/open-pull-requests.json"
+
+# The digest covers only material content -- not `snapshot.json`'s
+# wall-clock `generated_at` timestamp, which would otherwise make the
+# digest differ on every run and defeat the early-exit comparison below.
+content_digest() {
+  sha256sum <"$1" | cut -d ' ' -f1
+}
+staged_digest_input="$(
+  printf 'evidence-report.json:%s\n' "$(content_digest "${snapshot_dir}/evidence-report.json")"
+  printf 'open-issues.json:%s\n' "$(content_digest "${snapshot_dir}/open-issues.json")"
+  printf 'open-pull-requests.json:%s\n' "$(content_digest "${snapshot_dir}/open-pull-requests.json")"
+  printf 'main_sha:%s\n' "${main_sha}"
+  printf 'status_issue:%s\n' "${status_issue_raw}"
+)"
+staged_digest="sha256:$(printf '%s' "${staged_digest_input}" | sha256sum | cut -d ' ' -f1)"
+
+jq -n --arg main_sha "${main_sha}" --arg status_issue "${status_issue_raw}" \
+  --arg generated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{main_sha: $main_sha, status_issue_number: ($status_issue | tonumber), generated_at: $generated_at}' \
+  >"${snapshot_dir}/snapshot.json"
+
+set +e
+status_comments_stream="$(gh api "repos/${repo}/issues/${status_issue_raw}/comments?per_page=100" --paginate --jq '.[]' 2>&1)"
+comments_status=$?
+set -e
+last_recorded_digest=""
+if [ "${comments_status}" -eq 0 ] && [ -n "${status_comments_stream}" ]; then
+  last_recorded_digest="$(echo "${status_comments_stream}" | jq -s -r '
+      map(select(.body | test("<!-- protobot-coordinator:state-digest:sha256:[0-9a-f]{64} -->")))
+      | sort_by(.created_at)
+      | (last.body // "")
+    ' | grep -oE 'sha256:[0-9a-f]{64}' | tail -n1 || true)"
+fi
+
+if [ -n "${last_recorded_digest}" ] && [ "${last_recorded_digest}" = "${staged_digest}" ]; then
+  defer_run "staged coordinator state unchanged since the last processed run (digest ${staged_digest})"
+fi
+
+echo "${staged_digest}" >"${snapshot_dir}/state-digest.txt"
+echo "Staged coordinator snapshot written to ${snapshot_dir} (digest ${staged_digest})"

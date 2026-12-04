@@ -1,0 +1,549 @@
+"""Tests for the coordinator preflight pre-script (issue #367).
+
+Exercises `.fullsend/scripts/pre-protobot-coordinator.sh` against a local
+git checkout and a fake `gh` CLI that serves canned GitHub API responses,
+following the hermetic-fake-tool pattern `test_pre_fix_branch_sync.py`
+already uses for the sibling `fix` harness pre-script.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+if __package__:
+    from scripts import host_tool, rehearse_gate
+else:
+    import host_tool
+    import rehearse_gate
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / ".fullsend" / "scripts" / "pre-protobot-coordinator.sh"
+VERIFY_HARNESS_DIGEST = REPO_ROOT / "scripts" / "verify_harness_digest.py"
+VERIFY_EVIDENCE_ARTIFACT = REPO_ROOT / "scripts" / "verify_evidence_artifact.py"
+
+REPO_SLUG = "octo/example"
+STATUS_ISSUE = "705"
+COMMIT_SHA = "c" * 40
+
+# Dispatches on the request path only (ignoring --jq/--paginate flags, which
+# this fake renders ahead of time into the fixture file instead of
+# interpreting itself): `gh api <path> [flags...]` is always called with the
+# path as argv[2].
+FAKE_GH = r"""#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${FAKE_GH_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "${FAKE_GH_LOG}"
+fi
+if [ "${1:-}" != "api" ]; then
+  echo "fake gh: unsupported subcommand: ${1:-}" >&2
+  exit 1
+fi
+path="$2"
+case "${path}" in
+  repos/*/commits/main)
+    cat "${FAKE_GH_MAIN_SHA_FILE}"
+    ;;
+  repos/*/issues/*/comments\?*)
+    cat "${FAKE_GH_STATUS_COMMENTS_FILE}"
+    ;;
+  repos/*/issues/[0-9]*)
+    cat "${FAKE_GH_STATUS_ISSUE_FILE}"
+    ;;
+  repos/*/issues\?*)
+    cat "${FAKE_GH_OPEN_ISSUES_FILE}"
+    ;;
+  repos/*/pulls\?*)
+    cat "${FAKE_GH_OPEN_PRS_FILE}"
+    ;;
+  repos/*/actions/workflows/*/runs\?*)
+    cat "${FAKE_GH_RUNS_FILE}"
+    ;;
+  repos/*/actions/runs/*/artifacts)
+    cat "${FAKE_GH_ARTIFACTS_FILE}"
+    ;;
+  repos/*/actions/artifacts/*/zip)
+    cat "${FAKE_GH_ARTIFACT_ZIP_FILE}"
+    ;;
+  *)
+    echo "fake gh: unhandled path: ${path}" >&2
+    exit 1
+    ;;
+esac
+"""
+
+HOST_TOOLS = (
+    "bash",
+    "cat",
+    "cp",
+    "cut",
+    "date",
+    "git",
+    "grep",
+    "jq",
+    "mkdir",
+    "mktemp",
+    "python3",
+    "rm",
+    "sha256sum",
+    "tail",
+)
+
+HERMETIC_GIT = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+}
+IDENTITY = {
+    "GIT_AUTHOR_NAME": "dev",
+    "GIT_AUTHOR_EMAIL": "dev@example.com",
+    "GIT_COMMITTER_NAME": "dev",
+    "GIT_COMMITTER_EMAIL": "dev@example.com",
+}
+
+
+def _git_env() -> dict[str, str]:
+    env = {**rehearse_gate.without_untrusted_variables(os.environ), **HERMETIC_GIT}
+    for key, value in IDENTITY.items():
+        env.setdefault(key, value)
+    return env
+
+
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=False,
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git {' '.join(args)} failed ({result.returncode}): {result.stderr}"
+        )
+    return result.stdout.strip()
+
+
+def _evidence_artifact_zip(report: dict) -> tuple[bytes, str]:
+    """Return (zip bytes, digest) for a single-file evidence report artifact."""
+    content = json.dumps(report).encode("utf-8")
+    digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
+    import io
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(f"evidence-report-{report['commit_sha']}.json", content)
+    return buffer.getvalue(), digest
+
+
+def _complete_report(commit_sha: str = COMMIT_SHA) -> dict:
+    return {
+        "schema_version": 1,
+        "commit_sha": commit_sha,
+        "status": "complete",
+        "collection": {"status": "complete", "exit_code": 0},
+        "summary": {
+            "active_requirements": 1,
+            "passing": 1,
+            "failing": 0,
+            "skipped": 0,
+            "untested": 0,
+            "incomplete": 0,
+        },
+        "requirements": [],
+    }
+
+
+class CoordinatorPreflightTests(unittest.TestCase):
+    def setUp(self) -> None:
+        """Build a target checkout, a fake `gh`, and default passing fixtures."""
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp = Path(self._tmp.name)
+
+        self.target = tmp / "target-repo"
+        self.target.mkdir()
+        _git(self.target, "init", "-q", "-b", "main")
+
+        fullsend_dir = self.target / ".fullsend"
+        (fullsend_dir / "harness").mkdir(parents=True)
+        (fullsend_dir / "scripts").mkdir(parents=True)
+        (self.target / "scripts").mkdir(parents=True)
+        (fullsend_dir / "harness" / "protobot-coordinator.yaml").write_text(
+            "role: retro\n", encoding="utf-8"
+        )
+        (fullsend_dir / "config.yaml").write_text('version: "1"\n', encoding="utf-8")
+        shutil.copy(SCRIPT, fullsend_dir / "scripts" / "pre-protobot-coordinator.sh")
+        shutil.copy(
+            VERIFY_HARNESS_DIGEST, self.target / "scripts" / "verify_harness_digest.py"
+        )
+        shutil.copy(
+            VERIFY_EVIDENCE_ARTIFACT,
+            self.target / "scripts" / "verify_evidence_artifact.py",
+        )
+        _git(self.target, "add", "-A")
+        _git(self.target, "commit", "-q", "-m", "initial")
+        self.commit_sha = _git(self.target, "rev-parse", "HEAD")
+
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        for tool in HOST_TOOLS:
+            (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
+        (bin_dir / "gh").write_text(FAKE_GH)
+        (bin_dir / "gh").chmod(0o755)
+
+        self.fixtures = tmp / "fixtures"
+        self.fixtures.mkdir()
+        self.prescript_output = tmp / "prescript.out"
+        self.prescript_output.write_text("")
+
+        self._write_fixture("main_sha", self.commit_sha)
+        self._write_json_fixture(
+            "status_issue",
+            {
+                "number": int(STATUS_ISSUE),
+                "state": "open",
+                "title": "Coordinator status",
+            },
+        )
+        self._write_json_fixture(
+            "runs",
+            {
+                "workflow_runs": [
+                    {
+                        "id": 1,
+                        "head_sha": self.commit_sha,
+                        "head_branch": "main",
+                        "repository": {"full_name": REPO_SLUG},
+                    }
+                ]
+            },
+        )
+        report = _complete_report(self.commit_sha)
+        artifact_zip, artifact_digest = _evidence_artifact_zip(report)
+        self._write_json_fixture(
+            "artifacts",
+            {
+                "artifacts": [
+                    {
+                        "id": 42,
+                        "name": f"evidence-report-{self.commit_sha}",
+                        "expired": False,
+                        "digest": artifact_digest,
+                    }
+                ]
+            },
+        )
+        (self.fixtures / "artifact.zip").write_bytes(artifact_zip)
+        self._write_jq_stream_fixture("open_issues", [])
+        self._write_jq_stream_fixture("open_prs", [])
+        self._write_jq_stream_fixture("status_comments", [])
+
+        self.env = {
+            **rehearse_gate.without_untrusted_variables(os.environ),
+            **IDENTITY,
+            **HERMETIC_GIT,
+            "PATH": str(bin_dir),
+            "REPO_DIR": str(self.target),
+            "GITHUB_REPOSITORY": REPO_SLUG,
+            "GITHUB_SHA": self.commit_sha,
+            "FULLSEND_COORDINATOR_STATUS_ISSUE": STATUS_ISSUE,
+            "FULLSEND_PRESCRIPT_OUTPUT": str(self.prescript_output),
+            "FAKE_GH_MAIN_SHA_FILE": str(self.fixtures / "main_sha"),
+            "FAKE_GH_STATUS_ISSUE_FILE": str(self.fixtures / "status_issue.json"),
+            "FAKE_GH_RUNS_FILE": str(self.fixtures / "runs.json"),
+            "FAKE_GH_ARTIFACTS_FILE": str(self.fixtures / "artifacts.json"),
+            "FAKE_GH_ARTIFACT_ZIP_FILE": str(self.fixtures / "artifact.zip"),
+            "FAKE_GH_OPEN_ISSUES_FILE": str(self.fixtures / "open_issues.jq"),
+            "FAKE_GH_OPEN_PRS_FILE": str(self.fixtures / "open_prs.jq"),
+            "FAKE_GH_STATUS_COMMENTS_FILE": str(self.fixtures / "status_comments.jq"),
+        }
+        for name in ("GITHUB_ACTIONS", "GH_TOKEN"):
+            self.env.pop(name, None)
+
+    def _write_fixture(self, name: str, content: str) -> None:
+        (self.fixtures / name).write_text(content, encoding="utf-8")
+
+    def _write_json_fixture(self, name: str, obj: object) -> None:
+        (self.fixtures / f"{name}.json").write_text(json.dumps(obj), encoding="utf-8")
+
+    def _write_jq_stream_fixture(self, name: str, items: list[object]) -> None:
+        """Write one JSON value per line, matching `gh api --jq '.[]'` output."""
+        (self.fixtures / f"{name}.jq").write_text(
+            "".join(json.dumps(item) + "\n" for item in items), encoding="utf-8"
+        )
+
+    def _run(self, **extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [host_tool.require_host_binary("bash"), str(SCRIPT)],
+            cwd=self.target,
+            env={**self.env, **extra},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # -- happy path -----------------------------------------------------
+
+    def test_happy_path_proceeds_and_stages_a_snapshot(self) -> None:
+        """A fully-aligned, verified run exits 0 and writes the snapshot."""
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.prescript_output.read_text(), "")
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self.assertTrue((snapshot_dir / "evidence-report.json").exists())
+        self.assertTrue((snapshot_dir / "open-issues.json").exists())
+        self.assertTrue((snapshot_dir / "open-pull-requests.json").exists())
+        self.assertTrue((snapshot_dir / "state-digest.txt").exists())
+        digest = (snapshot_dir / "state-digest.txt").read_text().strip()
+        self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
+
+    # -- SHA alignment ----------------------------------------------------
+
+    def test_caller_sha_mismatch_defers(self) -> None:
+        """A caller SHA that disagrees with checkout/main HEAD defers, not fails."""
+        result = self._run(GITHUB_SHA="d" * 40)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = self.prescript_output.read_text()
+        self.assertIn("skipped=true", output)
+        self.assertIn("mismatch", output)
+
+    def test_main_advanced_defers(self) -> None:
+        """A main tip the GitHub API reports ahead of the checkout defers."""
+        self._write_fixture("main_sha", "e" * 40)
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("skipped=true", self.prescript_output.read_text())
+
+    # -- status issue exclusion -------------------------------------------
+
+    def test_missing_status_issue_variable_fails_closed(self) -> None:
+        """An unset FULLSEND_COORDINATOR_STATUS_ISSUE is a hard failure."""
+        env = dict(self.env)
+        del env["FULLSEND_COORDINATOR_STATUS_ISSUE"]
+        result = subprocess.run(
+            [host_tool.require_host_binary("bash"), str(SCRIPT)],
+            cwd=self.target,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FULLSEND_COORDINATOR_STATUS_ISSUE", result.stderr)
+
+    def test_malformed_status_issue_variable_fails_closed(self) -> None:
+        """A non-numeric status issue value is a hard failure."""
+        result = self._run(FULLSEND_COORDINATOR_STATUS_ISSUE="owner/other#9")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FULLSEND_COORDINATOR_STATUS_ISSUE", result.stderr)
+
+    def test_closed_status_issue_fails_closed(self) -> None:
+        """A status issue that resolves but is closed is a hard failure."""
+        self._write_json_fixture(
+            "status_issue",
+            {"number": int(STATUS_ISSUE), "state": "closed", "title": "x"},
+        )
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not open", result.stderr)
+
+    def test_status_issue_that_is_a_pull_request_fails_closed(self) -> None:
+        """A configured number that resolves to a pull request is rejected."""
+        self._write_json_fixture(
+            "status_issue",
+            {
+                "number": int(STATUS_ISSUE),
+                "state": "open",
+                "pull_request": {"url": "x"},
+            },
+        )
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pull request", result.stderr)
+
+    # -- harness digest -----------------------------------------------------
+
+    def test_unregistered_coordinator_agent_is_a_no_op(self) -> None:
+        """No protobot-coordinator entry in config.yaml does not block the run."""
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("NO_AGENT", result.stdout)
+
+    def test_harness_digest_mismatch_fails_closed(self) -> None:
+        """A recorded harness_digest pin that does not match is a hard failure."""
+        config = self.target / ".fullsend" / "config.yaml"
+        config.write_text(
+            'version: "1"\n'
+            "agents:\n"
+            "    - name: protobot-coordinator\n"
+            "      runtime: pi\n"
+            '      harness_digest: "sha256:' + "0" * 64 + '"\n',
+            encoding="utf-8",
+        )
+        _git(self.target, "add", "-A")
+        _git(self.target, "commit", "-q", "-m", "pin a harness digest")
+        new_sha = _git(self.target, "rev-parse", "HEAD")
+        self._write_fixture("main_sha", new_sha)
+        self._write_json_fixture(
+            "runs",
+            {
+                "workflow_runs": [
+                    {
+                        "id": 1,
+                        "head_sha": new_sha,
+                        "head_branch": "main",
+                        "repository": {"full_name": REPO_SLUG},
+                    }
+                ]
+            },
+        )
+        result = self._run(GITHUB_SHA=new_sha)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("digest", result.stderr.lower())
+
+    # -- evidence run and report -------------------------------------------
+
+    def test_no_completed_evidence_run_defers(self) -> None:
+        """No completed CI Workflow run on main defers rather than fails."""
+        self._write_json_fixture("runs", {"workflow_runs": []})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("skipped=true", self.prescript_output.read_text())
+
+    def test_no_matching_artifact_defers(self) -> None:
+        """A run with no matching evidence artifact defers."""
+        self._write_json_fixture("artifacts", {"artifacts": []})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("skipped=true", self.prescript_output.read_text())
+
+    def test_incomplete_report_defers(self) -> None:
+        """A verified but incomplete evidence report defers, not fails."""
+        report = _complete_report(self.commit_sha)
+        report["status"] = "incomplete"
+        artifact_zip, artifact_digest = _evidence_artifact_zip(report)
+        (self.fixtures / "artifact.zip").write_bytes(artifact_zip)
+        self._write_json_fixture(
+            "artifacts",
+            {
+                "artifacts": [
+                    {
+                        "id": 42,
+                        "name": f"evidence-report-{self.commit_sha}",
+                        "expired": False,
+                        "digest": artifact_digest,
+                    }
+                ]
+            },
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("skipped=true", self.prescript_output.read_text())
+
+    def test_artifact_digest_mismatch_fails_closed(self) -> None:
+        """A downloaded artifact that fails its API-reported digest check hard-fails."""
+        self._write_json_fixture(
+            "artifacts",
+            {
+                "artifacts": [
+                    {
+                        "id": 42,
+                        "name": f"evidence-report-{self.commit_sha}",
+                        "expired": False,
+                        "digest": "sha256:" + "0" * 64,
+                    }
+                ]
+            },
+        )
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("integrity", result.stderr.lower())
+
+    # -- credential stripping ------------------------------------------------
+
+    def test_persisted_extraheader_credential_is_stripped(self) -> None:
+        """A persisted http.*.extraheader entry is removed before staging."""
+        _git(
+            self.target,
+            "config",
+            "http.https://github.com/.extraheader",
+            "AUTHORIZATION: basic deadbeef",
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        remaining = subprocess.run(
+            [
+                "git",
+                "config",
+                "--name-only",
+                "--get-regexp",
+                r"^http\..*\.extraheader$",
+            ],
+            cwd=self.target,
+            check=False,
+            capture_output=True,
+            text=True,
+            env=_git_env(),
+        )
+        self.assertNotEqual(remaining.returncode, 0, remaining.stdout)
+
+    def test_git_credentials_file_is_removed(self) -> None:
+        """A persisted .git-credentials file in the checkout is removed."""
+        (self.target / ".git-credentials").write_text("https://x:y@github.com\n")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.target / ".git-credentials").exists())
+
+    # -- staged-state digest early exit --------------------------------------
+
+    def test_matching_recorded_digest_defers(self) -> None:
+        """An unchanged staged digest, already recorded on the status issue, defers."""
+        first = self._run()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        match = re.search(r"\(digest (sha256:[0-9a-f]{64})\)", first.stdout)
+        self.assertIsNotNone(match, first.stdout)
+        digest = match.group(1)
+
+        self._write_jq_stream_fixture(
+            "status_comments",
+            [
+                {
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "body": f"state recorded\n<!-- protobot-coordinator:state-digest:{digest} -->",
+                }
+            ],
+        )
+        second = self._run()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("skipped=true", self.prescript_output.read_text())
+        self.assertIn("unchanged", self.prescript_output.read_text())
+
+    def test_different_recorded_digest_proceeds(self) -> None:
+        """A recorded digest that does not match the current state proceeds."""
+        self._write_jq_stream_fixture(
+            "status_comments",
+            [
+                {
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "body": "state recorded\n<!-- protobot-coordinator:state-digest:sha256:"
+                    + "0" * 64
+                    + " -->",
+                }
+            ],
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.prescript_output.read_text(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

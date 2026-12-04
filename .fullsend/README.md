@@ -106,6 +106,64 @@ define their own `pre_script`, `post_script`, and runner configuration
 (`policy`, `image`, `providers`, `privilege_levels`) directly, distinct
 from the overlay inheritance model described above.
 
+## Coordinator preflight
+
+`harness/protobot-coordinator.yaml` sets `pre_script` to
+`scripts/pre-protobot-coordinator.sh` (issue #367), implementing the trusted
+preflight from docs/architecture.md "Appendix C: Coordinator execution
+contract" and "Repository-owned coordinator and Fullsend integration". It
+runs at `privilege_levels.pre_script: read` and, in order: verifies the
+coordinator harness files against a recorded digest pin; verifies caller
+`GITHUB_SHA`, the checkout `HEAD`, and the GitHub API's latest `main` commit
+all agree; verifies `FULLSEND_COORDINATOR_STATUS_ISSUE` (see "Coordinator
+status issue" below); downloads and verifies the latest completed main
+evidence run's report; strips persisted Git credentials from the checkout;
+and assembles a credential-free snapshot (evidence report, open issues, open
+pull requests) for sandbox upload. It uses the pre-script output protocol
+(`FULLSEND_PRESCRIPT_OUTPUT`, `skipped=true`) to defer -- not fail -- a run
+that is merely stale or whose evidence is not ready yet, and fails closed
+(non-zero exit) only on integrity or configuration problems. Pure,
+network-free verification logic lives in `scripts/verify_harness_digest.py`
+and `scripts/verify_evidence_artifact.py` so it can be unit tested without a
+GitHub API double; `scripts/test_pre_protobot_coordinator.py` exercises the
+wrapper itself against a fake `gh` CLI.
+
+Three design decisions this script makes, where the architecture document
+leaves an implementation detail open, are documented here rather than in
+`docs/architecture.md` because they are process detail, not specification:
+
+- **Harness digest pin.** Appendix C describes a prototype repository
+  recording "the digest of the harness version it runs" on its registered
+  agent. ProtoBot is this harness's origin, not a prototype pinning someone
+  else's copy, and the `protobot-coordinator` agent is not registered in
+  `config.yaml` yet (#366). A registered agent may set an optional
+  `harness_digest: "sha256:<hex>"` field; until one is registered and opts
+  in, the check is a documented no-op (`NO_AGENT` / `NO_PIN`) -- the same
+  "nothing pinned to verify" treatment `scripts/check_harness_integrity.py`
+  gives an approved standalone harness that omits `base`. Once a pin is set,
+  every harness file (the harness YAML, the agent definition, and the
+  pre/post scripts) must exist and match it, or the run fails closed. See
+  `scripts/verify_harness_digest.py` for the digest format.
+- **Triggering-event allowlisting** (docs/architecture.md lines ~938-939) is
+  explicitly out of scope: the native caller that would carry the original
+  GitHub event through the fixed `workflow_dispatch` matrix entry does not
+  exist yet (#371), so there is no env var contract to validate against.
+- **Staged-state digest and early exit.** The script computes a digest over
+  the material parts of the staged snapshot (not the snapshot's own
+  generation timestamp) and looks for a marker comment,
+  `<!-- protobot-coordinator:state-digest:sha256:<hex> -->`, on the
+  coordinator status issue. A match defers the run without invoking
+  inference (docs/architecture.md, "Repository-owned coordinator and
+  Fullsend integration", item 4 and its Notes). Only a write-privileged
+  stage can post that marker, so this is a proposed convention for the
+  post-script (#369) to adopt; until it does, no prior digest is ever found,
+  and the early exit fails open (never incorrectly skips a run).
+
+The preflight verifies the configured status issue and stages its number so
+the write-privileged post-script and the coordinator agent can honor the
+exclusion; it does not itself enforce closure or label exclusions (#369,
+#371) -- see the exclusions table below.
+
 ## Version pin
 
 `FULLSEND_PRE_COMMIT_VERSION` in `scripts/lint.py` must equal the
@@ -125,9 +183,12 @@ issue; Fullsend does not create custom labels. Apply `coordinator-status` and
 stop a triage run that already started.
 
 Store the issue number in the repository variable
-`FULLSEND_COORDINATOR_STATUS_ISSUE`. No workflow reads the variable yet. The
-caller (#371) will read it and pass `status_number` in the dispatch payload. Do
-not hard-code the number in workflows or scripts.
+`FULLSEND_COORDINATOR_STATUS_ISSUE`. `scripts/pre-protobot-coordinator.sh`
+(see "Coordinator preflight" below) reads it and fails closed when it is
+missing, malformed, or does not resolve to an open issue in this repository;
+no other workflow reads the variable yet. The caller (#371) will also read it
+and pass `status_number` in the dispatch payload. Do not hard-code the number
+in workflows or scripts.
 
 ### Exclusions
 
