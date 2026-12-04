@@ -12,7 +12,7 @@ generated_at: 2026-12-04T00:43:39Z
 harnesses:
     code:
         source: harness/code.yaml
-        sha256: cd067548163592e24679f08ee19d651c6bab4046539ad28e1fd9581dde5be1fc  # pragma: allowlist secret
+        sha256: 6a0ad7e74b80f869fbeecda9ea4f333c913602fc6edf7cad4ef6b363a63debc6  # pragma: allowlist secret
         resolved_at: 2026-12-04T00:43:39Z
         dependencies:
             - field: pre_script
@@ -97,7 +97,7 @@ harnesses:
               fetched_at: 2026-12-04T00:43:39Z
     triage:
         source: harness/triage.yaml
-        sha256: 8bfd9f176ad512cd9f47770861ec0e87db8b74c5bf1040fb5a9770d759023611  # pragma: allowlist secret
+        sha256: ca2f67dcdeb6a08a64cc793f178cd0a8a7234e5a7a7d194a8d40a19abf041759  # pragma: allowlist secret
         resolved_at: 2026-12-04T16:18:52Z
         dependencies:
             - field: pre_script

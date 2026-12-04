@@ -434,6 +434,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^(\.fullsend/scripts/post-protobot-coordinator\.sh|\.fullsend/harness/protobot-coordinator\.yaml|\.fullsend/config\.yaml|scripts/(validate_coordinator_proposal|coordinator_mutations|host_tool|test_post_protobot_coordinator)\.py)$
+      - id: test-pre-coordinator-guard
+        name: test-pre-coordinator-guard
+        entry: python3 scripts/test_pre_coordinator_guard.py
+        language: system
+        pass_filenames: false
+        files: ^(\.fullsend/scripts/pre-coordinator-guard\.sh|\.fullsend/harness/(triage|code)\.yaml|scripts/(host_tool|test_pre_coordinator_guard)\.py)$
       - id: test-ci
         name: test-ci
         entry: python3 scripts/test_ci.py
