@@ -793,11 +793,16 @@ without the skip instruction.
 Do not configure any individual job as a required status check. Add a new
 job to the aggregate gate instead. List the job in both the `ci-success`
 `needs` sequence in `.github/workflows/ci-workflow.yaml` and the
-aggregate membership in `ci/aggregate.py`. Land both edits in one pull
-request. Under that handshake, the base evaluator requires `success` or
-a permitted check-profile or event skip until a later base revision
-names the job. A newly required individual check can leave in-flight
-pull requests pending because they do not run that check.
+aggregate membership in `ci/aggregate.py`. Land both edits in a
+process-only pull request so the new job runs under the implementation
+profile. Make the new job run on the default branch, because a skip
+there fails the default-branch aggregate.
+
+Under that handshake, the base evaluator requires the newcomer to report
+`success` until a later base revision names it. A skipped, failed, or
+cancelled unrecognized member fails the gate. A newly required
+individual check can leave in-flight pull requests pending because they
+do not run that check.
 
 The aggregate gate runs on every pull request that targets `main`,
 every merge-group run, and every default-branch run, regardless of the
@@ -827,19 +832,17 @@ aggregate task cannot run.
 
 The trusted copy of `ci/aggregate.py` enforces its own aggregate
 membership. A job in `NEEDS_JSON` that the trusted membership omits is
-an unrecognized member. The aggregate task accepts an unrecognized
-member only when it reports `success`, or `skipped` when the check
-profile or event permits expected skips. A failed, cancelled, or
-otherwise non-success unrecognized member fails the aggregate gate. A
-member job that the trusted membership names but `NEEDS_JSON` omits
-causes an error.
+an unrecognized member. The aggregate task requires an unrecognized
+member to report `success`. A skipped, failed, or cancelled unrecognized
+member fails the aggregate gate. A member job that the trusted
+membership names but `NEEDS_JSON` omits causes an error.
 
-This membership handshake lets one pull request add a job to both
-`needs` and `ci/aggregate.py`. The base evaluator requires the newcomer
-to report `success`, or a permitted check-profile or event skip, until a
-later base revision names it. A new job must run on the default branch,
-because a skip there fails the default-branch aggregate, just as
-`discover-go-modules` runs on the default branch.
+Under this membership handshake, land a new job in a process-only pull
+request so it runs under the implementation profile. The base evaluator
+requires the newcomer to report `success` until a later base revision
+names it. The new job must also run on the default branch, because a
+skip there fails the default-branch aggregate, as `discover-go-modules`
+does.
 
 Removing or renaming a member job in one pull request fails because the
 trusted aggregate membership on the base still requires it in

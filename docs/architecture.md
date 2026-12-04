@@ -1280,10 +1280,11 @@ CI mechanics:
   skipped job behind `if:` can report success; a path-filtered workflow can
   leave a check pending. The aggregate gate ensures selected checks actually
   succeeded. It evaluates the aggregate from a trusted revision of `ci/`.
-  A newcomer job must report `success`, or a skip that the selected profile or
-  event permits, until the base membership names it. A new job must run on
-  the default branch, because a skip there fails the default-branch aggregate.
-  The workflow definition remains human-reviewed;
+  A newcomer job must report `success` until the base membership names it.
+  A skipped, failed, or cancelled unrecognized member fails the gate. Land a
+  new job in a process-only pull request so it runs under the implementation
+  profile. Make it run on the default branch, because a skip there fails
+  the default-branch aggregate. The workflow definition remains human-reviewed;
 - workflow files under `.github/workflows/` are thin, human-reviewed event
   bindings; Fullsend agents cannot modify them. The check logic lives in
   `ci/` task definitions executed by an ordinary task runner, for example

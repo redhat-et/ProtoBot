@@ -89,9 +89,10 @@ The `ci-success` job runs the `aggregate` task from a trusted revision
 checkout instead of the pull request checkout. It accepts the expected
 profile skips, and it still fails on any failed, cancelled, or
 unexpectedly skipped job. The default branch requires every job. Under
-the membership handshake, the trusted copy of `ci/aggregate.py` accepts
-an unrecognized `NEEDS_JSON` job only when it succeeds or skips as
-permitted. It fails when any named member is missing.
+the membership handshake, the trusted copy of `ci/aggregate.py` requires
+an unrecognized `NEEDS_JSON` job to report `success`. A skipped, failed,
+or cancelled unrecognized member fails the gate, and any missing named
+member causes an error.
 
 A `push` that creates a non-default branch has no comparison base. The
 `pre-commit`, `validator`, and `split-gate` jobs skip on that push. The
@@ -141,15 +142,13 @@ resolves. It also fails closed when the trusted checkout or the
 
 The trusted copy of `ci/aggregate.py` enforces its own `ALL_JOBS`
 membership. Under the membership handshake, an unrecognized `NEEDS_JSON`
-job passes only when it reports `success`, or `skipped` when the check
-profile or event permits skips. Any other result fails the gate, and
-any `ALL_JOBS` member missing from `NEEDS_JSON` raises an error. This
-lets one pull request add a job to both `needs` and `ALL_JOBS`. The base
-evaluator requires the newcomer to report `success`, or a permitted
-check-profile or event skip, until a later base revision names it. A new
-job must run on the default branch, because a skip there fails the
-default-branch aggregate, just as `discover-go-modules` runs on the
-default branch.
+job must report `success` until a later base revision names it. A
+skipped, failed, or cancelled unrecognized member fails the gate, and any
+`ALL_JOBS` member missing from `NEEDS_JSON` raises an error. To add a
+job, land both `needs` and `ALL_JOBS` edits in a process-only pull
+request so it runs under the implementation profile. The new job must
+also run on the default branch, because a skip there fails the
+default-branch aggregate, as `discover-go-modules` does.
 
 Removing or renaming a member job in one pull request fails because the
 trusted `ALL_JOBS` still requires it in `NEEDS_JSON`. To remove a
