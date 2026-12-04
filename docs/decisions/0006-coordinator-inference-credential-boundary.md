@@ -508,3 +508,19 @@ requires aligning them with v0.58.0 or re-inspecting the pinned version.
 [issue-373]: https://github.com/redhat-et/ProtoBot/issues/373
 [issue-374]: https://github.com/redhat-et/ProtoBot/issues/374
 [issue-375]: https://github.com/redhat-et/ProtoBot/issues/375
+
+**[Amended December 2026, #373]**
+
+On 2026-12-04 the maintainer directed that issue #373 close with PR #716. The
+remaining adoption scope is owned as follows:
+
+- Caller-pin alignment: [issue #371][issue-371] and
+  [issue #513](https://github.com/redhat-et/ProtoBot/issues/513).
+- Sandbox inspection: [issue #367][issue-367] and [issue #374][issue-374].
+- Smoke tests: [issue #374][issue-374] and [issue #375][issue-375].
+- Live IAM and mint verification, and the server-side caller allowlist
+  recommendation:
+  [issue #735](https://github.com/redhat-et/ProtoBot/issues/735).
+
+The live checks and the allowlist are follow-ups. They do not block adoption.
+The risk acceptance in [Accepted risks](#accepted-risks) remains in force.
