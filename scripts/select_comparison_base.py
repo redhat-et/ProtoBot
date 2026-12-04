@@ -78,6 +78,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+try:
+    import git_base
+except ImportError:  # imported as ``scripts.<module>``
+    from scripts import git_base
+
 ZERO_SHA = "0" * 40
 DEFAULT_BRANCH_FALLBACK = "main"
 OUTPUT_KEYS = ("merge_base", "exact_base")
@@ -152,14 +157,19 @@ def _exact_previous_tip(repo: Path, before: str) -> Selection:
 
 
 def _reject_self_comparison(repo: Path, selection: Selection, label: str) -> Selection:
-    """Return *selection*, else fail closed when it names ``HEAD``."""
+    """Return *selection*, else fail closed when it names ``HEAD``.
+
+    Delegates to ``git_base.reject_self_comparison`` (shared with
+    ``scripts/check_baseline_ratchet.py``, ``scripts/check_spec_validator.py``,
+    and ``ci/run.py``) so every merge gate check reports the same
+    diagnostic for a self-comparison. This script always runs in a CI
+    workflow step, so it always passes ``is_ci=True``.
+    """
     selected = selection.exact_base or selection.merge_base
-    head = _git(repo, "rev-parse", "HEAD")
-    if head.returncode == 0 and selected == head.stdout.strip():
-        raise SelectionError(
-            f"{label} resolves to the checked-out commit; "
-            "the comparison base must differ from HEAD"
-        )
+    try:
+        git_base.reject_self_comparison(repo, selected, is_ci=True, label=label)
+    except git_base.SelfComparisonError as error:
+        raise SelectionError(str(error)) from error
     return selection
 
 

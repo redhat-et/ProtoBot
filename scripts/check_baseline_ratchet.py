@@ -183,6 +183,30 @@ def build_ci_missing_base_message(repo_root: Path, environ: dict[str, str]) -> s
     )
 
 
+def _resolve_base_ref_and_is_head(
+    repo_root: Path,
+    environ: dict[str, str] | None = None,
+) -> tuple[str | None, bool]:
+    """Return ``(base, is_head)`` for the auto-detected comparison base.
+
+    Mirrors :func:`resolve_base_ref`'s auto-detection branch (no
+    explicit override) but also returns whether the resolved base
+    equals ``HEAD``, using the value ``git_base.resolve_comparison_base``
+    already computed. :func:`load_base_baseline` uses this so
+    :func:`check_repo` does not have to re-derive the equality with its
+    own ``git_commit_sha`` calls.
+    """
+    env = os.environ if environ is None else environ
+    if _ci_is_enabled(env):
+        base_env = {name: env.get(name, "") for name in CI_FORWARDED_ENV_VARS}
+        return git_base.resolve_comparison_base(
+            repo_root,
+            env=base_env,
+            default_candidates=(),
+        )
+    return git_base.resolve_comparison_base(repo_root, env=env)
+
+
 def resolve_base_ref(
     repo_root: Path,
     explicit: str | None = None,
@@ -203,16 +227,7 @@ def resolve_base_ref(
     if explicit is not None:
         return explicit if git_ref_exists(repo_root, explicit) else None
 
-    env = os.environ if environ is None else environ
-    if _ci_is_enabled(env):
-        base_env = {name: env.get(name, "") for name in CI_FORWARDED_ENV_VARS}
-        base, _is_head = git_base.resolve_comparison_base(
-            repo_root,
-            env=base_env,
-            default_candidates=(),
-        )
-    else:
-        base, _is_head = git_base.resolve_comparison_base(repo_root, env=env)
+    base, _is_head = _resolve_base_ref_and_is_head(repo_root, environ)
     return base
 
 
@@ -740,12 +755,17 @@ def load_working_tree_baseline(repo_root: Path) -> dict[str, Any] | None:
 
 def load_base_baseline(
     repo_root: Path, explicit_ref: str | None = None
-) -> tuple[str, dict[str, Any], str | None] | None:
-    """Return ``(source_label, baseline, base_git_ref)`` for the resolved base.
+) -> tuple[str, dict[str, Any], str | None, bool | None] | None:
+    """Return ``(source_label, baseline, base_git_ref, is_head)`` for the base.
 
     Returns ``None`` if no base source can be resolved. ``base_git_ref`` is
     the local git ref/commit the baseline was read from, usable with
     :func:`git_path_exists_at_ref` to check base-branch file existence.
+    ``is_head`` is whether ``base_git_ref`` equals ``HEAD`` (or ``None``
+    when deferred to the caller's CI check, as with an explicit override),
+    derived from the resolution this function already performed so
+    :func:`check_repo` does not run its own ``git_commit_sha`` calls to
+    recompute it.
 
     An explicit ``--base-ref`` that is missing or unsafe is an error, not a
     skip. Auto-detection resolves the comparison base from the event
@@ -765,18 +785,17 @@ def load_base_baseline(
         raw = git_show_file(repo_root, target_ref, BASELINE_RELATIVE_PATH)
         source = f"{target_ref}:{BASELINE_RELATIVE_PATH}"
         if raw is None:
-            return source, {"violations": []}, target_ref
-        return source, parse_baseline(raw, source), target_ref
+            return source, {"violations": []}, target_ref, None
+        return source, parse_baseline(raw, source), target_ref, None
 
-    resolved = resolve_base_ref(repo_root)
+    resolved, is_head = _resolve_base_ref_and_is_head(repo_root)
     if resolved is not None:
-        mb = git_merge_base(repo_root, resolved, "HEAD")
-        target_ref = mb if mb is not None else resolved
+        target_ref = resolved
         raw = git_show_file(repo_root, target_ref, BASELINE_RELATIVE_PATH)
         source = f"{target_ref}:{BASELINE_RELATIVE_PATH}"
         if raw is None:
-            return source, {"violations": []}, target_ref
-        return source, parse_baseline(raw, source), target_ref
+            return source, {"violations": []}, target_ref, is_head
+        return source, parse_baseline(raw, source), target_ref, is_head
 
     return None
 
@@ -809,17 +828,18 @@ def check_repo(repo_root: Path, base_ref: str | None = None) -> tuple[int, list[
         )
         return 0, [warning]
 
-    source, base, base_git_ref = loaded
+    source, base, base_git_ref, is_head = loaded
     if is_ci_environment() and base_git_ref is not None:
-        head_sha = git_commit_sha(repo_root, "HEAD")
-        base_sha = git_commit_sha(repo_root, base_git_ref)
-        if base_sha is not None and base_sha == head_sha:
-            return 1, [
-                (
-                    "ERROR: baseline ratchet failed: the comparison base equals HEAD; "
-                    "refusing to compare the working tree with itself."
-                )
-            ]
+        try:
+            git_base.reject_self_comparison(
+                repo_root,
+                base_git_ref,
+                is_head=is_head,
+                is_ci=True,
+                label="the comparison base",
+            )
+        except git_base.SelfComparisonError as error:
+            return 1, [f"ERROR: baseline ratchet failed: {error}"]
     head_missing = head is None
     if head is None:
         head = {"violations": []}

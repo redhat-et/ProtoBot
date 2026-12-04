@@ -70,6 +70,29 @@ deliberately named a revision gets exactly that revision back. Every
 other candidate is reduced to its merge base with ``HEAD``, so a
 diverged feature branch is compared against where it branched rather
 than the base branch's current tip.
+
+``SelfComparisonError``
+    Raised by ``reject_self_comparison`` when a comparison base equals
+    ``HEAD`` in CI.
+``self_comparison_message``
+    Build the standard diagnostic naming *label* (e.g. ``"the
+    comparison base"`` or a CI input's env var name) as equal to
+    ``HEAD``, shared so every check script that rejects a
+    self-comparison in CI reports the same wording.
+``is_self_comparison``
+    Return whether a candidate ref or SHA resolves to the same commit
+    as ``HEAD``.
+``reject_self_comparison``
+    Raise ``SelfComparisonError`` when *base* equals ``HEAD`` under CI.
+    Accepts the ``is_head`` a caller already computed (typically from
+    ``resolve_comparison_base``'s return tuple) so this function runs
+    no additional ``git`` subprocess in the common case; it falls back
+    to ``is_self_comparison`` only when *is_head* is not supplied. This
+    centralizes the self-comparison guard that
+    ``scripts/check_baseline_ratchet.py``,
+    ``scripts/check_spec_validator.py``,
+    ``scripts/select_comparison_base.py``, and ``ci/run.py`` each used
+    to implement separately.
 """
 
 from __future__ import annotations
@@ -323,3 +346,63 @@ def resolve_comparison_base(
         if merge_base:
             return merge_base, merge_base == head
     return None, False
+
+
+class SelfComparisonError(Exception):
+    """The resolved comparison base equals HEAD; CI must not proceed."""
+
+
+def self_comparison_message(label: str = "comparison base") -> str:
+    """Return the standard diagnostic naming *label* as equal to HEAD.
+
+    *label* names the base being rejected (e.g. ``"the comparison
+    base"``, ``"comparison base <sha>"``, or a CI input's env var name
+    such as ``PULL_REQUEST_BASE_SHA``) and is used, unmodified, as the
+    sentence's subject, so every check script that rejects a
+    self-comparison in CI reports identical wording apart from the
+    label.
+    """
+    return (
+        f"{label} equals HEAD; refusing to compare the working tree with itself in CI"
+    )
+
+
+def is_self_comparison(repo_root: Path, base: str) -> bool:
+    """Return whether *base* resolves to the same commit as HEAD."""
+    head_sha = git_commit_sha(repo_root, "HEAD")
+    base_sha = git_commit_sha(repo_root, base)
+    return base_sha is not None and head_sha is not None and base_sha == head_sha
+
+
+def reject_self_comparison(
+    repo_root: Path,
+    base: str,
+    is_head: bool | None = None,
+    is_ci: bool | None = None,
+    label: str = "comparison base",
+) -> None:
+    """Raise ``SelfComparisonError`` when *base* equals HEAD under CI.
+
+    *is_head*, when the caller already has it (typically from
+    ``resolve_comparison_base``'s return tuple), is used directly so
+    this function runs no additional ``git`` subprocess, avoiding the
+    redundant ``git_commit_sha`` calls each consumer used to run after
+    already computing the same equality. When *is_head* is ``None`` it
+    is computed here using :func:`is_self_comparison`.
+
+    *is_ci* defaults to ``None``, which this function treats the same
+    as ``False`` (no rejection): a self-comparison is a legitimate
+    outcome outside CI (e.g. no base resolved locally), so callers that
+    run in both local and CI contexts must pass their own CI detection
+    explicitly (e.g. ``scripts.ci.ci_is_enabled``); this module has no
+    CI-detection primitive of its own.
+
+    *label* names the base being rejected in the diagnostic; see
+    :func:`self_comparison_message`.
+    """
+    if not is_ci:
+        return
+    if is_head is None:
+        is_head = is_self_comparison(repo_root, base)
+    if is_head:
+        raise SelfComparisonError(self_comparison_message(label))

@@ -374,7 +374,10 @@ class SelectTests(unittest.TestCase):
         with self.assertRaises(selector.SelectionError) as raised:
             selector.select(self._tag_env("refs/tags/v1.1.0"), self.repo)
 
-        self.assertIn("must differ from HEAD", str(raised.exception))
+        self.assertIn("equals HEAD", str(raised.exception))
+        self.assertIn(
+            "refusing to compare the working tree with itself", str(raised.exception)
+        )
 
     def test_non_release_tag_uses_the_bootstrap_base(self) -> None:
         _git(self.repo, "update-ref", "refs/remotes/origin/main", self.head)
@@ -429,7 +432,10 @@ class SelectTests(unittest.TestCase):
                 },
                 self.repo,
             )
-        self.assertIn("must differ from HEAD", str(raised.exception))
+        self.assertIn("equals HEAD", str(raised.exception))
+        self.assertIn(
+            "refusing to compare the working tree with itself", str(raised.exception)
+        )
 
     def test_force_reset_push_to_ancestor_fails_closed(self) -> None:
         # The branch was force-reset to its ancestor F1, so HEAD is F1

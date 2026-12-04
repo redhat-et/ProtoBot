@@ -90,19 +90,23 @@ class MainTests(unittest.TestCase):
 
 class ComparisonBaseTests(unittest.TestCase):
     def test_explicit_split_gate_base_wins(self) -> None:
-        base = task_runner.comparison_base(
-            {
-                task_runner.SPLIT_GATE_BASE_ENV: "upstream/main",
-                task_runner.GITHUB_BASE_ENV: "other",
-            }
-        )
+        with patch.object(task_runner.git_base, "git_commit_sha", return_value=None):
+            base, is_head = task_runner.comparison_base(
+                {
+                    task_runner.SPLIT_GATE_BASE_ENV: "upstream/main",
+                    task_runner.GITHUB_BASE_ENV: "other",
+                }
+            )
         self.assertEqual("upstream/main", base)
+        self.assertFalse(is_head)
 
     def test_github_base_sha_is_the_second_choice(self) -> None:
-        base = task_runner.comparison_base(
-            {task_runner.GITHUB_BASE_ENV: "merge-base-sha"}
-        )
+        with patch.object(task_runner.git_base, "git_commit_sha", return_value=None):
+            base, is_head = task_runner.comparison_base(
+                {task_runner.GITHUB_BASE_ENV: "merge-base-sha"}
+            )
         self.assertEqual("merge-base-sha", base)
+        self.assertFalse(is_head)
 
     def test_local_run_falls_back_to_the_shared_resolver(self) -> None:
         with patch.object(
@@ -110,8 +114,9 @@ class ComparisonBaseTests(unittest.TestCase):
             "resolve_comparison_base",
             return_value=("origin/main", False),
         ) as resolve:
-            base = task_runner.comparison_base({})
+            base, is_head = task_runner.comparison_base({})
         self.assertEqual("origin/main", base)
+        self.assertFalse(is_head)
         resolve.assert_called_once()
 
     def test_ci_self_comparison_base_fails_closed(self) -> None:
