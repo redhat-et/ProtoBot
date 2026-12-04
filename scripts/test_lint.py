@@ -2166,6 +2166,27 @@ class CheckScriptCliCompatibilityTests(unittest.TestCase):
 # list (issue #672).
 _BARE_SHELL_INTERPRETERS = frozenset({"bash", "sh", "zsh", "ksh", "dash"})
 
+# Host utilities that may be absent from the gate rehearsal's minimal
+# PATH (ADR-0005's MINIMAL_PATH_TOOLS); a gate script or test must
+# resolve one through scripts/host_tool.py or invoke it through
+# sys.executable rather than naming it bare in a subprocess argv list
+# (issue #711).
+_BARE_HOST_UTILITIES = frozenset(
+    {
+        "sleep",
+        "cat",
+        "grep",
+        "sed",
+        "awk",
+        "head",
+        "tail",
+        "curl",
+        "wget",
+        "kill",
+        "timeout",
+    }
+)
+
 _SUBPROCESS_CALL_METHODS = frozenset(
     {"run", "call", "check_call", "check_output", "Popen"}
 )
@@ -2266,6 +2287,46 @@ def _bare_shell_interpreter_violations(path: Path) -> list[str]:
     return violations
 
 
+def _bare_host_utility_violations(path: Path) -> list[str]:
+    """Return one description per bare-host-utility subprocess call in *path*.
+
+    A call such as ``subprocess.Popen(["sleep", "30"])`` fails under
+    the gate rehearsal's minimal PATH, which holds none of
+    ``_BARE_HOST_UTILITIES`` (issue #711). Only a string literal naming
+    one of ``_BARE_HOST_UTILITIES`` as the first argv element is
+    flagged; a resolved variable (for example the return value of
+    ``scripts.host_tool.require_host_binary``) or ``sys.executable`` is
+    not a string literal and is never flagged.
+    """
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except SyntaxError:
+        return []
+    module_aliases, func_aliases = _collect_subprocess_aliases(tree)
+    violations = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _is_subprocess_call(
+            node, module_aliases, func_aliases
+        ):
+            continue
+        argv = _subprocess_argv_node(node)
+        if not isinstance(argv, (ast.List, ast.Tuple)) or not argv.elts:
+            continue
+        first = argv.elts[0]
+        if (
+            isinstance(first, ast.Constant)
+            and isinstance(first.value, str)
+            and first.value in _BARE_HOST_UTILITIES
+        ):
+            violations.append(
+                f"{path}:{node.lineno}: subprocess call invokes bare "
+                f"utility {first.value!r} which is absent from minimal "
+                f"PATH; use sys.executable or "
+                f"scripts.host_tool.require_host_binary instead"
+            )
+    return violations
+
+
 class BareSubprocessShellInvocationTests(unittest.TestCase):
     """Gate scripts and their tests must resolve shell interpreters first.
 
@@ -2277,6 +2338,13 @@ class BareSubprocessShellInvocationTests(unittest.TestCase):
     pattern, mirroring ``CheckScriptCliCompatibilityTests``'s
     glob-based discovery (#543) but inspecting subprocess call sites
     with ``ast`` instead of invoking each script.
+
+    The scan also catches bare host utilities (``sleep``, ``cat``,
+    ``grep``, and the rest of ``_BARE_HOST_UTILITIES``) passed the
+    same way: PR #701 added a test that spawned ``subprocess.Popen(
+    ['sleep', '30'])``, which passed local validation but failed gate
+    rehearsal in CI because ``sleep`` is absent from the minimal PATH
+    (issue #711).
     """
 
     def _scanned_scripts(self) -> list[Path]:
@@ -2293,6 +2361,12 @@ class BareSubprocessShellInvocationTests(unittest.TestCase):
         violations = []
         for script in self._scanned_scripts():
             violations.extend(_bare_shell_interpreter_violations(script))
+        self.assertEqual([], violations)
+
+    def test_no_script_invokes_a_bare_host_utility(self) -> None:
+        violations = []
+        for script in self._scanned_scripts():
+            violations.extend(_bare_host_utility_violations(script))
         self.assertEqual([], violations)
 
     def test_scan_detects_an_intentional_bare_bash_fixture(self) -> None:
@@ -2367,6 +2441,51 @@ class BareSubprocessShellInvocationTests(unittest.TestCase):
             fixture.write_text(fixture_source, encoding="utf-8")
             violations = _bare_shell_interpreter_violations(fixture)
         self.assertEqual([], violations)
+
+    def test_scan_detects_bare_host_utility_fixture(self) -> None:
+        # Regression test for issue #711: PR #701 added a test whose
+        # fake wrapper script spawned subprocess.Popen(['sleep', '30'])
+        # directly, which is absent from the gate rehearsal's minimal
+        # PATH. The scan must flag it and name sys.executable /
+        # host_tool as the fix.
+        fixture_source = "import subprocess\nsubprocess.Popen(['sleep', '30'])\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fixture_with_bare_sleep.py"
+            fixture.write_text(fixture_source, encoding="utf-8")
+            violations = _bare_host_utility_violations(fixture)
+        self.assertEqual(1, len(violations))
+        self.assertIn("sleep", violations[0])
+        self.assertIn("sys.executable", violations[0])
+        self.assertIn("scripts.host_tool.require_host_binary", violations[0])
+
+    def test_scan_allows_sys_executable_and_require_host_binary(self) -> None:
+        # The two endorsed alternatives named in the violation message
+        # must never be flagged by the host-utility scan.
+        for fixture_name, fixture_source in (
+            (
+                "fixture_with_sys_executable_sleep.py",
+                (
+                    "import subprocess\n"
+                    "import sys\n"
+                    "subprocess.Popen([sys.executable, '-c', "
+                    "'import time; time.sleep(1)'])\n"
+                ),
+            ),
+            (
+                "fixture_with_resolved_sleep.py",
+                (
+                    "import subprocess\n"
+                    "sleep_bin = require_host_binary('sleep')\n"
+                    "subprocess.Popen([sleep_bin, '1'])\n"
+                ),
+            ),
+        ):
+            with self.subTest(fixture=fixture_name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    fixture = Path(tmp) / fixture_name
+                    fixture.write_text(fixture_source, encoding="utf-8")
+                    violations = _bare_host_utility_violations(fixture)
+                self.assertEqual([], violations)
 
 
 if __name__ == "__main__":
