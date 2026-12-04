@@ -165,7 +165,10 @@ repos:
         types: [file, yaml]
         args: ["--strict", "-c", ".github/yamllint-config.yaml"]
         exclude: |
-          (?x)^\.fullsend/config\.yaml$
+          (?x)^(
+                \.fullsend/config\.yaml |
+                \.fullsend/lock\.yaml
+            )$
       # Note: lint/fix before format
       - id: ruff-check
         name: ruff-check

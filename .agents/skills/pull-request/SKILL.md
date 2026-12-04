@@ -3,10 +3,12 @@ name: "pull-request"
 description: >
   Use when asked to create or finalize a pull request. Verifies the upstream
   remote, rebases existing work or creates a no-track branch from
-  `upstream/main`, checks ancestry, records the published remote head, pushes
-  rebase results with a ref-specific `--force-with-lease`, and monitors CI,
-  CodeRabbit, and `fullsend-ai-review[bot]` feedback. Stops on a wrong
-  upstream URL, failed fetch, failed ancestry check, or failed lease.
+  `upstream/main`, verifies the local branch contains the recorded remote head,
+  checks ancestry, records the published remote head, pushes rebase results
+  with the recorded SHA in a ref-specific `--force-with-lease`, monitors CI,
+  CodeRabbit, and `fullsend-ai-review[bot]` feedback, and enables auto-merge.
+  Stops on a wrong upstream URL, failed fetch, stale local branch, failed
+  ancestry check, or failed lease.
 ---
 
 # Creating a Pull Request
@@ -27,11 +29,17 @@ process:
   SHA before the rebase and use the explicit ref-specific
   `git push --force-with-lease` procedure in the `rebase-pr` skill.
   ```bash
-  git fetch upstream &&
+  git fetch origin <branch> &&
+  expected_remote_head=$(git rev-parse FETCH_HEAD) &&
   git switch <branch> &&
+  git merge-base --is-ancestor "$expected_remote_head" HEAD &&
+  git fetch upstream &&
   git rebase upstream/main &&
   git merge-base --is-ancestor upstream/main HEAD
   ```
+  If the recorded remote head is not an ancestor of the local branch, stop and
+  reconcile the local branch with the remote before rebasing so the push cannot
+  drop commits already published.
 - For new work, create a no-track branch from `upstream/main`; never branch
   from local `main`, `origin/main`, or an existing feature branch. Syncing a
   fork does not move branches created from it.
@@ -72,10 +80,14 @@ process:
   ```bash
   git fetch origin <branch> &&
   expected_remote_head=$(git rev-parse FETCH_HEAD) &&
+  git merge-base --is-ancestor "$expected_remote_head" HEAD &&
   git fetch upstream &&
   git rebase upstream/main &&
   git merge-base --is-ancestor upstream/main HEAD
   ```
+  If the recorded remote head is not an ancestor of the local branch, stop and
+  reconcile the local branch with the remote before rebasing so the push cannot
+  drop commits already published.
 - Push the rebased branch before waiting for CI or review checks. When the
   rebase rewrote published commits, use the recorded SHA in the explicit
   ref-specific `git push --force-with-lease` procedure in the `rebase-pr`

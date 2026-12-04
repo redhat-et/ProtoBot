@@ -1,11 +1,13 @@
 ---
 name: "rebase-pr"
 description: >
-  Use when asked to rebase a pull request. Checks out its branch, verifies the
-  upstream remote, records the remote head, rebases onto `upstream/main`,
-  verifies ancestry, runs pre-commit and tests, pushes with a ref-specific
-  `--force-with-lease`, and monitors CI. Stops on a wrong upstream URL, failed
-  fetch, failed lease, or conflict that needs resolution.
+  Use when asked to rebase a pull request. Checks out its branch into a local
+  worktree, verifies the upstream remote, records the remote head and verifies
+  the local branch contains it, rebases onto `upstream/main`, verifies
+  ancestry, runs pre-commit and tests, pushes with the recorded SHA in a
+  ref-specific `--force-with-lease`, monitors CI, and cleans up the worktree.
+  Stops on a wrong upstream URL, failed fetch, stale local branch, failed
+  ancestry check, failed lease, or conflict that needs resolution.
 ---
 
 # Rebasing a Pull Request
@@ -31,10 +33,14 @@ When asked to "rebase a PR", follow this structured process:
 - Fetch `upstream`, rebase the branch on `upstream/main`, and verify the result
   is current:
   ```bash
+  git merge-base --is-ancestor "$expected_remote_head" HEAD &&
   git fetch upstream &&
   git rebase upstream/main &&
   git merge-base --is-ancestor upstream/main HEAD
   ```
+  If the recorded remote head is not an ancestor of the local branch, stop and
+  reconcile the local branch with the remote before rebasing so the push cannot
+  drop commits already published.
   If the fetch fails, stop and report the error instead of continuing on a
   stale `upstream/main`.
 - Resolve any merge conflicts that arise during the rebase process

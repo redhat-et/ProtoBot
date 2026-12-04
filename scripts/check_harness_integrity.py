@@ -36,6 +36,9 @@ requires a fresh ``.fullsend/lock.yaml`` entry pinning each inherited
 and overlay/forge script field, mirroring the pins fullsend's own
 ``checkLockedHash`` enforces at run time. With ``--online``, the checker reads
 the pinned base YAML to use its declared script paths instead of guessing them.
+Offline mode enforces lock freshness and top-level ``pre_script``/
+``post_script`` coverage; ``--online`` additionally requires every
+base-declared validation-loop, overlay, and forge script pin.
 """
 
 from __future__ import annotations
@@ -219,7 +222,6 @@ class HarnessLockCoverage:
     pinned_base: PinnedBase | None = None
     inherited: tuple[str, ...] = ()
     locked_by_field: dict[str, dict] = dataclass_field(default_factory=dict)
-    local_script_fields: frozenset[str] = frozenset()
 
 
 def parse_pinned_base(value: str) -> PinnedBase:
@@ -571,21 +573,6 @@ def collect_base_script_fields(base_data: object) -> dict[str, str]:
     return fields
 
 
-def _local_script_fields(path: Path) -> frozenset[str]:
-    """Return script fields the local harness overlay declares itself."""
-    if yaml is None:
-        return frozenset()
-    try:
-        content = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError):
-        return frozenset()
-    try:
-        data = yaml.safe_load(content)
-    except yaml.YAMLError:
-        return frozenset()
-    return frozenset(collect_base_script_fields(data))
-
-
 def _compute_tree_hash(files: dict[str, str]) -> str:
     """Reproduce Fullsend's deterministic directory-tree SHA-256."""
     entries = sorted(f"{path}:{digest}" for path, digest in files.items())
@@ -600,7 +587,9 @@ def _dependency_script_sha256(
     Fullsend supports both a single-file pin (``type: script`` or another
     non-directory value) and a directory pin whose ``files`` manifest records
     each script's hash. A directory pin's top-level ``sha256`` covers the whole
-    tree, so the script's own hash must come from that manifest.
+    tree, so the script's own hash must come from that manifest. Fullsend pins
+    the script's containing directory, so the inherited script's manifest key
+    is its basename.
     """
     dependency_sha256 = dependency.get("sha256")
     if (
@@ -612,9 +601,31 @@ def _dependency_script_sha256(
     if dependency.get("type") != "directory":
         return dependency_sha256, []
 
+    manifest, diagnostics = _directory_manifest(dependency)
+    if diagnostics:
+        return None, diagnostics
+
+    actual_tree_sha256 = _compute_tree_hash(manifest)
+    if dependency_sha256 != actual_tree_sha256:
+        diagnostics.append(
+            "directory tree SHA-256 mismatch "
+            f"(expected {dependency_sha256}, got {actual_tree_sha256})"
+        )
+
+    script_name = dependency_path.rsplit("/", maxsplit=1)[-1]
+    script_sha256 = manifest.get(script_name)
+    if script_sha256 is None:
+        diagnostics.append(
+            f"directory pin does not contain inherited script {script_name!r}"
+        )
+    return script_sha256, diagnostics
+
+
+def _directory_manifest(dependency: dict) -> tuple[dict[str, str], list[str]]:
+    """Validate and return a directory pin's file-to-SHA-256 manifest."""
     files = dependency.get("files")
     if not isinstance(files, list) or not files:
-        return None, ["directory pin must include a non-empty files manifest"]
+        return {}, ["directory pin must include a non-empty files manifest"]
 
     manifest: dict[str, str] = {}
     diagnostics: list[str] = []
@@ -624,17 +635,7 @@ def _dependency_script_sha256(
             continue
         file_path = file_entry.get("path")
         file_sha256 = file_entry.get("sha256")
-        path_segments = file_path.split("/") if isinstance(file_path, str) else []
-        path_is_safe = (
-            isinstance(file_path, str)
-            and bool(file_path)
-            and not file_path.startswith("/")
-            and all(
-                segment not in {"", ".", ".."}
-                and _SAFE_PATH_SEGMENT.fullmatch(segment) is not None
-                for segment in path_segments
-            )
-        )
+        path_is_safe = _is_safe_manifest_path(file_path)
         digest_is_valid = (
             isinstance(file_sha256, str)
             and _LOCK_SHA256.fullmatch(file_sha256) is not None
@@ -654,23 +655,18 @@ def _dependency_script_sha256(
             continue
         manifest[file_path] = file_sha256
 
-    if diagnostics:
-        return None, diagnostics
+    return manifest, diagnostics
 
-    actual_tree_sha256 = _compute_tree_hash(manifest)
-    if dependency_sha256 != actual_tree_sha256:
-        diagnostics.append(
-            "directory tree SHA-256 mismatch "
-            f"(expected {dependency_sha256}, got {actual_tree_sha256})"
-        )
 
-    script_name = dependency_path.rsplit("/", maxsplit=1)[-1]
-    script_sha256 = manifest.get(script_name)
-    if script_sha256 is None:
-        diagnostics.append(
-            f"directory pin does not contain inherited script {script_name!r}"
-        )
-    return script_sha256, diagnostics
+def _is_safe_manifest_path(value: object) -> bool:
+    """Return True for a safe relative path within a directory pin."""
+    if not isinstance(value, str) or not value or value.startswith("/"):
+        return False
+    return all(
+        segment not in {"", ".", ".."}
+        and _SAFE_PATH_SEGMENT.fullmatch(segment) is not None
+        for segment in value.split("/")
+    )
 
 
 def _check_harness_lock_coverage(
@@ -695,47 +691,33 @@ def _check_harness_lock_coverage(
 
     display_path = _display_path(path)
     inherited = tuple(inherited_script_fields(path))
-    local_script_fields = _local_script_fields(path)
 
     harness_name = path.stem
     lock_display = LOCK_FILE_PATH.as_posix()
     fields = ", ".join(inherited)
-
-    if not inherited and lock_data is None:
-        return HarnessLockCoverage(
-            [],
-            pinned_base=pinned_base,
-            local_script_fields=local_script_fields,
-        )
+    inheritance = f"inherits base {fields}" if inherited else "composes a pinned base"
 
     if lock_data is None:
         if lock_error is not None:
             diagnostic = (
-                f"{display_path}: inherits base {fields} but {lock_display} cannot "
+                f"{display_path}: {inheritance} but {lock_display} cannot "
                 f"be used; fix the lock error reported above and run "
                 f"'fullsend lock {harness_name}' to re-pin it"
             )
         else:
             diagnostic = (
-                f"{display_path}: inherits base {fields} with no {lock_display}; "
+                f"{display_path}: {inheritance} with no {lock_display}; "
                 f"run 'fullsend lock {harness_name}' to pin it"
             )
         return HarnessLockCoverage(
             [diagnostic],
             pinned_base=pinned_base,
             inherited=inherited,
-            local_script_fields=local_script_fields,
         )
 
     harnesses = lock_data.get("harnesses")
     entry = harnesses.get(harness_name) if isinstance(harnesses, dict) else None
     if not isinstance(entry, dict):
-        if not inherited:
-            return HarnessLockCoverage(
-                [],
-                pinned_base=pinned_base,
-                local_script_fields=local_script_fields,
-            )
         diagnostic = (
             f"{display_path}: {lock_display} has no entry for harness "
             f"{harness_name!r}; run 'fullsend lock {harness_name}' to add one"
@@ -744,7 +726,6 @@ def _check_harness_lock_coverage(
             [diagnostic],
             pinned_base=pinned_base,
             inherited=inherited,
-            local_script_fields=local_script_fields,
         )
 
     try:
@@ -754,10 +735,9 @@ def _check_harness_lock_coverage(
             [f"{display_path}: cannot read harness file ({type(error).__name__})"],
             pinned_base=pinned_base,
             inherited=inherited,
-            local_script_fields=local_script_fields,
         )
 
-    if inherited and entry.get("sha256") != current_hash:
+    if entry.get("sha256") != current_hash:
         diagnostic = (
             f"{display_path}: {lock_display} entry for {harness_name!r} is stale; "
             f"run 'fullsend lock --update {harness_name}' to refresh it"
@@ -766,7 +746,6 @@ def _check_harness_lock_coverage(
             [diagnostic],
             pinned_base=pinned_base,
             inherited=inherited,
-            local_script_fields=local_script_fields,
         )
 
     dependencies = entry.get("dependencies")
@@ -782,7 +761,6 @@ def _check_harness_lock_coverage(
             diagnostics,
             pinned_base=pinned_base,
             locked_by_field=locked_by_field,
-            local_script_fields=local_script_fields,
         )
     script_fields = list(inherited)
     for dep in dep_list:
@@ -834,7 +812,6 @@ def _check_harness_lock_coverage(
         pinned_base=pinned_base,
         inherited=inherited,
         locked_by_field=locked_by_field,
-        local_script_fields=local_script_fields,
     )
 
 
@@ -1660,21 +1637,12 @@ def _fetch_pinned_base_yaml(
 
 def _verify_directory_manifest(dependency: dict, dependency_url: str) -> list[str]:
     """Fetch and verify every file in a directory pin's manifest."""
-    files = dependency.get("files")
-    if not isinstance(files, list) or not files:
-        return ["directory pin must include a non-empty files manifest"]
+    manifest, diagnostics = _directory_manifest(dependency)
+    if diagnostics:
+        return diagnostics
 
     directory_url = dependency_url.rsplit("/", maxsplit=1)[0] + "/"
-    diagnostics: list[str] = []
-    for file_entry in files:
-        if not isinstance(file_entry, dict):
-            diagnostics.append("directory pin files entry must be a mapping")
-            continue
-        file_path = file_entry.get("path")
-        file_sha256 = file_entry.get("sha256")
-        if not isinstance(file_path, str) or not isinstance(file_sha256, str):
-            diagnostics.append("directory pin files entry is malformed")
-            continue
+    for file_path, file_sha256 in manifest.items():
         diagnostics.extend(
             _fetch_and_verify_sha256(directory_url + file_path, file_sha256)
         )
@@ -1695,8 +1663,6 @@ def check_harness_lock_online(
     validation-loop and overlay scripts, drive lock coverage instead of a
     filename convention.
     """
-    if lock_data is None:
-        return []
     if coverage is None:
         coverage = _check_harness_lock_coverage(path, lock_data, harness_root)
         if coverage.diagnostics:
@@ -1720,7 +1686,6 @@ def check_harness_lock_online(
         field: declared_path
         for field, declared_path in declared_fields.items()
         if (field not in INHERITABLE_SCRIPT_FIELDS or field in inherited)
-        and field not in coverage.local_script_fields
     }
     if not expected_fields:
         return []
@@ -1737,13 +1702,20 @@ def check_harness_lock_online(
             )
             continue
         url = dep.get("url")
-        if not isinstance(url, str):
-            continue
         dep_path = _locked_dep_path(url)
         if dep_path is None:
+            diagnostics.append(
+                f"{display_path}: {LOCK_FILE_PATH.as_posix()} entry for "
+                f"{path.stem!r} field {field!r} has no pinned HTTPS URL"
+            )
             continue
+        assert isinstance(url, str)
         expected_path = _base_scaffold_script_path(declared_path, pinned_base.base_path)
         if expected_path is None:
+            diagnostics.append(
+                f"{display_path}: inherited base script {declared_path!r} for "
+                f"field {field!r} cannot be pinned"
+            )
             continue
         if dep_path != expected_path:
             diagnostics.append(
@@ -1756,7 +1728,9 @@ def check_harness_lock_online(
         expected_sha256, dependency_diagnostics = _dependency_script_sha256(
             dep, dep_path
         )
-        if dependency_diagnostics or expected_sha256 is None:
+        for diagnostic in dependency_diagnostics:
+            diagnostics.append(f"{display_path}: {field}: {diagnostic}")
+        if expected_sha256 is None:
             continue
         if dep.get("type") == "directory":
             pin_diagnostics = _verify_directory_manifest(dep, url)

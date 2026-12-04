@@ -150,9 +150,9 @@ limitation; never report it as passed. Record each command's actual result.
 If any check fails or cannot run, report the failure or blocker; do not claim
 the upgrade is verified.
 
-The offline harness check, including the pre-commit hook path, needs PyYAML.
-Run it through the repository's gate environment when the local interpreter
-does not provide PyYAML.
+Every harness-integrity mode, including `--online` and the pre-commit hook
+path, needs PyYAML. Run it through the repository's gate environment when the
+local interpreter does not provide PyYAML.
 
 ## PR description
 

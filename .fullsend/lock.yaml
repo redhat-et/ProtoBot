@@ -1,11 +1,11 @@
 ---
-# Minimal lock entries pinning the fullsend-ai/agents v0.58.0 base
-# pre_script/post_script content for every local harness that inherits
-# them (code, fix, retro, review, triage; issue #646). These are
-# single-file pins, which Fullsend v0.58.0 supports alongside directory
-# pins. Run `fullsend lock --all --update` with normal network access to
-# replace this file with a complete, tool-generated lock covering every
-# remote dependency.
+# Lock entries pinning fullsend-ai/agents v0.58.0 base script fields:
+# top-level pre_script/post_script, validation_loop.script, overlay scripts,
+# and forge scripts (issue #646). `fix` overrides top-level pre_script locally
+# with a wrapper that runs the base script. These are single-file pins, which
+# Fullsend v0.58.0 supports alongside directory pins. Run
+# `fullsend lock --all --update` with normal network access to replace this
+# file with a complete, tool-generated lock covering every remote dependency.
 # yamllint disable rule:line-length
 version: 1
 generated_at: 2026-12-04T00:43:39Z

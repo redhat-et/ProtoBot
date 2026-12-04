@@ -1,12 +1,12 @@
 ---
 name: "upgrade-fullsend"
 description: >
-  Use when an interactive contributor needs to upgrade the Fullsend CLI and
-  repository pins. Resolves the target release, checks the CLI, dry-runs and
-  writes harness and workflow pins, refreshes `.fullsend/lock.yaml` through
-  `fullsend lock`, validates hashes offline and online, and applies repository
-  settings only after individual approval. Reports status `2` on invalid
-  releases, missing Fullsend, lock refresh failures, timeouts, or write errors.
+  Use when an interactive contributor upgrades the Fullsend CLI and repository
+  pins. Resolves a release, checks the CLI, previews setup, applies approved
+  repository settings, dry-runs and writes harness/workflow pins, refreshes
+  `.fullsend/lock.yaml` via `fullsend lock`, validates offline, online, and
+  `--check`. Reports status `2` on invalid releases, missing Fullsend, lock
+  refresh failures, timeouts, or write errors; status `3` when review is needed.
 ---
 
 # Upgrading Fullsend
