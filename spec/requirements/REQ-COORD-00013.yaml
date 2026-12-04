@@ -5,8 +5,9 @@ text: >-
   When the coordinator admits or observes work for a managed issue, the
   coordinator shall keep the issue's requirement scope frozen while a live run
   or linked pull request exists, record explicit issue, run, and pull request
-  links, and inspect current main evidence and live activity before continuing,
-  closing, or releasing the assignment.
+  links, including non-closing and partial pull requests, and inspect current
+  main evidence and live activity before continuing, closing, or releasing the
+  assignment.
 applies_to:
   scopes:
     - coordinator

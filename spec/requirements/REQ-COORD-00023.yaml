@@ -2,11 +2,9 @@
 id: REQ-COORD-00023
 type: event-driven
 text: >-
-  When the coordinator closes an issue or releases assignment-active, the
-  coordinator shall not perform that action while a live run or open pull
-  request exists for the issue, recheck latest main HEAD for each closure, and
-  record the evaluated SHA and supporting evidence and reviewer links in the
-  closure rationale or comment.
+  When the coordinator closes an issue, the coordinator shall recheck latest
+  main HEAD for that closure and record the evaluated SHA and supporting
+  evidence and reviewer links in the closure rationale or comment.
 applies_to:
   scopes:
     - coordinator

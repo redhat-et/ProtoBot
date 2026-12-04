@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00029
+type: event-driven
+text: >-
+  When trusted preflight starts, the coordinator shall verify that the
+  materialized harness files match the recorded harness digest before executing
+  anything trusted.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

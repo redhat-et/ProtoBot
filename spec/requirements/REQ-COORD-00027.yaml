@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00027
+type: event-driven
+text: >-
+  When the trusted post-script applies coordination mutations, the coordinator
+  shall limit its writes to the allowed issue mutations and status updates,
+  excluding pull request writes.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active
