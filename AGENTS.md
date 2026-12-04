@@ -2,7 +2,7 @@
 
 - All gate checks must pass before committing. Run
   `pre-commit run --files FILE [FILE ...]` against the gate
-  configuration (`.pre-commit-config.yaml`, the default); it needs no
+  configuration (`.pre-commit-config.yaml`, default); it needs no
   VCS access. CI runs [scripts/lint.py](scripts/lint.py) over both
   configurations with
   `--all-files`, `--files`, or `--check-parity`; `--online-if-ci`
@@ -15,12 +15,12 @@
   newly gated hooks; report and never hide a failed rehearsal.
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
-  there. Do not add them under `.claude/` directly.
-- Do not claim merge-time-only checks passed after a gate pass, because
+  there; do not add them under `.claude/` directly.
+- Do not claim merge-time-only checks passed after a gate pass, as
   they commonly need network/Go toolchain access; a CI-configuration
   run covers only hooks that ran. If a gate check
   fails, do not hand-format files. If
-  `pre-commit run --files FILE [FILE ...]` cannot run, do not claim
+  `pre-commit run --files` cannot run, do not claim
   gate checks passed; if [scripts/lint.py](scripts/lint.py) cannot run,
   do not claim the CI configuration passed, even if the gate did.
   If either cannot run, list the failing command, why, and each
@@ -37,7 +37,8 @@
 2. **New Go modules receive shared checks.** When
    introducing a new Go module, implement code, local tests, and
    module configs (`go.mod`, `.golangci.yml`); discovery adds it to
-   the shared Go module checks. Do not create or modify
+   shared Go module checks. Keep function cyclomatic complexity at
+   or below 10 (`gocyclo`). Do not create or modify
    [`.github/workflows/ci-workflow.yaml`][ci-workflow] — reserved
    for manual human pull requests.
 
@@ -47,7 +48,7 @@
 
 The `context-budget` rule's `agents-md` warn limit in `.skillsaw.yaml`
 triggers the finding;
-[`scripts/check_baseline_ratchet.py`](scripts/check_baseline_ratchet.py)
+[scripts/check_baseline_ratchet.py](scripts/check_baseline_ratchet.py)
 rejects `.skillsaw-baseline.json` ceiling increases.
 
 1. **Respect the prompt context budget.** Never raise or delete a
@@ -61,17 +62,17 @@ rejects `.skillsaw-baseline.json` ceiling increases.
    consolidation offsetting an `AGENTS.md` addition as budget compliance,
    not scope creep, if it omits no governance requirement, defined
    keyword, or diagnostic name and introduces no undeclared alias or
-   terminology drift. Consolidation does not exempt entries from
+   terminology drift. Consolidation exempts no entry from
    sibling-entry or intra-entry terminology rules.
 
 ## Rules for creating or modifying sibling entries
 
 A governed scope's list or collection defines the sibling
 set. A **module README** is
-a directory's top-level `README.md` with a `go.mod`.
+a directory's top-level `README.md` with `go.mod`.
 
-When creating or modifying a numbered rule in `AGENTS.md`, specification
-document under `docs/`, skill file under `.agents/skills/`, module
+When creating or modifying a numbered rule in `AGENTS.md`, `docs/`
+specification document, skill file under `.agents/skills/`, module
 README, or entry in a future governed scope, these rules apply.
 Review agents enforce them reflexively on PRs creating, modifying,
 or consolidating entries within `AGENTS.md` itself.
@@ -98,14 +99,14 @@ or consolidating entries within `AGENTS.md` itself.
    restates a requirement's cases in a separate enforcement or
    consequence clause, both must use identical terminology.
    An undeclared alias or omitted term is a defect. Review agents must
-   check this restatement. Findings must include intra-entry
+   check this restatement; findings must include intra-entry
    terminology drift, not only sibling-entry terminology matching.
 
 ### Examples of sibling entries
 
 Siblings: rules in `AGENTS.md`; governed `docs/` files;
-`.agents/skills/` files; module READMEs and specification
-documents under `docs/` describing the module.
+`.agents/skills/` files; module READMEs and `docs/` specification
+documents describing the module.
 
 ## Specification document hierarchy
 
@@ -178,8 +179,8 @@ When creating or modifying documents under `docs/`:
    hierarchy-membership findings for unlisted `docs/` files.
    Beyond link freshness and heading alignment:
    register new capabilities where `components.md` enumerates
-   them, avoid conflicting with principles in `overview.md`
-   or `components.md` (e.g., the harness-agnostic
+   them, avoid conflicting with `overview.md` or
+   `components.md` principles (e.g., harness-agnostic
    Toolkit principle), and match defined ProtoBot
    keywords and relationship terms; an undeclared alias for a
    defined keyword is a defect.
@@ -193,15 +194,15 @@ When creating or modifying documents under `docs/`:
 
 5. **Preserve accepted and superseded architecture decision records.**
    Accepted and superseded records under `docs/decisions/` are
-   immutable: never rewritten or replaced in place, never deleted or
+   immutable: never rewritten or replaced in place, deleted, or
    renamed, even after supersession or component retirement. To amend a
    record, append a dated amendment block citing the change,
    rationale, and updated architecture documents. The only authorized
    transition is a dated accepted-to-superseded status-line change per
    the [supersession
    skill](.agents/skills/adr-supersession/SKILL.md). Review agents must
-   verify no in-place rewrite, deletion, or rename, and amendments and
-   transitions match it.
+   verify no in-place rewrite or replacement, deletion, or rename, and
+   amendments and transitions match it.
 
 ## Agent skills
 
@@ -252,7 +253,7 @@ document. When creating, modifying, or reviewing one:
 
 2. **Keep Toolkit frontmatter harness-agnostic.** Use `name`
    and `description` only, as required by the
-   [Agent Harness Adapter Contract][agent-harness-doc]. Do not
+   [Adapter Contract][agent-harness-doc]. Do not
    add harness-specific fields or placeholders (e.g.,
    `user-invocable`, `allowed-tools`, `$ARGUMENTS`).
 
@@ -265,7 +266,7 @@ document. When creating, modifying, or reviewing one:
 4. **Emit machine-separable fields.** Distinguish vocabulary
    by layer: host-independent elicitation skills emit portable-response
    fields in [`ears-and-review.md`][ears-and-review-doc] ("Portable
-   Response", including `Responsible system`). Cite the [Adapter
+   Response", including `Responsible system`). Cite [Adapter
    Contract][agent-harness-doc] only when mapping named fields
    (`Affected interfaces`, `Observable at the named boundary alone`)
    onto ADR-0002 persistence fields (`applies_to`, `verification.mode`).
