@@ -94,8 +94,8 @@ assume your proposal already passed them.
 
 From the active requirement text, the evidence report, existing managed
 issues, live runs, and open pull requests, propose grouped work:
-priorities, dependencies, and creation, update, combine, or split changes
-to managed implementation issues. Use the managed-issue fields the
+priorities, dependencies, and creation, update, relabel, combine, or split
+changes to managed implementation issues. Use the managed-issue fields the
 specification defines — Intent, Requirements, Dependencies, Active
 assignment, Evidence links, Coordination label
 ([Managed implementation
@@ -117,13 +117,16 @@ issue](../../docs/architecture.md#managed-implementation-issue)).
   Preserve every active assignment's scope unchanged in your proposal; an
   issue with a live run or an open PR is read-only context for gap
   accounting, never a scope rewrite target.
-- **Exemption for label-only `needs-replan` proposals**: Proposing a
-  `needs-replan` coordination label is a label-only proposal, not a
-  queued-only scope rewrite. It is explicitly exempt from the
-  no-open-PR / no-live-run rule when handling a `review-bad-plan` finding
-  (which arises on an open PR) or a replaced active assignment. The active
-  assignment remains active until its activity settles; substantive scope
-  rewrites remain deferred until the issue is queued.
+- **Exemption for label-only `needs-replan` proposals (`relabel`)**:
+  Proposing a `needs-replan` coordination label via `action: "relabel"`
+  is a label-only proposal, not a queued-only scope rewrite. It is
+  explicitly exempt from the no-open-PR / no-live-run rule when handling
+  a `review-bad-plan` finding (which arises on an open PR) or a replaced
+  active assignment. For `relabel` proposals, `issue`, `coordination_label`,
+  and `rationale` are specified; scope fields (`intent`, `requirements`,
+  `dependencies`) must be omitted or echoed unchanged. The active
+  assignment remains active until its activity settles; substantive
+  scope rewrites remain deferred until the issue is queued.
 - **Dispatch authority**: Dispatch itself — applying `ready-to-code` or
   `assignment-active` — belongs to
   [Scoped parallel admission and assignment
@@ -146,11 +149,12 @@ When reconciling, consume the reviewer's routing tokens found under
   only the proposal to open or link the source issue the specification flow
   will act on.
 - For each `review-bad-plan` finding, propose marking the named managed
-  issue `needs-replan` and include a replan: the grouping, priority, or
-  dependency change the finding calls for. Because reviewer findings arise
-  on open pull requests, proposing `needs-replan` for the named managed
-  issue is exempt from the queued-only / no-open-PR rule; the label flags
-  the issue for replanning once its current activity settles.
+  issue `needs-replan` (using `action: "relabel"`) and include a replan:
+  the grouping, priority, or dependency change the finding calls for.
+  Because reviewer findings arise on open pull requests, proposing
+  `needs-replan` for the named managed issue is exempt from the
+  queued-only / no-open-PR rule; the label flags the issue for
+  replanning once its current activity settles.
 
 ### Gap accounting
 
@@ -224,7 +228,7 @@ self-executes. Use this shape:
   "partial_reason": null,
   "reviewer_routing": [
     {
-      "token": "review-intent-gap",
+      "token": "<routing token>",
       "pull_request": 123,
       "review_comment_url": "<staged comment URL>",
       "source_issue_action": "open",
@@ -232,7 +236,7 @@ self-executes. Use this shape:
       "summary": "<grounded restatement of the finding>"
     },
     {
-      "token": "review-bad-plan",
+      "token": "<routing token>",
       "pull_request": 124,
       "review_comment_url": "<staged comment URL>",
       "managed_issue": 456,
@@ -275,6 +279,12 @@ self-executes. Use this shape:
       "coordination_label": "queued",
       "evidence_links": ["<spec PR, report SHA, run, or PR reference from staged data>"],
       "rationale": "<grounded justification citing staged evidence or specification text>"
+    },
+    {
+      "action": "relabel",
+      "issue": 789,
+      "coordination_label": "needs-replan",
+      "rationale": "<grounded justification for flagging needs-replan while active assignment settles>"
     },
     {
       "action": "split",
@@ -349,15 +359,20 @@ self-executes. Use this shape:
 - `note` in `gap_accounting` is required for `dependency-blocked` and
   `unassigned`.
 - `action` in `managed_issue_proposals` is one of `create`, `update`,
-  `split`, `combine`, or `supersede`.
+  `relabel`, `split`, `combine`, or `supersede`.
 - For `create`, `issue` is `null`; the proposal directly specifies the
   new issue's `intent`, `requirements`, `dependencies`,
   `coordination_label` (`queued`), `evidence_links`, and `rationale`.
 - For `update`, `issue` is the integer number of the existing managed
   issue to update.
+- For `relabel`, `issue` is the integer number of the existing managed
+  issue to relabel, `coordination_label` is the proposed coordination
+  label (e.g. `needs-replan`), and `rationale` is required; scope fields
+  (`intent`, `requirements`, `dependencies`) must be omitted or echoed
+  unchanged.
 - For `split`, `issue` is the integer number of the existing managed issue
-  being split, and `resulting_issues` is a non-empty list of newly defined
-  issues.
+  being split, and `resulting_issues` is an array of two or more newly defined
+  issues; a single-outcome restructuring must use `update` instead.
 - For `combine`, `source_issues` is an array of two or more integer issue
   numbers being combined, and `resulting_issues` is a non-empty list of
   resulting issue definitions.
