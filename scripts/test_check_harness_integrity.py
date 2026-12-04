@@ -1737,5 +1737,90 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
         )
 
 
+class BranchSyncPinTests(unittest.TestCase):
+    """The branch-sync wrapper's upstream pin agrees with the fix harness."""
+
+    SCRIPT = b"#!/usr/bin/env bash\necho upstream\n"
+
+    def setUp(self) -> None:
+        """Create a repository root with a harness and a wrapper."""
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        (self.root / ".fullsend" / "harness").mkdir(parents=True)
+        (self.root / ".fullsend" / "scripts").mkdir(parents=True)
+        self._write(tag="v1.2.3", sha256=hashlib.sha256(self.SCRIPT).hexdigest())
+
+    def _write(self, tag: str, sha256: str, base_tag: str = "v1.2.3") -> None:
+        """Write fix.yaml pinned at base_tag and a wrapper pinned at tag."""
+        (self.root / ".fullsend" / "harness" / "fix.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'{base_tag}/harness/fix.yaml#sha256={"a" * 64}"\n'
+        )
+        (self.root / ".fullsend" / "scripts" / "pre-fix-branch-sync.sh").write_text(
+            f'UPSTREAM_TAG="{tag}"\nUPSTREAM_SHA256="{sha256}"\n'
+        )
+
+    def test_matching_pin_passes_offline(self) -> None:
+        """A wrapper tag equal to the base tag needs no network."""
+        self.assertEqual(checker.check_branch_sync_pin(self.root), [])
+
+    def test_missing_wrapper_is_not_checked(self) -> None:
+        """A repository without the wrapper has nothing to pin."""
+        (self.root / ".fullsend" / "scripts" / "pre-fix-branch-sync.sh").unlink()
+        self.assertEqual(checker.check_branch_sync_pin(self.root, online=True), [])
+
+    def test_tag_mismatch_is_reported_offline(self) -> None:
+        """A wrapper that lags the harness base tag is a diagnostic."""
+        self._write(tag="v1.2.2", sha256="b" * 64)
+        diagnostics = checker.check_branch_sync_pin(self.root)
+        self.assertEqual(len(diagnostics), 1)
+        self.assertIn("UPSTREAM_TAG v1.2.2 differs", diagnostics[0])
+
+    def test_missing_pin_is_reported(self) -> None:
+        """A wrapper without both pins cannot be verified."""
+        (self.root / ".fullsend" / "scripts" / "pre-fix-branch-sync.sh").write_text("")
+        diagnostics = checker.check_branch_sync_pin(self.root)
+        self.assertIn("missing UPSTREAM_TAG or UPSTREAM_SHA256", diagnostics[0])
+
+    def test_online_hash_match_passes(self) -> None:
+        """The digest of the pinned upstream script equals the wrapper pin."""
+        with patch.object(
+            checker, "_fetch_pinned_content", return_value=(self.SCRIPT, [])
+        ) as fetch:
+            self.assertEqual(checker.check_branch_sync_pin(self.root, online=True), [])
+        self.assertEqual(
+            fetch.call_args.args[0],
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
+            "scripts/pre-fix.sh",
+        )
+
+    def test_online_stale_hash_is_reported(self) -> None:
+        """A stale wrapper digest fails the online check."""
+        self._write(tag="v1.2.3", sha256="c" * 64)
+        with patch.object(
+            checker, "_fetch_pinned_content", return_value=(self.SCRIPT, [])
+        ):
+            diagnostics = checker.check_branch_sync_pin(self.root, online=True)
+        self.assertEqual(len(diagnostics), 1)
+        self.assertIn("UPSTREAM_SHA256 mismatch", diagnostics[0])
+
+    def test_online_fetch_failure_is_reported(self) -> None:
+        """A failed download surfaces its diagnostic instead of passing."""
+        with patch.object(
+            checker, "_fetch_pinned_content", return_value=(None, ["fetch failed"])
+        ):
+            self.assertEqual(
+                checker.check_branch_sync_pin(self.root, online=True),
+                ["fetch failed"],
+            )
+
+    def test_offline_run_never_fetches(self) -> None:
+        """The offline gate must not touch the network."""
+        with patch.object(checker, "_fetch_pinned_content") as fetch:
+            checker.check_branch_sync_pin(self.root)
+        fetch.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

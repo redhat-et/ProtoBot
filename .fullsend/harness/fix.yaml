@@ -6,6 +6,17 @@ base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/harness/fix.
 # timeout_minutes * 60.
 timeout_minutes: 45
 
+# Rebase the pull request branch onto its base branch on the trusted runner,
+# then run the pinned upstream pre-fix.sh. A local pre_script replaces the
+# base value. See .fullsend/README.md.
+pre_script: scripts/pre-fix-branch-sync.sh
+
+# The wrapper refuses a branch that holds merge commits, so reconcile a forge
+# reported conflict by rebase instead of the upstream default, merge. The
+# runner and sandbox values must match.
 env:
+    runner:
+        FIX_CONFLICT_UPDATE_STRATEGY: rebase
     sandbox:
         TIMEOUT_SECONDS: "2700"
+        FIX_CONFLICT_UPDATE_STRATEGY: rebase

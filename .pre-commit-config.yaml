@@ -234,7 +234,7 @@ repos:
         entry: python3 scripts/check_harness_integrity.py
         language: system
         pass_filenames: false
-        files: ^\.fullsend/harness/[^/]+\.ya?ml$
+        files: ^\.fullsend/(harness/[^/]+\.ya?ml|scripts/pre-fix-branch-sync\.sh)$
       - id: test-harness-integrity
         name: test-harness-integrity
         entry: python3 scripts/test_check_harness_integrity.py
@@ -321,6 +321,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(host_tool|test_host_tool)\.py$
+      - id: test-pre-fix-branch-sync
+        name: test-pre-fix-branch-sync
+        entry: python3 scripts/test_pre_fix_branch_sync.py
+        language: system
+        pass_filenames: false
+        files: ^(\.fullsend/scripts/pre-fix-branch-sync\.sh|\.fullsend/harness/fix\.yaml|scripts/host_tool\.py|scripts/test_pre_fix_branch_sync\.py)$
       - id: test-ci
         name: test-ci
         entry: python3 scripts/test_ci.py
