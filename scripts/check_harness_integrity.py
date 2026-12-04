@@ -18,6 +18,15 @@ Paths in ``REVIEW_PROTECTED_PATHS`` must match the exact strings defined
 in the taxonomy and ``ADDITIONAL_REQUIRED_PROTECTED_PATHS`` (including
 trailing slashes for directory prefixes, without leading ``./`` or stray
 whitespace).
+
+An approved standalone harness file (matching Appendix C "Shared agent and
+standalone harness", docs/architecture.md, e.g. ``protobot-coordinator.yaml``)
+may omit the top-level ``base`` key entirely: it declares ``agent``, ``role``,
+and the rest of its configuration directly instead of composing it from a
+pinned base. Such a file has no pinned content to verify, so it skips the
+base pin fetch, but it must explicitly declare ``privilege_levels`` with
+``pre_script: read``, ``runtime: read``, and ``post_script: write``. All other
+harness files require an explicit top-level ``base`` entry.
 """
 
 from __future__ import annotations
@@ -33,6 +42,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
+from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS_DIRECTORY = Path(".fullsend") / "harness"
@@ -99,6 +109,16 @@ _PINNED_BASE_URL = re.compile(
 _SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 
 _REVIEW_HARNESS_BASENAMES = frozenset({"review.yaml", "review.yml"})
+_STANDALONE_HARNESS_BASENAMES = frozenset(
+    {"protobot-coordinator.yaml", "protobot-coordinator.yml"}
+)
+_PRIVILEGE_LEVELS_KEY = "privilege_levels"
+_PRIVILEGE_LEVELS_LINE = re.compile(r"^privilege_levels:[ \t]*(?P<rest>.*)$")
+_REQUIRED_STANDALONE_PRIVILEGE_LEVELS = {
+    "pre_script": "read",
+    "runtime": "read",
+    "post_script": "write",
+}
 _REVIEW_PROTECTED_PATHS_KEY = "REVIEW_PROTECTED_PATHS"
 _REVIEW_PROTECTED_PATHS_LINE = re.compile(
     r"^[ \t]*REVIEW_PROTECTED_PATHS:[ \t]*(?P<rest>.*)$"
@@ -113,7 +133,7 @@ _ENV_VAR_LINE = re.compile(
 
 
 class HarnessIntegrityError(ValueError):
-    """A harness file does not have one safe, pinned base URL."""
+    """A harness file declares a base that is not one safe, pinned base URL."""
 
 
 class _ResponseTooLargeError(ValueError):
@@ -199,14 +219,26 @@ def _decode_base_scalar(raw_value: str) -> str:
         raise HarnessIntegrityError("malformed double-quoted base value") from error
     if not isinstance(decoded, str):
         raise HarnessIntegrityError("base value must be a string")
+    if not decoded.strip():
+        raise HarnessIntegrityError("base entry has no value")
     if "\\" in value[:end]:
         raise HarnessIntegrityError("base URL must use literal characters")
     _check_quoted_suffix(value[end:])
     return decoded
 
 
-def parse_pinned_base_from_content(content: str) -> PinnedBase:
-    """Read one explicit top-level ``base`` scalar from harness YAML content."""
+def parse_pinned_base_from_content(
+    content: str, *, allow_missing: bool = False
+) -> PinnedBase | None:
+    """Read one explicit top-level ``base`` scalar from harness YAML content.
+
+    Returns ``None`` when the content has no top-level ``base`` entry at all
+    and ``allow_missing`` is True (approved standalone harnesses have nothing
+    pinned to verify). When ``allow_missing`` is False, a missing ``base`` entry
+    raises ``HarnessIntegrityError``. A malformed or duplicated ``base`` entry
+    still raises: once a file declares ``base``, it must be a single, safely
+    pinned URL.
+    """
     entries: list[tuple[int, str]] = []
     for line_number, line in enumerate(content.splitlines(), start=1):
         key_match = _BASE_KEY_CANDIDATE.match(line)
@@ -224,6 +256,8 @@ def parse_pinned_base_from_content(content: str) -> PinnedBase:
         entries.append((line_number, match.group("value")))
 
     if not entries:
+        if allow_missing:
+            return None
         raise HarnessIntegrityError("missing top-level base entry")
     if len(entries) > 1:
         line_numbers = ", ".join(str(line) for line, _ in entries)
@@ -239,8 +273,32 @@ def parse_pinned_base_from_content(content: str) -> PinnedBase:
         raise HarnessIntegrityError(f"line {line_number}: {error}") from error
 
 
-def load_pinned_base(path: Path) -> PinnedBase:
-    """Read one explicit top-level ``base`` scalar from a harness YAML file."""
+def _is_standalone_harness(
+    path: Path,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> bool:
+    """Return True if the harness path designates an approved standalone harness."""
+    try:
+        resolved_path = Path(path).resolve()
+        resolved_root = Path(harness_root).resolve()
+        relative = resolved_path.relative_to(resolved_root)
+    except (ValueError, OSError):
+        return False
+    if len(relative.parts) != 1:
+        return False
+    return relative.parts[0].lower() in _STANDALONE_HARNESS_BASENAMES
+
+
+def load_pinned_base(
+    path: Path,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> PinnedBase | None:
+    """Read one explicit top-level ``base`` scalar from a harness YAML file.
+
+    Returns ``None`` when an approved standalone harness (e.g.
+    ``protobot-coordinator.yaml``) has no top-level ``base`` entry. All other
+    harness files require an explicit top-level ``base`` entry.
+    """
     # shortcut: only simple one-line top-level scalars are parsed, upgrade if
     # the harness format permits flow-style or complex base nodes.
     try:
@@ -249,7 +307,8 @@ def load_pinned_base(path: Path) -> PinnedBase:
         raise HarnessIntegrityError(
             f"cannot read harness YAML ({type(error).__name__})"
         ) from None
-    return parse_pinned_base_from_content(content)
+    allow_missing = _is_standalone_harness(path, harness_root=harness_root)
+    return parse_pinned_base_from_content(content, allow_missing=allow_missing)
 
 
 def _display_path(path: Path) -> str:
@@ -342,18 +401,27 @@ def _is_review_harness_basename(name: str) -> bool:
     )
 
 
-def _is_review_harness(path: Path, content: str | None = None) -> bool:
+def _is_review_harness(
+    path: Path,
+    content: str | None = None,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> bool:
     """Return True if the file or its pinned base URL indicates a review harness."""
     if _is_review_harness_basename(path.name):
         return True
     try:
         if content is None:
             content = path.read_text(encoding="utf-8-sig")
-        pinned_base = parse_pinned_base_from_content(content)
+        pinned_base = parse_pinned_base_from_content(
+            content,
+            allow_missing=_is_standalone_harness(path, harness_root=harness_root),
+        )
     except (HarnessIntegrityError, OSError, UnicodeError) as error:
         raise HarnessIntegrityError(
             f"cannot determine harness role: {error}"
         ) from error
+    if pinned_base is None:
+        return False
     base_filename = Path(pinned_base.base_path).name
     return _is_review_harness_basename(base_filename)
 
@@ -661,7 +729,10 @@ def check_taxonomy_integrity() -> list[str]:
     return []
 
 
-def check_review_protected_paths(path: Path) -> list[str]:
+def check_review_protected_paths(
+    path: Path,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> list[str]:
     """Return diagnostics for ``REVIEW_PROTECTED_PATHS`` taxonomy coverage.
 
     For review harness files (identified by basename or pinned base URL),
@@ -685,7 +756,7 @@ def check_review_protected_paths(path: Path) -> list[str]:
         return [f"{display_path}: {error}"]
     if not entries:
         try:
-            if _is_review_harness(path, content):
+            if _is_review_harness(path, content, harness_root=harness_root):
                 return [
                     f"{display_path}: missing required {_REVIEW_PROTECTED_PATHS_KEY}"
                 ]
@@ -796,17 +867,177 @@ def _response_url(response: object) -> str | None:
     return url if isinstance(url, str) else None
 
 
-def check_harness_file(path: Path, online: bool = False) -> list[str]:
+class _PrivilegeLevelsParseResult(NamedTuple):
+    """Result of parsing top-level privilege_levels."""
+
+    levels: dict[str, str] | None
+    diagnostics: list[str]
+
+
+def _parse_privilege_levels(
+    content: str,
+) -> _PrivilegeLevelsParseResult:
+    """Parse top-level privilege_levels from harness YAML content.
+
+    Returns (levels, diagnostics). If more than one top-level occurrence is
+    found, returns (None, ["duplicate top-level privilege_levels entries"]).
+    If no top-level occurrence is found, returns (None, []).
+    """
+    lines = content.splitlines()
+    occurrences: list[dict[str, str]] = []
+    idx = 0
+
+    while idx < len(lines):
+        line = lines[idx]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped == "---":
+            idx += 1
+            continue
+
+        m = _PRIVILEGE_LEVELS_LINE.match(line)
+        if not m:
+            idx += 1
+            continue
+
+        rest = m.group("rest").strip()
+        if rest.startswith("#"):
+            rest = ""
+
+        if rest.startswith("{"):
+            flow_content = rest
+            while "}" not in flow_content and idx + 1 < len(lines):
+                idx += 1
+                flow_content += " " + lines[idx].strip()
+            flow_content = flow_content.split("#")[0].strip()
+            if flow_content.startswith("{") and flow_content.endswith("}"):
+                flow_body = flow_content[1:-1].strip()
+                if not flow_body:
+                    occurrences.append({})
+                else:
+                    levels: dict[str, str] = {}
+                    malformed = False
+                    for part in flow_body.split(","):
+                        part = part.strip()
+                        if not part:
+                            continue
+                        if ":" not in part:
+                            malformed = True
+                            break
+                        k, v = part.split(":", 1)
+                        levels[k.strip().strip("\"'")] = v.strip().strip("\"'")
+                    if malformed:
+                        occurrences.append({"__malformed__": "true"})
+                    else:
+                        occurrences.append(levels)
+            else:
+                occurrences.append({"__malformed__": "true"})
+            idx += 1
+            continue
+
+        if not rest:
+            levels = {}
+            block_indent: int | None = None
+            malformed = False
+            idx += 1
+            while idx < len(lines):
+                child_raw = lines[idx]
+                child_stripped = child_raw.strip()
+                if not child_stripped or child_stripped.startswith("#"):
+                    idx += 1
+                    continue
+                if child_stripped == "---":
+                    break
+                indent_len = len(child_raw) - len(child_raw.lstrip())
+                if indent_len == 0:
+                    break
+                if block_indent is None:
+                    block_indent = indent_len
+                elif indent_len < block_indent:
+                    break
+
+                child_line = child_raw.split("#")[0].strip()
+                if not child_line:
+                    idx += 1
+                    continue
+                if ":" not in child_line:
+                    malformed = True
+                else:
+                    k, v = child_line.split(":", 1)
+                    levels[k.strip().strip("\"'")] = v.strip().strip("\"'")
+                idx += 1
+
+            if malformed:
+                occurrences.append({"__malformed__": "true"})
+            else:
+                occurrences.append(levels)
+            continue
+
+        occurrences.append({"__malformed__": "true"})
+        idx += 1
+
+    if not occurrences:
+        return _PrivilegeLevelsParseResult(None, [])
+    if len(occurrences) > 1:
+        return _PrivilegeLevelsParseResult(
+            None, ["duplicate top-level privilege_levels entries"]
+        )
+    return _PrivilegeLevelsParseResult(occurrences[0], [])
+
+
+def check_standalone_privilege_levels(
+    path: Path,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> list[str]:
+    """Validate privilege_levels for approved standalone harness files.
+
+    For approved standalone harnesses, privilege_levels is mandatory and must
+    explicitly set pre_script: read, runtime: read, and post_script: write.
+    Other harnesses return no diagnostics.
+    """
+    if not _is_standalone_harness(path, harness_root=harness_root):
+        return []
+
+    display_path = _display_path(path)
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        return [f"{display_path}: cannot read harness YAML ({type(error).__name__})"]
+
+    levels, parse_diagnostics = _parse_privilege_levels(content)
+    if parse_diagnostics:
+        return [f"{display_path}: {diag}" for diag in parse_diagnostics]
+
+    if levels is None:
+        return [f"{display_path}: missing required privilege_levels"]
+
+    if levels != _REQUIRED_STANDALONE_PRIVILEGE_LEVELS:
+        return [
+            (
+                f"{display_path}: invalid privilege_levels "
+                "(expected pre_script: read, runtime: read, post_script: write)"
+            )
+        ]
+    return []
+
+
+def check_harness_file(
+    path: Path,
+    online: bool = False,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> list[str]:
     """Return file-specific diagnostics for one harness file."""
     display_path = _display_path(path)
     diagnostics: list[str] = []
     try:
-        pinned_base = load_pinned_base(path)
+        pinned_base = load_pinned_base(path, harness_root=harness_root)
     except HarnessIntegrityError as error:
         diagnostics.append(f"{display_path}: {error}")
         pinned_base = None
 
-    diagnostics.extend(check_review_protected_paths(path))
+    diagnostics.extend(check_review_protected_paths(path, harness_root=harness_root))
+    diagnostics.extend(
+        check_standalone_privilege_levels(path, harness_root=harness_root)
+    )
 
     if pinned_base is None or not online:
         return diagnostics
@@ -854,11 +1085,17 @@ def discover_harness_files(repo_root: Path = REPO_ROOT) -> list[Path]:
     return sorted((*directory.rglob("*.yaml"), *directory.rglob("*.yml")))
 
 
-def check_harness_files(files: Iterable[Path], online: bool = False) -> list[str]:
+def check_harness_files(
+    files: Iterable[Path],
+    online: bool = False,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> list[str]:
     """Validate each harness file and collect all diagnostics."""
     diagnostics: list[str] = []
     for path in sorted(files):
-        diagnostics.extend(check_harness_file(path, online=online))
+        diagnostics.extend(
+            check_harness_file(path, online=online, harness_root=harness_root)
+        )
     return diagnostics
 
 

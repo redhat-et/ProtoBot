@@ -1,0 +1,55 @@
+---
+# Standalone harness for the repository-owned coordinator (Appendix C:
+# Coordinator execution contract, docs/architecture.md
+# #appendix-c-coordinator-execution-contract, "Shared agent and standalone
+# harness").
+#
+# Flow: pre_script (read) -> runtime (read) -> post_script (write)
+#   pre_script  : trusted preflight verifies the materialized harness
+#                 against its recorded digest and stages the
+#                 credential-free specification, issues, runs, PRs, and
+#                 verified review/exclusion data for sandbox upload
+#   runtime     : snapshot-only coordinator agent judges planning, issue
+#                 scope, and closure from the staged data alone
+#   post_script : validates the result schema and proposed actions, then
+#                 performs the allowed issue mutations and status updates
+#
+# This file is the ProtoBot-authored source of the shared, versioned
+# coordinator harness (Appendix C "Shared agent and standalone harness"):
+# a prototype repository records the digest of the harness version it runs in
+# its `.fullsend/config.yaml` registration; it never authors its own copy.
+#
+# No `base:`: the coordinator inherits no default retro trigger, script,
+# or prompt. No `trigger:`: the custom-poller matrix dispatch
+# (fullsend-ai/fullsend's reusable-dispatch.yml, called with a single
+# fixed matrix entry) invokes this harness directly; the ordinary
+# dispatcher excludes triggerless harnesses from shim events and slash
+# commands. No `overlays:`: the matrix's event_payload carries only
+# `issue.number` and `issue.html_url`, with no `_normalized_event` for a
+# CEL overlay `when` clause to evaluate.
+role: retro
+agent: agents/protobot-coordinator.md
+pre_script: scripts/pre-protobot-coordinator.sh
+post_script: scripts/post-protobot-coordinator.sh
+
+# Omitting `base:` means no inherited privilege_levels either: a harness
+# that leaves this unset mints a write-level token for every run-stage
+# (ADR 0073 in fullsend-ai/fullsend). Only the post-script is trusted
+# with issue and status mutations, so pre_script and runtime are pinned
+# to read explicitly.
+privilege_levels:
+  pre_script: read
+  runtime: read
+  post_script: write
+
+# `agent`, `role`, and `policy` are required once `base:` is omitted --
+# nothing composes a default for them. `image` and the `vertex-ai`
+# provider are likewise required to start the sandbox; `vertex-ai` here
+# is sandbox-provider plumbing for the retro-role runtime, not an
+# inference credential. The inference credential delivery mechanism
+# (host-proxied vs. scoped-WIF) is selected in #373 and stays out of
+# this harness until then: no host_files, no second provider.
+policy: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/policies/base.yaml#sha256=3ed634401d87a1327fffe5e266272d930321484ce8a91dfa5fe447d4f2e00470"
+image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:bbad1fb38a2345a232bf49b6edb24ac63c4210780ea63ea89f820ba328e0dea4
+providers:
+  - vertex-ai
