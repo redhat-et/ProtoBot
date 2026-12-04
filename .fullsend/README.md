@@ -3,7 +3,10 @@
 This directory holds the per-repo Fullsend configuration:
 `config.yaml`, local harness overlays in `harness/`, standalone harness
 specifications (such as `protobot-coordinator.yaml`), and `lock.yaml`, which
-pins resolved remote dependencies. See the
+pins inherited base scripts. The committed lock is a hand-assembled partial
+bootstrap pinning inherited `pre_script`/`post_script`, validation-loop, and
+overlay scripts until the first `fullsend lock --all --update` replaces it with
+a complete tool-generated lock. See the
 [per-repo installation mode ADR](https://github.com/fullsend-ai/fullsend/blob/v0.58.0/docs/ADRs/0033-per-repo-installation-mode.md)
 in the Fullsend repository.
 
@@ -108,16 +111,19 @@ base harness values apply. A local `pre_script` replaces the base value instead
 of chaining, so a new pre-script must run the base script itself. Fullsend
 fetches the base `pre_script` from the pinned tag. The `#sha256=` fragment
 covers the harness YAML only, not the script. `.fullsend/lock.yaml` therefore
-pins each inherited `pre_script`/`post_script` by exact URL and SHA-256;
-Fullsend verifies those pins when it composes a harness.
+pins each inherited `pre_script`/`post_script`, validation-loop, and overlay
+scripts by exact URL and SHA-256; Fullsend verifies those pins when it composes
+a harness.
 `scripts/check_harness_integrity.py` requires a fresh lock entry for every
-inherited script and, with `--online`, fetches each pinned script to compare
+inherited script and, with `--online`, reads the pinned base YAML to verify
+declared paths and fetches each pinned script or directory manifest to compare
 its bytes.
 
 When Fullsend is upgraded, refresh `.fullsend/lock.yaml` with
 `fullsend lock --all --update` (the `upgrade-fullsend` skill does this on
-every `--write`). Do not hand-edit it.
-Then run `python scripts/check_harness_integrity.py --online` to verify the
+every `--write`). The initial committed lock is hand-assembled; after the first
+tool refresh, do not hand-edit it. Then run
+`python3 scripts/check_harness_integrity.py --online` to verify the
 refreshed lock and inherited scripts.
 
 Standalone harnesses (such as `protobot-coordinator.yaml`) omit `base:` and

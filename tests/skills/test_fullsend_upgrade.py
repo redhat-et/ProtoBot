@@ -727,6 +727,17 @@ class FullsendLockRefreshTests(unittest.TestCase):
         self.assertIn("fullsend is required to refresh", err)
         self.assertIn("--skip-lock-refresh", err)
 
+    def test_lock_refresh_oserror_reports_status_two(self) -> None:
+        """Report any OS error from the refresh command without a traceback."""
+        with patch.object(
+            updater.subprocess, "run", side_effect=PermissionError("denied")
+        ):
+            result, _, err = self.run_write()
+
+        self.assertEqual(2, result)
+        self.assertIn("cannot run fullsend to refresh", err)
+        self.assertIn("denied", err)
+
     def test_lock_refresh_timeout_reports_status_two(self) -> None:
         """Report a lock refresh timeout instead of letting it propagate."""
         with patch.object(
@@ -737,7 +748,20 @@ class FullsendLockRefreshTests(unittest.TestCase):
             result, _, err = self.run_write()
 
         self.assertEqual(2, result)
-        self.assertIn("timed out refreshing .fullsend/lock.yaml", err)
+        self.assertIn("timed out after 300s refreshing .fullsend/lock.yaml", err)
+        self.assertIn("--lock-timeout", err)
+
+    def test_lock_timeout_is_separate_from_network_timeout(self) -> None:
+        """Pass --lock-timeout only to the Fullsend lock subprocess."""
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="", stderr=""
+        )
+
+        with patch.object(updater.subprocess, "run", return_value=completed) as run:
+            result, _, _ = self.run_write(["--lock-timeout", "5"])
+
+        self.assertEqual(0, result)
+        self.assertEqual(5.0, run.call_args.kwargs["timeout"])
 
     def test_lock_refresh_skipped_without_fullsend_directory(self) -> None:
         """No-op cleanly when the target has no .fullsend directory at all."""

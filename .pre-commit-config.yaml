@@ -213,6 +213,7 @@ repos:
         exclude: |
           (?x)^(
                 .fullsend/config\.yaml |
+                \.fullsend/lock\.yaml |
                 \.skillsaw-baseline\.json |
                 \.github/pre-commit-ci\.yaml |
                 \.pre-commit-config\.yaml
@@ -237,16 +238,24 @@ repos:
         additional_dependencies:
           - pyyaml==6.0.4
         pass_filenames: false
-        files: ^\.fullsend/(harness/[^/]+\.ya?ml|lock\.yaml|scripts/pre-fix-branch-sync\.sh)$
+        files: ^\.fullsend/(config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/pre-fix-branch-sync\.sh)$
       - id: test-harness-integrity
         name: test-harness-integrity
-        entry: python scripts/test_check_harness_integrity.py
+        entry: python -B scripts/test_check_harness_integrity.py
         language: python
         # The tests exercise the lock.yaml parsing above.
         additional_dependencies:
           - pyyaml==6.0.4
         pass_filenames: false
         files: ^scripts/(check_harness_integrity|test_check_harness_integrity|ci|test_ci)\.py$
+      - id: test-fullsend-upgrade
+        name: test-fullsend-upgrade
+        entry: python -B tests/skills/test_fullsend_upgrade.py
+        language: python
+        additional_dependencies:
+          - pyyaml==6.0.4
+        pass_filenames: false
+        files: ^(\.agents/skills/upgrade-fullsend/.+|\.fullsend/.+|tests/skills/.+)$
       # baseline-ratchet is CI-only (see .github/pre-commit-ci.yaml):
       # it needs an event-derived comparison base.
       - id: test-baseline-ratchet

@@ -418,7 +418,14 @@ def refresh_lock(root: Path, fullsend_bin: str, timeout: float) -> str | None:
             "(pass --skip-lock-refresh to update pins without it)"
         ) from exc
     except subprocess.TimeoutExpired as exc:
-        raise UpdateError("timed out refreshing .fullsend/lock.yaml") from exc
+        raise UpdateError(
+            f"timed out after {timeout:g}s refreshing .fullsend/lock.yaml "
+            "(pass --lock-timeout to raise the limit)"
+        ) from exc
+    except OSError as exc:
+        raise UpdateError(
+            f"cannot run {fullsend_bin} to refresh .fullsend/lock.yaml: {exc}"
+        ) from exc
 
     if result.returncode != 0:
         detail = result.stderr.strip() or result.stdout.strip() or "unknown error"
@@ -470,6 +477,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="network and git timeout in seconds (default: 30)",
     )
     parser.add_argument(
+        "--lock-timeout",
+        type=float,
+        default=300.0,
+        help="timeout for 'fullsend lock --all --update' in seconds (default: 300)",
+    )
+    parser.add_argument(
         "--skip-lock-refresh",
         action="store_true",
         help="do not run 'fullsend lock --all --update' after writing pins",
@@ -489,6 +502,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--write and --check cannot be used together")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
+    if args.lock_timeout <= 0:
+        parser.error("--lock-timeout must be positive")
 
     root = args.root.resolve()
     if not root.is_dir():
@@ -574,7 +589,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if not args.skip_lock_refresh:
         try:
-            lock_stdout = refresh_lock(root, args.fullsend_bin, args.timeout)
+            lock_stdout = refresh_lock(root, args.fullsend_bin, args.lock_timeout)
         except UpdateError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2

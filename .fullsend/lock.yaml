@@ -25,6 +25,16 @@ harnesses:
               sha256: c4ede753f04129880ced96815f5e1481ab1ecd372492550796073f4b8782b525  # pragma: allowlist secret
               type: script
               fetched_at: 2026-12-04T00:43:39Z
+            - field: validation_loop.script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/validate-code-output.sh
+              sha256: b0a73f6bd37468e2e08ff63e5edb6bb4a3bd5d7b2cdf6410c9459b1f3ddb4b47  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
+            - field: overlays[2].pre_script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/pre-code-jira.sh
+              sha256: dd1b42209739c73c187be045b1b54c2fe78db301d528a0ef777f979f7fd2c6a8  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
     fix:
         source: harness/fix.yaml
         sha256: 94004222a12a8a1f212a93fd14ada8cf6820e336d914096db36ecad617d7aae6  # pragma: allowlist secret
@@ -38,6 +48,11 @@ harnesses:
             - field: post_script
               url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/post-fix.sh
               sha256: daaa96ef60cf99f72482efa1e76601c76b0e4c0ee926f79a8a64625e1a5b3b83  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
+            - field: validation_loop.script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/validate-code-output.sh
+              sha256: b0a73f6bd37468e2e08ff63e5edb6bb4a3bd5d7b2cdf6410c9459b1f3ddb4b47  # pragma: allowlist secret
               type: script
               fetched_at: 2026-12-04T00:43:39Z
     retro:
@@ -55,6 +70,11 @@ harnesses:
               sha256: 4e71a522b021711f91d96a75935b9b15a7deda4b655feb5f640fb7f18efa09ef  # pragma: allowlist secret
               type: script
               fetched_at: 2026-12-04T00:43:39Z
+            - field: validation_loop.script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/validate-output-schema.sh
+              sha256: 3e874a4553a24e99577da0cb6c0910ef80622fb85d53e03b057f6a6c0c4f8704  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
     review:
         source: harness/review.yaml
         sha256: aad1b3c82e79427be0e01dc4aacceca9ce3100fa8fb4b82ae17bc5b9f030468b  # pragma: allowlist secret
@@ -70,6 +90,11 @@ harnesses:
               sha256: 82d1061bc00b509d0d6e6358ad3cc8508dc5350c1e0c39fbc2f7b58b095bf732  # pragma: allowlist secret
               type: script
               fetched_at: 2026-12-04T00:43:39Z
+            - field: validation_loop.script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/validate-output-schema.sh
+              sha256: 3e874a4553a24e99577da0cb6c0910ef80622fb85d53e03b057f6a6c0c4f8704  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
     triage:
         source: harness/triage.yaml
         sha256: 8bfd9f176ad512cd9f47770861ec0e87db8b74c5bf1040fb5a9770d759023611  # pragma: allowlist secret
@@ -83,5 +108,10 @@ harnesses:
             - field: post_script
               url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/post-triage.sh
               sha256: 6297f871b67849fb39237aa871638de939611b99fd8b5919d4e17bfff76eb8b0  # pragma: allowlist secret
+              type: script
+              fetched_at: 2026-12-04T00:43:39Z
+            - field: validation_loop.script
+              url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/validate-output-schema.sh
+              sha256: 3e874a4553a24e99577da0cb6c0910ef80622fb85d53e03b057f6a6c0c4f8704  # pragma: allowlist secret
               type: script
               fetched_at: 2026-12-04T00:43:39Z

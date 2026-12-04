@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -987,9 +988,17 @@ class HarnessLockCoverageTests(unittest.TestCase):
         self.harness_dir.mkdir(parents=True)
         self.path = self.harness_dir / "code.yaml"
         self.lock_path = self.root / ".fullsend" / "lock.yaml"
-        self.base = (
+        self.base_fetch_url = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/"
-            "harness/code.yaml#sha256=" + "a" * 64
+            "harness/code.yaml"
+        )
+        self.base_yaml = (
+            "pre_script: scripts/pre-code.sh\npost_script: scripts/post-code.sh\n"
+        )
+        self.base = (
+            self.base_fetch_url
+            + "#sha256="
+            + hashlib.sha256(self.base_yaml.encode()).hexdigest()
         )
         self.pre_script_url = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/"
@@ -1086,6 +1095,14 @@ class HarnessLockCoverageTests(unittest.TestCase):
             ["pre_script", "post_script"], checker.inherited_script_fields(path)
         )
 
+    def test_inherited_script_fields_treats_whitespace_as_override(self) -> None:
+        """Match Fullsend: a whitespace-only script is a local override."""
+        path = self.write_harness(
+            f'base: "{self.base}"\npre_script: " "\npost_script: ""\n'
+        )
+
+        self.assertEqual(["post_script"], checker.inherited_script_fields(path))
+
     def test_inherited_script_fields_fails_closed_on_yaml_error(self) -> None:
         """Require both pins when PyYAML cannot parse a Fullsend scalar."""
         path = self.write_harness(f'base: "{self.base}"\npre_script: !literal ""\n')
@@ -1160,6 +1177,22 @@ class HarnessLockCoverageTests(unittest.TestCase):
 
                 with self.assertRaises(checker.LockFileError):
                     checker.load_lock_file(self.root)
+
+    def test_lock_file_is_excluded_from_secret_scan(self) -> None:
+        """A tool-generated lock without secret pragmas must pass the gate."""
+        config = checker.yaml.safe_load(
+            (checker.REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+        )
+        detect_secrets = next(
+            hook
+            for repo in config["repos"]
+            for hook in repo.get("hooks", [])
+            if hook.get("id") == "detect-secrets"
+        )
+
+        self.assertIsNotNone(
+            re.search(detect_secrets["exclude"], ".fullsend/lock.yaml")
+        )
 
     def test_coverage_skips_harness_with_no_inherited_fields(self) -> None:
         """Skip the lock check entirely when both scripts are set locally."""
@@ -1249,8 +1282,8 @@ class HarnessLockCoverageTests(unittest.TestCase):
         self.assertEqual(1, len(diagnostics))
         self.assertIn("has no entry for harness 'code'", diagnostics[0])
 
-    def test_coverage_rejects_wrong_inherited_script_path(self) -> None:
-        """Reject a lock URL for a different script on the expected host."""
+    def test_coverage_accepts_safe_url_without_guessing_path_offline(self) -> None:
+        """Offline, accept a safe base-version URL and leave path checks online."""
         path = self.write_harness(f'base: "{self.base}"\n')
         lock_data = self.fresh_lock_data()
         lock_data["harnesses"]["code"]["dependencies"][0]["url"] = (
@@ -1260,9 +1293,7 @@ class HarnessLockCoverageTests(unittest.TestCase):
 
         diagnostics = checker.check_harness_lock_coverage(path, lock_data)
 
-        self.assertEqual(1, len(diagnostics))
-        self.assertIn("pins 'scripts/pre-fix.sh'", diagnostics[0])
-        self.assertIn("inherited base script is 'scripts/pre-code.sh'", diagnostics[0])
+        self.assertEqual([], diagnostics)
 
     def test_coverage_detects_stale_harness_hash(self) -> None:
         """Report a stale lock entry when the harness content has changed."""
@@ -1367,8 +1398,8 @@ class HarnessLockCoverageTests(unittest.TestCase):
 
         self.assertEqual([], checker.check_harness_lock_coverage(path, lock_data))
 
-    def test_coverage_rejects_root_script_for_nested_base(self) -> None:
-        """Reject a root-level script pin when the base has a scaffold prefix."""
+    def test_coverage_accepts_root_script_for_nested_base_offline(self) -> None:
+        """Offline, defer nested scaffold-path checks to the online base read."""
         nested_base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/"
             "nested/dir/harness/code.yaml#sha256=" + "a" * 64
@@ -1378,12 +1409,35 @@ class HarnessLockCoverageTests(unittest.TestCase):
 
         diagnostics = checker.check_harness_lock_coverage(path, lock_data)
 
-        self.assertTrue(
-            any(
-                "inherited base script is 'nested/dir/scripts/pre-code.sh'"
-                in diagnostic
-                for diagnostic in diagnostics
-            )
+        self.assertEqual([], diagnostics)
+
+    def test_coverage_does_not_call_an_unparseable_lock_absent(self) -> None:
+        """Distinguish an unparseable lock from a missing lock file."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+
+        diagnostics = checker.check_harness_lock_coverage(
+            path,
+            None,
+            lock_error=".fullsend/lock.yaml is not valid YAML: boom",
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("cannot be used", diagnostics[0])
+        self.assertNotIn("with no .fullsend/lock.yaml", diagnostics[0])
+
+    def test_coverage_suppresses_lock_advice_when_base_is_invalid(self) -> None:
+        """Let the base error stand alone instead of advising a bogus re-pin."""
+        path = self.write_harness('base: "https://invalid"\n')
+
+        self.assertEqual([], checker.check_harness_lock_coverage(path, None))
+
+    def test_tree_hash_matches_fixed_two_file_vector(self) -> None:
+        """Pin Fullsend's sorted ``path:sha256`` tree-hash format."""
+        files = {"a.sh": "b" * 64, "lib/c.sh": "d" * 64}
+
+        self.assertEqual(
+            "c3d0cf20577a0a65f5df14ce86b6197bace382bad863d580237bcacf06c03ecf",  # pragma: allowlist secret
+            checker._compute_tree_hash(files),
         )
 
     def test_coverage_handles_non_string_dependency_field(self) -> None:
@@ -1402,13 +1456,20 @@ class HarnessLockCoverageTests(unittest.TestCase):
         )
 
     def test_online_handles_non_string_dependency_field(self) -> None:
-        """Ignore malformed field names in the online lock index."""
+        """Report inherited fields missing from a malformed online lock index."""
         path = self.write_harness(f'base: "{self.base}"\n')
         lock_data = self.fresh_lock_data()
         for dependency in lock_data["harnesses"]["code"]["dependencies"]:
             dependency["field"] = ["pre_script"]
 
-        self.assertEqual([], checker.check_harness_lock_online(path, lock_data))
+        with patch.object(checker.urllib.request, "build_opener") as build_opener:
+            build_opener.return_value.open.return_value = _TestResponse(
+                self.base_yaml.encode(), self.base_fetch_url
+            )
+            diagnostics = checker.check_harness_lock_online(path, lock_data)
+
+        self.assertEqual(2, len(diagnostics))
+        self.assertTrue(all("does not pin inherited" in d for d in diagnostics))
 
     def test_coverage_rejects_unsafe_or_non_agents_dependency_url(self) -> None:
         """Reject URLs outside fullsend-ai/agents or with unsafe paths."""
@@ -1431,11 +1492,141 @@ class HarnessLockCoverageTests(unittest.TestCase):
                     )
                 )
 
+    def test_lock_online_uses_base_declared_script_path(self) -> None:
+        """Compare lock URLs to the path the pinned base declares, not a guess."""
+        base_yaml = (
+            "pre_script: scripts/custom-pre.sh\npost_script: scripts/post-code.sh\n"
+        )
+        base = (
+            self.base_fetch_url
+            + "#sha256="
+            + hashlib.sha256(base_yaml.encode()).hexdigest()
+        )
+        path = self.write_harness(f'base: "{base}"\n')
+        lock_data = self.fresh_lock_data()
+        post_bytes = b"post content"
+        lock_data["harnesses"]["code"]["dependencies"][1]["sha256"] = hashlib.sha256(
+            post_bytes
+        ).hexdigest()
+        responses = {
+            self.base_fetch_url: _TestResponse(base_yaml.encode(), self.base_fetch_url),
+            self.post_script_url: _TestResponse(post_bytes, self.post_script_url),
+        }
+
+        def fake_open(url, timeout=None):
+            return responses[url]
+
+        with patch.object(checker.urllib.request, "build_opener") as build_opener:
+            build_opener.return_value.open.side_effect = fake_open
+            diagnostics = checker.check_harness_lock_online(path, lock_data)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("pins 'scripts/pre-code.sh'", diagnostics[0])
+        self.assertIn(
+            "inherited base script is 'scripts/custom-pre.sh'", diagnostics[0]
+        )
+
+    def test_lock_online_requires_validation_and_overlay_pins(self) -> None:
+        """Cover validation-loop and matching-overlay scripts from the base."""
+        base_yaml = (
+            "pre_script: scripts/pre-code.sh\n"
+            "post_script: scripts/post-code.sh\n"
+            "validation_loop:\n"
+            "  script: scripts/validate-code-output.sh\n"
+            "overlays:\n"
+            "  - when: 'event.source.system == \"jira\"'\n"
+            "    pre_script: scripts/pre-code-jira.sh\n"
+        )
+        base = (
+            self.base_fetch_url
+            + "#sha256="
+            + hashlib.sha256(base_yaml.encode()).hexdigest()
+        )
+        path = self.write_harness(f'base: "{base}"\n')
+        lock_data = self.fresh_lock_data()
+        pre_bytes, post_bytes = b"pre", b"post"
+        lock_data["harnesses"]["code"]["dependencies"][0]["sha256"] = hashlib.sha256(
+            pre_bytes
+        ).hexdigest()
+        lock_data["harnesses"]["code"]["dependencies"][1]["sha256"] = hashlib.sha256(
+            post_bytes
+        ).hexdigest()
+        responses = {
+            self.base_fetch_url: base_yaml.encode(),
+            self.pre_script_url: pre_bytes,
+            self.post_script_url: post_bytes,
+        }
+
+        def fake_open(url, timeout=None):
+            return _TestResponse(responses[url], url)
+
+        with patch.object(checker.urllib.request, "build_opener") as build_opener:
+            build_opener.return_value.open.side_effect = fake_open
+            diagnostics = checker.check_harness_lock_online(path, lock_data)
+
+        self.assertEqual(2, len(diagnostics))
+        self.assertTrue(
+            any("validation_loop.script" in diagnostic for diagnostic in diagnostics)
+        )
+        self.assertTrue(
+            any("overlays[0].pre_script" in diagnostic for diagnostic in diagnostics)
+        )
+
+    def test_lock_online_verifies_every_directory_manifest_file(self) -> None:
+        """Fetch all directory-pin files, not only the inherited script."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+        pre_bytes, helper_bytes, post_bytes = b"pre", b"helper", b"post"
+        pre_script_name = self.pre_script_url.rsplit("/", maxsplit=1)[-1]
+        manifest = {
+            pre_script_name: hashlib.sha256(pre_bytes).hexdigest(),
+            "lib/helper.sh": hashlib.sha256(helper_bytes).hexdigest(),
+        }
+        lock_data = self.fresh_lock_data()
+        lock_data["harnesses"]["code"]["dependencies"] = [
+            {
+                "field": "pre_script",
+                "url": self.pre_script_url,
+                "sha256": checker._compute_tree_hash(manifest),
+                "type": "directory",
+                "files": [
+                    {"path": file_path, "sha256": file_sha256}
+                    for file_path, file_sha256 in manifest.items()
+                ],
+            },
+            self.fresh_dependency(
+                "post_script",
+                self.post_script_url,
+                hashlib.sha256(post_bytes).hexdigest(),
+            ),
+        ]
+        helper_url = self.pre_script_url.rsplit("/", maxsplit=1)[0] + "/lib/helper.sh"
+        responses = {
+            self.base_fetch_url: _TestResponse(
+                self.base_yaml.encode(), self.base_fetch_url
+            ),
+            self.pre_script_url: _TestResponse(pre_bytes, self.pre_script_url),
+            helper_url: _TestResponse(b"wrong", helper_url),
+            self.post_script_url: _TestResponse(post_bytes, self.post_script_url),
+        }
+
+        def fake_open(url, timeout=None):
+            return responses[url]
+
+        with patch.object(checker.urllib.request, "build_opener") as build_opener:
+            build_opener.return_value.open.side_effect = fake_open
+            diagnostics = checker.check_harness_lock_online(path, lock_data)
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("SHA-256 mismatch", diagnostics[0])
+
     def test_lock_online_reports_hash_mismatch(self) -> None:
         """Fetch each inherited script and report a mismatch against its pin."""
         path = self.write_harness(f'base: "{self.base}"\n')
         lock_data = self.fresh_lock_data()
         responses = {
+            self.base_fetch_url: _TestResponse(
+                self.base_yaml.encode(), self.base_fetch_url
+            ),
             self.pre_script_url: _TestResponse(b"actual", self.pre_script_url),
             self.post_script_url: _TestResponse(b"actual", self.post_script_url),
         }
@@ -1462,6 +1653,9 @@ class HarnessLockCoverageTests(unittest.TestCase):
             post_bytes
         ).hexdigest()
         responses = {
+            self.base_fetch_url: _TestResponse(
+                self.base_yaml.encode(), self.base_fetch_url
+            ),
             self.pre_script_url: _TestResponse(pre_bytes, self.pre_script_url),
             self.post_script_url: _TestResponse(post_bytes, self.post_script_url),
         }
@@ -1493,6 +1687,9 @@ class HarnessLockCoverageTests(unittest.TestCase):
             ),
         ]
         responses = {
+            self.base_fetch_url: _TestResponse(
+                self.base_yaml.encode(), self.base_fetch_url
+            ),
             self.pre_script_url: _TestResponse(pre_bytes, self.pre_script_url),
             self.post_script_url: _TestResponse(post_bytes, self.post_script_url),
         }
@@ -1507,7 +1704,7 @@ class HarnessLockCoverageTests(unittest.TestCase):
         self.assertEqual([], diagnostics)
 
     def test_lock_online_skips_when_no_inherited_fields(self) -> None:
-        """Skip network calls entirely when nothing is inherited."""
+        """Skip script fetches when no base script field is inherited."""
         path = self.write_harness(
             f'base: "{self.base}"\n'
             "pre_script: scripts/pre-code-jira.sh\n"
@@ -1515,12 +1712,15 @@ class HarnessLockCoverageTests(unittest.TestCase):
         )
 
         with patch.object(checker.urllib.request, "build_opener") as build_opener:
+            build_opener.return_value.open.return_value = _TestResponse(
+                self.base_yaml.encode(), self.base_fetch_url
+            )
             diagnostics = checker.check_harness_lock_online(
                 path, self.fresh_lock_data()
             )
 
         self.assertEqual([], diagnostics)
-        build_opener.assert_not_called()
+        build_opener.assert_called_once()
 
     def test_lock_online_skips_when_pinned_base_invalid(self) -> None:
         """Skip online fetches when the harness base entry is invalid."""
@@ -1594,7 +1794,7 @@ class HarnessLockCoverageTests(unittest.TestCase):
             result = checker.main([])
 
         self.assertEqual(1, result)
-        self.assertIn("lock.yaml", stderr.getvalue())
+        self.assertEqual(1, stderr.getvalue().count("is not valid YAML"))
 
 
 class ReviewProtectedPathsIntegrityTests(unittest.TestCase):

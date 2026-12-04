@@ -1,8 +1,12 @@
 ---
 name: "pull-request"
 description: >
-  Provides a structured process for creating pull requests use when asked to
-  "make a PR".
+  Use when asked to create or finalize a pull request. Verifies the upstream
+  remote, rebases existing work or creates a no-track branch from
+  `upstream/main`, checks ancestry, records the published remote head, pushes
+  rebase results with a ref-specific `--force-with-lease`, and monitors CI,
+  CodeRabbit, and `fullsend-ai-review[bot]` feedback. Stops on a wrong
+  upstream URL, failed fetch, failed ancestry check, or failed lease.
 ---
 
 # Creating a Pull Request
@@ -13,30 +17,39 @@ process:
 ## Start from upstream
 
 - Ensure the `upstream` remote names `redhat-et/ProtoBot`. If it is missing,
-  stop and add it with
-  `git remote add upstream https://github.com/redhat-et/ProtoBot.git`.
-- Before implementing, fetch `upstream`. If the requested work is already
-  committed on a feature branch, keep that branch and rebase it instead of
-  creating a new branch, which would omit the existing commits. For new work,
-  create the branch from `upstream/main`; never branch from local `main`,
-  `origin/main`, or an existing feature branch. Syncing a fork does not move
-  branches created from it.
+  add it with
+  `git remote add upstream https://github.com/redhat-et/ProtoBot.git`. Run
+  `git remote get-url upstream`; if it returns any URL other than
+  `https://github.com/redhat-et/ProtoBot.git`, stop and report the mismatch.
+- If the requested work is already committed on a feature branch, keep that
+  branch and rebase it; do not create a new branch, which would omit the
+  existing commits. If the branch is already published, record its remote head
+  SHA before the rebase and use the explicit ref-specific
+  `git push --force-with-lease` procedure in the `rebase-pr` skill.
   ```bash
   git fetch upstream &&
-  git switch -c agent/<issue>-<topic> upstream/main &&
-  git merge-base --is-ancestor upstream/main HEAD
-  ```
-- Rebase your branch on the latest `upstream/main` before every push to
-  ensure it is up to date:
-  ```bash
-  git fetch upstream &&
+  git switch <branch> &&
   git rebase upstream/main &&
   git merge-base --is-ancestor upstream/main HEAD
   ```
-- After the branch is published, a rebase rewrites remote commits. Record its
-  remote head SHA before each rebase and use that recorded SHA in the explicit
-  ref-specific `git push --force-with-lease` procedure in the `rebase-pr`
-  skill; never use an unqualified force push.
+- For new work, create a no-track branch from `upstream/main`; never branch
+  from local `main`, `origin/main`, or an existing feature branch. Syncing a
+  fork does not move branches created from it.
+  ```bash
+  git fetch upstream &&
+  git switch --no-track -c agent/<issue>-<topic> upstream/main &&
+  git merge-base --is-ancestor upstream/main HEAD
+  ```
+  Publish the new branch with
+  `git push --set-upstream origin agent/<issue>-<topic>` after committing.
+- If any fetch fails, stop and report the error instead of continuing on a
+  stale `upstream/main`.
+- Rebase your branch on the latest `upstream/main` before every push to ensure
+  it is up to date. After the branch is published, rebasing rewrites its
+  published commits; only the follow-up push updates the remote branch. Record
+  its remote head SHA before each rebase and use that recorded SHA in the
+  explicit ref-specific `git push --force-with-lease` procedure in the
+  `rebase-pr` skill; never use an unqualified force push.
 - Ensure all tests pass and the code is ready for review
 
 ## Open and monitor
