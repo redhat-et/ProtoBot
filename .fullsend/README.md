@@ -1,8 +1,9 @@
 # Fullsend configuration
 
 This directory holds the per-repo Fullsend configuration:
-`config.yaml`, local harness overlays in `harness/`, and standalone
-harness specifications (such as `protobot-coordinator.yaml`). See the
+`config.yaml`, local harness overlays in `harness/`, standalone harness
+specifications (such as `protobot-coordinator.yaml`), and `lock.yaml`, which
+pins resolved remote dependencies. See the
 [per-repo installation mode ADR](https://github.com/fullsend-ai/fullsend/blob/v0.58.0/docs/ADRs/0033-per-repo-installation-mode.md)
 in the Fullsend repository.
 
@@ -116,6 +117,8 @@ its bytes.
 When Fullsend is upgraded, refresh `.fullsend/lock.yaml` with
 `fullsend lock --all --update` (the `upgrade-fullsend` skill does this on
 every `--write`). Do not hand-edit it.
+Then run `python scripts/check_harness_integrity.py --online` to verify the
+refreshed lock and inherited scripts.
 
 Standalone harnesses (such as `protobot-coordinator.yaml`) omit `base:` and
 define their own `pre_script`, `post_script`, and runner configuration

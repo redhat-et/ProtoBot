@@ -10,11 +10,14 @@ description: >
 When asked to "rebase a PR", follow this structured process:
 
 - Check out the branch associated with the pull request into a local worktree
+- Ensure the `upstream` remote names `redhat-et/ProtoBot`. If it is missing,
+  stop and add it with
+  `git remote add upstream https://github.com/redhat-et/ProtoBot.git`.
 - Fetch `upstream`, rebase the branch on `upstream/main`, and verify the result
   is current:
   ```bash
-  git fetch upstream
-  git rebase upstream/main
+  git fetch upstream &&
+  git rebase upstream/main &&
   git merge-base --is-ancestor upstream/main HEAD
   ```
 - Resolve any merge conflicts that arise during the rebase process

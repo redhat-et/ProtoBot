@@ -1076,6 +1076,15 @@ class HarnessLockCoverageTests(unittest.TestCase):
             ["pre_script", "post_script"], checker.inherited_script_fields(path)
         )
 
+    def test_inherited_script_fields_fails_closed_without_pyyaml(self) -> None:
+        """Require both script pins when YAML parsing is unavailable."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+
+        with patch.object(checker, "yaml", None):
+            self.assertEqual(
+                ["pre_script", "post_script"], checker.inherited_script_fields(path)
+            )
+
     def test_load_lock_file_missing_returns_none(self) -> None:
         """Treat a missing lock file as no lock data, not an error."""
         self.assertIsNone(checker.load_lock_file(self.root))
@@ -1086,6 +1095,19 @@ class HarnessLockCoverageTests(unittest.TestCase):
 
         with self.assertRaises(checker.LockFileError):
             checker.load_lock_file(self.root)
+
+    def test_load_lock_file_requires_pyyaml(self) -> None:
+        """Raise LockFileError instead of silently skipping lock parsing."""
+        self.write_harness(f'base: "{self.base}"\n')
+        self.write_lock(self.fresh_lock_data())
+
+        with (
+            patch.object(checker, "yaml", None),
+            self.assertRaises(checker.LockFileError) as error,
+        ):
+            checker.load_lock_file(self.root)
+
+        self.assertIn("PyYAML", str(error.exception))
 
     def test_load_lock_file_rejects_non_mapping(self) -> None:
         """Raise LockFileError when the top-level document is not a mapping."""
@@ -1250,7 +1272,24 @@ class HarnessLockCoverageTests(unittest.TestCase):
         )
 
     def test_coverage_accepts_nested_base_path(self) -> None:
-        """Accept a harness whose pinned base URL is nested multiple directories deep."""
+        """Accept a nested base whose scripts retain its scaffold prefix."""
+        nested_root = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/nested/dir/"
+        )
+        nested_base = nested_root + "harness/code.yaml#sha256=" + "a" * 64
+        path = self.write_harness(f'base: "{nested_base}"\n')
+        lock_data = self.fresh_lock_data()
+        lock_data["harnesses"]["code"]["dependencies"][0]["url"] = (
+            nested_root + "scripts/pre-code.sh"
+        )
+        lock_data["harnesses"]["code"]["dependencies"][1]["url"] = (
+            nested_root + "scripts/post-code.sh"
+        )
+
+        self.assertEqual([], checker.check_harness_lock_coverage(path, lock_data))
+
+    def test_coverage_rejects_root_script_for_nested_base(self) -> None:
+        """Reject a root-level script pin when the base has a scaffold prefix."""
         nested_base = (
             "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/"
             "nested/dir/harness/code.yaml#sha256=" + "a" * 64
@@ -1258,7 +1297,39 @@ class HarnessLockCoverageTests(unittest.TestCase):
         path = self.write_harness(f'base: "{nested_base}"\n')
         lock_data = self.fresh_lock_data()
 
-        self.assertEqual([], checker.check_harness_lock_coverage(path, lock_data))
+        diagnostics = checker.check_harness_lock_coverage(path, lock_data)
+
+        self.assertTrue(
+            any(
+                "inherited base script is 'nested/dir/scripts/pre-code.sh'"
+                in diagnostic
+                for diagnostic in diagnostics
+            )
+        )
+
+    def test_coverage_handles_non_string_dependency_field(self) -> None:
+        """Report a missing pin instead of crashing on an unhashable field."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+        lock_data = self.fresh_lock_data()
+        lock_data["harnesses"]["code"]["dependencies"][0]["field"] = ["pre_script"]
+
+        diagnostics = checker.check_harness_lock_coverage(path, lock_data)
+
+        self.assertTrue(
+            any(
+                "does not pin inherited pre_script" in diagnostic
+                for diagnostic in diagnostics
+            )
+        )
+
+    def test_online_handles_non_string_dependency_field(self) -> None:
+        """Ignore malformed field names in the online lock index."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+        lock_data = self.fresh_lock_data()
+        for dependency in lock_data["harnesses"]["code"]["dependencies"]:
+            dependency["field"] = ["pre_script"]
+
+        self.assertEqual([], checker.check_harness_lock_online(path, lock_data))
 
     def test_coverage_rejects_unsafe_or_non_agents_dependency_url(self) -> None:
         """Reject URLs outside fullsend-ai/agents or with unsafe paths."""

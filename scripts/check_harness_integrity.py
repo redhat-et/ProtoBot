@@ -42,6 +42,7 @@ import argparse
 import hashlib
 import http.client
 import json
+import posixpath
 import re
 import sys
 import urllib.request
@@ -131,7 +132,6 @@ _PINNED_DEP_URL = re.compile(
     r"(?P<path>[^?#]+)"
 )
 _SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
-_TOP_LEVEL_ANY_KEY = re.compile(r"^(?P<key>[A-Za-z_][A-Za-z0-9_]*)[ \t]*:(?=[ \t]|$)")
 _LOCK_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 _REVIEW_HARNESS_BASENAMES = frozenset({"review.yaml", "review.yml"})
@@ -348,15 +348,6 @@ def _display_path(path: Path) -> str:
         return path.as_posix()
 
 
-def _top_level_keys(content: str) -> set[str]:
-    """Return the set of column-0 YAML mapping keys in content."""
-    return {
-        match.group("key")
-        for line in content.splitlines()
-        if (match := _TOP_LEVEL_ANY_KEY.match(line)) is not None
-    }
-
-
 def inherited_script_fields(path: Path) -> list[str]:
     """Return base script fields this harness overlay does not set itself.
 
@@ -389,8 +380,10 @@ def inherited_script_fields(path: Path) -> list[str]:
                 inherited.append(field)
         return inherited
 
-    local_keys = _top_level_keys(content)
-    return [field for field in INHERITABLE_SCRIPT_FIELDS if field not in local_keys]
+    # Without PyYAML, key presence cannot distinguish a local override from a
+    # null or empty value that inherits the base script. Require lock coverage
+    # for both fields rather than silently skipping enforcement.
+    return list(INHERITABLE_SCRIPT_FIELDS)
 
 
 def _is_lock_version(value: object) -> bool:
@@ -450,18 +443,24 @@ def _locked_dep_path(url: object) -> str | None:
     return path
 
 
-def _expected_base_script_path(harness_name: str, field: str) -> str | None:
+def _expected_base_script_path(
+    harness_name: str, field: str, base_path: str = ""
+) -> str | None:
     """Return the base script path fullsend resolves for an inherited field.
 
-    The pinned agents harnesses use ``scripts/pre-<name>.sh`` and
-    ``scripts/post-<name>.sh`` for their own pre/post scripts. Requiring that
-    exact path rejects a lock that pins a different script (for example,
-    ``scripts/pre-fix.sh`` for the ``code`` harness) on the expected host.
+    A base's script paths are relative to its scaffold root, the parent of the
+    directory containing the base harness. Requiring that exact path rejects a
+    lock that pins a different script (for example, ``scripts/pre-fix.sh`` for
+    the ``code`` harness) or that drops a nested base's scaffold prefix.
     """
     prefix = {"pre_script": "pre", "post_script": "post"}.get(field)
     if prefix is None:
         return None
-    return f"scripts/{prefix}-{harness_name}.sh"
+    script_path = f"scripts/{prefix}-{harness_name}.sh"
+    scaffold_prefix = posixpath.dirname(posixpath.dirname(base_path))
+    if scaffold_prefix in {"", "."}:
+        return script_path
+    return f"{scaffold_prefix}/{script_path}"
 
 
 def _compute_tree_hash(files: dict[str, str]) -> str:
@@ -599,7 +598,9 @@ def check_harness_lock_coverage(path: Path, lock_data: dict | None) -> list[str]
     dependencies = entry.get("dependencies")
     dep_list = dependencies if isinstance(dependencies, list) else []
     locked_by_field = {
-        dep.get("field"): dep for dep in dep_list if isinstance(dep, dict)
+        dep["field"]: dep
+        for dep in dep_list
+        if isinstance(dep, dict) and isinstance(dep.get("field"), str)
     }
 
     try:
@@ -638,7 +639,11 @@ def check_harness_lock_coverage(path: Path, lock_data: dict | None) -> list[str]
                 f"'fullsend lock --update {harness_name}' to re-pin it"
             )
             continue
-        expected_path = _expected_base_script_path(base_harness_name, field)
+        expected_path = _expected_base_script_path(
+            base_harness_name,
+            field,
+            pinned_base.base_path if pinned_base is not None else "",
+        )
         if expected_path is not None and dep_path != expected_path:
             diagnostics.append(
                 f"{display_path}: {lock_display} entry for {harness_name!r} field "
@@ -1449,7 +1454,9 @@ def check_harness_lock_online(path: Path, lock_data: dict | None) -> list[str]:
     dependencies = entry.get("dependencies")
     dep_list = dependencies if isinstance(dependencies, list) else []
     locked_by_field = {
-        dep.get("field"): dep for dep in dep_list if isinstance(dep, dict)
+        dep["field"]: dep
+        for dep in dep_list
+        if isinstance(dep, dict) and isinstance(dep.get("field"), str)
     }
 
     display_path = _display_path(path)

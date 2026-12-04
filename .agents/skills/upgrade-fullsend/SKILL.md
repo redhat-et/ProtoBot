@@ -18,8 +18,8 @@ skill into that repository's `.agents/skills/`.
 
 Use this skill to upgrade the Fullsend CLI and a repository's Fullsend
 integration to a selected release. Every upgrade synchronizes every generated
-workflow file and every discovered integrity pin to that release. The bundled
-pin updater changes only:
+workflow file and every discovered integrity pin to that release. In write
+mode, the bundled pin updater changes:
 
 - `base:` URLs in `.fullsend/harness/*.yaml` or `.yml`, using the SHA-256 of
   the matching file from `fullsend-ai/agents`.
@@ -28,6 +28,8 @@ pin updater changes only:
   resolved from the matching `fullsend-ai/fullsend` tag, including
   `fullsend.yaml` and `prioritize.yml`; the latter
   references Fullsend's upstream `reusable-prioritize.yml` workflow.
+- `.fullsend/lock.yaml`, by running `fullsend lock --all --update` after the
+  pin files are written.
 
 The pin updater does not regenerate workflow logic or change permissions,
 event filters, secrets, comments, or harness overlays; workflow synchronization
@@ -193,10 +195,9 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT"
 ```
 
-The default invocation above is a dry run. Review the complete plan, then run
-it with `--write` as a required part of every upgrade. It updates every
-discovered harness checksum and reusable-workflow SHA/tag for the selected
-release; do not ask the user to approve a subset.
+The default invocation is a dry run. Review the complete plan, then run it with
+`--write` as a required part of every upgrade; update every discovered pin,
+never a subset.
 
 ```bash
 python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
@@ -205,9 +206,11 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
 
 A `--write` run also refreshes an existing `.fullsend/lock.yaml` by running
 `fullsend lock --all --update`, re-pinning every inherited base
-`pre_script`/`post_script` (issue #646) to the new release. A missing or
-failing `fullsend` fails the whole upgrade; pass `--skip-lock-refresh` to
-update pins without it, or `--fullsend-bin` for a non-default executable.
+`pre_script`/`post_script` (issue #646) to the new release. If `fullsend` is
+missing, times out, or exits non-zero, the command returns status `2` after
+writing any pin files it already planned; it does not roll those files back.
+Fix `fullsend` and rerun, pass `--skip-lock-refresh`, or pass `--fullsend-bin`
+for a non-default executable.
 
 Use `--check` in CI with the same explicit target root to report stale pins
 without modifying files:
@@ -219,13 +222,10 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
 
 Pass `--harness-file` / `--workflow-file` only when the target uses non-default
 paths. Default discovery confines selected directories and files to `--root`,
-rejecting symlink escapes before reading file contents.
-Invalid release strings and file-read
-errors during planning produce a controlled error (status `2`) before writes. Each
-harness path is validated before fetching it. The script resolves
-all requested pins before writing, so validation or resolution failures leave
-files unchanged. It then atomically replaces each changed file separately,
-not as a multi-file filesystem transaction.
+rejecting symlink escapes before reading file contents. Invalid release
+strings, file-read errors, and resolution failures produce status `2` before
+writes. Changed files are replaced atomically one at a time, not as a
+multi-file filesystem transaction.
 
 For reusable-workflow pins, the target matches when both the 40-character
 commit SHA and release tag match. Single- and double-quoted references retain

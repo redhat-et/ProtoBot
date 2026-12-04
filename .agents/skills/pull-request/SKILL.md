@@ -12,17 +12,25 @@ process:
 
 ## Start from upstream
 
+- Ensure the `upstream` remote names `redhat-et/ProtoBot`. If it is missing,
+  stop and add it with
+  `git remote add upstream https://github.com/redhat-et/ProtoBot.git`.
 - Before implementing, fetch `upstream` and create the branch from
   `upstream/main`; never branch from local `main`, `origin/main`, or an
   existing feature branch. Syncing a fork does not move branches created
   from it.
   ```bash
-  git fetch upstream
-  git switch -c agent/<issue>-<topic> upstream/main
+  git fetch upstream &&
+  git switch -c agent/<issue>-<topic> upstream/main &&
   git merge-base --is-ancestor upstream/main HEAD
   ```
 - Rebase your branch on the latest `upstream/main` before every push to
-  ensure it is up to date
+  ensure it is up to date:
+  ```bash
+  git fetch upstream &&
+  git rebase upstream/main &&
+  git merge-base --is-ancestor upstream/main HEAD
+  ```
 - Ensure all tests pass and the code is ready for review
 
 ## Open and monitor
@@ -41,8 +49,12 @@ process:
 ## Finalize
 
 - Once all checks and reviews are passed, run `git fetch upstream`, perform a
-  final rebase of the branch on `upstream/main`, and re-run
-  `git merge-base --is-ancestor upstream/main HEAD`
+  final rebase of the branch on `upstream/main`, and verify ancestry:
+  ```bash
+  git fetch upstream &&
+  git rebase upstream/main &&
+  git merge-base --is-ancestor upstream/main HEAD
+  ```
 - Ensure CI checks pass after rebasing
 - Wait for the post-rebase CodeRabbit and `fullsend-ai-review[bot]` checks,
   addressing and responding to any feedback as described above.
