@@ -1,4 +1,5 @@
 /.worktrees/
+/.claude/worktrees/
 /review-*.md
 /.fullsend/.fullsend-cache/
 
