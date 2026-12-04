@@ -37,7 +37,7 @@ harnesses:
               fetched_at: 2026-12-04T00:43:39Z
     fix:
         source: harness/fix.yaml
-        sha256: 94004222a12a8a1f212a93fd14ada8cf6820e336d914096db36ecad617d7aae6  # pragma: allowlist secret
+        sha256: 6ec2389b7e0b3ae6646a910cd3b7171598b8769eb389a9239f86f494f08df412  # pragma: allowlist secret
         resolved_at: 2026-12-04T00:43:39Z
         dependencies:
             - field: pre_script

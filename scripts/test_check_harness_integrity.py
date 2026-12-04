@@ -1122,6 +1122,17 @@ class HarnessLockCoverageTests(unittest.TestCase):
                 ["pre_script", "post_script"], checker.inherited_script_fields(path)
             )
 
+    def test_inherited_script_fields_fails_closed_on_read_error(self) -> None:
+        """Require both pins when the harness cannot be read."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+
+        with patch.object(
+            checker.Path, "read_text", side_effect=PermissionError("denied")
+        ):
+            self.assertEqual(
+                ["pre_script", "post_script"], checker.inherited_script_fields(path)
+            )
+
     def test_load_lock_file_missing_returns_none(self) -> None:
         """Treat a missing lock file as no lock data, not an error."""
         self.assertIsNone(checker.load_lock_file(self.root))
@@ -1380,6 +1391,73 @@ class HarnessLockCoverageTests(unittest.TestCase):
         self.assertTrue(
             any("directory tree SHA-256 mismatch" in d for d in diagnostics)
         )
+
+    def test_coverage_rejects_empty_directory_manifest(self) -> None:
+        """Reject a directory pin without a files manifest."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+        lock_data = self.fresh_lock_data()
+        dependency = self.directory_dependency(
+            "pre_script", self.pre_script_url, "b" * 64
+        )
+        dependency["files"] = []
+        lock_data["harnesses"]["code"]["dependencies"][0] = dependency
+
+        diagnostics = checker.check_harness_lock_coverage(path, lock_data)
+
+        self.assertTrue(any("non-empty files manifest" in d for d in diagnostics))
+
+    def test_coverage_rejects_non_mapping_directory_file(self) -> None:
+        """Reject a directory manifest entry that is not a mapping."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+        lock_data = self.fresh_lock_data()
+        dependency = self.directory_dependency(
+            "pre_script", self.pre_script_url, "b" * 64
+        )
+        dependency["files"] = [["not-a-mapping"]]
+        lock_data["harnesses"]["code"]["dependencies"][0] = dependency
+
+        diagnostics = checker.check_harness_lock_coverage(path, lock_data)
+
+        self.assertTrue(any("files[0] must be a mapping" in d for d in diagnostics))
+
+    def test_coverage_rejects_unsafe_directory_file_path(self) -> None:
+        """Reject a directory manifest path that escapes its directory."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+        lock_data = self.fresh_lock_data()
+        dependency = self.directory_dependency(
+            "pre_script", self.pre_script_url, "b" * 64
+        )
+        dependency["files"] = [{"path": "../pre-code.sh", "sha256": "b" * 64}]
+        lock_data["harnesses"]["code"]["dependencies"][0] = dependency
+
+        diagnostics = checker.check_harness_lock_coverage(path, lock_data)
+
+        self.assertTrue(any("has an unsafe path" in d for d in diagnostics))
+
+    def test_coverage_rejects_duplicate_directory_file_path(self) -> None:
+        """Reject duplicate paths in a directory manifest."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+        lock_data = self.fresh_lock_data()
+        dependency = self.directory_dependency(
+            "pre_script", self.pre_script_url, "b" * 64
+        )
+        dependency["files"].append(dict(dependency["files"][0]))
+        lock_data["harnesses"]["code"]["dependencies"][0] = dependency
+
+        diagnostics = checker.check_harness_lock_coverage(path, lock_data)
+
+        self.assertTrue(any("duplicates path" in d for d in diagnostics))
+
+    def test_coverage_rejects_duplicate_dependency_field(self) -> None:
+        """Report duplicate lock dependencies for the same script field."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+        lock_data = self.fresh_lock_data()
+        dependencies = lock_data["harnesses"]["code"]["dependencies"]
+        dependencies.append(dict(dependencies[0]))
+
+        diagnostics = checker.check_harness_lock_coverage(path, lock_data)
+
+        self.assertTrue(any("is pinned more than once" in d for d in diagnostics))
 
     def test_coverage_accepts_nested_base_path(self) -> None:
         """Accept a nested base whose scripts retain its scaffold prefix."""
@@ -1721,6 +1799,29 @@ class HarnessLockCoverageTests(unittest.TestCase):
 
         self.assertEqual([], diagnostics)
         build_opener.assert_called_once()
+
+    def test_lock_online_uses_coverage_snapshot(self) -> None:
+        """Do not reread inherited fields after coverage validation."""
+        path = self.write_harness(f'base: "{self.base}"\n')
+        lock_data = self.fresh_lock_data()
+        responses = {
+            self.base_fetch_url: _TestResponse(
+                self.base_yaml.encode(), self.base_fetch_url
+            ),
+            self.post_script_url: _TestResponse(b"post", self.post_script_url),
+        }
+
+        with patch.object(
+            checker, "inherited_script_fields", return_value=["post_script"]
+        ) as inherited:
+            coverage = checker._check_harness_lock_coverage(path, lock_data)
+            with patch.object(checker.urllib.request, "build_opener") as build_opener:
+                build_opener.return_value.open.side_effect = lambda url, timeout=None: (
+                    responses[url]
+                )
+                checker.check_harness_lock_online(path, lock_data, coverage=coverage)
+
+        self.assertEqual(1, inherited.call_count)
 
     def test_lock_online_skips_when_pinned_base_invalid(self) -> None:
         """Skip online fetches when the harness base entry is invalid."""

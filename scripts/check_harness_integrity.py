@@ -50,6 +50,7 @@ import sys
 import urllib.request
 from collections.abc import Iterable
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from time import monotonic
 from typing import NamedTuple
@@ -210,6 +211,17 @@ class PinnedBase:
     base_path: str = ""
 
 
+@dataclass(frozen=True)
+class HarnessLockCoverage:
+    """Lock state captured while validating one harness overlay."""
+
+    diagnostics: list[str]
+    pinned_base: PinnedBase | None = None
+    inherited: tuple[str, ...] = ()
+    locked_by_field: dict[str, dict] = dataclass_field(default_factory=dict)
+    local_validation_script: str | None = None
+
+
 def parse_pinned_base(value: str) -> PinnedBase:
     """Parse the strict Fullsend raw URL form and reject unsafe paths."""
     match = _PINNED_BASE_URL.fullmatch(value)
@@ -367,7 +379,7 @@ def inherited_script_fields(path: Path) -> list[str]:
     try:
         content = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError):
-        return []
+        return list(INHERITABLE_SCRIPT_FIELDS)
 
     if yaml is not None:
         try:
@@ -457,6 +469,23 @@ def _is_script_dependency_field(field: object) -> bool:
     return (
         isinstance(field, str) and _SCRIPT_DEPENDENCY_FIELD.fullmatch(field) is not None
     )
+
+
+def _index_locked_dependencies(
+    dependencies: object,
+) -> tuple[dict[str, dict], list[str]]:
+    """Index script dependencies by field and report duplicate definitions."""
+    dep_list = dependencies if isinstance(dependencies, list) else []
+    locked_by_field: dict[str, dict] = {}
+    duplicate_fields: list[str] = []
+    for dep in dep_list:
+        if not isinstance(dep, dict) or not isinstance(dep.get("field"), str):
+            continue
+        field = dep["field"]
+        if field in locked_by_field:
+            duplicate_fields.append(field)
+        locked_by_field[field] = dep
+    return locked_by_field, duplicate_fields
 
 
 def _base_scaffold_script_path(declared_path: str, base_path: str = "") -> str | None:
@@ -646,12 +675,12 @@ def _dependency_script_sha256(
     return script_sha256, diagnostics
 
 
-def check_harness_lock_coverage(
+def _check_harness_lock_coverage(
     path: Path,
     lock_data: dict | None,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
     lock_error: str | None = None,
-) -> list[str]:
+) -> HarnessLockCoverage:
     """Require a fresh lock entry pinning each inherited base script.
 
     fullsend's own ``checkLockedHash`` (internal/harness/compose.go) already
@@ -662,18 +691,24 @@ def check_harness_lock_coverage(
     try:
         pinned_base = load_pinned_base(path, harness_root=harness_root)
     except HarnessIntegrityError:
-        return []
+        return HarnessLockCoverage([])
     if pinned_base is None and _is_standalone_harness(path, harness_root=harness_root):
-        return []
+        return HarnessLockCoverage([])
 
     display_path = _display_path(path)
-    inherited = inherited_script_fields(path)
-    if not inherited:
-        return []
+    inherited = tuple(inherited_script_fields(path))
+    local_validation_script = _local_validation_loop_script(path)
 
     harness_name = path.stem
     lock_display = LOCK_FILE_PATH.as_posix()
     fields = ", ".join(inherited)
+
+    if not inherited and lock_data is None:
+        return HarnessLockCoverage(
+            [],
+            pinned_base=pinned_base,
+            local_validation_script=local_validation_script,
+        )
 
     if lock_data is None:
         if lock_error is not None:
@@ -687,36 +722,70 @@ def check_harness_lock_coverage(
                 f"{display_path}: inherits base {fields} with no {lock_display}; "
                 f"run 'fullsend lock {harness_name}' to pin it"
             )
-        return [diagnostic]
+        return HarnessLockCoverage(
+            [diagnostic],
+            pinned_base=pinned_base,
+            inherited=inherited,
+            local_validation_script=local_validation_script,
+        )
 
     harnesses = lock_data.get("harnesses")
     entry = harnesses.get(harness_name) if isinstance(harnesses, dict) else None
     if not isinstance(entry, dict):
+        if not inherited:
+            return HarnessLockCoverage(
+                [],
+                pinned_base=pinned_base,
+                local_validation_script=local_validation_script,
+            )
         diagnostic = (
             f"{display_path}: {lock_display} has no entry for harness "
             f"{harness_name!r}; run 'fullsend lock {harness_name}' to add one"
         )
-        return [diagnostic]
+        return HarnessLockCoverage(
+            [diagnostic],
+            pinned_base=pinned_base,
+            inherited=inherited,
+            local_validation_script=local_validation_script,
+        )
 
     try:
         current_hash = hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError as error:
-        return [f"{display_path}: cannot read harness file ({type(error).__name__})"]
+        return HarnessLockCoverage(
+            [f"{display_path}: cannot read harness file ({type(error).__name__})"],
+            pinned_base=pinned_base,
+            inherited=inherited,
+            local_validation_script=local_validation_script,
+        )
 
-    if entry.get("sha256") != current_hash:
+    if inherited and entry.get("sha256") != current_hash:
         diagnostic = (
             f"{display_path}: {lock_display} entry for {harness_name!r} is stale; "
             f"run 'fullsend lock --update {harness_name}' to refresh it"
         )
-        return [diagnostic]
+        return HarnessLockCoverage(
+            [diagnostic],
+            pinned_base=pinned_base,
+            inherited=inherited,
+            local_validation_script=local_validation_script,
+        )
 
     dependencies = entry.get("dependencies")
     dep_list = dependencies if isinstance(dependencies, list) else []
-    locked_by_field = {
-        dep["field"]: dep
-        for dep in dep_list
-        if isinstance(dep, dict) and isinstance(dep.get("field"), str)
-    }
+    locked_by_field, duplicate_fields = _index_locked_dependencies(dep_list)
+    diagnostics: list[str] = [
+        f"{display_path}: {lock_display} entry for {harness_name!r} field "
+        f"{field!r} is pinned more than once"
+        for field in duplicate_fields
+    ]
+    if not inherited:
+        return HarnessLockCoverage(
+            diagnostics,
+            pinned_base=pinned_base,
+            locked_by_field=locked_by_field,
+            local_validation_script=local_validation_script,
+        )
     script_fields = list(inherited)
     for dep in dep_list:
         if not isinstance(dep, dict):
@@ -729,7 +798,6 @@ def check_harness_lock_coverage(
     if pinned_base is not None and pinned_base.base_path:
         base_dir = pinned_base.fetch_url[: -len(pinned_base.base_path)]
 
-    diagnostics: list[str] = []
     for field in script_fields:
         dep = locked_by_field.get(field)
         if dep is None:
@@ -763,7 +831,25 @@ def check_harness_lock_coverage(
                 f"{field!r} {dependency_diagnostic}"
             )
 
-    return diagnostics
+    return HarnessLockCoverage(
+        diagnostics,
+        pinned_base=pinned_base,
+        inherited=inherited,
+        locked_by_field=locked_by_field,
+        local_validation_script=local_validation_script,
+    )
+
+
+def check_harness_lock_coverage(
+    path: Path,
+    lock_data: dict | None,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+    lock_error: str | None = None,
+) -> list[str]:
+    """Return diagnostics from the one-shot harness lock coverage check."""
+    return _check_harness_lock_coverage(
+        path, lock_data, harness_root=harness_root, lock_error=lock_error
+    ).diagnostics
 
 
 @dataclass(frozen=True)
@@ -1601,6 +1687,7 @@ def check_harness_lock_online(
     path: Path,
     lock_data: dict | None,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+    coverage: HarnessLockCoverage | None = None,
 ) -> list[str]:
     """Verify each inherited, locked script's exact bytes against its pin.
 
@@ -1612,11 +1699,12 @@ def check_harness_lock_online(
     """
     if lock_data is None:
         return []
-    try:
-        pinned_base = load_pinned_base(path, harness_root=harness_root)
-    except HarnessIntegrityError:
-        return []
-    if pinned_base is None and _is_standalone_harness(path, harness_root=harness_root):
+    if coverage is None:
+        coverage = _check_harness_lock_coverage(path, lock_data, harness_root)
+        if coverage.diagnostics:
+            return coverage.diagnostics
+    pinned_base = coverage.pinned_base
+    if pinned_base is None:
         return []
     display_path = _display_path(path)
     base_yaml, base_diagnostics = _fetch_pinned_base_yaml(pinned_base, display_path)
@@ -1629,29 +1717,17 @@ def check_harness_lock_online(
     except yaml.YAMLError as error:
         return [f"{display_path}: pinned base is not valid YAML: {error}"]
     declared_fields = collect_base_script_fields(base_data)
-    inherited = set(inherited_script_fields(path))
-    local_validation_script = _local_validation_loop_script(path)
+    inherited = set(coverage.inherited)
     expected_fields = {
         field: declared_path
         for field, declared_path in declared_fields.items()
         if (field not in INHERITABLE_SCRIPT_FIELDS or field in inherited)
-        and not (field == "validation_loop.script" and local_validation_script)
+        and not (field == "validation_loop.script" and coverage.local_validation_script)
     }
     if not expected_fields:
         return []
 
-    harnesses = lock_data.get("harnesses")
-    entry = harnesses.get(path.stem) if isinstance(harnesses, dict) else None
-    if not isinstance(entry, dict):
-        return []
-    dependencies = entry.get("dependencies")
-    dep_list = dependencies if isinstance(dependencies, list) else []
-    locked_by_field = {
-        dep["field"]: dep
-        for dep in dep_list
-        if isinstance(dep, dict) and isinstance(dep.get("field"), str)
-    }
-
+    locked_by_field = coverage.locked_by_field
     diagnostics: list[str] = []
     for field, declared_path in expected_fields.items():
         dep = locked_by_field.get(field)
@@ -1823,13 +1899,18 @@ def check_harness_files(
             path, online=online, harness_root=harness_root
         )
         diagnostics.extend(harness_diagnostics)
-        lock_diagnostics = check_harness_lock_coverage(
+        coverage = _check_harness_lock_coverage(
             path, lock_data, harness_root=harness_root, lock_error=lock_error
         )
-        diagnostics.extend(lock_diagnostics)
-        if online and not harness_diagnostics and not lock_diagnostics:
+        diagnostics.extend(coverage.diagnostics)
+        if online and not harness_diagnostics and not coverage.diagnostics:
             diagnostics.extend(
-                check_harness_lock_online(path, lock_data, harness_root=harness_root)
+                check_harness_lock_online(
+                    path,
+                    lock_data,
+                    harness_root=harness_root,
+                    coverage=coverage,
+                )
             )
     return diagnostics
 

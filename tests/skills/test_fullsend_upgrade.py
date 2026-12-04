@@ -802,6 +802,25 @@ class FullsendLockRefreshTests(unittest.TestCase):
         self.assertIn("Refreshed .fullsend/lock.yaml.", out)
         run.assert_called_once()
 
+    def test_check_and_write_are_mutually_exclusive(self) -> None:
+        """Reject --check --write before planning or refreshing the lock."""
+        with (
+            self.assertRaises(SystemExit) as error,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            updater.main(
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--check",
+                    "--write",
+                ]
+            )
+
+        self.assertEqual(2, error.exception.code)
+
 
 class FullsendSetupPreviewTests(unittest.TestCase):
     def run_preview(
