@@ -11,8 +11,11 @@ from unittest import mock
 
 if __package__:
     from scripts import check_adr_amendments as checker
+    from scripts import ci
 else:
     import check_adr_amendments as checker
+
+    import ci
 
 _ACCEPTED_ADR = """# ADR-0001: Example
 
@@ -1066,12 +1069,9 @@ class CiIsEnabledTests(unittest.TestCase):
 class GitRepoCheckTests(unittest.TestCase):
     def setUp(self) -> None:
         """Create a temporary git repository with one accepted ADR."""
-        saved_env = {}
-        for var in ("PRE_COMMIT_FROM_REF", "GITHUB_BASE_SHA", "GITHUB_BASE_REF", "CI"):
-            if var in os.environ:
-                saved_env[var] = os.environ.pop(var)
-        if saved_env:
-            self.addCleanup(os.environ.update, saved_env)
+        environ_patcher = mock.patch.dict(os.environ, ci.clean_env(), clear=True)
+        environ_patcher.start()
+        self.addCleanup(environ_patcher.stop)
         temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(temporary_directory.cleanup)
         self.root = Path(temporary_directory.name)
@@ -2496,10 +2496,16 @@ class GitRepoCheckTests(unittest.TestCase):
 
 class LiveRepoTests(unittest.TestCase):
     def setUp(self) -> None:
-        """Clear CI from the ambient environment to test default baseline resolution."""
-        saved_ci = os.environ.pop("CI", None)
-        if saved_ci is not None:
-            self.addCleanup(os.environ.__setitem__, "CI", saved_ci)
+        """Isolate ambient CI base-selection variables for default resolution.
+
+        Without this, an ambient ``GITHUB_BASE_SHA`` (set, for example,
+        by the workflow running this test suite itself) makes
+        ``checker.check`` resolve a comparison base other than the
+        local default-branch fallback this test exercises.
+        """
+        environ_patcher = mock.patch.dict(os.environ, ci.clean_env(), clear=True)
+        environ_patcher.start()
+        self.addCleanup(environ_patcher.stop)
 
     def test_current_accepted_adrs_pass(self) -> None:
         """Every committed accepted ADR in this repository currently passes."""

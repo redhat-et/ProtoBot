@@ -16,9 +16,12 @@ from unittest.mock import call, patch
 import yaml
 
 if __package__:
+    from scripts import ci
     from scripts import lint as checker
 else:
     import lint as checker
+
+    import ci
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -584,16 +587,9 @@ class MainCliMappingTests(unittest.TestCase):
 
 
 class MainEnvironmentTests(unittest.TestCase):
-    def _clean_env(self) -> dict[str, str]:
-        env = dict(os.environ)
-        env.pop("ZIZMOR_NO_ONLINE_AUDITS", None)
-        env.pop("CI", None)
-        env.pop("PRE_COMMIT_HOME", None)
-        return env
-
     def test_offline_run_sets_the_zizmor_flag(self) -> None:
         with (
-            patch.dict(os.environ, self._clean_env(), clear=True),
+            patch.dict(os.environ, ci.clean_env(), clear=True),
             patch("subprocess.run") as mock_run,
         ):
             mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
@@ -605,7 +601,7 @@ class MainEnvironmentTests(unittest.TestCase):
         # leave a caller-set PRE_COMMIT_HOME alone.
         sentinel = "/tmp/opencode/sentinel-pre-commit-home"
         with (
-            patch.dict(os.environ, self._clean_env(), clear=True),
+            patch.dict(os.environ, ci.clean_env(), clear=True),
             patch("subprocess.run") as mock_run,
         ):
             mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
@@ -617,7 +613,7 @@ class MainEnvironmentTests(unittest.TestCase):
         # The mirror of the case above: no caller value means the
         # wrapper must not create one.
         with (
-            patch.dict(os.environ, self._clean_env(), clear=True),
+            patch.dict(os.environ, ci.clean_env(), clear=True),
             patch("subprocess.run") as mock_run,
         ):
             mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
@@ -626,7 +622,7 @@ class MainEnvironmentTests(unittest.TestCase):
 
     def test_online_does_not_force_zizmor_offline(self) -> None:
         with (
-            patch.dict(os.environ, self._clean_env(), clear=True),
+            patch.dict(os.environ, ci.clean_env(), clear=True),
             patch("subprocess.run") as mock_run,
         ):
             mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
@@ -635,7 +631,7 @@ class MainEnvironmentTests(unittest.TestCase):
 
     def test_zizmor_flag_is_not_overridden_when_caller_set_it(self) -> None:
         with (
-            patch.dict(os.environ, self._clean_env(), clear=True),
+            patch.dict(os.environ, ci.clean_env(), clear=True),
             patch("subprocess.run") as mock_run,
         ):
             mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
@@ -815,11 +811,8 @@ class PrintPreCommitVersionTests(unittest.TestCase):
         # here: without the early return, --online-if-ci would resolve
         # offline and set the zizmor flag before printing.
         buf = io.StringIO()
-        env = dict(os.environ)
-        env.pop("CI", None)
-        env.pop("ZIZMOR_NO_ONLINE_AUDITS", None)
         with (
-            patch.dict(os.environ, env, clear=True),
+            patch.dict(os.environ, ci.clean_env(), clear=True),
             contextlib.redirect_stdout(buf),
             patch("subprocess.run") as mock_run,
         ):

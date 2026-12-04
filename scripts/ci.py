@@ -3,7 +3,101 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+import unittest.mock
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+
+# Prefixes stripped from the ambient environment by ``clean_env``.
+# ``GITHUB_`` and the CI event-base variables (``PUSH_BEFORE_SHA`` and
+# friends, stripped individually below) carry comparison-base inputs;
+# ``PRE_COMMIT_`` carries both ``PRE_COMMIT_FROM_REF`` (another
+# comparison-base input) and cache/config state such as
+# ``PRE_COMMIT_HOME``; ``BASELINE_`` and ``PROTOBOT_`` carry check-specific
+# overrides (e.g. ``PROTOBOT_VALIDATOR_BASE``).
+_STRIPPED_PREFIXES: tuple[str, ...] = (
+    "GITHUB_",
+    "PRE_COMMIT_",
+    "BASELINE_",
+    "PROTOBOT_",
+)
+
+# Individual keys stripped from the ambient environment by ``clean_env``,
+# in addition to the stripped prefixes above.
+_STRIPPED_KEYS: frozenset[str] = frozenset({"CI", "ZIZMOR_NO_ONLINE_AUDITS"})
+
+
+def _stripped_event_base_vars() -> frozenset[str]:
+    """Return every CI event-base variable name ``clean_env`` strips.
+
+    ``git_base`` is imported here, not at module import time, like
+    ``lint._ci_is_enabled``'s ``ci`` import: the gate-invariant checker
+    only resolves module-scope imports for a reached dependency, and a
+    bare ``import git_base`` does not resolve when this module is
+    reached as ``scripts.ci`` rather than run directly (ADR-0005).
+
+    Includes every value in ``git_base.EVENT_BASE_ENV_VARS``
+    (``PULL_REQUEST_BASE_SHA``, ``MERGE_GROUP_BASE_SHA``,
+    ``PUSH_BEFORE_SHA``) plus ``WORKFLOW_DISPATCH_BASE_SHA``, which
+    ``scripts/select_comparison_base.py`` consumes for the
+    ``workflow_dispatch`` event but which is not part of
+    ``EVENT_BASE_ENV_VARS`` (that map only covers events
+    ``git_base.resolve_comparison_base`` forwards).
+    """
+    try:
+        import git_base
+    except ImportError:  # imported as ``scripts.<module>``
+        from scripts import git_base
+    return frozenset(
+        {*git_base.EVENT_BASE_ENV_VARS.values(), "WORKFLOW_DISPATCH_BASE_SHA"}
+    )
+
+
+def clean_env(
+    environ: Mapping[str, str] | None = None, **overrides: str
+) -> dict[str, str]:
+    """Return *environ* (or ``os.environ``) without ambient CI variables.
+
+    Strips every key starting with one of ``_STRIPPED_PREFIXES``
+    (``GITHUB_``, ``PRE_COMMIT_``, ``BASELINE_``, ``PROTOBOT_``), every key
+    in ``_STRIPPED_KEYS`` (``CI``, ``ZIZMOR_NO_ONLINE_AUDITS``), and every
+    CI event-base variable (``PULL_REQUEST_BASE_SHA``,
+    ``MERGE_GROUP_BASE_SHA``, ``PUSH_BEFORE_SHA``,
+    ``WORKFLOW_DISPATCH_BASE_SHA``). Every other ambient variable (e.g.
+    ``PATH``, ``HOME``) is kept so subprocesses such as ``git`` keep
+    working.
+
+    *overrides* is applied last, after stripping, so a caller can
+    selectively re-enable a variable the strip removed (e.g.
+    ``clean_env(CI="true")``).
+
+    This centralizes the environment isolation that
+    ``scripts/test_check_baseline_ratchet.py``,
+    ``scripts/test_check_adr_amendments.py``, ``scripts/test_lint.py``,
+    and ``scripts/test_check_spec_validator.py`` previously each
+    re-implemented, partially and divergently.
+    """
+    source = os.environ if environ is None else environ
+    stripped_keys = _STRIPPED_KEYS | _stripped_event_base_vars()
+    cleaned = {
+        key: value
+        for key, value in source.items()
+        if not key.startswith(_STRIPPED_PREFIXES) and key not in stripped_keys
+    }
+    cleaned.update(overrides)
+    return cleaned
+
+
+@contextmanager
+def isolated_env(**overrides: str) -> Iterator[None]:
+    """Patch ``os.environ`` to ``clean_env(**overrides)`` for the duration.
+
+    Wraps ``unittest.mock.patch.dict(os.environ, clean_env(**overrides),
+    clear=True)``. Intended for tests that exercise a check script's
+    default (ambient-environment) comparison-base resolution without
+    CI or event-base variables leaking in from the test process itself.
+    """
+    with unittest.mock.patch.dict(os.environ, clean_env(**overrides), clear=True):
+        yield
 
 
 def ci_is_enabled(environ: Mapping[str, str] | None = None) -> bool:
