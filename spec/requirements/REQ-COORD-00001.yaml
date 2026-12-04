@@ -1,0 +1,13 @@
+---
+id: REQ-COORD-00001
+type: event-driven
+text: >-
+  When the coordinator caller starts a run, the coordinator shall verify that
+  the triggering event is an allowed coordinator event and that the caller SHA,
+  scripts SHA, checkout HEAD, and latest main resolve to the same commit before
+  inference.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

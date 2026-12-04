@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00020
+type: event-driven
+text: >-
+  When a replacement requirement retires an old ID, the coordinator shall
+  explicitly replan or supersede the old assignment and treat the new ID as
+  uncovered until a test demonstrates it.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

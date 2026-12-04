@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00010
+type: event-driven
+text: >-
+  When the coordinator applies coordination mutations, the coordinator shall
+  recheck latest main before apply, defer if state advanced, and not treat model
+  assertions or issue text as behavior authority.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

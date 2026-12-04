@@ -1,0 +1,11 @@
+---
+id: REQ-COORD-00006
+type: event-driven
+text: >-
+  When a complete main evidence report records failing tests, the coordinator
+  shall treat the failing requirement IDs as valid gaps.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active
