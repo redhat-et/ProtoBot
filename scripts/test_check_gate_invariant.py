@@ -119,6 +119,36 @@ OUTSIDE_SCANNING_SCRIPT_SOURCE = (
     '    docs = Path(__file__).resolve().parent.parent / "docs"\n'
     '    return sorted(docs.glob("*.md"))\n'
 )
+GLOB_KEYWORD_ARGUMENT_SCRIPT_SOURCES = {
+    "pattern keyword": (
+        "from __future__ import annotations\n"
+        "from pathlib import Path\n"
+        "def scan() -> list[Path]:\n"
+        "    scripts_dir = Path(__file__).resolve().parent\n"
+        '    return sorted(scripts_dir.glob(pattern="*.py"))\n'
+    ),
+    "case_sensitive keyword": (
+        "from __future__ import annotations\n"
+        "from pathlib import Path\n"
+        "def scan() -> list[Path]:\n"
+        "    scripts_dir = Path(__file__).resolve().parent\n"
+        '    return sorted(scripts_dir.glob("*.py", case_sensitive=True))\n'
+    ),
+    "rglob pattern and case_sensitive keywords": (
+        "from __future__ import annotations\n"
+        "from pathlib import Path\n"
+        "def scan() -> list[Path]:\n"
+        "    scripts_dir = Path(__file__).resolve().parent\n"
+        '    return sorted(scripts_dir.rglob(pattern="*.py", case_sensitive=False))\n'
+    ),
+}
+UNSUPPORTED_GLOB_KEYWORD_SCRIPT_SOURCE = (
+    "from __future__ import annotations\n"
+    "from pathlib import Path\n"
+    "def scan() -> list[Path]:\n"
+    "    scripts_dir = Path(__file__).resolve().parent\n"
+    '    return sorted(scripts_dir.glob("*.py", recursive=True))\n'
+)
 
 
 TWO_FUNCTION_SCANNING_SCRIPT_SOURCE = (
@@ -1208,6 +1238,47 @@ class CheckConfigTests(unittest.TestCase):
         """Ignore a glob.glob scan of a directory outside ``scripts/``."""
         self.write_config(gate_config(scanner_hook(r"^docs/decisions/.*\.md$")))
         self.write_script("scripts/test_scanner.py", OUTSIDE_MODULE_GLOB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_glob_method_keyword_arguments_are_detected(self) -> None:
+        """Detect Path.glob/rglob scans using pattern= and case_sensitive."""
+        for label, source in GLOB_KEYWORD_ARGUMENT_SCRIPT_SOURCES.items():
+            with self.subTest(form=label):
+                self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
+                self.write_script("scripts/test_scanner.py", source)
+                self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
+
+                diagnostics = self.run_checker().diagnostics
+
+                self.assertEqual(1, len(diagnostics))
+                self.assertIn("test-scanner", diagnostics[0])
+                self.assertIn("scripts/helper.py", diagnostics[0])
+
+    def test_glob_method_keyword_argument_covered_by_files_regex_passes(self) -> None:
+        """Accept a pattern= scan that the files: regex fully covers."""
+        self.write_config(gate_config(scanner_hook(r"^scripts/[^/]+\.py$")))
+        self.write_script(
+            "scripts/test_scanner.py",
+            GLOB_KEYWORD_ARGUMENT_SCRIPT_SOURCES["pattern keyword"],
+        )
+        self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_glob_method_unsupported_keyword_is_ignored(self) -> None:
+        """Ignore a Path.glob call whose keyword isn't a known static flag.
+
+        ``recursive`` is not a ``Path.glob`` parameter, so a call using it
+        is unrecognized syntax, not a scan the invariant can verify a
+        pattern for; it is silently skipped rather than guessed at, the
+        same as a computed pattern.
+        """
+        self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
+        self.write_script(
+            "scripts/test_scanner.py", UNSUPPORTED_GLOB_KEYWORD_SCRIPT_SOURCE
+        )
+        self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
 
         self.assertEqual([], self.run_checker().diagnostics)
 

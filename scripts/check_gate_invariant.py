@@ -60,8 +60,10 @@ Rules (ADR-0005):
   hand-maintained list of script names would silently skip that proof
   for an omitted script (issue #687). Detection covers ``Path.glob``,
   ``Path.rglob``, ``glob.glob``, and ``glob.iglob`` calls with a
-  constant pattern; a computed pattern, and the ``types:`` filters, are
-  not evaluated.
+  constant pattern, passed positionally or as the ``pattern=`` keyword;
+  ``Path.glob``/``rglob`` also tolerate a ``case_sensitive`` keyword,
+  which does not change the pattern. A computed pattern, an
+  unrecognized keyword, and the ``types:`` filters, are not evaluated.
 
 PyYAML is used because this script runs only in CI, where the rehearsal
 environment installs it; the script is not itself a gate hook.
@@ -91,6 +93,7 @@ ENTRY_INTERPRETERS = ("python", "python3")
 PATH_CHAIN_METHODS = ("resolve", "absolute")
 SCAN_REQUESTERS = ("glob", "rglob")
 MODULE_GLOB_FUNCTIONS = ("glob", "iglob")
+GLOB_METHOD_IGNORABLE_KEYWORDS = ("case_sensitive",)
 SCRIPTS_DIRECTORY = "scripts"
 EXACT_PIN_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+$")
 THIRD_PARTY_FIX = (
@@ -1210,6 +1213,37 @@ def _module_glob_scan(node: ast.Call) -> tuple[str, str] | None:
     return split
 
 
+def _glob_method_pattern_argument(node: ast.Call) -> ast.expr | None:
+    """Return the pattern argument of a ``Path.glob``/``rglob`` call.
+
+    The pattern may be passed positionally or as the ``pattern=``
+    keyword. Any other keyword argument must be one of
+    ``GLOB_METHOD_IGNORABLE_KEYWORDS`` (flags, such as
+    ``case_sensitive``, that Python 3.12+ accepts but that do not alter
+    the static pattern string). A call shaped any other way is treated
+    as unsupported rather than guessed at, and returns None.
+    """
+    if len(node.args) > 1:
+        return None
+    pattern_keywords = [
+        keyword.value for keyword in node.keywords if keyword.arg == "pattern"
+    ]
+    if node.args:
+        if pattern_keywords:
+            return None
+        pattern_node = node.args[0]
+    else:
+        if len(pattern_keywords) != 1:
+            return None
+        pattern_node = pattern_keywords[0]
+    if any(
+        keyword.arg != "pattern" and keyword.arg not in GLOB_METHOD_IGNORABLE_KEYWORDS
+        for keyword in node.keywords
+    ):
+        return None
+    return pattern_node
+
+
 def _scripts_scan_patterns(tree: ast.Module, script: str) -> list[tuple[str, str]]:
     """Return the ``(directory, glob pattern)`` scans an entry script makes.
 
@@ -1217,7 +1251,8 @@ def _scripts_scan_patterns(tree: ast.Module, script: str) -> list[tuple[str, str
     protects a hook's coverage of repository gate scripts, not unrelated
     directory reads. The scan is a ``Path.glob``/``rglob`` call or a
     ``glob.glob``/``glob.iglob`` call. The pattern must be a constant
-    string; a computed pattern is ignored rather than guessed at.
+    string, passed positionally or as the ``pattern=`` keyword; a
+    computed pattern is ignored rather than guessed at.
     """
     bindings = _name_bindings(tree)
     scans: list[tuple[str, str]] = []
@@ -1232,9 +1267,9 @@ def _scripts_scan_patterns(tree: ast.Module, script: str) -> list[tuple[str, str
             continue
         if node.func.attr not in SCAN_REQUESTERS:
             continue
-        if len(node.args) != 1 or node.keywords:
+        pattern = _glob_method_pattern_argument(node)
+        if pattern is None:
             continue
-        pattern = node.args[0]
         if not (isinstance(pattern, ast.Constant) and isinstance(pattern.value, str)):
             continue
         effective = pattern.value
