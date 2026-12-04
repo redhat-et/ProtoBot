@@ -9,7 +9,9 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
+import warnings
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -2184,6 +2186,7 @@ _BARE_HOST_UTILITIES = frozenset(
         "wget",
         "kill",
         "timeout",
+        "ls",
     }
 )
 
@@ -2197,6 +2200,10 @@ _SUBPROCESS_CALL_METHODS = frozenset(
 # excluded from the scan below.
 _BARE_SUBPROCESS_SCAN_EXCLUDED_MODULES = frozenset(
     {"host_tool.py", "test_host_tool.py"}
+)
+
+_POSITIVE_HOST_UTILITY_FIXTURE_SOURCE = (
+    "import subprocess\nsubprocess.Popen(['sleep', '30'])\n"
 )
 
 
@@ -2247,6 +2254,40 @@ def _subprocess_argv_node(node: ast.Call) -> ast.expr | None:
     return None
 
 
+def _bare_argv_program_violations(
+    tree: ast.AST,
+    path: Path,
+    programs: frozenset[str],
+    message_template: str,
+    lineno: int | None = None,
+) -> list[str]:
+    """Scan *tree* for subprocess calls invoking a bare program from *programs*.
+
+    When *lineno* is provided, it overrides the reported line number (used
+    when inspecting a nested tree parsed from a string literal at that line).
+    """
+    module_aliases, func_aliases = _collect_subprocess_aliases(tree)
+    violations = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _is_subprocess_call(
+            node, module_aliases, func_aliases
+        ):
+            continue
+        argv = _subprocess_argv_node(node)
+        if not isinstance(argv, (ast.List, ast.Tuple)) or not argv.elts:
+            continue
+        first = argv.elts[0]
+        if (
+            isinstance(first, ast.Constant)
+            and isinstance(first.value, str)
+            and first.value in programs
+        ):
+            line = lineno if lineno is not None else node.lineno
+            msg = message_template.format(program=first.value)
+            violations.append(f"{path}:{line}: {msg}")
+    return violations
+
+
 def _bare_shell_interpreter_violations(path: Path) -> list[str]:
     """Return one description per bare-shell-interpreter subprocess call in *path*.
 
@@ -2263,28 +2304,13 @@ def _bare_shell_interpreter_violations(path: Path) -> list[str]:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     except SyntaxError:
         return []
-    module_aliases, func_aliases = _collect_subprocess_aliases(tree)
-    violations = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not _is_subprocess_call(
-            node, module_aliases, func_aliases
-        ):
-            continue
-        argv = _subprocess_argv_node(node)
-        if not isinstance(argv, (ast.List, ast.Tuple)) or not argv.elts:
-            continue
-        first = argv.elts[0]
-        if (
-            isinstance(first, ast.Constant)
-            and isinstance(first.value, str)
-            and first.value in _BARE_SHELL_INTERPRETERS
-        ):
-            violations.append(
-                f"{path}:{node.lineno}: subprocess call invokes bare "
-                f"{first.value!r} without resolving its path via "
-                f"scripts.host_tool.require_host_binary"
-            )
-    return violations
+    return _bare_argv_program_violations(
+        tree,
+        path,
+        _BARE_SHELL_INTERPRETERS,
+        "subprocess call invokes bare {program!r} without resolving its "
+        "path via scripts.host_tool.require_host_binary",
+    )
 
 
 def _bare_host_utility_violations(path: Path) -> list[str]:
@@ -2292,43 +2318,94 @@ def _bare_host_utility_violations(path: Path) -> list[str]:
 
     A call such as ``subprocess.Popen(["sleep", "30"])`` fails under
     the gate rehearsal's minimal PATH, which holds none of
-    ``_BARE_HOST_UTILITIES`` (issue #711). Only a string literal naming
-    one of ``_BARE_HOST_UTILITIES`` as the first argv element is
-    flagged; a resolved variable (for example the return value of
-    ``scripts.host_tool.require_host_binary``) or ``sys.executable`` is
-    not a string literal and is never flagged.
+    ``_BARE_HOST_UTILITIES`` (issue #711). The scan inspects both
+    direct subprocess call sites and static string and f-string bodies
+    (such as generated test wrapper scripts, catching the issue #701
+    failure mode). Only a string literal naming one of
+    ``_BARE_HOST_UTILITIES`` as the first argv element is flagged;
+    a resolved variable (for example the return value of
+    ``scripts.host_tool.require_host_binary``) or ``sys.executable``
+    is not a string literal and is never flagged.
+
+    The second pass inspects static string and f-string bodies by
+    substituting placeholder identifiers for formatted expressions;
+    a wrapper body constructed dynamically at run time can still
+    escape the scan.
     """
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     except SyntaxError:
         return []
-    module_aliases, func_aliases = _collect_subprocess_aliases(tree)
-    violations = []
+
+    host_utility_msg = (
+        "subprocess call invokes bare utility {program!r} which is absent "
+        "from minimal PATH; use sys.executable or "
+        "scripts.host_tool.require_host_binary instead"
+    )
+
+    violations = _bare_argv_program_violations(
+        tree, path, _BARE_HOST_UTILITIES, host_utility_msg
+    )
+
+    child_string_ids: set[int] = set()
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not _is_subprocess_call(
-            node, module_aliases, func_aliases
+        if isinstance(node, ast.JoinedStr):
+            for v in node.values:
+                child_string_ids.add(id(v))
+
+    for node in ast.walk(tree):
+        body: str | None = None
+        if isinstance(node, ast.JoinedStr):
+            parts: list[str] = []
+            for v in node.values:
+                if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                    parts.append(v.value)
+                elif isinstance(v, ast.FormattedValue):
+                    parts.append("_placeholder")
+            body = "".join(parts)
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in child_string_ids
         ):
+            body = node.value
+
+        if body is None:
             continue
-        argv = _subprocess_argv_node(node)
-        if not isinstance(argv, (ast.List, ast.Tuple)) or not argv.elts:
-            continue
-        first = argv.elts[0]
+
         if (
-            isinstance(first, ast.Constant)
-            and isinstance(first.value, str)
-            and first.value in _BARE_HOST_UTILITIES
+            path.name == "test_lint.py"
+            and body.strip() == _POSITIVE_HOST_UTILITY_FIXTURE_SOURCE.strip()
         ):
-            violations.append(
-                f"{path}:{node.lineno}: subprocess call invokes bare "
-                f"utility {first.value!r} which is absent from minimal "
-                f"PATH; use sys.executable or "
-                f"scripts.host_tool.require_host_binary instead"
+            continue
+
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                nested_tree = ast.parse(body)
+        except (SyntaxError, ValueError):
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    nested_tree = ast.parse(textwrap.dedent(body))
+            except (SyntaxError, ValueError):
+                continue
+
+        violations.extend(
+            _bare_argv_program_violations(
+                nested_tree,
+                path,
+                _BARE_HOST_UTILITIES,
+                host_utility_msg,
+                lineno=node.lineno,
             )
+        )
+
     return violations
 
 
-class BareSubprocessShellInvocationTests(unittest.TestCase):
-    """Gate scripts and their tests must resolve shell interpreters first.
+class BareSubprocessInvocationTests(unittest.TestCase):
+    """Gate scripts and their tests must resolve shell interpreters and host utilities first.
 
     scripts/host_tool.py exists because scripts/test_lint.py and
     scripts/test_select_comparison_base.py each called
@@ -2341,10 +2418,12 @@ class BareSubprocessShellInvocationTests(unittest.TestCase):
 
     The scan also catches bare host utilities (``sleep``, ``cat``,
     ``grep``, and the rest of ``_BARE_HOST_UTILITIES``) passed the
-    same way: PR #701 added a test that spawned ``subprocess.Popen(
-    ['sleep', '30'])``, which passed local validation but failed gate
-    rehearsal in CI because ``sleep`` is absent from the minimal PATH
-    (issue #711).
+    same way or embedded in static string and f-string wrapper bodies:
+    PR #701 added a test whose fake wrapper script spawned
+    ``subprocess.Popen(['sleep', '30'])``, which passed local
+    validation but failed gate rehearsal in CI because ``sleep`` is
+    absent from the minimal PATH (issue #711). A body built at run time
+    can still escape the scan.
     """
 
     def _scanned_scripts(self) -> list[Path]:
@@ -2448,13 +2527,50 @@ class BareSubprocessShellInvocationTests(unittest.TestCase):
         # directly, which is absent from the gate rehearsal's minimal
         # PATH. The scan must flag it and name sys.executable /
         # host_tool as the fix.
-        fixture_source = "import subprocess\nsubprocess.Popen(['sleep', '30'])\n"
+        fixture_source = _POSITIVE_HOST_UTILITY_FIXTURE_SOURCE
         with tempfile.TemporaryDirectory() as tmp:
-            fixture = Path(tmp) / "fixture_with_bare_sleep.py"
+            fixture = Path(tmp) / "fixture_with_bare_utility.py"
             fixture.write_text(fixture_source, encoding="utf-8")
             violations = _bare_host_utility_violations(fixture)
         self.assertEqual(1, len(violations))
-        self.assertIn("sleep", violations[0])
+        self.assertIn("utility 'sleep'", violations[0])
+        self.assertIn("sys.executable", violations[0])
+        self.assertIn("scripts.host_tool.require_host_binary", violations[0])
+
+    def test_scan_detects_bare_host_utility_in_fake_wrapper_body(self) -> None:
+        # Regression test for #701 / #711: fake wrapper scripts written
+        # as string bodies containing subprocess invocations must be
+        # caught by the second pass over string bodies.
+        fixture_source = "_fake_wrapper(root, \"import subprocess\\nsubprocess.Popen(['sleep', '30'])\\n\")\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fixture_with_fake_wrapper.py"
+            fixture.write_text(fixture_source, encoding="utf-8")
+            violations = _bare_host_utility_violations(fixture)
+        self.assertEqual(1, len(violations))
+        self.assertIn("utility 'sleep'", violations[0])
+        self.assertIn("sys.executable", violations[0])
+        self.assertIn("scripts.host_tool.require_host_binary", violations[0])
+
+    def test_scan_detects_bare_host_utility_in_fstring_wrapper_body(self) -> None:
+        # Regression test for #701 / #711: f-string wrapper bodies containing
+        # subprocess calls with formatted value placeholders must be
+        # reconstructed and caught by the nested pass.
+        fixture_source = (
+            "self._fake_wrapper(\n"
+            "    root,\n"
+            '    "import subprocess\\n"\n'
+            '    "import time\\n"\n'
+            "    \"child = subprocess.Popen(['sleep', '30'])\\n\"\n"
+            '    f"pathlib.Path({str(pid_path)!r}).write_text(str(child.pid))\\n"\n'
+            '    "time.sleep(30)\\n",\n'
+            ")\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fixture_with_fstring_wrapper.py"
+            fixture.write_text(fixture_source, encoding="utf-8")
+            violations = _bare_host_utility_violations(fixture)
+        self.assertEqual(1, len(violations))
+        self.assertIn("utility 'sleep'", violations[0])
         self.assertIn("sys.executable", violations[0])
         self.assertIn("scripts.host_tool.require_host_binary", violations[0])
 
