@@ -1,0 +1,15 @@
+---
+id: REQ-COORD-00012
+type: event-driven
+text: >-
+  When the coordinator admits a managed issue, the coordinator shall mark the
+  issue assignment-active before applying ready-to-code with an App token,
+  retain assignment-active after a dispatched coder run fails or is cancelled, a
+  linked pull request closes unmerged, or dispatch is ambiguous until the
+  coordinator establishes run and pull request state, and not reapply
+  ready-to-code to a same-issue retrigger without first establishing that state.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

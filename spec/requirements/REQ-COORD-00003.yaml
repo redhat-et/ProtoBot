@@ -1,0 +1,11 @@
+---
+id: REQ-COORD-00003
+type: state-driven
+text: >-
+  While the staged-state digest equals the digest recorded by the last run that
+  mutated coordination state, the coordinator shall defer without inference.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

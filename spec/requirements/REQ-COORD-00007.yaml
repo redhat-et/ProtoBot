@@ -1,0 +1,15 @@
+---
+id: REQ-COORD-00007
+type: event-driven
+text: >-
+  When trusted preflight completes, the coordinator shall stage a
+  credential-free snapshot of the specification, exact-main evidence report,
+  issues, runs, pull requests, and verified review and exclusion data in the
+  target checkout for sandbox upload, excluding persisted Git checkout
+  credentials, token-bearing configuration and helper files, and host credential
+  files.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

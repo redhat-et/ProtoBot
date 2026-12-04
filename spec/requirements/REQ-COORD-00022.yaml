@@ -1,0 +1,13 @@
+---
+id: REQ-COORD-00022
+type: event-driven
+text: >-
+  When the coordinator considers closing a managed issue, the coordinator shall
+  close it only when every still-active scoped requirement has adequate tests
+  that all execute and pass in the ordinary latest-main report, and keep it open
+  while evidence is partial.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

@@ -1,0 +1,13 @@
+---
+id: REQ-COORD-00005
+type: unwanted-behavior
+text: >-
+  If the main evidence report is missing, incomplete, or records an
+  infrastructure or collection error, then the coordinator shall treat the
+  evidence as unknown and neither close an issue nor admit evidence-driven work
+  on that evidence.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

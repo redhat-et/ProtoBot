@@ -1,0 +1,15 @@
+---
+id: REQ-COORD-00024
+type: ubiquitous
+text: >-
+  The coordinator shall close a source issue only when the independent reviewer
+  verifies each approved ask as adequately implemented or a verified
+  human-approved exclusion covers that ask, verify an exclusion against its
+  linked review content, confirm the author is human and holds write, maintain,
+  or admin permission, and never treat coordinator agent assertions or an
+  author's quoted approval alone as authorization.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

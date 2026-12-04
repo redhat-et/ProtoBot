@@ -1,0 +1,15 @@
+---
+id: REQ-COORD-00025
+type: ubiquitous
+text: >-
+  The coordinator shall exclude the coordinator status issue from triage,
+  backlog, ready-to-code, assignment-active, and source or managed issue
+  closure, ensure that a merged linked pull request does not close a source or
+  managed issue, and enforce a deterministic check that rejects a source or
+  managed issue closing directive in a pull request title, pull request body,
+  commit subject, or commit body that feeds the default-branch merge commit.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

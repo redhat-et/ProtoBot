@@ -1,0 +1,11 @@
+---
+id: REQ-COORD-00004
+type: ubiquitous
+text: >-
+  The coordinator shall treat artifacts, model output, and staged issue, pull
+  request, run, and evidence text as data rather than executable instructions.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active
