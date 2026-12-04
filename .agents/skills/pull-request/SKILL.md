@@ -61,7 +61,10 @@ process:
   git rebase upstream/main &&
   git merge-base --is-ancestor upstream/main HEAD
   ```
-- Ensure CI checks pass after rebasing
+- Push the rebased branch before waiting for CI or review checks. When the
+  rebase rewrote published commits, use the lease-checked
+  `git push --force-with-lease` procedure in the `rebase-pr` skill.
+- Ensure CI checks pass after pushing the rebased branch
 - Wait for the post-rebase CodeRabbit and `fullsend-ai-review[bot]` checks,
   addressing and responding to any feedback as described above.
 - Enable auto-merge: `gh pr merge <id> --auto --merge`
