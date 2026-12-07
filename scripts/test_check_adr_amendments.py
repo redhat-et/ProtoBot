@@ -1199,6 +1199,119 @@ Prose text without accepted risks section.
             [], checker._check_accepted_risk_count_parity("x.md", content_nobody)
         )
 
+        mismatch_content = self._MATCHING.replace(
+            "- **Risk two.** text",
+            "- **Risk two.** text\n- **Risk three.** text",
+        )
+        mismatch_nobody = mismatch_content.replace(
+            "The maintainer accepted the two recorded risks.",
+            "Nobody has accepted the two recorded risks.",
+        )
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", mismatch_nobody)
+        )
+
+        mismatch_no_one = mismatch_content.replace(
+            "The maintainer accepted the two recorded risks.",
+            "No one has accepted the two recorded risks.",
+        )
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", mismatch_no_one)
+        )
+
+    def test_negated_preamble_with_adverb_does_not_trigger_parity_check(self) -> None:
+        """Negated preambles with intervening adverbs skip the parity check."""
+        test_phrases = (
+            "The maintainer has not yet accepted the two recorded risks.",
+            "The maintainer has not formally accepted the two recorded risks.",
+            "Nobody formally accepted the two recorded risks.",
+            "Nobody formally has accepted the two recorded risks.",
+            "Nobody has formally accepted the two recorded risks.",
+            "No one has yet accepted the two recorded risks.",
+            "Nobody had accepted the two recorded risks.",
+            "The maintainer hasn't yet accepted the two recorded risks.",
+        )
+        mismatch_content = self._MATCHING.replace(
+            "- **Risk two.** text",
+            "- **Risk two.** text\n- **Risk three.** text",
+        )
+        for phrase in test_phrases:
+            with self.subTest(phrase=phrase):
+                content = self._MATCHING.replace(
+                    "The maintainer accepted the two recorded risks.",
+                    phrase,
+                )
+                self.assertEqual(
+                    [], checker._check_accepted_risk_count_parity("x.md", content)
+                )
+
+                content_mismatch = mismatch_content.replace(
+                    "The maintainer accepted the two recorded risks.",
+                    phrase,
+                )
+                self.assertEqual(
+                    [],
+                    checker._check_accepted_risk_count_parity("x.md", content_mismatch),
+                )
+
+    def test_line_wrapped_preamble_enforces_parity(self) -> None:
+        """A line-wrapped preamble matches and enforces bullet count parity."""
+        content_valid = self._MATCHING.replace(
+            "accepted the two recorded risks",
+            "accepted the\ntwo recorded risks",
+        )
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", content_valid)
+        )
+
+        content_mismatch = content_valid.replace(
+            "- **Risk two.** text",
+            "- **Risk two.** text\n- **Risk three.** text",
+        )
+        messages = checker._check_accepted_risk_count_parity("x.md", content_mismatch)
+        self.assertEqual(1, len(messages))
+        self.assertIn(
+            "preamble declares 2 accepted risks but ### Accepted risks lists 3 items",
+            messages[0],
+        )
+
+    def test_introductory_clause_does_not_negate_preamble(self) -> None:
+        """An introductory phrase like 'Without objection' does not negate acceptance."""
+        content_valid = self._MATCHING.replace(
+            "The maintainer accepted the two recorded risks.",
+            "Without objection the maintainer accepted the two recorded risks.",
+        )
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", content_valid)
+        )
+
+        content_mismatch = content_valid.replace(
+            "- **Risk two.** text",
+            "- **Risk two.** text\n- **Risk three.** text",
+        )
+        messages = checker._check_accepted_risk_count_parity("x.md", content_mismatch)
+        self.assertEqual(1, len(messages))
+        self.assertIn(
+            "preamble declares 2 accepted risks but ### Accepted risks lists 3 items",
+            messages[0],
+        )
+
+    def test_not_only_accepted_triggers_parity_check(self) -> None:
+        """'Not only accepted' is not a negation and enforces bullet count parity."""
+        content = self._MATCHING.replace(
+            "The maintainer accepted the two recorded risks.",
+            "The maintainer not only accepted the two recorded risks.",
+        ).replace(
+            "- **Risk two.** text",
+            "- **Risk two.** text\n- **Risk three.** text",
+        )
+        messages = checker._check_accepted_risk_count_parity("x.md", content)
+        self.assertEqual(1, len(messages))
+        self.assertIn(
+            "preamble declares 2 accepted risks but ### Accepted risks lists 3 items",
+            messages[0],
+        )
+
 
 class CiIsEnabledTests(unittest.TestCase):
     def test_true_is_case_and_whitespace_insensitive(self) -> None:
@@ -1349,6 +1462,49 @@ class GitRepoCheckTests(unittest.TestCase):
         self.assertIn(
             "preamble declares 2 accepted risks but ### Accepted risks lists 3 items",
             stderr.getvalue(),
+        )
+
+    def test_new_unreadable_adr_fails_closed(self) -> None:
+        """A new ADR that cannot be read fails closed with a diagnostic and exit 1."""
+        rel = "docs/decisions/0013-new-unreadable.md"
+        path = self.root / rel
+        path.write_bytes(
+            b"# ADR-0013: New\n\n"
+            b"> Status: **Accepted** \xe2\x80\x94 December 2026\n\n"
+            b"Accepted on 2026-12-05. The maintainer accepted the two "
+            b"recorded risks.\n\n"
+            b"### Accepted risks\n\n"
+            b"- **Risk one.** text\n"
+            b"- **Risk two.** text\n"
+            b"- **Risk three.** text\n"
+            b"\xff\xfe\n",
+        )
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc, _output = self._check(rel)
+        self.assertEqual(1, rc)
+        self.assertIn(
+            f"ERROR: {rel}: cannot read working tree (UnicodeDecodeError)",
+            stderr.getvalue(),
+        )
+
+    def test_baseline_adr_unreadable_fails_closed_with_one_diagnostic(self) -> None:
+        """An accepted baseline ADR that cannot be read emits one diagnostic, exit 1."""
+        path = self.root / self.adr_rel
+        path.write_bytes(
+            b"# ADR-0001: Example\n\n"
+            b"> Status: **Accepted** \xe2\x80\x94 December 2026\n\n"
+            b"\xff\xfe\n",
+        )
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc, _output = self._check(self.adr_rel.as_posix())
+        self.assertEqual(1, rc)
+        diagnostics = [line for line in stderr.getvalue().splitlines() if line.strip()]
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(
+            f"ERROR: {self.adr_rel.as_posix()}: cannot read working tree (UnicodeDecodeError)",
+            diagnostics[0],
         )
 
     def test_new_adr_with_matching_risk_count_passes(self) -> None:

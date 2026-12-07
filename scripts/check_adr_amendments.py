@@ -145,15 +145,34 @@ _HEADER_LINE_LIMIT = 30
 _MAX_REPORTED_LINES = 10
 
 # Preamble declaration of an accepted-risk count, e.g. "accepted the two
-# recorded risks" or "accepted the 2 recorded risk". Matched anywhere in
-# the document (not header-limited) since the declaration sentence is
+# recorded risks" or "accepted the 2 recorded risk". Whitespace between
+# tokens is \s+ (not a literal space) so a hard-wrapped status line such
+# as "accepted the\ntwo recorded risks" still matches instead of silently
+# skipping the parity check (issue #826). Matched anywhere in the
+# document (not header-limited) since the declaration sentence is
 # free-form prose, not a status field.
 _RISK_COUNT_PREAMBLE = re.compile(
-    r"\baccepted the ([\w-]+) recorded risks?",
+    r"\baccepted\s+the\s+([\w-]+)\s+recorded\s+risks?",
     re.IGNORECASE,
 )
+# Anchored to the immediate predicate clause modifying "accepted": the
+# negation word or auxiliary-plus-negation pair must sit directly before
+# the preamble match, allowing a small bounded gap (0-2 adverbs)
+# in between (e.g. "yet", "formally", "so far"). For "nobody" or "no one",
+# an optional auxiliary "has", "had", or "have" is supported. Arbitrary
+# intervening words are not allowed: "not only accepted" and "did not object
+# and accepted" do not negate the acceptance, so they still enforce
+# parity (issue #826). This deliberately excludes broad introductory
+# tokens like "without", which previously matched up to three words
+# back and treated unrelated intro clauses such as "Without objection
+# the maintainer accepted..." as negating the acceptance, silently
+# skipping the parity check (issue #826).
+_PREAMBLE_ADVERB = r"(?:yet|ever|so\s+far|formally|explicitly|already|still|as\s+yet)"
 _PREAMBLE_NEGATION = re.compile(
-    r"\b(?:not|never|nobody(?:\s+has)?|no\s+one(?:\s+has)?|hasn't|hadn't|haven't|without)\s+(?:\w+\s+){0,3}$",
+    rf"\b(?:not|never)\s+(?:{_PREAMBLE_ADVERB}\s+){{0,2}}$"
+    rf"|\b(?:has|had|have)\s+(?:not|never)\s+(?:{_PREAMBLE_ADVERB}\s+){{0,2}}$"
+    rf"|\b(?:hasn't|hadn't|haven't)\s+(?:{_PREAMBLE_ADVERB}\s+){{0,2}}$"
+    rf"|\b(?:nobody|no\s+one)\s+(?:(?:{_PREAMBLE_ADVERB}\s+){{0,2}}(?:has|had|have)\s+)?(?:{_PREAMBLE_ADVERB}\s+){{0,2}}$",
     re.IGNORECASE,
 )
 _CARDINAL_WORDS = {
@@ -1393,10 +1412,17 @@ def check(
             current_stat = os.lstat(path)
         except OSError:
             current_stat = None
+        current_read_failed = False
         if current_stat is not None and stat.S_ISREG(current_stat.st_mode):
             try:
                 current_text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+            except (OSError, UnicodeDecodeError) as exc:
+                print(
+                    f"ERROR: {rel_posix}: cannot read working tree ({type(exc).__name__})",
+                    file=sys.stderr,
+                )
+                failed = True
+                current_read_failed = True
                 current_text = None
             if current_text is not None:
                 for message in _check_accepted_risk_count_parity(
@@ -1487,6 +1513,10 @@ def check(
             failed = True
             continue
 
+        if current_read_failed:
+            # Already diagnosed at the parity-read site above; skip the
+            # redundant re-read so baseline ADRs emit one diagnostic.
+            continue
         try:
             new_text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
