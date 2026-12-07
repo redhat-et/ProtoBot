@@ -1200,12 +1200,35 @@ Prose text without accepted risks section.
         )
 
     def test_negated_preamble_with_adverb_does_not_trigger_parity_check(self) -> None:
-        """'has not yet accepted ...' is a negated preamble and skips the parity check."""
-        content = self._MATCHING.replace(
-            "The maintainer accepted the two recorded risks.",
+        """Negated preambles with intervening adverbs skip the parity check."""
+        test_phrases = (
             "The maintainer has not yet accepted the two recorded risks.",
+            "The maintainer has not formally accepted the two recorded risks.",
+            "Nobody formally has accepted the two recorded risks.",
+            "The maintainer hasn't yet accepted the two recorded risks.",
         )
-        self.assertEqual([], checker._check_accepted_risk_count_parity("x.md", content))
+        mismatch_content = self._MATCHING.replace(
+            "- **Risk two.** text",
+            "- **Risk two.** text\n- **Risk three.** text",
+        )
+        for phrase in test_phrases:
+            with self.subTest(phrase=phrase):
+                content = self._MATCHING.replace(
+                    "The maintainer accepted the two recorded risks.",
+                    phrase,
+                )
+                self.assertEqual(
+                    [], checker._check_accepted_risk_count_parity("x.md", content)
+                )
+
+                content_mismatch = mismatch_content.replace(
+                    "The maintainer accepted the two recorded risks.",
+                    phrase,
+                )
+                self.assertEqual(
+                    [],
+                    checker._check_accepted_risk_count_parity("x.md", content_mismatch),
+                )
 
     def test_line_wrapped_preamble_enforces_parity(self) -> None:
         """A line-wrapped preamble matches and enforces bullet count parity."""
