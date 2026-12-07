@@ -1796,6 +1796,34 @@ class GateInvariantPreflightTests(TemporaryDirectoryTestCase):
         self.assertIn("violating-hook", stderr.getvalue())
         self.assertIn("ERROR:", stderr.getvalue())
 
+    def test_preflight_fails_gracefully_when_pyyaml_is_missing(self) -> None:
+        saved_modules = {
+            k: sys.modules.get(k)
+            for k in ("yaml", "scripts.check_gate_invariant", "check_gate_invariant")
+        }
+        stderr = io.StringIO()
+        try:
+            sys.modules["yaml"] = None
+            sys.modules.pop("scripts.check_gate_invariant", None)
+            sys.modules.pop("check_gate_invariant", None)
+            with (
+                contextlib.redirect_stderr(stderr),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                exit_code = rehearsal.check_gate_invariant_preflight()
+        finally:
+            for k, v in saved_modules.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        self.assertEqual(1, exit_code)
+        self.assertIn(
+            "ERROR: PyYAML is required to run the gate invariant preflight",
+            stderr.getvalue(),
+        )
+        self.assertIn("--no-invariant", stderr.getvalue())
+
 
 class RehearsePreflightTests(TemporaryDirectoryTestCase):
     """``main`` runs the invariant preflight before any rehearsal copy."""
@@ -1851,6 +1879,38 @@ class RehearsePreflightTests(TemporaryDirectoryTestCase):
         self.assertEqual(0, exit_code)
         preflight.assert_not_called()
         rehearse.assert_called_once()
+
+    def test_preflight_missing_pyyaml_halts_main_before_temporary_copy(self) -> None:
+        saved_modules = {
+            k: sys.modules.get(k)
+            for k in ("yaml", "scripts.check_gate_invariant", "check_gate_invariant")
+        }
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        try:
+            sys.modules["yaml"] = None
+            sys.modules.pop("scripts.check_gate_invariant", None)
+            sys.modules.pop("check_gate_invariant", None)
+            with (
+                mock.patch.object(rehearsal.tempfile, "mkdtemp") as mkdtemp,
+                contextlib.redirect_stdout(stdout),
+                contextlib.redirect_stderr(stderr),
+            ):
+                exit_code = rehearsal.main([])
+        finally:
+            for k, v in saved_modules.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        self.assertEqual(1, exit_code)
+        mkdtemp.assert_not_called()
+        self.assertIn(
+            "ERROR: PyYAML is required to run the gate invariant preflight",
+            stderr.getvalue(),
+        )
+        self.assertIn("gate invariant check failed", stderr.getvalue())
+        self.assertIn("::error::", stdout.getvalue())
 
 
 class CommandLineTests(TemporaryDirectoryTestCase):

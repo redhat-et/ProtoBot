@@ -93,7 +93,8 @@ the script does not depend on a POSIX utility. The preflight is the
 one run-time exception: it imports ``scripts/check_gate_invariant.py``,
 which imports PyYAML at module scope. The ``test-rehearse-gate`` hook
 declares ``pyyaml==6.0.4`` in its ``additional_dependencies``; a direct
-run of this script needs PyYAML in the ambient environment.
+run of this script needs PyYAML in the ambient environment (or pass
+``--no-invariant`` to skip the preflight).
 
 The script diverges from the inline step in these ways:
 
@@ -1624,16 +1625,27 @@ def check_gate_invariant_preflight(config_path: Path | None = None) -> int:
     rehearsal copy and not the revision named by ``--rev``, since the
     check must run before any copy exists. *config_path* selects a
     different gate configuration; the tests use it to run the check
-    against a synthetic violating configuration.
+    against a synthetic violating configuration. If PyYAML is missing
+    from the ambient environment, an ``ERROR:`` message is printed to
+    stderr and 1 is returned without raising an unhandled exception.
     """
-    # Branch on ``__package__`` rather than catch ``ImportError``: a
-    # PyYAML ``ImportError`` raised inside ``check_gate_invariant`` must
-    # surface as-is, not be re-reported as "No module named
-    # check_gate_invariant".
-    if __package__:
-        from scripts.check_gate_invariant import main as check_gate_invariant_main
-    else:  # run directly as ``scripts/rehearse_gate.py``
-        from check_gate_invariant import main as check_gate_invariant_main
+    # Branch on ``__package__`` rather than catch package fallback so
+    # that an ambient ``ImportError`` inside ``check_gate_invariant`` is
+    # not re-reported as "No module named check_gate_invariant". Catch
+    # ``ImportError`` here so callers get a clean diagnostic when PyYAML
+    # is missing instead of an unhandled traceback.
+    try:
+        if __package__:
+            from scripts.check_gate_invariant import main as check_gate_invariant_main
+        else:  # run directly as ``scripts/rehearse_gate.py``
+            from check_gate_invariant import main as check_gate_invariant_main
+    except ImportError:
+        print(
+            "ERROR: PyYAML is required to run the gate invariant preflight; "
+            "install it or pass --no-invariant",
+            file=sys.stderr,
+        )
+        return 1
     if config_path is None:
         return check_gate_invariant_main([])
     return check_gate_invariant_main(["--config", str(config_path)])
