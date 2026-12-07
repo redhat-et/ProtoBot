@@ -10,9 +10,9 @@
   `adr-amendments`, `baseline-ratchet`, and the validator run at merge
   time in CI.
 - When creating, modifying, or moving a `.pre-commit-config.yaml`
-  hook, run `python3 scripts/rehearse_gate.py` before pushing --
-  `pre-commit run --files` does not exercise newly gated hooks
-  on configuration files; report, never hide, a failed rehearsal.
+  hook, run `python3 scripts/rehearse_gate.py` before pushing;
+  `pre-commit run --files` on configuration files does not exercise
+  newly gated hooks; report, never hide, a failed rehearsal.
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
   there; never add them under `.claude/` directly.
