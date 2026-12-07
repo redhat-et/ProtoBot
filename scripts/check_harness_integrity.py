@@ -28,6 +28,15 @@ base pin fetch, but it must explicitly declare ``privilege_levels`` with
 ``pre_script: read``, ``runtime: read``, and ``post_script: write``. All other
 harness files require an explicit top-level ``base`` entry.
 
+An approved standalone harness has no pinned base to verify, so the offline
+check has nothing to verify and makes no network call. With ``--online``,
+the pinned ``fullsend-ai/agents`` release is the source of truth, not
+upstream ``DefaultSandboxImage``: the standalone harness's ``image:`` digest
+is compared against the ``image:`` declared by the upstream
+``harness/<role>.yaml`` at the tag pinned in its ``policy:`` URL, and the
+``policy:`` URL's ``#sha256=`` fragment is checked against the SHA-256 of
+the upstream ``policies/base.yaml`` at that tag.
+
 When a harness overlay does not set its own script fields, the inherited base
 script applies, but the harness's ``#sha256=`` fragment covers only the
 composed YAML, not that separate script file (issue #646). This module
@@ -144,6 +153,15 @@ _PINNED_DEP_URL = re.compile(
 )
 _SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 _LOCK_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_STANDALONE_IMAGE_LINE = re.compile(r"^image:[ \t]*(?P<value>.*)$")
+_STANDALONE_POLICY_LINE = re.compile(r"^policy:[ \t]*(?P<value>.*)$")
+_STANDALONE_ROLE_LINE = re.compile(r"^role:[ \t]*(?P<value>.*)$")
+_POLICY_TAG = re.compile(
+    r"https://raw\.githubusercontent\.com/fullsend-ai/agents/"
+    r"(?P<tag>v[0-9]+\.[0-9]+\.[0-9]+"
+    r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)/"
+    r"policies/base\.yaml#sha256=(?P<sha256>[0-9a-f]{64})"
+)
 
 _REVIEW_HARNESS_BASENAMES = frozenset({"review.yaml", "review.yml"})
 _STANDALONE_HARNESS_BASENAMES = frozenset(
@@ -1566,9 +1584,13 @@ def check_standalone_privilege_levels(
 
 
 def _fetch_pinned_content(
-    fetch_url: str, display_path: str
+    fetch_url: str, display_path: str, *, url_label: str = "pinned base URL"
 ) -> tuple[bytes | None, list[str]]:
-    """Fetch one pinned raw URL; return its bytes, or None with diagnostics."""
+    """Fetch one pinned raw URL; return its bytes, or None with diagnostics.
+
+    ``url_label`` names the URL in fetch diagnostics; it defaults to the
+    pinned base wording used by the base-fetch call sites.
+    """
     try:
         opener = urllib.request.build_opener(_NoRedirectHandler())
         with opener.open(
@@ -1578,7 +1600,7 @@ def _fetch_pinned_content(
             response_url = _response_url(response)
             if response_url != fetch_url:
                 raise _UnexpectedRedirectError(
-                    "final response URL is missing or differs from pinned base URL"
+                    f"final response URL is missing or differs from {url_label}"
                 )
             return _read_response_content(response), []
     except (
@@ -1588,9 +1610,9 @@ def _fetch_pinned_content(
     ) as error:
         return None, [f"{display_path}: {error}"]
     except TimeoutError:
-        return None, [f"{display_path}: timed out while fetching pinned base URL"]
+        return None, [f"{display_path}: timed out while fetching {url_label}"]
     except (OSError, http.client.HTTPException):
-        return None, [f"{display_path}: failed to fetch pinned base URL"]
+        return None, [f"{display_path}: failed to fetch {url_label}"]
 
 
 def _fetch_verified_pinned_base(
@@ -1825,6 +1847,9 @@ _BASE_TAG = re.compile(r"/fullsend-ai/agents/(?P<tag>v[^/]+)/")
 _UPSTREAM_PRE_FIX_URL = (
     "https://raw.githubusercontent.com/fullsend-ai/agents/{tag}/scripts/pre-fix.sh"
 )
+_UPSTREAM_HARNESS_URL = (
+    "https://raw.githubusercontent.com/fullsend-ai/agents/{tag}/harness/{role}.yaml"
+)
 
 
 def check_branch_sync_pin(
@@ -1878,6 +1903,298 @@ def check_branch_sync_pin(
         )
         return [message]
     return []
+
+
+def _top_level_pin_entries(
+    content: str, line_pattern: re.Pattern[str]
+) -> list[tuple[int, str]]:
+    """Return ``(line_number, raw_value)`` for each matching top-level line."""
+    entries: list[tuple[int, str]] = []
+    for line_number, line in enumerate(content.splitlines(), start=1):
+        match = line_pattern.fullmatch(line)
+        if match is not None:
+            entries.append((line_number, match.group("value")))
+    return entries
+
+
+def _decode_standalone_scalar(raw_value: str) -> str:
+    """Decode one one-line YAML scalar (plain, single-, or double-quoted)."""
+    value = raw_value.strip()
+    if not value:
+        raise HarnessIntegrityError("empty value")
+    if value.startswith('"'):
+        try:
+            decoded, end = json.JSONDecoder().raw_decode(value)
+        except json.JSONDecodeError as error:
+            raise HarnessIntegrityError("malformed double-quoted value") from error
+        suffix = value[end:].strip()
+        if suffix and not suffix.startswith("#"):
+            raise HarnessIntegrityError("value must be one YAML scalar")
+        if not isinstance(decoded, str):
+            raise HarnessIntegrityError("value must be a string")
+        return decoded
+    if value.startswith("'"):
+        match = re.fullmatch(r"'((?:[^']|'')*)'[ \t]*(?:#.*)?$", value)
+        if match is None:
+            raise HarnessIntegrityError("malformed single-quoted value")
+        return match.group(1).replace("''", "'")
+    plain = re.split(r"[ \t]+#", value, maxsplit=1)[0].strip()
+    if not plain:
+        raise HarnessIntegrityError("empty value")
+    return plain
+
+
+def _standalone_required_scalar(
+    content: str,
+    line_pattern: re.Pattern[str],
+    display_path: str,
+    key: str,
+) -> tuple[str | None, list[str]]:
+    """Read one required top-level scalar; return it or one diagnostic."""
+    entries = _top_level_pin_entries(content, line_pattern)
+    if not entries:
+        return None, [f"{display_path}: missing top-level {key} entry"]
+    if len(entries) > 1:
+        line_numbers = ", ".join(str(line) for line, _ in entries)
+        return None, [
+            f"{display_path}: duplicate top-level {key} entries on lines {line_numbers}"
+        ]
+    try:
+        return _decode_standalone_scalar(entries[0][1]), []
+    except HarnessIntegrityError as error:
+        return None, [f"{display_path}: malformed top-level {key} entry ({error})"]
+
+
+def _image_reference(image: str) -> str | None:
+    """Return the full ``repo@sha256:<hex>`` reference, or None if malformed.
+
+    The repository part must be non-empty and contain no whitespace; the
+    digest must be 64 lowercase hex characters.
+    """
+    repository, separator, digest = image.rpartition("@sha256:")
+    if (
+        not separator
+        or not repository
+        or any(character.isspace() for character in repository)
+        or _LOCK_SHA256.fullmatch(digest) is None
+    ):
+        return None
+    return image
+
+
+def _check_standalone_policy_pin(
+    policy: str, expected_sha256: str, display_path: str
+) -> list[str]:
+    """Fetch the bare policy URL and compare its SHA-256 digest."""
+    bare_policy_url = policy[: policy.rfind("#")]
+    fetched, diagnostics = _fetch_pinned_content(
+        bare_policy_url, display_path, url_label="pinned policy URL"
+    )
+    if fetched is None:
+        return diagnostics
+    actual_sha256 = hashlib.sha256(fetched).hexdigest()
+    if actual_sha256 != expected_sha256:
+        message = (
+            f"{display_path}: policy SHA-256 mismatch for pinned policy URL "
+            f"(expected {expected_sha256}, got {actual_sha256})"
+        )
+        return [message]
+    return []
+
+
+def _check_standalone_image_pin(
+    tag: str, role: str, pinned_image: str, display_path: str
+) -> list[str]:
+    """Compare the standalone image reference against the upstream harness."""
+    upstream_url = _UPSTREAM_HARNESS_URL.format(tag=tag, role=role)
+    upstream, diagnostics = _fetch_pinned_content(
+        upstream_url, display_path, url_label="upstream harness"
+    )
+    if upstream is None:
+        return diagnostics
+    if yaml is None:
+        message = (
+            f"{display_path}: PyYAML is required to parse upstream "
+            f"harness {upstream_url}"
+        )
+        return [message]
+    try:
+        data = yaml.safe_load(upstream)
+    except yaml.YAMLError:
+        return [f"{display_path}: upstream harness {upstream_url} is not valid YAML"]
+    upstream_image = data.get("image") if isinstance(data, dict) else None
+    upstream_reference = (
+        _image_reference(upstream_image) if isinstance(upstream_image, str) else None
+    )
+    if upstream_reference is None:
+        message = (
+            f"{display_path}: upstream harness {upstream_url} "
+            "has no top-level image digest"
+        )
+        return [message]
+    if upstream_reference != pinned_image:
+        message = (
+            f"{display_path}: sandbox image digest does not match "
+            f"fullsend-ai/agents {tag} harness/{role}.yaml "
+            f"(pinned {pinned_image}, expected {upstream_reference})"
+        )
+        return [message]
+    return []
+
+
+def _standalone_pin_scalars(
+    content: str, display_path: str
+) -> tuple[tuple[str, str, str] | None, list[str]]:
+    """Read the required role, policy, and image scalars from one harness."""
+    role, role_diagnostics = _standalone_required_scalar(
+        content, _STANDALONE_ROLE_LINE, display_path, "role"
+    )
+    policy, policy_diagnostics = _standalone_required_scalar(
+        content, _STANDALONE_POLICY_LINE, display_path, "policy"
+    )
+    image, image_diagnostics = _standalone_required_scalar(
+        content, _STANDALONE_IMAGE_LINE, display_path, "image"
+    )
+    diagnostics = [*role_diagnostics, *policy_diagnostics, *image_diagnostics]
+    if diagnostics:
+        return None, diagnostics
+    assert role is not None and policy is not None and image is not None
+    return (role, policy, image), []
+
+
+def _standalone_pin_value_diagnostics(
+    role: str, policy: str, image: str, display_path: str
+) -> tuple[list[str], str | None, re.Match[str] | None]:
+    """Validate the decoded pin values of one standalone harness."""
+    diagnostics: list[str] = []
+    pinned_image = _image_reference(image)
+    if pinned_image is None:
+        diagnostics.append(
+            f"{display_path}: malformed top-level image entry "
+            "(expected a repo@sha256:<64 lowercase hex> reference)"
+        )
+    if role in {"", ".", ".."} or _SAFE_PATH_SEGMENT.fullmatch(role) is None:
+        diagnostics.append(f"{display_path}: malformed top-level role entry")
+    policy_match = _POLICY_TAG.fullmatch(policy)
+    if policy_match is None:
+        diagnostics.append(
+            f"{display_path}: malformed top-level policy entry (expected "
+            "https://raw.githubusercontent.com/fullsend-ai/agents/vX.Y.Z"
+            "/policies/base.yaml#sha256=<64 lowercase hex>)"
+        )
+    return diagnostics, pinned_image, policy_match
+
+
+def _check_standalone_sandbox_pin_file(path: Path) -> list[str]:
+    """Check one standalone harness against the pinned upstream release."""
+    display_path = _display_path(path)
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        return [f"{display_path}: cannot read harness YAML ({type(error).__name__})"]
+
+    scalars, diagnostics = _standalone_pin_scalars(content, display_path)
+    if scalars is None:
+        return diagnostics
+    role, policy, image = scalars
+
+    diagnostics, pinned_image, policy_match = _standalone_pin_value_diagnostics(
+        role, policy, image, display_path
+    )
+    if diagnostics:
+        return diagnostics
+    assert policy_match is not None and pinned_image is not None
+
+    tag = policy_match.group("tag")
+    diagnostics.extend(
+        _check_standalone_policy_pin(policy, policy_match.group("sha256"), display_path)
+    )
+    diagnostics.extend(
+        _check_standalone_image_pin(tag, role, pinned_image, display_path)
+    )
+    return diagnostics
+
+
+def _harness_base_tag(repo_root: Path) -> str | None:
+    """Return the tag shared by the other harnesses' base URLs, if any.
+
+    Only non-standalone harness files pin a ``base:`` URL; their shared
+    release tag is the release the repository's harnesses were upgraded
+    to. Returns None when no base tag exists or the files disagree.
+    """
+    harness_root = repo_root / HARNESS_DIRECTORY
+    tags: set[str] = set()
+    for path in discover_harness_files(repo_root):
+        if _is_standalone_harness(path, harness_root=harness_root):
+            continue
+        try:
+            pinned_base = load_pinned_base(path, harness_root=harness_root)
+        except HarnessIntegrityError:
+            # A malformed base is reported by check_harness_files; skip it here.
+            continue
+        if pinned_base is None:
+            continue
+        match = _BASE_TAG.search(pinned_base.fetch_url)
+        if match is not None:
+            tags.add(match.group("tag"))
+    if len(tags) != 1:
+        return None
+    return tags.pop()
+
+
+def _standalone_policy_tag(path: Path) -> str | None:
+    """Return the policy tag pinned by one standalone harness, or None."""
+    display_path = _display_path(path)
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return None
+    policy, diagnostics = _standalone_required_scalar(
+        content, _STANDALONE_POLICY_LINE, display_path, "policy"
+    )
+    if diagnostics:
+        return None
+    match = _POLICY_TAG.fullmatch(policy)
+    return match.group("tag") if match is not None else None
+
+
+def check_standalone_sandbox_pin(
+    repo_root: Path = REPO_ROOT, online: bool = False
+) -> list[str]:
+    """Check standalone harness pins against the pinned upstream release.
+
+    The pinned ``fullsend-ai/agents`` release is the source of truth, not
+    upstream ``DefaultSandboxImage``. Offline, this check verifies nothing and
+    makes no network call. Online, the standalone harness's ``image:`` digest
+    must equal the digest declared by the upstream ``harness/<role>.yaml`` at
+    the tag pinned in its ``policy:`` URL, and the ``policy:`` URL's
+    ``#sha256=`` fragment must equal the SHA-256 of the upstream
+    ``policies/base.yaml`` at that tag. The standalone ``policy:`` tag must
+    also equal the tag in the other harness files' ``base:`` URLs, because a
+    partial upgrade leaves the standalone harness on the old release.
+    """
+    harness_root = repo_root / HARNESS_DIRECTORY
+    standalone = [
+        path
+        for path in discover_harness_files(repo_root)
+        if _is_standalone_harness(path, harness_root=harness_root)
+    ]
+    if not standalone or not online:
+        return []
+    base_tag = _harness_base_tag(repo_root)
+    diagnostics: list[str] = []
+    for path in standalone:
+        diagnostics.extend(_check_standalone_sandbox_pin_file(path))
+        if base_tag is None:
+            continue
+        tag = _standalone_policy_tag(path)
+        if tag is not None and tag != base_tag:
+            display_path = _display_path(path)
+            diagnostics.append(
+                f"{display_path}: policy tag {tag} does not match "
+                f"harness base tag {base_tag}"
+            )
+    return diagnostics
 
 
 def discover_harness_files(repo_root: Path = REPO_ROOT) -> list[Path]:
@@ -1954,7 +2271,9 @@ def _ci_is_enabled() -> bool:
     return ci_is_enabled()
 
 
-def _file_needs_taxonomy(path: Path) -> bool:
+def _file_needs_taxonomy(
+    path: Path, harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY
+) -> bool:
     """Return True if path is a review harness or references REVIEW_PROTECTED_PATHS."""
     try:
         content = path.read_text(encoding="utf-8-sig", errors="ignore")
@@ -1963,7 +2282,7 @@ def _file_needs_taxonomy(path: Path) -> bool:
         # check_harness_files will report the read diagnostic.
         return True
     try:
-        if _is_review_harness(path, content):
+        if _is_review_harness(path, content, harness_root=harness_root):
             return True
     except HarnessIntegrityError:
         return True
@@ -2000,7 +2319,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    needs_taxonomy = any(_file_needs_taxonomy(path) for path in files)
+    needs_taxonomy = any(
+        _file_needs_taxonomy(path, harness_root=REPO_ROOT / HARNESS_DIRECTORY)
+        for path in files
+    )
     if needs_taxonomy:
         taxonomy_diagnostics = check_taxonomy_integrity()
         if taxonomy_diagnostics:
@@ -2016,9 +2338,14 @@ def main(argv: list[str] | None = None) -> int:
         lock_error = str(error)
 
     diagnostics = check_harness_files(
-        files, online=online, lock_data=lock_data, lock_error=lock_error
+        files,
+        online=online,
+        harness_root=REPO_ROOT / HARNESS_DIRECTORY,
+        lock_data=lock_data,
+        lock_error=lock_error,
     )
     diagnostics.extend(check_branch_sync_pin(REPO_ROOT, online=online))
+    diagnostics.extend(check_standalone_sandbox_pin(REPO_ROOT, online=online))
     if diagnostics:
         for diagnostic in diagnostics:
             print(f"ERROR: {diagnostic}", file=sys.stderr)
