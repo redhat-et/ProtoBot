@@ -1741,6 +1741,92 @@ class VersionPinTests(unittest.TestCase):
         )
 
 
+class GateInvariantPreflightTests(unittest.TestCase):
+    """``check_gate_invariant_preflight`` runs the ADR-0005 checker.
+
+    #830: local rehearsal (``python3 scripts/rehearse_gate.py``) and
+    ``ci/run.py``'s ``rehearse-gate`` task invoked the invariant checker
+    on different code paths, so a direct local run skipped it entirely.
+
+    This test module is itself the entry script of the ``test-rehearse-
+    gate`` hook (``language: system``), so it is scanned for imports at
+    any nesting depth (ADR-0005) -- unlike a file it only reaches, which
+    is scanned at module scope only. It therefore imports neither
+    ``check_gate_invariant`` nor anything that imports PyYAML, directly
+    or through ``mock.patch``'s dotted-path form: either would be the
+    same unreviewed dependency ADR-0005 exists to catch, dodged rather
+    than declared. This test calls ``check_gate_invariant_preflight``
+    against the real repository instead, which proves the forwarding
+    without adding an import of its own. ``RehearsePreflightTests``
+    below proves ``main`` acts on the result through dependency
+    injection, mocking ``rehearsal.check_gate_invariant_preflight``
+    itself rather than the module it reaches.
+    """
+
+    def test_preflight_passes_on_the_real_gate_configuration(self) -> None:
+        # No mocking: proves the real `.pre-commit-config.yaml` satisfies
+        # the invariant the preflight now enforces for local rehearsal,
+        # and that the dual-fallback import in `check_gate_invariant_
+        # preflight` resolves in this process's import context.
+        self.assertEqual(0, rehearsal.check_gate_invariant_preflight())
+
+
+class RehearsePreflightTests(TemporaryDirectoryTestCase):
+    """``main`` runs the invariant preflight before any rehearsal copy."""
+
+    def test_a_failing_invariant_check_halts_before_a_temporary_copy(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(
+                rehearsal, "check_gate_invariant_preflight", return_value=1
+            ) as preflight,
+            mock.patch.object(rehearsal.tempfile, "mkdtemp") as mkdtemp,
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            exit_code = rehearsal.main([])
+        self.assertEqual(1, exit_code)
+        preflight.assert_called_once_with()
+        mkdtemp.assert_not_called()
+        self.assertIn("gate invariant check failed", stderr.getvalue())
+        self.assertIn("::error::", stdout.getvalue())
+
+    def test_a_passing_invariant_check_proceeds_to_rehearsal(self) -> None:
+        work_root = self.temporary_directory()
+        with (
+            mock.patch.object(
+                rehearsal, "check_gate_invariant_preflight", return_value=0
+            ) as preflight,
+            mock.patch.object(rehearsal, "_rehearse", return_value=0) as rehearse,
+            mock.patch.object(
+                rehearsal.tempfile, "mkdtemp", return_value=str(work_root)
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            exit_code = rehearsal.main([])
+        self.assertEqual(0, exit_code)
+        preflight.assert_called_once_with()
+        rehearse.assert_called_once()
+
+    def test_no_invariant_flag_skips_the_preflight_check(self) -> None:
+        work_root = self.temporary_directory()
+        with (
+            mock.patch.object(rehearsal, "check_gate_invariant_preflight") as preflight,
+            mock.patch.object(rehearsal, "_rehearse", return_value=0) as rehearse,
+            mock.patch.object(
+                rehearsal.tempfile, "mkdtemp", return_value=str(work_root)
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            exit_code = rehearsal.main(["--no-invariant"])
+        self.assertEqual(0, exit_code)
+        preflight.assert_not_called()
+        rehearse.assert_called_once()
+
+
 class CommandLineTests(TemporaryDirectoryTestCase):
     def test_an_unknown_flag_is_a_usage_error(self) -> None:
         stderr = io.StringIO()

@@ -63,6 +63,21 @@ Usage::
     python3 scripts/rehearse_gate.py --keep             # keep the copy
     python3 scripts/rehearse_gate.py --quiet            # log only
     python3 scripts/rehearse_gate.py --pre-commit PATH --python PATH
+    python3 scripts/rehearse_gate.py --no-invariant     # skip the preflight
+
+Before it copies the repository or builds a toolchain, the script runs
+``scripts/check_gate_invariant.py`` against the checkout as a preflight
+step (ADR-0005). ``ci/run.py``'s ``rehearse-gate`` task already ran this
+check as a separate step ahead of this script, but a developer or agent
+who runs ``python3 scripts/rehearse_gate.py`` directly, the command
+``AGENTS.md`` names for pre-push rehearsal, never saw it: the invariant
+check existed only in the CI wrapper. A gate configuration that violates
+ADR-0005 could therefore rehearse clean locally and fail in CI (issue
+#830). The preflight closes that gap: it runs in both callers now, fails
+fast (under a second, no temporary copy) on a violation, and prints the
+same diagnostics ``scripts/check_gate_invariant.py`` always has. Pass
+``--no-invariant`` to skip it during isolated debugging of the rehearsal
+itself.
 
 Without ``--pre-commit``, the script builds a virtual environment in
 the temporary directory and installs
@@ -1446,6 +1461,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="write the hook output to the log file only",
     )
+    parser.add_argument(
+        "--no-invariant",
+        action="store_true",
+        help="skip the ADR-0005 gate invariant preflight check",
+    )
     return parser.parse_args(argv)
 
 
@@ -1577,6 +1597,27 @@ def _rehearse(args: argparse.Namespace, work_root: Path) -> int:
         remove_external_gate_bin(minimal_bin, work_root)
 
 
+def check_gate_invariant_preflight() -> int:
+    """Run the ADR-0005 gate invariant check and return its exit code.
+
+    ``scripts.check_gate_invariant`` is imported here, not at module
+    import time, for the same reason ``fullsend_pre_commit_version``
+    imports ``scripts.lint`` lazily: a bare import does not resolve when
+    this module is reached as ``scripts.rehearse_gate``, and the
+    gate-invariant checker only resolves module-scope imports
+    (ADR-0005). ``check_gate_invariant.main`` already prints one
+    ``ERROR:`` diagnostic per violation to stderr, or a
+    ``GATE INVARIANT PASSED`` line to stdout; this function forwards
+    only the exit code, against the checkout (``REPO_ROOT``), not a
+    rehearsal copy, since the check must run before any copy exists.
+    """
+    try:
+        from scripts.check_gate_invariant import main as check_gate_invariant_main
+    except ImportError:  # run directly as ``scripts/rehearse_gate.py``
+        from check_gate_invariant import main as check_gate_invariant_main
+    return check_gate_invariant_main([])
+
+
 def main(argv: list[str] | None = None) -> int:
     """Rehearse the gate and return the process exit code."""
     args = _parse_args(argv)
@@ -1586,6 +1627,16 @@ def main(argv: list[str] | None = None) -> int:
         error_annotation(str(error))
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
+
+    if not args.no_invariant:
+        invariant_exit_code = check_gate_invariant_preflight()
+        if invariant_exit_code != 0:
+            error_annotation("gate invariant check failed; see the diagnostics above")
+            print(
+                "ERROR: gate invariant check failed; rehearsal not started",
+                file=sys.stderr,
+            )
+            return 1
 
     work_root = Path(tempfile.mkdtemp(prefix="protobot-gate-rehearsal."))
     try:
