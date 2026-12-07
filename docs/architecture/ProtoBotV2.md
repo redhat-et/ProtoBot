@@ -1546,10 +1546,11 @@ Fullsend integration](#repository-owned-coordinator-and-fullsend-integration).
 
 Pass the same `mint_url`, `gcp_region`, and existing GCP variables and
 secrets as the installed shim, plus `matrix` and no `event_action`; omit
-`install_mode`, which the pinned workflow ignores. Retain its reusable-job
-permission envelope, including `id-token: write`; these GitHub workflow
-permissions do not add mint App permissions. No native job mints or receives
-App tokens, and no token returns to the caller through outputs or artifacts.
+`install_mode`, which the [pinned workflow ignores][install-mode]. Retain its
+reusable-job permission envelope, including `id-token: write`; these GitHub
+workflow permissions do not add mint App permissions. No native job mints or
+receives App tokens, and no token returns to the caller through outputs or
+artifacts.
 
 ### Shared agent and standalone harness
 
@@ -1709,6 +1710,7 @@ configuration.
 [harness-enumeration]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/harnessdispatch/enumerate.go#L70-L91
 [phase-privileges]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/harness/privilege.go#L9-L51
 [retro-role]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/mintcore/github.go#L80-L113
+[install-mode]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/.github/workflows/reusable-dispatch.yml#L40-L41
 [mint-trust]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/mintcore/claims.go#L86-L154
 [adr-0006]: ../decisions/0006-coordinator-inference-credential-boundary.md
 

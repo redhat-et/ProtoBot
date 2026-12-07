@@ -62,6 +62,19 @@ providers:
 # (.github/workflows/protobot-coordinator.yaml) sets that field from the
 # repository variable of the same name after validating the issue, so the
 # scripts see the value the caller validated.
+#
+# Checked against fullsend-ai/fullsend at the v0.58.0 pin (c34159a7):
+#   - the runner exports ISSUE_NUMBER from the matrix entry's
+#     event_payload.issue.number (reusable-dispatch.yml, harness-run job):
+# yamllint disable-line rule:line-length
+#     https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/.github/workflows/reusable-dispatch.yml#L3328-L3350
+#   - a ${VAR} reference in env.runner resolves against the `fullsend run`
+#     process environment, and an unset name fails the run instead of
+#     passing the literal text (internal/harness/harness.go):
+# yamllint disable-line rule:line-length
+#     https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/harness/harness.go#L927-L1000
+# The end-to-end proof is the smoke test: the pre-script logs
+# "Coordinator status issue verified" with the configured number.
 env:
   runner:
     FULLSEND_COORDINATOR_STATUS_ISSUE: "${ISSUE_NUMBER}"
