@@ -1279,9 +1279,15 @@ def _glob_method_pattern_argument(
     it, rather than discarded -- discarding it previously
     under-approximated a ``case_sensitive=False`` scan on a
     case-sensitive filesystem (issue #751). A non-constant
-    ``case_sensitive`` value, an unrecognized keyword, or a call shaped
-    any other way is treated as unsupported rather than guessed at,
-    and returns None.
+    ``case_sensitive`` value falls back to True (case-sensitive)
+    rather than discarding the whole scan: discarding it previously
+    left Rule 2's required-trigger set missing the files this scan
+    selects, a source of Rule 2 false positives (issue #792); the
+    fallback still under-approximates a call that evaluates to
+    ``case_sensitive=False`` at runtime, the same way an omitted
+    keyword already does. An unrecognized keyword, or a call shaped
+    any other way, remains unsupported rather than guessed at, and
+    returns None.
     """
     if len(node.args) > 1:
         return None
@@ -1306,7 +1312,7 @@ def _glob_method_pattern_argument(
             isinstance(keyword.value, ast.Constant)
             and isinstance(keyword.value.value, bool)
         ):
-            return None
+            continue
         case_sensitive = keyword.value.value
     return pattern_node, case_sensitive
 
@@ -1400,6 +1406,12 @@ def _case_insensitive_glob(base: Path, pattern: str) -> list[Path]:
     literal ``**`` segment, which matches zero or more components the
     way ``Path.glob`` matches it. Directories are resolved before
     cycle-checking to guard against symlink loops during traversal.
+    A directory symlink discovered during ``**`` expansion is kept as
+    a zero-component match for that position but never used as a base
+    to list further children -- neither to recurse for more ``**``
+    components nor to resolve the pattern's next literal segment --
+    mirroring ``Path.glob``'s default ``recurse_symlinks=False``
+    (issue #792).
     """
     candidates = [base]
     for segment in pattern.split("/"):
@@ -1417,7 +1429,7 @@ def _case_insensitive_glob(base: Path, pattern: str) -> list[Path]:
                     continue
                 seen.add(identity)
                 expanded.append(current)
-                if current.is_dir():
+                if current.is_dir() and not current.is_symlink():
                     try:
                         stack.extend(current.iterdir())
                     except OSError:
@@ -1427,7 +1439,7 @@ def _case_insensitive_glob(base: Path, pattern: str) -> list[Path]:
         regex = re.compile(fnmatch.translate(segment), re.IGNORECASE)
         next_candidates: list[Path] = []
         for candidate in candidates:
-            if not candidate.is_dir():
+            if not candidate.is_dir() or candidate.is_symlink():
                 continue
             try:
                 entries = list(candidate.iterdir())
@@ -1444,7 +1456,7 @@ def _resolve_glob_files(
     repo_root: Path,
     directory: str,
     glob_pattern: str,
-    case_sensitive: bool = True,
+    case_sensitive: bool,
 ) -> list[str]:
     """Return sorted repo-relative files matching a glob pattern.
 
@@ -1485,7 +1497,7 @@ def _unmatched_scanned_files(
     directory: str,
     glob_pattern: str,
     selection: tuple[list[re.Pattern[str]], list[re.Pattern[str]]],
-    case_sensitive: bool = True,
+    case_sensitive: bool,
 ) -> list[str]:
     """Return the files a glob selects that the hook's selection skips."""
     includes, excludes = selection
@@ -1570,7 +1582,7 @@ def _glob_scan_files(
     repo_root: Path,
     directory: str,
     glob_pattern: str,
-    case_sensitive: bool = True,
+    case_sensitive: bool,
 ) -> set[str]:
     """Return the repo-relative files one directory glob scan selects.
 
@@ -1676,7 +1688,10 @@ def _check_trigger_precision(
     script neither imports nor exercises (``_required_trigger_scripts``).
     An unrelated trigger makes pre-commit run the hook on commits that
     cannot affect its outcome (issue #673). Candidate checks inspect
-    top-level ``scripts/*.py`` files. A hook with no hook-level
+    top-level ``scripts/*.py`` files, matched case-sensitively --
+    this enumeration lists this repository's own filenames rather
+    than evaluating a scanned script's ``case_sensitive`` value, so it
+    does not vary with any hook's scan. A hook with no hook-level
     ``files:`` key names no specific script at the hook level, so this
     rule does not apply; ``always_run: true`` likewise runs with no file
     match.
@@ -1700,7 +1715,9 @@ def _check_trigger_precision(
         return []
     required = _required_trigger_scripts(script, tree, repo_root)
     unrelated: list[str] = []
-    for relative in _resolve_glob_files(repo_root, SCRIPTS_DIRECTORY, "*.py"):
+    for relative in _resolve_glob_files(
+        repo_root, SCRIPTS_DIRECTORY, "*.py", case_sensitive=True
+    ):
         if relative in required:
             continue
         included = all(pattern.search(relative) for pattern in includes)
