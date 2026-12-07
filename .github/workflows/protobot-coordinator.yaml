@@ -23,8 +23,8 @@
 #     The reusable workflow's own harness group has a different name.
 #     Evidence and coder workflows stay outside this group.
 #   - Rollout switch: nothing runs unless the repository variable
-#     PROTOBOT_COORDINATOR_ENABLED is "true". Set it only after the
-#     post-script (#369) is merged.
+#     PROTOBOT_COORDINATOR_ENABLED is "true", so enabling the coordinator
+#     is a deliberate step taken for the smoke test.
 #
 # Triggers carry no pull_request or pull_request_target event. An unmerged
 # pull request close arrives as the completion of the `fullsend` shim run
