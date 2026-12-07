@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Fail if AGENTS.md drops a declared governance invariant phrase.
+
+Used as the ``agents-governance`` local pre-commit hook (and via
+``scripts/lint.py``). Issue #761 is a regression of issue #545: a
+context-budget prose consolidation under ``AGENTS.md``'s token ceiling
+dropped four governance clauses (an ADR-immutability word, an
+exhaustive-search qualifier, a deployment-topology word, and a
+grammatical referent) while satisfying every existing check, because
+``scripts/check_baseline_ratchet.py`` and ``skillsaw`` enforce only a
+token count, not the wording inside it. This script adds the missing
+deterministic layer: a declared tuple of short invariant phrases that
+must stay verbatim (after Markdown rewrap and inline-code-backtick
+normalization) in ``AGENTS.md``.
+
+``GOVERNANCE_PHRASES`` is declared data, not a frozen specification. A
+PR that deliberately changes the wording of a rule updates the
+matching table entry in the same PR; the table does not freeze
+V1-only text such as "first local Drafting Table" against an
+authorized future rewrite (see the ``AGENTS.md`` Context Budget
+Rule 3 discussion in issue #761's triage).
+
+A phrase may also declare a ``diagnostic_source``: a repository script
+whose string literals must independently contain the same phrase. This
+guards diagnostic parity in both directions -- the phrase disappearing
+from ``AGENTS.md``, or the named script's diagnostic message drifting
+away from the wording ``AGENTS.md`` promises. The source is parsed
+with the ``ast`` module instead of a line-based search, because an
+implicitly concatenated string literal (an f-string followed by a
+plain string, as in ``check_adr_amendments.py``'s mutation diagnostic)
+is one AST node whose text can span two source lines; a single-line
+``grep`` misses it (issue #761, confirmed in triage).
+
+This check reads only working-tree file contents. Per ADR-0005
+(``docs/decisions/0005-commit-hook-framework.md``), the gate
+configuration holds only hooks that run with no VCS access, so this
+script takes no git ref and inspects no diff; it is a presence check
+against ``AGENTS.md`` and the declared sources as they stand.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+AGENTS_MD_RELATIVE = Path("AGENTS.md")
+
+
+@dataclass(frozen=True)
+class GovernancePhrase:
+    """One AGENTS.md governance phrase a consolidation must not drop.
+
+    ``phrase`` is matched after ``_normalize`` collapses Markdown line
+    wraps and strips inline-code backticks, so a deliberate rewrap or
+    added backtick is not itself a violation -- only the wording loss
+    is. ``diagnostic_source``, when set, is a path relative to the
+    repository root whose string literals must also contain ``phrase``
+    verbatim (no normalization): the exact Python string the script
+    emits, not a paraphrase of it.
+    """
+
+    phrase: str
+    rationale: str
+    diagnostic_source: Path | None = None
+
+
+# Declared governance invariant phrases (issue #761). Keep this table
+# as plain data: an intentional rule change in AGENTS.md updates the
+# matching entry's `phrase` in the same PR instead of treating the
+# table as a permanent freeze. If adding an entry with a
+# `diagnostic_source`, also update the `agents-governance` hook's
+# `files` regex in `.pre-commit-config.yaml` (enforced by
+# `test_check_agents_governance.py`).
+GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
+    GovernancePhrase(
+        phrase="rewritten or replaced in place",
+        rationale=(
+            "ADR immutability (AGENTS.md Specification Document "
+            "Hierarchy, 'Preserve accepted and superseded architecture "
+            "decision records'); must match "
+            "scripts/check_adr_amendments.py's mutation diagnostic"
+        ),
+        diagnostic_source=Path("scripts") / "check_adr_amendments.py",
+    ),
+    GovernancePhrase(
+        phrase="search every other governed docs/ document",
+        rationale=(
+            "Exhaustive cross-document staleness search (AGENTS.md "
+            "Specification Document Hierarchy, 'Review agents must "
+            "check for staleness introduced elsewhere')"
+        ),
+    ),
+    GovernancePhrase(
+        phrase="first local Drafting Table",
+        rationale=(
+            "Drafting Table UX deployment-topology contract "
+            "(AGENTS.md Specification Document Hierarchy)"
+        ),
+    ),
+    GovernancePhrase(
+        phrase="verify the PR meets Rule 2's issue-or-justification requirement",
+        rationale=(
+            "Grammatical referent for the skill-file review rule "
+            "(AGENTS.md Agent Skills, 'Review agents must check for a "
+            "linked issue or justification')"
+        ),
+    ),
+)
+
+
+class GovernanceCheckError(RuntimeError):
+    """A governance invariant input cannot be read or parsed."""
+
+
+def _normalize(text: str) -> str:
+    """Collapse Markdown line wraps and inline-code backticks in *text*.
+
+    Every run of whitespace -- including a wrapped continuation
+    line's newline and leading indentation -- collapses to one space,
+    and backticks are stripped, so a rewrap or an added/removed
+    inline-code span around a word does not itself trigger a finding.
+    """
+    return re.sub(r"\s+", " ", text.replace("`", "")).strip()
+
+
+def missing_in_agents_md(agents_text: str) -> list[GovernancePhrase]:
+    """Return the declared phrases absent from *agents_text*."""
+    normalized = _normalize(agents_text)
+    return [
+        governance_phrase
+        for governance_phrase in GOVERNANCE_PHRASES
+        if _normalize(governance_phrase.phrase) not in normalized
+    ]
+
+
+def _python_string_literals(path: Path) -> list[str]:
+    """Return every static string literal in the Python module at *path*.
+
+    Uses the AST instead of a line-based search: Python merges
+    adjacent string literals -- including an f-string followed by a
+    plain literal -- into a single ``Constant`` node, and that merged
+    text can span source lines. A single-line text search would miss
+    a diagnostic phrase split across two source lines by that
+    implicit concatenation.
+    """
+    try:
+        source = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise GovernanceCheckError(f"cannot read {path}: {exc}") from exc
+    try:
+        tree = ast.parse(source, filename=str(path))
+    except SyntaxError as exc:
+        raise GovernanceCheckError(f"cannot parse {path}: {exc}") from exc
+    return [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+
+
+def _phrase_in_source(phrase: str, source_path: Path) -> bool:
+    """Return True when a string literal in *source_path* contains *phrase*."""
+    return any(phrase in literal for literal in _python_string_literals(source_path))
+
+
+def diagnostic_drift_errors(
+    repo_root: Path,
+    phrases: tuple[GovernancePhrase, ...] = GOVERNANCE_PHRASES,
+) -> list[str]:
+    """Return one diagnostic for each phrase whose source no longer emits it."""
+    errors: list[str] = []
+    checked: dict[tuple[str, Path], bool | None] = {}
+    for governance_phrase in phrases:
+        relative_source = governance_phrase.diagnostic_source
+        if relative_source is None:
+            continue
+        source_path = repo_root / relative_source
+        cache_key = (governance_phrase.phrase, source_path)
+        if cache_key not in checked:
+            try:
+                checked[cache_key] = _phrase_in_source(
+                    governance_phrase.phrase, source_path
+                )
+            except GovernanceCheckError as exc:
+                errors.append(f"ERROR: {exc}")
+                checked[cache_key] = None
+                continue
+        if checked[cache_key] is False:
+            errors.append(
+                "ERROR: diagnostic parity: "
+                f"{relative_source.as_posix()} no longer emits a string "
+                f'literal containing "{governance_phrase.phrase}"; update '
+                "GOVERNANCE_PHRASES in scripts/check_agents_governance.py "
+                "and AGENTS.md together"
+            )
+    return errors
+
+
+def missing_phrase_errors(agents_text: str, agents_md_rel: str) -> list[str]:
+    """Return one diagnostic for each declared phrase missing from AGENTS.md."""
+    return [
+        "ERROR: AGENTS.md governance invariant phrase missing: "
+        f'"{governance_phrase.phrase}" ({governance_phrase.rationale}) is '
+        f"no longer present in {agents_md_rel}"
+        for governance_phrase in missing_in_agents_md(agents_text)
+    ]
+
+
+def check(repo_root: Path = REPO_ROOT) -> int:
+    """Return 0 when AGENTS.md retains every declared governance phrase."""
+    agents_md_path = repo_root / AGENTS_MD_RELATIVE
+    try:
+        agents_text = agents_md_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"ERROR: cannot read {agents_md_path}: {exc}", file=sys.stderr)
+        return 1
+
+    agents_md_rel = AGENTS_MD_RELATIVE.as_posix()
+    errors = missing_phrase_errors(agents_text, agents_md_rel)
+    errors.extend(diagnostic_drift_errors(repo_root))
+
+    if errors:
+        for line in errors:
+            print(line, file=sys.stderr)
+        return 1
+
+    print(
+        f"Validated {len(GOVERNANCE_PHRASES)} governance invariant phrase(s) "
+        f"in {agents_md_rel}."
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Parse CLI arguments and check AGENTS.md governance invariants."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "files",
+        nargs="*",
+        help=(
+            "positional file arguments are accepted and ignored for CLI "
+            "compatibility with sibling check scripts"
+        ),
+    )
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=REPO_ROOT,
+        help="repository root (default: parent of scripts/)",
+    )
+    args = parser.parse_args(argv)
+    return check(repo_root=args.repo_root)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
