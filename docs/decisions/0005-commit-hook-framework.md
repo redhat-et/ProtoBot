@@ -1389,8 +1389,9 @@ stays untracked for Rule 2 with no diagnostic identifying why.
 `COVERS` entries must be written as string literals for the parser to
 recognize them.
 
-Affected files are `scripts/check_gate_invariant.py`,
-`scripts/test_pre_protobot_coordinator.py`, and this record. No
-document under `docs/architecture/`, `docs/architecture.md`, or
-`docs/vision.md` describes the gate invariant's hook triggers.
-Therefore, no architecture document changes accompany this amendment.
+This amendment changes only this record. The #731 amendment's affected
+files also include `scripts/check_gate_invariant.py` and
+`scripts/test_pre_protobot_coordinator.py`. No document under
+`docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
+describes the gate invariant's hook triggers. Therefore, no architecture
+document changes accompany this amendment.
