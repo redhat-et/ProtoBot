@@ -157,14 +157,15 @@ _RISK_COUNT_PREAMBLE = re.compile(
 )
 # Anchored to the immediate predicate clause modifying "accepted": the
 # negation word or auxiliary-plus-negation pair must sit directly before
-# the preamble match with no intervening words. This deliberately excludes
+# the preamble match, allowing only a short adverb window ("yet",
+# "ever" or "so far") in between. This deliberately excludes
 # broad introductory tokens like "without", which previously matched up to
 # three words back and treated unrelated intro clauses such as "Without
 # objection the maintainer accepted..." as negating the acceptance,
 # silently skipping the parity check (issue #826).
 _PREAMBLE_NEGATION = re.compile(
-    r"\b(?:not|never)\s+$"
-    r"|\b(?:has|had|have)\s+(?:not|never)\s+$"
+    r"\b(?:not|never)\s+(?:(?:yet|ever|so\s+far)\s+)?$"
+    r"|\b(?:has|had|have)\s+(?:not|never)\s+(?:(?:yet|ever|so\s+far)\s+)?$"
     r"|\b(?:hasn't|hadn't|haven't)\s+$"
     r"|\b(?:nobody|no\s+one)(?:\s+has)?\s+$",
     re.IGNORECASE,
@@ -1406,10 +1407,17 @@ def check(
             current_stat = os.lstat(path)
         except OSError:
             current_stat = None
+        current_read_failed = False
         if current_stat is not None and stat.S_ISREG(current_stat.st_mode):
             try:
                 current_text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+            except (OSError, UnicodeDecodeError) as exc:
+                print(
+                    f"ERROR: {rel_posix}: cannot read working tree ({type(exc).__name__})",
+                    file=sys.stderr,
+                )
+                failed = True
+                current_read_failed = True
                 current_text = None
             if current_text is not None:
                 for message in _check_accepted_risk_count_parity(
@@ -1500,6 +1508,10 @@ def check(
             failed = True
             continue
 
+        if current_read_failed:
+            # Already diagnosed at the parity-read site above; skip the
+            # redundant re-read so baseline ADRs emit one diagnostic.
+            continue
         try:
             new_text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:

@@ -1199,6 +1199,14 @@ Prose text without accepted risks section.
             [], checker._check_accepted_risk_count_parity("x.md", content_nobody)
         )
 
+    def test_negated_preamble_with_adverb_does_not_trigger_parity_check(self) -> None:
+        """'has not yet accepted ...' is a negated preamble and skips the parity check."""
+        content = self._MATCHING.replace(
+            "The maintainer accepted the two recorded risks.",
+            "The maintainer has not yet accepted the two recorded risks.",
+        )
+        self.assertEqual([], checker._check_accepted_risk_count_parity("x.md", content))
+
     def test_line_wrapped_preamble_enforces_parity(self) -> None:
         """A line-wrapped preamble matches and enforces bullet count parity."""
         content_valid = self._MATCHING.replace(
@@ -1390,6 +1398,30 @@ class GitRepoCheckTests(unittest.TestCase):
         self.assertEqual(1, rc)
         self.assertIn(
             "preamble declares 2 accepted risks but ### Accepted risks lists 3 items",
+            stderr.getvalue(),
+        )
+
+    def test_new_unreadable_adr_fails_closed(self) -> None:
+        """A new ADR that cannot be read fails closed with a diagnostic and exit 1."""
+        rel = "docs/decisions/0013-new-unreadable.md"
+        path = self.root / rel
+        path.write_bytes(
+            b"# ADR-0013: New\n\n"
+            b"> Status: **Accepted** \xe2\x80\x94 December 2026\n\n"
+            b"Accepted on 2026-12-05. The maintainer accepted the two "
+            b"recorded risks.\n\n"
+            b"### Accepted risks\n\n"
+            b"- **Risk one.** text\n"
+            b"- **Risk two.** text\n"
+            b"- **Risk three.** text\n"
+            b"\xff\xfe\n",
+        )
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc, _output = self._check(rel)
+        self.assertEqual(1, rc)
+        self.assertIn(
+            f"ERROR: {rel}: cannot read working tree (UnicodeDecodeError)",
             stderr.getvalue(),
         )
 
