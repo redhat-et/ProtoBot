@@ -554,6 +554,11 @@ adoption-time records. The current disposition follows in this block.
   Cloud Asset, Cloud Run, and Cloud Functions APIs enabled, plus mint-project
   access. A hosted-mint caller allowlist requires action from the Fullsend
   hosting team.
+- Caller-allowlist recommendation: The server-side caller allowlist
+  recommendation in [Mint trust and caller
+  authorization](#mint-trust-and-caller-authorization), item 1, remains open
+  and has no tracker in this repository. The #373 amendment tracked it in
+  issue #735. This amendment supersedes that tracking statement.
 - Residual uncertainty: Inherited, folder, organization, resource-level,
   public, and individual-principal IAM grants remain unverified. The live mint
   role allowlist (`ALLOWED_ROLES`), per-repo WIF repositories
