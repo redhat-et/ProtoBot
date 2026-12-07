@@ -928,12 +928,7 @@ class BuildPlanTests(unittest.TestCase):
         self.assertEqual(len(plan["closure_candidates"]), 1)
         self.assertEqual(plan["closure_candidates"][0]["issue"], 42)
         self.assertEqual(plan["deferred"], [])
-        self.assertEqual(len(plan["issue_mutations"]), 1)
-        self.assertEqual(plan["issue_mutations"][0]["op"], "relabel_issue")
-        self.assertEqual(plan["issue_mutations"][0]["issue"], 42)
-        self.assertEqual(
-            plan["issue_mutations"][0]["set_coordination_label"], "superseded"
-        )
+        self.assertEqual(plan["issue_mutations"], [])
 
     def test_supersede_unsettled_is_deferred_not_closed(self) -> None:
         proposal = _valid_proposal(
@@ -983,8 +978,7 @@ class BuildPlanTests(unittest.TestCase):
         self.assertEqual(plan["closure_candidates"], [])
         self.assertEqual(len(plan["deferred"]), 1)
         self.assertEqual(plan["deferred"][0]["issue"], 42)
-        self.assertEqual(len(plan["issue_mutations"]), 1)
-        self.assertEqual(plan["issue_mutations"][0]["op"], "relabel_issue")
+        self.assertEqual(plan["issue_mutations"], [])
 
     def test_supersede_derives_reviewer_links_from_routing_and_comments(self) -> None:
         proposal = _valid_proposal(
@@ -1236,6 +1230,24 @@ class RenderTests(unittest.TestCase):
         plan = {"deferred": []}
         comment = mutations.build_status_comment(proposal, plan, [], "")
         self.assertNotIn("state-digest", comment)
+
+    def test_build_status_comment_with_api_errors(self) -> None:
+        proposal = _valid_proposal()
+        plan = {"deferred": []}
+        comment = mutations.build_status_comment(
+            proposal,
+            plan,
+            [],
+            "",
+            api_errors=[
+                "Candidate #42: main HEAD verification API error: network down"
+            ],
+        )
+        self.assertIn("- API verification failures: 1", comment)
+        self.assertIn("### API verification failures", comment)
+        self.assertIn(
+            "Candidate #42: main HEAD verification API error: network down", comment
+        )
 
     def test_build_closure_comment_includes_all_links(self) -> None:
         comment = mutations.build_closure_comment(

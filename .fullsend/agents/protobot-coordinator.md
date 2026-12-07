@@ -370,8 +370,8 @@ self-executes. Use this shape:
   issue to relabel, `coordination_label` must be `needs-replan` only
   (explicitly excluding `queued` and `superseded`), and `rationale` is
   required; scope fields (`intent`, `requirements`, `dependencies`,
-  `evidence_links`) must be omitted entirely. `relabel` must never be used to set
-  `superseded` (which requires `action: "supersede"` and existing
+  `evidence_links`) must be omitted entirely. `relabel` must never be used to
+  set `superseded` (which requires `action: "supersede"` and existing
   replacement issues) or `queued`.
 - For `split`, `issue` is the integer number of the existing managed issue
   being split, and `resulting_issues` is an array of two or more newly defined

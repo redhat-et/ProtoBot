@@ -200,7 +200,22 @@ gh_issue_api() {
     log_error "Refusing restricted GitHub API call outside the issues allowlist: ${method} ${path}"
     exit 1
   fi
-  gh api --method "${method}" "${path}" "$@"
+  local err_file
+  err_file="$(mktemp -p "${work_dir:-${TMPDIR:-/tmp}}" gh_api_err.XXXXXX)"
+  set +e
+  gh api --method "${method}" "${path}" "$@" 2>"${err_file}"
+  local status=$?
+  set -e
+  if [ "${status}" -ne 0 ]; then
+    local err_text
+    err_text="$(cat "${err_file}")"
+    rm -f "${err_file}"
+    if [ "${method}" != "DELETE" ]; then
+      log_error "GitHub API ${method} ${path} failed (${status}): ${err_text}"
+    fi
+    return "${status}"
+  fi
+  rm -f "${err_file}"
 }
 
 set_coordination_label() {
@@ -217,12 +232,13 @@ applied_file="${work_dir}/applied.ndjson"
 : >"${applied_file}"
 
 # --- 3. Apply issue_mutations ------------------------------------------------
+main_err_file="$(mktemp -p "${work_dir}")"
 set +e
-current_main_sha="$(gh api "repos/${repo}/commits/main" --jq '.sha' 2>&1)"
+current_main_sha="$(gh api "repos/${repo}/commits/main" --jq '.sha' 2>"${main_err_file}")"
 main_status=$?
 set -e
 if [ "${main_status}" -ne 0 ]; then
-  log_error "Could not verify current main HEAD before applying mutations; deferring apply: ${current_main_sha}"
+  log_error "Could not verify current main HEAD before applying mutations; deferring apply: $(cat "${main_err_file}")"
   exit 0
 fi
 if [ "${current_main_sha}" != "${evaluated_main_sha}" ]; then
@@ -302,18 +318,23 @@ while IFS= read -r deferred; do
 done < <(jq -c '.deferred[]' "${plan_file}")
 
 # --- 4. Closure candidates: live verification and closure -------------------
+api_errors=()
+
 while IFS= read -r candidate; do
   issue="$(echo "${candidate}" | jq -r '.issue')"
   reason="$(echo "${candidate}" | jq -r '.reason')"
   rationale="$(echo "${candidate}" | jq -r '.rationale')"
 
   # 1. Live main-HEAD recheck before each candidate closure.
+  main_err_file="$(mktemp -p "${work_dir}")"
   set +e
-  current_main_sha="$(gh api "repos/${repo}/commits/main" --jq '.sha' 2>&1)"
+  current_main_sha="$(gh api "repos/${repo}/commits/main" --jq '.sha' 2>"${main_err_file}")"
   main_status=$?
   set -e
   if [ "${main_status}" -ne 0 ]; then
-    log_error "Could not verify current main HEAD before closing #${issue}; deferring closure: ${current_main_sha}"
+    main_err="$(cat "${main_err_file}")"
+    log_error "Could not verify current main HEAD before closing #${issue}; deferring closure: ${main_err}"
+    api_errors+=("Candidate #${issue}: main HEAD verification API error: ${main_err}")
     continue
   fi
   if [ "${current_main_sha}" != "${evaluated_main_sha}" ]; then
@@ -325,8 +346,11 @@ while IFS= read -r candidate; do
   replacements_ok=1
   while IFS= read -r replacement; do
     [ -n "${replacement}" ] || continue
-    if ! gh api "repos/${repo}/issues/${replacement}" >/dev/null 2>&1; then
-      log_error "Replacement issue #${replacement} for #${issue} does not exist; deferring closure"
+    rep_err_file="$(mktemp -p "${work_dir}")"
+    if ! gh api "repos/${repo}/issues/${replacement}" >/dev/null 2>"${rep_err_file}"; then
+      rep_err="$(cat "${rep_err_file}")"
+      log_error "Replacement issue #${replacement} for #${issue} does not exist or API error; deferring closure: ${rep_err}"
+      api_errors+=("Candidate #${issue}: replacement issue #${replacement} verification failed: ${rep_err}")
       replacements_ok=0
       break
     fi
@@ -338,27 +362,44 @@ while IFS= read -r candidate; do
   # 3. Live settled recheck: verify no active run or open PR is linked to
   # candidate or replacement issues.
   live_prs_file="$(mktemp -p "${work_dir}")"
+  prs_err_file="$(mktemp -p "${work_dir}")"
   set +e
-  gh api "repos/${repo}/pulls?state=open&per_page=100" >"${live_prs_file}" 2>&1
+  prs_raw="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>"${prs_err_file}")"
   prs_status=$?
   set -e
   if [ "${prs_status}" -ne 0 ]; then
-    log_error "Could not list open pull requests before closing #${issue}; deferring closure: $(cat "${live_prs_file}")"
+    prs_err="$(cat "${prs_err_file}")"
+    log_error "Could not list open pull requests before closing #${issue}; deferring closure: ${prs_err}"
+    api_errors+=("Candidate #${issue}: open pull requests query failed: ${prs_err}")
+    continue
+  fi
+  if ! printf '%s' "${prs_raw}" | jq -s 'add // []' >"${live_prs_file}" 2>"${prs_err_file}"; then
+    prs_err="$(cat "${prs_err_file}")"
+    log_error "Failed to parse open pull requests JSON before closing #${issue}; deferring closure: ${prs_err}"
+    api_errors+=("Candidate #${issue}: open pull requests parse error: ${prs_err}")
     continue
   fi
 
   live_runs_file="$(mktemp -p "${work_dir}")"
+  runs_err_file="$(mktemp -p "${work_dir}")"
   set +e
-  in_progress_runs="$(gh api "repos/${repo}/actions/runs?status=in_progress&per_page=100" 2>&1)"
+  in_progress_runs="$(gh api --paginate "repos/${repo}/actions/runs?status=in_progress&per_page=100" 2>"${runs_err_file}")"
   in_progress_status=$?
-  queued_runs="$(gh api "repos/${repo}/actions/runs?status=queued&per_page=100" 2>&1)"
+  queued_runs="$(gh api --paginate "repos/${repo}/actions/runs?status=queued&per_page=100" 2>"${runs_err_file}")"
   queued_status=$?
   set -e
   if [ "${in_progress_status}" -ne 0 ] || [ "${queued_status}" -ne 0 ]; then
-    log_error "Could not list in-flight workflow runs before closing #${issue}; deferring closure"
+    runs_err="$(cat "${runs_err_file}")"
+    log_error "Could not list in-flight workflow runs before closing #${issue}; deferring closure: ${runs_err}"
+    api_errors+=("Candidate #${issue}: in-flight workflow runs query failed: ${runs_err}")
     continue
   fi
-  printf '%s\n%s\n' "${in_progress_runs}" "${queued_runs}" | jq -s '[.[].workflow_runs[]? // empty] | unique_by(.id)' >"${live_runs_file}"
+  if ! printf '%s\n%s\n' "${in_progress_runs}" "${queued_runs}" | jq -s '[.[].workflow_runs[]? // empty] | unique_by(.id)' >"${live_runs_file}" 2>"${runs_err_file}"; then
+    runs_err="$(cat "${runs_err_file}")"
+    log_error "Failed to parse in-flight workflow runs JSON before closing #${issue}; deferring closure: ${runs_err}"
+    api_errors+=("Candidate #${issue}: in-flight workflow runs parse error: ${runs_err}")
+    continue
+  fi
 
   settled_args=(--issue "${issue}")
   while IFS= read -r replacement; do
@@ -403,11 +444,19 @@ done < <(jq -c '.closure_candidates[]' "${plan_file}")
 applied_json="${work_dir}/applied.json"
 jq -s '.' "${applied_file}" >"${applied_json}"
 
+api_errors_file="${work_dir}/api_errors.txt"
+: >"${api_errors_file}"
+for err in "${api_errors[@]+"${api_errors[@]}"}"; do
+  [ -n "${err}" ] || continue
+  printf '%s\n' "${err}" >>"${api_errors_file}"
+done
+
 status_comment_file="$(mktemp -p "${work_dir}")"
 python3 "${target_repo}/scripts/coordinator_mutations.py" status-comment \
   --proposal "${proposal_path}" \
   --plan "${plan_file}" \
   --applied "${applied_json}" \
-  --state-digest "${state_digest}" >"${status_comment_file}"
+  --state-digest "${state_digest}" \
+  --api-errors-file "${api_errors_file}" >"${status_comment_file}"
 gh_issue_api POST "repos/${repo}/issues/${status_issue_raw}/comments" -f "body=@${status_comment_file}" >/dev/null
 log_info "Posted coordinator run summary to status issue #${status_issue_raw}"

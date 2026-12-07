@@ -510,20 +510,6 @@ def build_plan(
                 proposal.get("reviewer_routing", []),
                 snapshot.get("review_comments", []),
             )
-            issue_mutations.append(
-                {
-                    "op": "relabel_issue",
-                    "issue": number,
-                    "set_coordination_label": "superseded",
-                    "comment": (
-                        "Superseded by "
-                        f"{', '.join(f'#{r}' for r in replacement_issues)}: "
-                        f"{entry['rationale']}"
-                    ),
-                    "replacement_issues": replacement_issues,
-                }
-            )
-            target_set = {number, *replacement_issues}
             if check_settled_status(target_set, open_pull_requests, live_runs) is None:
                 closure_candidates.append(
                     {
@@ -586,6 +572,7 @@ def build_status_comment(
     plan: dict[str, Any],
     applied: list[dict[str, Any]],
     state_digest: str,
+    api_errors: list[str] | None = None,
 ) -> str:
     """Build the coordinator status-issue summary comment, carrying the digest marker.
 
@@ -598,6 +585,8 @@ def build_status_comment(
     lines.append(f"- Evaluated main commit: `{proposal['evaluated_main_sha']}`")
     lines.append(f"- Mutations applied: {len(applied)}")
     lines.append(f"- Mutations deferred: {len(plan.get('deferred', []))}")
+    if api_errors:
+        lines.append(f"- API verification failures: {len(api_errors)}")
     gap_accounting = proposal.get("gap_accounting", [])
     if gap_accounting:
         lines.append("")
@@ -619,6 +608,11 @@ def build_status_comment(
             lines.append(
                 f"- {entry['item_type']} `{entry['reference']}`: {entry['details']}"
             )
+    if api_errors:
+        lines.append("")
+        lines.append("### API verification failures")
+        for err in api_errors:
+            lines.append(f"- {err}")
     if proposal.get("partial"):
         lines.append("")
         lines.append(f"Planning was partial: {proposal['partial_reason']}")
@@ -687,7 +681,18 @@ def _cmd_status_comment(args: argparse.Namespace) -> int:
     proposal = json.loads(args.proposal.read_text(encoding="utf-8"))
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
     applied = json.loads(args.applied.read_text(encoding="utf-8"))
-    print(build_status_comment(proposal, plan, applied, args.state_digest))
+    api_errors: list[str] = []
+    if args.api_errors_file and args.api_errors_file.exists():
+        api_errors = [
+            line.strip()
+            for line in args.api_errors_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    print(
+        build_status_comment(
+            proposal, plan, applied, args.state_digest, api_errors=api_errors
+        )
+    )
     return 0
 
 
@@ -752,6 +757,7 @@ def main(argv: list[str] | None = None) -> int:
     status_parser.add_argument("--plan", type=Path, required=True)
     status_parser.add_argument("--applied", type=Path, required=True)
     status_parser.add_argument("--state-digest", default="")
+    status_parser.add_argument("--api-errors-file", type=Path, default=None)
     status_parser.set_defaults(func=_cmd_status_comment)
 
     closure_parser = subparsers.add_parser(
