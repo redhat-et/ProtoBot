@@ -1204,7 +1204,7 @@ Prose text without accepted risks section.
         test_phrases = (
             "The maintainer has not yet accepted the two recorded risks.",
             "The maintainer has not formally accepted the two recorded risks.",
-            "Nobody formally has accepted the two recorded risks.",
+            "Nobody formally accepted the two recorded risks.",
             "The maintainer hasn't yet accepted the two recorded risks.",
         )
         mismatch_content = self._MATCHING.replace(
@@ -1266,6 +1266,22 @@ Prose text without accepted risks section.
             "- **Risk two.** text\n- **Risk three.** text",
         )
         messages = checker._check_accepted_risk_count_parity("x.md", content_mismatch)
+        self.assertEqual(1, len(messages))
+        self.assertIn(
+            "preamble declares 2 accepted risks but ### Accepted risks lists 3 items",
+            messages[0],
+        )
+
+    def test_not_only_accepted_triggers_parity_check(self) -> None:
+        """'Not only accepted' is not a negation and enforces bullet count parity."""
+        content = self._MATCHING.replace(
+            "The maintainer accepted the two recorded risks.",
+            "The maintainer not only accepted the two recorded risks.",
+        ).replace(
+            "- **Risk two.** text",
+            "- **Risk two.** text\n- **Risk three.** text",
+        )
+        messages = checker._check_accepted_risk_count_parity("x.md", content)
         self.assertEqual(1, len(messages))
         self.assertIn(
             "preamble declares 2 accepted risks but ### Accepted risks lists 3 items",
@@ -1446,6 +1462,25 @@ class GitRepoCheckTests(unittest.TestCase):
         self.assertIn(
             f"ERROR: {rel}: cannot read working tree (UnicodeDecodeError)",
             stderr.getvalue(),
+        )
+
+    def test_baseline_adr_unreadable_fails_closed_with_one_diagnostic(self) -> None:
+        """An accepted baseline ADR that cannot be read emits one diagnostic, exit 1."""
+        path = self.root / self.adr_rel
+        path.write_bytes(
+            b"# ADR-0001: Example\n\n"
+            b"> Status: **Accepted** \xe2\x80\x94 December 2026\n\n"
+            b"\xff\xfe\n",
+        )
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc, _output = self._check(self.adr_rel.as_posix())
+        self.assertEqual(1, rc)
+        diagnostics = [line for line in stderr.getvalue().splitlines() if line.strip()]
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(
+            f"ERROR: {self.adr_rel.as_posix()}: cannot read working tree (UnicodeDecodeError)",
+            diagnostics[0],
         )
 
     def test_new_adr_with_matching_risk_count_passes(self) -> None:

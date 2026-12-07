@@ -157,17 +157,21 @@ _RISK_COUNT_PREAMBLE = re.compile(
 )
 # Anchored to the immediate predicate clause modifying "accepted": the
 # negation word or auxiliary-plus-negation pair must sit directly before
-# the preamble match, allowing a small bounded word gap (0-2 tokens)
-# in between for intervening adverbs (e.g. "yet", "formally", "so far").
-# This deliberately excludes broad introductory tokens like "without",
-# which previously matched up to three words back and treated unrelated
-# intro clauses such as "Without objection the maintainer accepted..."
-# as negating the acceptance, silently skipping the parity check (issue #826).
+# the preamble match, allowing a small bounded gap (0-2 adverbs)
+# in between (e.g. "yet", "formally", "so far"). Arbitrary intervening
+# words are not allowed: "not only accepted" and "did not object and
+# accepted" do not negate the acceptance, so they still enforce
+# parity (issue #826). This deliberately excludes broad introductory
+# tokens like "without", which previously matched up to three words
+# back and treated unrelated intro clauses such as "Without objection
+# the maintainer accepted..." as negating the acceptance, silently
+# skipping the parity check (issue #826).
+_PREAMBLE_ADVERB = r"(?:yet|ever|so\s+far|formally|explicitly|already|still|as\s+yet)"
 _PREAMBLE_NEGATION = re.compile(
-    r"\b(?:not|never)\s+(?:\w+\s+){0,2}$"
-    r"|\b(?:has|had|have)\s+(?:not|never)\s+(?:\w+\s+){0,2}$"
-    r"|\b(?:hasn't|hadn't|haven't)\s+(?:\w+\s+){0,2}$"
-    r"|\b(?:nobody|no\s+one)\s+(?:\w+\s+){0,2}$",
+    rf"\b(?:not|never)\s+(?:{_PREAMBLE_ADVERB}\s+){{0,2}}$"
+    rf"|\b(?:has|had|have)\s+(?:not|never)\s+(?:{_PREAMBLE_ADVERB}\s+){{0,2}}$"
+    rf"|\b(?:hasn't|hadn't|haven't)\s+(?:{_PREAMBLE_ADVERB}\s+){{0,2}}$"
+    rf"|\b(?:nobody|no\s+one)\s+(?:{_PREAMBLE_ADVERB}\s+){{0,2}}$",
     re.IGNORECASE,
 )
 _CARDINAL_WORDS = {
