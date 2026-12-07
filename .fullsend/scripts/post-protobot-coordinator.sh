@@ -1,0 +1,328 @@
+#!/usr/bin/env bash
+# Trusted post-processing for the standalone repository-owned coordinator
+# harness (issue #369; docs/architecture.md "Repository-owned coordinator
+# and Fullsend integration" and "Completion and closure"). Runs on the
+# trusted runner after the sandbox tears down, at
+# `privilege_levels.post_script: write`
+# (.fullsend/harness/protobot-coordinator.yaml).
+#
+# What this script does, in order:
+#   1. Verifies a write-privileged GitHub token and the staged proposal and
+#      snapshot are present, and re-verifies the coordinator status issue
+#      (`FULLSEND_COORDINATOR_STATUS_ISSUE`) directly, live, independent of
+#      what the pre-script already staged (2026-12-03 comment on #367;
+#      .fullsend/README.md "Coordinator status issue").
+#   2. Validates the coordinator agent's proposal
+#      ($FULLSEND_OUTPUT_DIR/agent-result.json) against its strict schema
+#      (scripts/validate_coordinator_proposal.py). A schema failure applies
+#      zero mutations (docs/architecture.md, "Repository-owned coordinator
+#      and Fullsend integration", item 5).
+#   3. Runs the deterministic wrapper (scripts/coordinator_mutations.py)
+#      over the validated proposal and the staged snapshot
+#      (.fullsend-coordinator-snapshot/) to check preconditions -- status
+#      issue exclusion, requirement scope overlap, and the queued-only
+#      rewrite rule -- and build an ordered mutation plan. A precondition
+#      failure also applies zero mutations.
+#   4. Applies the plan's issue mutations (create, label, comment) through
+#      a GitHub API helper that is hard-restricted to issue endpoints,
+#      refusing anything else, including any pull request write
+#      (docs/architecture.md, "Trusted state and credential boundary").
+#   5. For each closure candidate (currently: `supersede`, once its
+#      replacement issues exist and it is settled -- see
+#      scripts/coordinator_mutations.py's module docstring for the scope
+#      decision on completion closure), re-verifies current main HEAD and
+#      every replacement issue live, immediately before closing, deferring
+#      instead of closing on any mismatch (docs/architecture.md,
+#      "Completion and closure": "Recheck HEAD before each issue closure,
+#      not just once per batch"), and posts a closure comment recording the
+#      evaluated commit, the evidence report link, and any reviewer
+#      adequacy links.
+#   6. Posts one status-issue summary comment carrying the
+#      `<!-- protobot-coordinator:state-digest:sha256:<hex> -->` marker the
+#      pre-script's early-exit check looks for (.fullsend/README.md,
+#      "Staged-state digest and early exit").
+set -euo pipefail
+
+sanitize_log_text() {
+  local raw="$1"
+  local max_len="${2:-256}"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import re, sys
+msg = sys.argv[1]
+max_len = int(sys.argv[2])
+msg = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x1b\x07]*(?:\x1b\\|\x07)", "", msg)
+msg = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", msg)
+msg = re.sub(r"(?i)(bearer\s+|gh[pousr]_[A-Za-z0-9_]{10,}|token\s*[:=]\s*)[A-Za-z0-9_./+=:-]+", "[REDACTED]", msg)
+print(msg[:max_len].strip())
+' "${raw}" "${max_len}"
+  else
+    local clean="${raw//$'\r'/ }"
+    clean="${clean//$'\n'/ }"
+    printf '%s' "${clean:0:${max_len}}"
+  fi
+}
+
+log_error() {
+  local message
+  message="$(sanitize_log_text "$*" 512)"
+  if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    echo "::error::${message}" >&2
+  else
+    echo "error: ${message}" >&2
+  fi
+}
+
+log_info() {
+  printf '%s\n' "$(sanitize_log_text "$*" 512)"
+}
+
+require_tool() {
+  command -v "$1" >/dev/null 2>&1 || {
+    log_error "required tool not found on the runner: $1"
+    exit 1
+  }
+}
+
+require_tool gh
+require_tool jq
+require_tool git
+require_tool python3
+
+work_dir="$(mktemp -d)"
+trap 'rm -rf "${work_dir}"' EXIT
+
+# --- Locate the checkout (same convention as the sibling pre-script) -------
+workspace_dir="${CI_PROJECT_DIR:-${GITHUB_WORKSPACE:-}}"
+target_repo="${REPO_DIR:-${workspace_dir:-.}/target-repo}"
+if ! git -C "${target_repo}" rev-parse --git-dir >/dev/null 2>&1; then
+  log_error "Target repo not found at ${target_repo}"
+  exit 1
+fi
+
+repo="${GITHUB_REPOSITORY:-}"
+if [ -z "${repo}" ]; then
+  log_error "GITHUB_REPOSITORY is not set; cannot apply coordinator mutations"
+  exit 1
+fi
+
+# --- Write-privileged token check ------------------------------------------
+# Existing phase privilege handling remints a write-level token for
+# post_script and fails closed on the host if that level cannot be obtained
+# (docs/architecture.md, "Trusted state and credential boundary"). This is a
+# defensive restatement at the script level: refuse to proceed with no
+# usable token at all, rather than letting every `gh api` call fail one at a
+# time.
+if [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ]; then
+  log_error "No write-privileged GitHub token available (GH_TOKEN/GITHUB_TOKEN unset); failing closed"
+  exit 1
+fi
+
+# --- Locate the coordinator agent's proposal and the staged snapshot -------
+output_dir="${FULLSEND_OUTPUT_DIR:-}"
+if [ -z "${output_dir}" ]; then
+  log_error "FULLSEND_OUTPUT_DIR is not set; cannot locate the coordinator proposal"
+  exit 1
+fi
+proposal_path="${output_dir}/agent-result.json"
+if [ ! -f "${proposal_path}" ]; then
+  log_error "No coordinator proposal found at ${proposal_path}"
+  exit 1
+fi
+
+snapshot_dir="${target_repo}/.fullsend-coordinator-snapshot"
+if [ ! -d "${snapshot_dir}" ]; then
+  log_error "No staged coordinator snapshot found at ${snapshot_dir}"
+  exit 1
+fi
+
+# --- Coordinator status issue: live re-verification, independent of the ----
+# --- pre-script's already-staged check --------------------------------------
+status_issue_raw="${FULLSEND_COORDINATOR_STATUS_ISSUE:-}"
+if ! [[ "${status_issue_raw}" =~ ^[1-9][0-9]*$ ]]; then
+  log_error "FULLSEND_COORDINATOR_STATUS_ISSUE is missing or not a plain positive integer: '${status_issue_raw}'"
+  exit 1
+fi
+
+set +e
+status_issue_json="$(gh api "repos/${repo}/issues/${status_issue_raw}" 2>&1)"
+status_api_status=$?
+set -e
+if [ "${status_api_status}" -ne 0 ]; then
+  log_error "FULLSEND_COORDINATOR_STATUS_ISSUE (#${status_issue_raw}) does not resolve in ${repo}: ${status_issue_json}"
+  exit 1
+fi
+if echo "${status_issue_json}" | jq -e 'has("pull_request")' >/dev/null; then
+  log_error "FULLSEND_COORDINATOR_STATUS_ISSUE (#${status_issue_raw}) is a pull request, not an issue"
+  exit 1
+fi
+if [ "$(echo "${status_issue_json}" | jq -r '.state')" != "open" ]; then
+  log_error "Coordinator status issue #${status_issue_raw} is not open"
+  exit 1
+fi
+
+# --- 1. Schema validation: fail closed with zero mutations ------------------
+set +e
+validation_output="$(python3 "${target_repo}/scripts/validate_coordinator_proposal.py" "${proposal_path}" 2>&1)"
+validation_status=$?
+set -e
+if [ "${validation_status}" -ne 0 ]; then
+  log_error "Coordinator proposal failed schema validation; applying zero mutations: ${validation_output}"
+  exit 1
+fi
+
+# --- 2. Deterministic preconditions + mutation plan -------------------------
+plan_file="${work_dir}/plan.json"
+plan_err_file="${work_dir}/plan.err"
+set +e
+python3 "${target_repo}/scripts/coordinator_mutations.py" plan \
+  --proposal "${proposal_path}" \
+  --snapshot-dir "${snapshot_dir}" \
+  --status-issue "${status_issue_raw}" \
+  >"${plan_file}" 2>"${plan_err_file}"
+plan_status=$?
+set -e
+if [ "${plan_status}" -ne 0 ]; then
+  log_error "Coordinator proposal failed precondition checks; applying zero mutations: $(cat "${plan_err_file}")"
+  exit 1
+fi
+
+evaluated_main_sha="$(jq -r '.evaluated_main_sha' "${plan_file}")"
+state_digest="$(jq -r '.state_digest' "${plan_file}")"
+
+# --- Restricted GitHub API helper -------------------------------------------
+# Every mutating call must resolve to an issue, its labels, or its
+# comments -- never a pull request -- regardless of what the plan contains.
+gh_issue_api() {
+  local method="$1" path="$2"
+  shift 2
+  if ! [[ "${path}" =~ ^repos/[^/]+/[^/]+/issues(/[0-9]+)?(/(labels|comments)(/[^/]+)?)?$ ]]; then
+    log_error "Refusing restricted GitHub API call outside the issues allowlist: ${method} ${path}"
+    exit 1
+  fi
+  gh api --method "${method}" "${path}" "$@"
+}
+
+set_coordination_label() {
+  local issue="$1" new_label="$2" label
+  for label in queued needs-replan superseded; do
+    if [ "${label}" != "${new_label}" ]; then
+      gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/${label}" >/dev/null 2>&1 || true
+    fi
+  done
+  gh_issue_api POST "repos/${repo}/issues/${issue}/labels" -f "labels[]=${new_label}" >/dev/null
+}
+
+applied_file="${work_dir}/applied.ndjson"
+: >"${applied_file}"
+
+# --- 3. Apply issue_mutations ------------------------------------------------
+while IFS= read -r item; do
+  op="$(echo "${item}" | jq -r '.op')"
+  case "${op}" in
+  create_issue)
+    title="$(echo "${item}" | jq -r '.title')"
+    body_file="$(mktemp -p "${work_dir}")"
+    echo "${item}" | jq -r '.body' >"${body_file}"
+    args=(-f "title=${title}" -f "body=@${body_file}")
+    while IFS= read -r label; do
+      [ -n "${label}" ] || continue
+      args+=(-f "labels[]=${label}")
+    done < <(echo "${item}" | jq -r '.labels[]? // empty')
+    gh_issue_api POST "repos/${repo}/issues" "${args[@]}" >/dev/null
+    log_info "Created issue: ${title}"
+    ;;
+  update_issue)
+    issue="$(echo "${item}" | jq -r '.issue')"
+    body_file="$(mktemp -p "${work_dir}")"
+    echo "${item}" | jq -r '.body' >"${body_file}"
+    gh_issue_api PATCH "repos/${repo}/issues/${issue}" -f "body=@${body_file}" >/dev/null
+    set_coordination_label "${issue}" "$(echo "${item}" | jq -r '.set_coordination_label')"
+    log_info "Updated issue #${issue}"
+    ;;
+  relabel_issue)
+    issue="$(echo "${item}" | jq -r '.issue')"
+    set_coordination_label "${issue}" "$(echo "${item}" | jq -r '.set_coordination_label')"
+    comment_file="$(mktemp -p "${work_dir}")"
+    echo "${item}" | jq -r '.comment' >"${comment_file}"
+    gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -f "body=@${comment_file}" >/dev/null
+    log_info "Relabeled issue #${issue}"
+    ;;
+  add_comment)
+    issue="$(echo "${item}" | jq -r '.issue')"
+    body_file="$(mktemp -p "${work_dir}")"
+    echo "${item}" | jq -r '.body' >"${body_file}"
+    gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -f "body=@${body_file}" >/dev/null
+    log_info "Commented on issue #${issue}"
+    ;;
+  *)
+    log_error "Unknown mutation op in plan: ${op}"
+    exit 1
+    ;;
+  esac
+  echo "${item}" >>"${applied_file}"
+done < <(jq -c '.issue_mutations[]' "${plan_file}")
+
+# --- Log deferred items (unsettled at snapshot time; no live recheck needed) -
+while IFS= read -r deferred; do
+  issue="$(echo "${deferred}" | jq -r '.issue')"
+  reason="$(echo "${deferred}" | jq -r '.reason')"
+  log_info "Deferring action on #${issue}: ${reason}"
+done < <(jq -c '.deferred[]' "${plan_file}")
+
+# --- 4. Closure candidates: live main-HEAD recheck and settled verification -
+while IFS= read -r candidate; do
+  issue="$(echo "${candidate}" | jq -r '.issue')"
+  rationale="$(echo "${candidate}" | jq -r '.rationale')"
+
+  set +e
+  current_main_sha="$(gh api "repos/${repo}/commits/main" --jq '.sha' 2>&1)"
+  main_status=$?
+  set -e
+  if [ "${main_status}" -ne 0 ]; then
+    log_error "Could not verify current main HEAD before closing #${issue}; deferring closure: ${current_main_sha}"
+    continue
+  fi
+  if [ "${current_main_sha}" != "${evaluated_main_sha}" ]; then
+    log_info "Deferring closure of #${issue}: main advanced (evaluated ${evaluated_main_sha}, now ${current_main_sha})"
+    continue
+  fi
+
+  replacements_ok=1
+  while IFS= read -r replacement; do
+    [ -n "${replacement}" ] || continue
+    if ! gh api "repos/${repo}/issues/${replacement}" >/dev/null 2>&1; then
+      log_error "Replacement issue #${replacement} for #${issue} does not exist; deferring closure"
+      replacements_ok=0
+      break
+    fi
+  done < <(echo "${candidate}" | jq -r '.replacement_issues[]? // empty')
+  if [ "${replacements_ok}" -ne 1 ]; then
+    continue
+  fi
+
+  evidence_link="https://github.com/${repo}/commit/${evaluated_main_sha}/checks"
+  closure_comment_file="$(mktemp -p "${work_dir}")"
+  python3 "${target_repo}/scripts/coordinator_mutations.py" closure-comment \
+    --evaluated-sha "${evaluated_main_sha}" \
+    --evidence-link "${evidence_link}" \
+    --rationale "${rationale}" >"${closure_comment_file}"
+  gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -f "body=@${closure_comment_file}" >/dev/null
+  gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/assignment-active" >/dev/null 2>&1 || true
+  gh_issue_api PATCH "repos/${repo}/issues/${issue}" -f state=closed -f state_reason=not_planned >/dev/null
+  log_info "Closed #${issue}: ${rationale}"
+  echo "${candidate}" | jq -c '{op: "close_issue", issue: .issue}' >>"${applied_file}"
+done < <(jq -c '.closure_candidates[]' "${plan_file}")
+
+# --- 5. Status-issue summary comment, carrying the state-digest marker -----
+applied_json="${work_dir}/applied.json"
+jq -s '.' "${applied_file}" >"${applied_json}"
+
+status_comment_file="$(mktemp -p "${work_dir}")"
+python3 "${target_repo}/scripts/coordinator_mutations.py" status-comment \
+  --proposal "${proposal_path}" \
+  --plan "${plan_file}" \
+  --applied "${applied_json}" \
+  --state-digest "${state_digest}" >"${status_comment_file}"
+gh_issue_api POST "repos/${repo}/issues/${status_issue_raw}/comments" -f "body=@${status_comment_file}" >/dev/null
+log_info "Posted coordinator run summary to status issue #${status_issue_raw}"

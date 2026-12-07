@@ -1,0 +1,550 @@
+"""Tests for the coordinator post-script (issue #369).
+
+Exercises `.fullsend/scripts/post-protobot-coordinator.sh` against a local
+git checkout and a fake `gh` CLI that serves canned GitHub API responses
+and logs every call it receives, following the hermetic-fake-tool pattern
+`scripts/test_pre_protobot_coordinator.py` already uses for the sibling
+preflight pre-script.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+if __package__:
+    from scripts import host_tool, rehearse_gate
+else:
+    import host_tool
+    import rehearse_gate
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / ".fullsend" / "scripts" / "post-protobot-coordinator.sh"
+VALIDATE_PROPOSAL = REPO_ROOT / "scripts" / "validate_coordinator_proposal.py"
+COORDINATOR_MUTATIONS = REPO_ROOT / "scripts" / "coordinator_mutations.py"
+
+REPO_SLUG = "octo/example"
+STATUS_ISSUE = 705
+MAIN_SHA = "a" * 40
+
+# Dispatches on method + path. `gh api [--method M] <path> [flags...]` --
+# every call this wrapper makes names the path as the first positional
+# argument after an optional `--method`. Logs every invocation (and the
+# content of any `key=@file` field) to FAKE_GH_LOG so a test can assert on
+# what was sent without racing the real script's own temp-file cleanup.
+FAKE_GH = r"""#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${FAKE_GH_LOG:-}" ]; then
+  {
+    printf '%s\n' "$*"
+    for arg in "$@"; do
+      case "${arg}" in
+        *=@*)
+          file="${arg#*=@}"
+          echo "--- file: ${file} ---"
+          cat "${file}" 2>/dev/null || true
+          echo "--- end file ---"
+          ;;
+      esac
+    done
+  } >> "${FAKE_GH_LOG}"
+fi
+if [ "${1:-}" != "api" ]; then
+  echo "fake gh: unsupported subcommand: ${1:-}" >&2
+  exit 1
+fi
+shift
+method="GET"
+if [ "${1:-}" = "--method" ]; then
+  method="$2"
+  shift 2
+fi
+path="${1:-}"
+shift || true
+
+case "${path}" in
+  repos/*/commits/main)
+    cat "${FAKE_GH_MAIN_SHA_FILE}"
+    ;;
+  repos/*/issues/*/labels/*)
+    label="${path##*/}"
+    for missing in ${FAKE_GH_ABSENT_LABELS:-}; do
+      if [ "${label}" = "${missing}" ]; then
+        echo "fake gh: label not found: ${label}" >&2
+        exit 1
+      fi
+    done
+    echo "{}"
+    ;;
+  repos/*/issues/*/labels)
+    echo "[]"
+    ;;
+  repos/*/issues/*/comments)
+    echo "{}"
+    ;;
+  repos/*/issues/*)
+    issue_number="${path##*/}"
+    if [ "${issue_number}" = "${FAKE_GH_STATUS_ISSUE_NUMBER:-}" ] && [ "${method}" = "GET" ]; then
+      cat "${FAKE_GH_STATUS_ISSUE_FILE}"
+    else
+      found=1
+      for missing in ${FAKE_GH_MISSING_ISSUES:-}; do
+        if [ "${issue_number}" = "${missing}" ]; then
+          found=0
+        fi
+      done
+      if [ "${found}" -eq 0 ]; then
+        echo "fake gh: issue not found: ${issue_number}" >&2
+        exit 1
+      fi
+      echo "{\"number\": ${issue_number}}"
+    fi
+    ;;
+  repos/*/issues)
+    echo "{\"number\": 9999}"
+    ;;
+  *)
+    echo "fake gh: unhandled path: ${path} (method=${method})" >&2
+    exit 1
+    ;;
+esac
+"""
+
+HOST_TOOLS = ("bash", "cat", "git", "jq", "mktemp", "python3", "rm")
+
+HERMETIC_GIT = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+}
+IDENTITY = {
+    "GIT_AUTHOR_NAME": "dev",
+    "GIT_AUTHOR_EMAIL": "dev@example.com",
+    "GIT_COMMITTER_NAME": "dev",
+    "GIT_COMMITTER_EMAIL": "dev@example.com",
+}
+
+
+def _git(cwd: Path, *args: str) -> str:
+    env = {**rehearse_gate.without_untrusted_variables(os.environ), **HERMETIC_GIT}
+    for key, value in IDENTITY.items():
+        env.setdefault(key, value)
+    result = subprocess.run(
+        ["git", *args], cwd=cwd, check=False, capture_output=True, text=True, env=env
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {result.stderr}")
+    return result.stdout.strip()
+
+
+def _valid_proposal(**overrides: object) -> dict:
+    proposal = {
+        "schema_version": 1,
+        "evaluated_main_sha": MAIN_SHA,
+        "partial": False,
+        "partial_reason": None,
+        "reviewer_routing": [],
+        "gap_accounting": [],
+        "managed_issue_proposals": [],
+        "unresolved_items": [],
+    }
+    proposal.update(overrides)
+    return proposal
+
+
+class CoordinatorPostScriptTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp = Path(self._tmp.name)
+
+        self.target = tmp / "target-repo"
+        self.target.mkdir()
+        _git(self.target, "init", "-q", "-b", "main")
+        (self.target / "scripts").mkdir()
+        for name, src in (
+            ("validate_coordinator_proposal.py", VALIDATE_PROPOSAL),
+            ("coordinator_mutations.py", COORDINATOR_MUTATIONS),
+        ):
+            (self.target / "scripts" / name).write_text(
+                src.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+        (self.target / "README.md").write_text("placeholder\n", encoding="utf-8")
+        _git(self.target, "add", "-A")
+        _git(self.target, "commit", "-q", "-m", "initial")
+
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        snapshot_dir.mkdir()
+        self._write_snapshot(snapshot_dir)
+
+        self.output_dir = tmp / "output"
+        self.output_dir.mkdir()
+        self._write_proposal(_valid_proposal())
+
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        for tool in HOST_TOOLS:
+            (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
+        (bin_dir / "gh").write_text(FAKE_GH)
+        (bin_dir / "gh").chmod(0o755)
+
+        self.fixtures = tmp / "fixtures"
+        self.fixtures.mkdir()
+        self.gh_log = tmp / "gh.log"
+        self.gh_log.write_text("")
+        (self.fixtures / "main_sha").write_text(MAIN_SHA, encoding="utf-8")
+        self._write_status_issue(state="open")
+
+        self.env = {
+            **rehearse_gate.without_untrusted_variables(os.environ),
+            **IDENTITY,
+            **HERMETIC_GIT,
+            "PATH": str(bin_dir),
+            "REPO_DIR": str(self.target),
+            "GITHUB_REPOSITORY": REPO_SLUG,
+            "GH_TOKEN": "fake-write-token",
+            "FULLSEND_OUTPUT_DIR": str(self.output_dir),
+            "FULLSEND_COORDINATOR_STATUS_ISSUE": str(STATUS_ISSUE),
+            "FAKE_GH_LOG": str(self.gh_log),
+            "FAKE_GH_MAIN_SHA_FILE": str(self.fixtures / "main_sha"),
+            "FAKE_GH_STATUS_ISSUE_FILE": str(self.fixtures / "status_issue.json"),
+            "FAKE_GH_STATUS_ISSUE_NUMBER": str(STATUS_ISSUE),
+        }
+        for name in ("GITHUB_ACTIONS", "GITHUB_TOKEN"):
+            self.env.pop(name, None)
+
+    def _write_snapshot(
+        self,
+        snapshot_dir: Path,
+        main_sha: str = MAIN_SHA,
+        status_issue_number: int = STATUS_ISSUE,
+        open_issues: list[dict] | None = None,
+        open_pull_requests: list[dict] | None = None,
+        live_runs: list[dict] | None = None,
+    ) -> None:
+        (snapshot_dir / "snapshot.json").write_text(
+            json.dumps(
+                {
+                    "main_sha": main_sha,
+                    "status_issue_number": status_issue_number,
+                    "generated_at": "2026-01-01T00:00:00Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        (snapshot_dir / "open-issues.json").write_text(
+            json.dumps(open_issues or []), encoding="utf-8"
+        )
+        (snapshot_dir / "open-pull-requests.json").write_text(
+            json.dumps(open_pull_requests or []), encoding="utf-8"
+        )
+        (snapshot_dir / "live-runs.json").write_text(
+            json.dumps(live_runs or []), encoding="utf-8"
+        )
+        (snapshot_dir / "evidence-report.json").write_text("{}", encoding="utf-8")
+        (snapshot_dir / "review-comments.json").write_text("[]", encoding="utf-8")
+        (snapshot_dir / "state-digest.txt").write_text(
+            "sha256:" + "b" * 64, encoding="utf-8"
+        )
+
+    def _write_proposal(self, proposal: dict) -> None:
+        (self.output_dir / "agent-result.json").write_text(
+            json.dumps(proposal), encoding="utf-8"
+        )
+
+    def _write_status_issue(
+        self, state: str = "open", is_pull_request: bool = False
+    ) -> None:
+        payload: dict[str, object] = {
+            "number": STATUS_ISSUE,
+            "state": state,
+            "title": "status",
+        }
+        if is_pull_request:
+            payload["pull_request"] = {"url": "x"}
+        (self.fixtures / "status_issue.json").write_text(
+            json.dumps(payload), encoding="utf-8"
+        )
+
+    def _run(self, **extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [host_tool.require_host_binary("bash"), str(SCRIPT)],
+            cwd=self.target,
+            env={**self.env, **extra},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _gh_log_text(self) -> str:
+        return self.gh_log.read_text(encoding="utf-8")
+
+    # -- happy path -----------------------------------------------------
+
+    def test_empty_proposal_posts_only_the_status_comment(self) -> None:
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertIn(f"repos/{REPO_SLUG}/issues/{STATUS_ISSUE}/comments", log)
+        self.assertIn("protobot-coordinator:state-digest:sha256:" + "b" * 64, log)
+        # No issue was created or relabeled when the proposal is empty.
+        self.assertNotIn(f"POST repos/{REPO_SLUG}/issues ", log)
+
+    def test_create_action_posts_a_new_issue(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "Cover REQ-API-00009",
+                    "requirements": ["REQ-API-00009"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "grounded",
+                }
+            ]
+        )
+        self._write_proposal(proposal)
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertIn(f"POST repos/{REPO_SLUG}/issues ", log)
+        self.assertIn("REQ-API-00009", log)
+
+    # -- fail closed on schema/precondition errors ------------------------
+
+    def test_invalid_schema_fails_closed_with_zero_mutations(self) -> None:
+        self._write_proposal({"schema_version": 2})
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("schema validation", result.stderr)
+        log = self._gh_log_text()
+        # The status issue's own live re-verification (a read) is allowed;
+        # no mutating call may have happened.
+        self.assertNotIn("POST ", log)
+        self.assertNotIn("PATCH ", log)
+        self.assertNotIn("DELETE ", log)
+
+    def test_proposal_targeting_status_issue_fails_closed_with_zero_mutations(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "relabel",
+                    "issue": STATUS_ISSUE,
+                    "coordination_label": "needs-replan",
+                    "rationale": "should never be allowed",
+                }
+            ]
+        )
+        self._write_proposal(proposal)
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("precondition checks", result.stderr)
+        log = self._gh_log_text()
+        # The only calls made before precondition checking are the status
+        # issue's own live re-verification GET -- never a mutation.
+        self.assertNotIn("POST ", log)
+        self.assertNotIn("PATCH ", log)
+        self.assertNotIn("DELETE ", log)
+
+    def test_missing_proposal_file_fails_closed(self) -> None:
+        (self.output_dir / "agent-result.json").unlink()
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No coordinator proposal found", result.stderr)
+
+    def test_missing_token_fails_closed(self) -> None:
+        env = dict(self.env)
+        del env["GH_TOKEN"]
+        result = subprocess.run(
+            [host_tool.require_host_binary("bash"), str(SCRIPT)],
+            cwd=self.target,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("write-privileged GitHub token", result.stderr)
+
+    # -- status issue exclusion, re-verified live --------------------------
+
+    def test_closed_status_issue_fails_closed(self) -> None:
+        self._write_status_issue(state="closed")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not open", result.stderr)
+
+    def test_status_issue_that_is_a_pull_request_fails_closed(self) -> None:
+        self._write_status_issue(is_pull_request=True)
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pull request", result.stderr)
+
+    def test_malformed_status_issue_variable_fails_closed(self) -> None:
+        result = self._run(FULLSEND_COORDINATOR_STATUS_ISSUE="owner/other#9")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FULLSEND_COORDINATOR_STATUS_ISSUE", result.stderr)
+
+    # -- restricted to issues; never pull requests -------------------------
+
+    def test_gh_issue_api_rejects_a_pull_request_path(self) -> None:
+        """The restricted API helper refuses anything outside the issues allowlist."""
+        source = SCRIPT.read_text(encoding="utf-8")
+        match = re.search(r"gh_issue_api\(\) \{.*?\n\}\n", source, re.DOTALL)
+        self.assertIsNotNone(match, "could not find gh_issue_api() in the post-script")
+        harness = (
+            "#!/usr/bin/env bash\nset -euo pipefail\n"
+            + 'log_error() { echo "error: $*" >&2; }\n'
+            + match.group(0)
+            + '\ngh_issue_api "$@"\n'
+        )
+        harness_path = self.target / "harness.sh"
+        harness_path.write_text(harness, encoding="utf-8")
+        harness_path.chmod(0o755)
+        result = subprocess.run(
+            [
+                host_tool.require_host_binary("bash"),
+                str(harness_path),
+                "DELETE",
+                f"repos/{REPO_SLUG}/pulls/5",
+            ],
+            cwd=self.target,
+            env={**self.env, "PATH": self.env["PATH"]},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("issues allowlist", result.stderr)
+
+        allowed = subprocess.run(
+            [
+                host_tool.require_host_binary("bash"),
+                str(harness_path),
+                "POST",
+                f"repos/{REPO_SLUG}/issues/{STATUS_ISSUE}/comments",
+                "-f",
+                "body=hi",
+            ],
+            cwd=self.target,
+            env={**self.env, "PATH": self.env["PATH"]},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
+    # -- closure: main HEAD recheck and settled verification ---------------
+
+    def test_supersede_closes_when_settled_and_main_unchanged(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "old",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ],
+        )
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced by #43",
+                }
+            ]
+        )
+        self._write_proposal(proposal)
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertIn(f"PATCH repos/{REPO_SLUG}/issues/42 ", log)
+        self.assertIn("state=closed", log)
+        self.assertIn(f"repos/{REPO_SLUG}/issues/42/comments", log)
+        self.assertIn(MAIN_SHA, log)
+
+    def test_supersede_defers_when_main_advanced(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "old",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ],
+        )
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced by #43",
+                }
+            ]
+        )
+        self._write_proposal(proposal)
+        (self.fixtures / "main_sha").write_text("f" * 40, encoding="utf-8")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertNotIn(f"PATCH repos/{REPO_SLUG}/issues/42 ", log)
+        self.assertIn("main advanced", result.stdout)
+
+    def test_supersede_defers_when_replacement_issue_missing(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "old",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ],
+        )
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced by #43",
+                }
+            ]
+        )
+        self._write_proposal(proposal)
+        result = self._run(FAKE_GH_MISSING_ISSUES="43")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertNotIn(f"PATCH repos/{REPO_SLUG}/issues/42 ", log)
+        self.assertIn("does not exist", result.stderr)
+        # The relabel to 'superseded' still applies even though closure defers.
+        self.assertIn(f"repos/{REPO_SLUG}/issues/42/labels", log)
+
+
+if __name__ == "__main__":
+    unittest.main()

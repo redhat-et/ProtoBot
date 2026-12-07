@@ -343,6 +343,61 @@ lives in `scripts/verify_source_exclusions.py` so it can be unit tested
 without a GitHub API double, matching the existing split for
 `scripts/verify_harness_digest.py` and `scripts/verify_evidence_artifact.py`.
 
+## Coordinator post-processing
+
+`harness/protobot-coordinator.yaml` sets `post_script` to
+`scripts/post-protobot-coordinator.sh` (issue #369), implementing the trusted
+post-processing from docs/architecture.md "Repository-owned coordinator and
+Fullsend integration" and "Completion and closure". It runs at
+`privilege_levels.post_script: write` and, in order: verifies a
+write-privileged GitHub token and the staged proposal
+(`$FULLSEND_OUTPUT_DIR/agent-result.json`) and snapshot
+(`.fullsend-coordinator-snapshot/`) are present; re-verifies the coordinator
+status issue live, independent of what the pre-script already staged;
+validates the proposal against its strict schema
+(`scripts/validate_coordinator_proposal.py`), applying zero mutations on
+failure; runs the deterministic wrapper
+(`scripts/coordinator_mutations.py`) to check preconditions (status issue
+exclusion, requirement scope overlap, the queued-only rewrite rule) over the
+already-staged snapshot and build an ordered mutation plan, again applying
+zero mutations on any precondition failure; applies the plan's issue
+mutations through a GitHub API helper hard-restricted to issue endpoints,
+refusing any pull request write; and, for each closure candidate, re-verifies
+current main HEAD and every replacement issue live immediately before
+closing, deferring instead of closing on any mismatch, and posts a closure
+comment recording the evaluated commit, the evidence report link, and any
+reviewer adequacy links. It finishes by posting one status-issue summary
+comment carrying the `<!-- protobot-coordinator:state-digest:sha256:<hex> -->`
+marker the pre-script's early-exit check looks for ("Staged-state digest and
+early exit" above), closing that documented convention's loop. Pure,
+network-free validation and planning logic lives in
+`scripts/validate_coordinator_proposal.py` and
+`scripts/coordinator_mutations.py` so it can be unit tested without a GitHub
+API double; `scripts/test_post_protobot_coordinator.py` exercises the wrapper
+itself against a fake `gh` CLI, following the same pattern
+`scripts/test_pre_protobot_coordinator.py` uses for the sibling pre-script.
+
+One scope decision this script makes, where the architecture document leaves
+an implementation detail open, is documented here rather than in
+`docs/architecture.md` because it is process detail, not specification: the
+coordinator agent definition (`agents/protobot-coordinator.md`, "Non-goals")
+is planning-only and never proposes closing a managed issue for
+*completion* -- only `supersede` carries an implied closure, once its
+replacement issues exist. Full evidence-driven completion closure
+(docs/architecture.md, "Completion and closure": "A managed issue closes
+only when every still-active scoped requirement has adequate tests") needs
+each managed issue's scoped requirement IDs, which live in the issue body;
+the staged `open-issues.json` snapshot carries only
+`number, title, state, labels, pull_request`, not the body. This script
+therefore implements the closure *mechanics* (HEAD recheck, settled check,
+evaluated-SHA/evidence/reviewer-link comment) completely and applies them to
+the one case the current proposal schema and snapshot support end to end:
+`supersede`. Completion closure activates once a future change supplies
+per-issue requirement scope in the staged snapshot or proposal (see
+`scripts/coordinator_mutations.py`'s module docstring for the full
+rationale). Admission and dispatch (`assignment-active`, `ready-to-code`)
+remain out of scope for this script; they belong to #370.
+
 ## Version pin
 
 `FULLSEND_PRE_COMMIT_VERSION` in `scripts/lint.py` must equal the
@@ -376,9 +431,9 @@ in workflows or scripts.
 | Triage | Enforced for automatic paths. `TRIAGE_AUTO_CODE: off` stops promotion for every issue; the skip labels stop triage and keep promotion withheld. `/fs-triage` overrides the skip. | this configuration |
 | Backlog and prioritization | No in-repo guard. Project #35 auto-add cannot exclude a label, so the issue can reappear in the backlog. Treat it as non-delivery. | accepted limitation |
 | `ready-to-code` dispatch | Not enforced. A direct label or `/fs-code` has no guard. | #710 |
-| `assignment-active` | Not enforced. | #369 |
-| Source-issue closure | Not enforced. | #369 and #371 |
-| Managed-implementation-issue closure | Not enforced. | #369 and #371 |
+| `assignment-active` | `scripts/post-protobot-coordinator.sh` never applies it to any issue (dispatch is out of scope here) and refuses every mutation the status issue could be targeted by; the dispatch-time guard against ever labeling the status issue itself remains open. | #370 |
+| Source-issue closure | Not enforced; needs reviewer adequacy verification this script does not implement. | #371 |
+| Managed-implementation-issue closure | Partially enforced: `supersede` closure only, gated on live main-HEAD recheck, replacement-issue existence, and settled state (`scripts/post-protobot-coordinator.sh`, #369). Completion closure needs per-issue requirement scope the staged snapshot does not carry yet. | #371 |
 
 A human `/fs-triage` command overrides the skip labels. Do not run it on #705.
 The override can apply `triaged` or category labels, remove the skip labels, or
