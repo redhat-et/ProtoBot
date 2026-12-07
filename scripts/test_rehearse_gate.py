@@ -928,7 +928,7 @@ class CopyConfigurationTests(TemporaryDirectoryTestCase):
         # outside ``.claude`` must also survive: a predicate that
         # dropped the ``.claude`` parent check (excluding any
         # ``worktrees`` entry regardless of parent) would still pass
-        # without it.
+        # without that sibling directory.
         source = self.temporary_directory() / "source"
         source.mkdir()
         (source / ".worktrees" / "session1").mkdir(parents=True)
