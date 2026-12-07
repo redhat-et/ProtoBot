@@ -18,7 +18,12 @@ conditions, not on ``mergeable`` alone:
 
 ``mergeable`` reported as ``UNKNOWN`` or null means GitHub has not computed
 the value yet. The script takes no label or comment action for that pull
-request and leaves any existing ``merge-conflict`` label in place.
+request and leaves any existing ``merge-conflict`` label in place. The
+commits endpoint is read only when ``mergeable`` is ``MERGEABLE``, so a
+conflicting pull request stays actionable when that endpoint fails. The
+script also skips a pull request whose view reports any state other than
+``OPEN``, so a scan cannot relabel a pull request that closed after the
+list fetch.
 
 Comment posts are idempotent. The marker
 ``<!-- protobot:conflict-router:<head-sha>:<base-sha> -->`` ties a comment to
@@ -114,7 +119,7 @@ def _redact(text: str) -> str:
     return text
 
 
-PR_VIEW_FIELDS = "mergeable,headRefOid,baseRefOid,baseRefName,labels"
+PR_VIEW_FIELDS = "mergeable,headRefOid,baseRefOid,baseRefName,labels,state"
 
 
 def _gh_run(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -296,6 +301,9 @@ def _remove_label(repo: str, number: int, label: str) -> None:
 
 
 def _has_merge_commit(repo: str, number: int) -> bool:
+    # GitHub caps this endpoint at 250 commits. A pull request with more
+    # commits can hide a later merge commit. The CONFLICTING state and the
+    # wrapper's merge-commit refusal still cover the common cases.
     commits = _gh_json_array_stream(
         ["api", "--paginate", f"repos/{repo}/pulls/{number}/commits?per_page=100"]
     )
@@ -381,11 +389,14 @@ def _process_open_pull_request(
         )
         if not isinstance(detail, dict):
             raise GhError("pull request view is not a JSON object")
+        if detail.get("state") != "OPEN":
+            # The pull request closed after the list fetch. Take no action.
+            return
         if detail.get("mergeable") is None or detail.get("mergeable") == "UNKNOWN":
             # GitHub has not computed the value yet. Take no action.
             return
         mergeable, head_sha, base_sha, base_ref, labels = _parse_pr_detail(detail)
-        merge_commit = _has_merge_commit(repo, number)
+        merge_commit = mergeable == "MERGEABLE" and _has_merge_commit(repo, number)
         decision = _classify(mergeable, merge_commit)
         if decision == "action":
             labelled, commented = _process_actionable(

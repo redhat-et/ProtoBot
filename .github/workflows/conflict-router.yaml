@@ -12,8 +12,10 @@
 # runs code from the pull request.
 #
 # The workflow does not trigger on comments or labels, so the comment and
-# label writes from the router cannot start a loop. The concurrency group is
-# per event, so a closed cleanup is never cancelled by a scan.
+# label writes from the router cannot start a loop. Scans share one
+# concurrency group, so a newer scan cancels an older one and two scans
+# never post the same comment. A closed cleanup gets its own group and is
+# never cancelled.
 name: conflict-router
 
 on:  # yamllint disable-line rule:truthy
@@ -24,15 +26,22 @@ on:  # yamllint disable-line rule:truthy
   pull_request:
     types: [synchronize, closed]
 
+# Scans (push, schedule, synchronize) share one group with cancel-in-progress
+# true, so a newer scan supersedes an older one and both never post the same
+# comment. Each closed run gets its own group with cancel-in-progress false,
+# so the label cleanup always finishes and is never cancelled by a scan.
 concurrency:
-  group: conflict-router-${{ github.event_name }}-${{ github.event.action }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: >-
+    conflict-router-${{ github.event.action == 'closed'
+      && format('closed-{0}', github.event.pull_request.number)
+      || 'scan' }}
+  cancel-in-progress: ${{ github.event.action != 'closed' }}
 
 jobs:
   conflict-router:
-    # Fork pull requests run from the fork's copy with a token that cannot
-    # write here. Skip them; the schedule run covers their next state.
-    # The script also skips fork entries in the open pull request list.
+    # Fork pull requests are out of scope for this router: the workflow
+    # skips them for pull_request events, and the script skips any head
+    # repository that is not this repository during the scan.
     if: >-
       github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.id == github.repository_id

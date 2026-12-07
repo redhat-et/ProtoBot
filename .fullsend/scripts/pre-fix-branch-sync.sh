@@ -84,8 +84,10 @@ handoff_cap_value=3
 governed_paths_list=""
 
 # Print the governed path entries, one per line. Read the first line that
-# holds REVIEW_PROTECTED_PATHS: and take the value in the first pair of
-# double quotes. Return non-zero when the file or the key cannot be read.
+# holds REVIEW_PROTECTED_PATHS:. The key line must hold exactly one
+# double-quoted scalar, with an optional YAML anchor and an optional
+# trailing comment. Return non-zero when the file or the key cannot be
+# read.
 load_governed_paths() {
   local file raw key_line line value entry trimmed script_dir
   if [ -n "${REVIEW_PROTECTED_PATHS_FILE:-}" ]; then
@@ -114,15 +116,17 @@ load_governed_paths() {
         ;;
     esac
   done < "${file}"
-  case "${line}" in
-    *\"*\"*) ;;
-    *)
-      log_error "Cannot read REVIEW_PROTECTED_PATHS in ${file}; the conflict is treated as governed. Nothing was pushed."
-      return 1
-      ;;
-  esac
-  value="${line#*\"}"
-  value="${value%%\"*}"
+  # Accept exactly one double-quoted scalar, with an optional YAML anchor
+  # and an optional trailing comment. A flow sequence such as ["a", "b"]
+  # would otherwise parse as only the first element. The pattern lives in
+  # a variable because a raw quote inside [[ =~ ]] breaks tokenization.
+  local key_re='^REVIEW_PROTECTED_PATHS:[[:space:]]*(&[A-Za-z0-9_-]+[[:space:]]+)?"([^"]*)"[[:space:]]*(#.*)?$'
+  if [[ "${line}" =~ ${key_re} ]]; then
+    value="${BASH_REMATCH[2]}"
+  else
+    log_error "REVIEW_PROTECTED_PATHS in ${file} must be one double-quoted scalar with an optional anchor; the conflict is treated as governed. Nothing was pushed."
+    return 1
+  fi
   governed_paths_list=""
   local IFS=','
   local -a entries=()
@@ -330,6 +334,7 @@ restore_original_head() {
     echo "Restored ${pr_branch} to ${original_head}" >&2
   else
     log_error "Could not restore ${pr_branch} to ${original_head}; the checkout still holds the rebased history. Nothing was pushed."
+    return 1
   fi
 }
 
@@ -383,12 +388,41 @@ rebase_onto_base() {
       local conflict_list="${work_dir}/conflicts" diff_failed=false abort_failed=false abort_output=""
       local -a conflict_files=()
       local conflict_file joined="" governed_hits=""
-      if ! git_repo diff -z --name-only --diff-filter=U > "${conflict_list}"; then
+      if ! git_repo diff -z --no-renames --name-only --diff-filter=U > "${conflict_list}"; then
         diff_failed=true
       fi
       while IFS= read -r -d '' conflict_file; do
         conflict_files+=("${conflict_file}")
       done < "${conflict_list}"
+      # Git stops at the first conflicting commit. A later commit in the
+      # same rebase could still touch a governed path. Prove that no
+      # remaining commit does, while the rebase is still stopped.
+      local remaining_list="${work_dir}/remaining-paths" remaining_failed=false
+      local rebase_head="" original_tip="" found=false commit revlist=""
+      : > "${remaining_list}"
+      rebase_head="$(git_repo rev-parse --verify REBASE_HEAD 2>/dev/null || true)"
+      original_tip="$(git_repo rev-parse --verify "${pr_branch}" 2>/dev/null || true)"
+      if [ -z "${rebase_head}" ] || [ -z "${original_tip}" ]; then
+        remaining_failed=true
+      elif ! revlist="$(git_repo rev-list --reverse "${base_ref}..${original_tip}")"; then
+        remaining_failed=true
+      else
+        while IFS= read -r commit; do
+          [ -z "${commit}" ] && continue
+          if [ "${found}" = "true" ]; then
+            # --root covers a root commit; without it diff-tree prints nothing.
+            if ! git_repo diff-tree -r --root --no-renames --name-only --no-commit-id -z "${commit}" >> "${remaining_list}"; then
+              remaining_failed=true
+              break
+            fi
+          elif [ "${commit}" = "${rebase_head}" ]; then
+            found=true
+          fi
+        done <<< "${revlist}"
+        if [ "${found}" = "false" ]; then
+          remaining_failed=true
+        fi
+      fi
       if ! abort_output="$(git_repo rebase --abort 2>&1)"; then
         abort_failed=true
       fi
@@ -398,6 +432,10 @@ rebase_onto_base() {
       fi
       if [ "${diff_failed}" = "true" ] || [ "${#conflict_files[@]}" -eq 0 ]; then
         log_error "Cannot determine the conflicting files; the conflict is treated as governed. Nothing was pushed."
+        return 1
+      fi
+      if [ "${remaining_failed}" = "true" ]; then
+        log_error "Cannot determine the remaining commits of the rebase; the conflict is treated as governed. Nothing was pushed."
         return 1
       fi
       if ! load_governed_paths; then
@@ -413,8 +451,25 @@ rebase_onto_base() {
         log_error "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in governed paths: ${governed_hits}. Resolve the conflict by hand; nothing was pushed."
         return 1
       fi
+      if [ -s "${remaining_list}" ]; then
+        local remaining_hits="" remaining_path
+        while IFS= read -r -d '' remaining_path; do
+          [ -z "${remaining_path}" ] && continue
+          if is_governed "${remaining_path}"; then
+            remaining_hits="${remaining_hits}${remaining_hits:+, }${remaining_path}"
+          fi
+        done < "${remaining_list}"
+        if [ -n "${remaining_hits}" ]; then
+          log_error "A later commit in the rebase touches governed paths: ${remaining_hits}. Resolve the conflict by hand; nothing was pushed."
+          return 1
+        fi
+      fi
       handoff=true
-      echo "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in: ${joined}. The conflict is outside governed paths and is handed to the fix agent."
+      # Fold line breaks so a file name cannot start a second workflow
+      # command line.
+      local log_conflicts="${joined//$'\r'/ }"
+      log_conflicts="${log_conflicts//$'\n'/ }"
+      echo "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in: ${log_conflicts}. The conflict is outside governed paths and is handed to the fix agent."
       return 0
     else
       log_error "Rebasing ${pr_branch} onto origin/${base_branch} failed: ${rebase_output}. Nothing was pushed."
@@ -470,9 +525,10 @@ if [ "$(git_repo rev-parse --verify "${base_ref}")" != "${synced_base_sha}" ]; t
   fi
   if [ "${handoff}" = "true" ]; then
     # The second sync conflicted only in paths outside the governed set.
-    # Put the checkout back. Check the cap. Record the handoff. Do not run
-    # the upstream script again.
-    restore_original_head
+    # Put the checkout back first. A failed restore cannot record a handoff.
+    # Check the cap. Record the handoff. Do not run the upstream script
+    # again.
+    restore_original_head || exit 1
     if ! prepare_handoff; then
       exit 1
     fi

@@ -93,6 +93,18 @@ esac
 exec "${REAL_GIT}" "$@"
 """
 
+# Stands in for git on the conflict-read path: everything runs real git,
+# but `diff` succeeds with empty output. It simulates an unmerged set the
+# wrapper cannot read.
+FAKE_GIT_EMPTY_DIFF = """#!/usr/bin/env bash
+case " $* " in
+  *" diff "*)
+    exit 0
+    ;;
+esac
+exec "${REAL_GIT}" "$@"
+"""
+
 # Stands in for gh on the handoff path. State lives in $GH_STATE. Comments and
 # labels are stored one per line. The api --paginate read prints one line per
 # comment that carries the handoff marker.
@@ -367,6 +379,11 @@ class BranchSyncTests(unittest.TestCase):
         self._commit(self.other, name, f"main {name}\n")
         _git(self.other, "push", "-q", "origin", "main")
 
+    def _append_feature_commit(self, name: str, content: str) -> None:
+        """Append one more commit on top of the feature branch and push it."""
+        self._commit(self.target, name, content)
+        _git(self.target, "push", "-q", "origin", "feature")
+
     def _handoff_comments(self) -> list[str]:
         """Return the stored comment lines that carry the handoff marker."""
         path = self.gh_state / "comments"
@@ -480,6 +497,66 @@ class BranchSyncTests(unittest.TestCase):
         self.assertFalse(self.marker.exists(), "upstream script must not run")
         self.assertEqual(self._handoff_comments(), [])
         self.assertEqual(self._handoff_labels(), [])
+
+    def test_rename_of_governed_path_conflict_aborts_as_governed(self) -> None:
+        """A rename conflict that deletes a governed path aborts as governed."""
+        self._commit(self.other, "docs/guide.md", "guide base\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        scripts_dir = self.target / "scripts"
+        scripts_dir.mkdir()
+        _git(self.target, "mv", "docs/guide.md", "scripts/guide.md")
+        (self.target / "scripts" / "guide.md").write_text("feature version\n")
+        _git(self.target, "add", "scripts/guide.md")
+        _git(self.target, "commit", "-q", "-m", "rename and change guide.md")
+        _git(self.target, "push", "-q", "origin", "feature")
+        (self.other / "docs" / "guide.md").write_text("guide main version\n")
+        _git(self.other, "add", "docs/guide.md")
+        _git(self.other, "commit", "-q", "-m", "modify guide.md")
+        _git(self.other, "push", "-q", "origin", "main")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertIn("docs/guide.md", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_later_conflicting_commit_touches_a_governed_path(self) -> None:
+        """A governed path in a later rebase commit blocks the handoff."""
+        self._make_conflict("feature.txt")
+        self._append_feature_commit("docs/guide.md", "feature docs\n")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertIn("docs/guide.md", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_later_conflicting_commit_touches_only_non_governed_paths(self) -> None:
+        """A later commit outside governed paths still hands off."""
+        self._make_conflict("feature.txt")
+        self._append_feature_commit("other.txt", "other\n")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        comments = self._handoff_comments()
+        self.assertEqual(len(comments), 1)
+        self.assertIn("attempt 1 of 3", comments[0])
+        self.assertEqual(self._handoff_labels(), ["needs-human"])
 
     def test_non_governed_conflict_hands_off_to_the_fix_agent(self) -> None:
         """A conflict outside governed paths is handed to the fix agent."""
@@ -711,6 +788,62 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
         self.assertEqual(self._handoff_comments(), [])
         self.assertEqual(self._handoff_labels(), [])
+
+    def test_empty_conflict_set_fails_closed(self) -> None:
+        """An empty unmerged set cannot prove there is no governed path."""
+        self._make_conflict("feature.txt")
+        bin_dir = Path(self._tmp.name) / "bin"
+        (bin_dir / "git").unlink()
+        (bin_dir / "git").write_text(FAKE_GIT_EMPTY_DIFF)
+        (bin_dir / "git").chmod(0o755)
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(REAL_GIT=host_tool.require_host_binary("git"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot determine the conflicting files", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_flow_sequence_governed_paths_fails_closed(self) -> None:
+        """A flow sequence is not a scalar and is rejected."""
+        text = (REPO_ROOT / ".fullsend" / "harness" / "review.yaml").read_text()
+        new_lines = []
+        replaced = False
+        for line in text.splitlines(keepends=True):
+            if not replaced and line.lstrip().startswith("REVIEW_PROTECTED_PATHS:"):
+                new_lines.append(
+                    'REVIEW_PROTECTED_PATHS: [".claude/", "docs/", "AGENTS.md"]\n'
+                )
+                replaced = True
+            else:
+                new_lines.append(line)
+        self.assertTrue(replaced, "anchored REVIEW_PROTECTED_PATHS line not found")
+        review = Path(self._tmp.name) / "review.yaml"
+        review.write_text("".join(new_lines))
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(REVIEW_PROTECTED_PATHS_FILE=str(review))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("one double-quoted scalar", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_handoff_log_folds_line_breaks_in_file_names(self) -> None:
+        """A file name with a newline cannot start a second workflow command."""
+        self._make_conflict("evil\n::error::spoof.txt")
+        result = self._run(GITHUB_ACTIONS="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for line in result.stdout.splitlines():
+            self.assertFalse(line.startswith("::error::"), line)
+        self.assertEqual(len(self._handoff_comments()), 1)
+        self.assertEqual(self._handoff_labels(), ["needs-human"])
 
     def test_handoff_comment_omits_conflicting_file_names(self) -> None:
         """Untrusted file names stay out of the comment; they stay in the log."""

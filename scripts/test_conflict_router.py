@@ -233,10 +233,12 @@ class ConflictRouterTests(unittest.TestCase):
         base_sha: str = BASE_SHA,
         base_ref: str = "main",
         labels: tuple[str, ...] = (),
+        state: str = "OPEN",
     ) -> None:
         self._write_json(
             f"view_{number}.json",
             {
+                "state": state,
                 "mergeable": mergeable,
                 "headRefOid": head_sha,
                 "baseRefOid": base_sha,
@@ -487,6 +489,35 @@ class ConflictRouterTests(unittest.TestCase):
         create_calls = len(re.findall(r"^label create ", self._log(), re.MULTILINE))
         self.assertEqual(create_calls, 1)
 
+    def test_non_open_pull_request_gets_no_action(self) -> None:
+        """A view that reports a closed pull request gets no labels or comment."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="CONFLICTING", state="CLOSED")
+        self._commits(7, [_regular_commit()])
+        self._write_comments(7, [])
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--add-label", self._log())
+        self.assertNotIn("--remove-label", self._log())
+        self.assertEqual(self._comments(7), [])
+        self.assertEqual(self._labels(7), [])
+
+    def test_conflicting_pr_skips_commits_endpoint(self) -> None:
+        """CONFLICTING is actionable without the commits endpoint answering."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="CONFLICTING")
+        # No commits fixture: the commits call would fail.
+        self._write_comments(7, [])
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("pulls/7/commits", self._log())
+        self.assertEqual(sorted(self._labels(7)), ["merge-conflict", "needs-human"])
+        self.assertEqual(len(self._comments(7)), 1)
+
     def test_label_create_already_exists_is_tolerated(self) -> None:
         """Label creation that fails only because the label exists continues."""
         self._open_prs([self._pr_summary(7, "agent/7-fix")])
@@ -528,7 +559,7 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
             "pr view 7 --repo o/r"
-            " --json mergeable,headRefOid,baseRefOid,baseRefName,labels",
+            " --json mergeable,headRefOid,baseRefOid,baseRefName,labels,state",
             self._log(),
         )
 
@@ -647,12 +678,12 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertIn("python3 scripts/conflict_router.py", text)
         self.assertIn("runs-on: ubuntu-latest", text)
         self.assertIn("timeout-minutes: 10", text)
+        self.assertIn("github.event.action == 'closed'", text)
+        self.assertIn("format('closed-{0}', github.event.pull_request.number)", text)
+        self.assertIn("'scan'", text)
         self.assertIn(
-            "conflict-router-${{ github.event_name }}-${{ github.event.action }}",
-            text,
+            "cancel-in-progress: ${{ github.event.action != 'closed' }}", text
         )
-        self.assertIn("github.event.pull_request.number", text)
-        self.assertIn("cancel-in-progress: true", text)
         self.assertIn(
             "github.event.pull_request.head.repo.id == github.repository_id", text
         )

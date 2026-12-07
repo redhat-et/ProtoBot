@@ -66,13 +66,16 @@ publish the result with `--force-with-lease` on the fetched pull request branch
 tip. Issue #755 amends criterion 4 of issue #549. Criterion 4 now covers
 governed-path conflicts, and non-governed conflicts hand off to the sandbox
 fix agent. On a rebase conflict, the wrapper reads the governed set from
-`REVIEW_PROTECTED_PATHS` in `.fullsend/harness/review.yaml`. The default path
-is the review harness config, resolved as `../harness/review.yaml` from the
-script's directory. `REVIEW_PROTECTED_PATHS_FILE` overrides that path. A
-trailing `/` entry matches a directory prefix, and any other entry matches one
-exact path. If the wrapper cannot read the governed set on a conflict, it fails
-closed. It treats the conflict as governed, pushes nothing, and exits
-non-zero.
+`REVIEW_PROTECTED_PATHS` in `.fullsend/harness/review.yaml`. The
+`REVIEW_PROTECTED_PATHS` line must use one double-quoted scalar, with an
+optional YAML anchor and comment. The wrapper rejects any other form and fails
+closed. The default path is the review harness config, resolved as
+`../harness/review.yaml` from the script's directory.
+`REVIEW_PROTECTED_PATHS_FILE` overrides that path. A trailing `/` entry matches
+a directory prefix, and any other entry matches one exact path. If the wrapper
+cannot read the governed set, cannot determine the conflicting files, or cannot
+prove that the remaining commits avoid governed paths, it fails closed. It
+treats the conflict as governed, pushes nothing, and exits non-zero.
 
 A conflict that touches any governed path keeps criterion 4 of issue #549.
 The wrapper aborts the rebase, restores `HEAD`, pushes nothing, and fails the
@@ -85,11 +88,12 @@ handoff cap. It then runs the pinned upstream `pre-fix.sh` so the sandbox
 checkout has the base branch. After `pre-fix.sh` succeeds, the wrapper adds
 the `needs-human` label, posts one handoff comment, and exits 0. If the
 conflict occurs on the second rebase after `pre-fix.sh` moved
-`origin/<base>`, the wrapper checks the handoff cap. It then adds the
-`needs-human` label, posts one handoff comment, and exits 0 without a second
-`pre-fix.sh` run. The sandbox starts with `FIX_CONFLICT_UPDATE_STRATEGY:
-rebase`. The agent rebases and resolves the conflict, and the post-script
-publishes the result. No handoff creates a merge commit.
+`origin/<base>`, the wrapper aborts that rebase, restores `HEAD`, and checks
+the handoff cap. It then adds the `needs-human` label, posts one handoff
+comment, and exits 0 without a second `pre-fix.sh` run. The sandbox starts with
+`FIX_CONFLICT_UPDATE_STRATEGY: rebase`. The agent rebases and resolves the
+conflict, and the post-script publishes the result. No handoff creates a merge
+commit.
 
 The handoff cap is three attempts per pull request. One
 `<!-- protobot:fix-handoff -->` comment counts as one attempt. The wrapper
