@@ -156,6 +156,51 @@ class CheckSkillFileTests(unittest.TestCase):
         with self._required_terms(("triaging widgets", "gizmo")):
             self.assertEqual([], checker.check_skill_file("widget-triage", text))
 
+    def test_embedded_sub_words_do_not_satisfy_required_terms(self) -> None:
+        # A required term matching only as a substring of an unrelated
+        # longer word ('ready' inside 'already', 'stale' inside
+        # 'stalemate') must not satisfy the requirement (issue #803).
+        text = (
+            "---\n"
+            'name: "widget-triage"\n'
+            "description: Already dealing with a stalemate in widget triage.\n"
+            "---\n"
+            "body\n"
+        )
+        with self._required_terms(("ready", "stale")):
+            errors = checker.check_skill_file("widget-triage", text)
+        self.assertEqual(1, len(errors))
+        self.assertIn("ready", errors[0])
+        self.assertIn("stale", errors[0])
+
+    def test_cli_flag_prefix_and_phrase_terms_still_match(self) -> None:
+        # A term prefixed by CLI-flag dashes, a hyphenated term preceded
+        # by '--', and a multi-word phrase must all still match cleanly.
+        text = (
+            "---\n"
+            'name: "widget-triage"\n'
+            "description: Runs with --check, applies --force-with-lease, "
+            "and tracks project board.\n"
+            "---\n"
+            "body\n"
+        )
+        with self._required_terms(("--check", "force-with-lease", "project board")):
+            self.assertEqual([], checker.check_skill_file("widget-triage", text))
+
+    def test_plural_inflection_of_required_term_still_matches(self) -> None:
+        # A required term like 'dry-run' must still match a pluralized
+        # form in prose ('dry-runs'), as the real upgrade-fullsend skill
+        # uses.
+        text = (
+            "---\n"
+            'name: "widget-triage"\n'
+            "description: Supports dry-runs of the deploy.\n"
+            "---\n"
+            "body\n"
+        )
+        with self._required_terms(("dry-run",)):
+            self.assertEqual([], checker.check_skill_file("widget-triage", text))
+
     def test_non_shell_skills_pass_without_false_positives(self) -> None:
         # A prose-only skill declares an empty required-terms tuple: a
         # non-empty description with no operation terms must still pass.
