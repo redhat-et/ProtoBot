@@ -3551,6 +3551,135 @@ class BranchSyncPinTests(unittest.TestCase):
         fetch.assert_not_called()
 
 
+class CoordinatorGuardPinTests(unittest.TestCase):
+    """The coordinator guard's upstream pins agree with the harnesses and lock."""
+
+    TRIAGE = b"#!/usr/bin/env bash\necho triage\n"
+    CODE = b"#!/usr/bin/env bash\necho code\n"
+
+    def setUp(self) -> None:
+        """Create a repository root with two harnesses, a guard, and a lock."""
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        (self.root / ".fullsend" / "harness").mkdir(parents=True)
+        (self.root / ".fullsend" / "scripts").mkdir(parents=True)
+        self.triage_sha = hashlib.sha256(self.TRIAGE).hexdigest()
+        self.code_sha = hashlib.sha256(self.CODE).hexdigest()
+        self._write()
+
+    def _write(
+        self,
+        tag: str = "v1.2.3",
+        triage_sha: str | None = None,
+        code_sha: str | None = None,
+        locked_triage: str | None = None,
+        base_tag: str = "v1.2.3",
+    ) -> None:
+        """Write both harnesses at base_tag, the guard at tag, and the lock."""
+        triage_sha = triage_sha or self.triage_sha
+        code_sha = code_sha or self.code_sha
+        for role in ("triage", "code"):
+            (self.root / ".fullsend" / "harness" / f"{role}.yaml").write_text(
+                'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+                f'{base_tag}/harness/{role}.yaml#sha256={"a" * 64}"\n'
+            )
+        (self.root / ".fullsend" / "scripts" / "pre-coordinator-guard.sh").write_text(
+            f'UPSTREAM_TAG="{tag}"\nTRIAGE_SHA256="{triage_sha}"\n'
+            f'CODE_SHA256="{code_sha}"\n'
+        )
+        locked = {"triage": locked_triage or self.triage_sha, "code": self.code_sha}
+        lines = ["version: 1", "harnesses:"]
+        for role, digest in locked.items():
+            lines += [
+                f"  {role}:",
+                "    dependencies:",
+                "      - field: pre_script",
+                f"        sha256: {digest}",
+            ]
+        (self.root / ".fullsend" / "lock.yaml").write_text("\n".join(lines) + "\n")
+
+    def _fetch(self, url: str, _display: str) -> tuple[bytes | None, list[str]]:
+        """Serve the stub upstream script named by url."""
+        return (self.TRIAGE if url.endswith("pre-triage.sh") else self.CODE), []
+
+    def test_matching_pin_passes_offline(self) -> None:
+        """Matching tags and lock digests need no network."""
+        with patch.object(checker, "_fetch_pinned_content") as fetch:
+            self.assertEqual(checker.check_coordinator_guard_pin(self.root), [])
+        fetch.assert_not_called()
+
+    def test_missing_guard_is_not_checked(self) -> None:
+        """A repository without the guard has nothing to pin."""
+        (self.root / ".fullsend" / "scripts" / "pre-coordinator-guard.sh").unlink()
+        self.assertEqual(
+            checker.check_coordinator_guard_pin(self.root, online=True), []
+        )
+
+    def test_missing_pin_is_reported(self) -> None:
+        """A guard without all pins cannot be verified."""
+        (self.root / ".fullsend" / "scripts" / "pre-coordinator-guard.sh").write_text(
+            'UPSTREAM_TAG="v1.2.3"\n'
+        )
+        diagnostics = checker.check_coordinator_guard_pin(self.root)
+        self.assertIn("missing UPSTREAM_TAG or upstream SHA256", diagnostics[0])
+
+    def test_tag_mismatch_is_reported_for_each_harness(self) -> None:
+        """A guard tag that lags both harness base tags is two diagnostics."""
+        self._write(tag="v1.2.2")
+        diagnostics = checker.check_coordinator_guard_pin(self.root)
+        self.assertEqual(len(diagnostics), 2)
+        self.assertTrue(all("UPSTREAM_TAG v1.2.2 differs" in d for d in diagnostics))
+
+    def test_lock_digest_mismatch_is_reported_offline(self) -> None:
+        """A guard digest that differs from the locked pre_script is reported."""
+        self._write(locked_triage="d" * 64)
+        diagnostics = checker.check_coordinator_guard_pin(self.root)
+        self.assertEqual(len(diagnostics), 1)
+        self.assertIn("TRIAGE_SHA256", diagnostics[0])
+        self.assertIn("lock.yaml", diagnostics[0])
+
+    def test_online_hash_match_checks_both_upstream_urls(self) -> None:
+        """Both upstream scripts are fetched at the pinned tag and match."""
+        base = "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/scripts"
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fetch
+        ) as fetch:
+            self.assertEqual(
+                checker.check_coordinator_guard_pin(self.root, online=True), []
+            )
+        self.assertEqual(
+            [call.args[0] for call in fetch.call_args_list],
+            [
+                f"{base}/pre-triage.sh",
+                f"{base}/pre-code.sh",
+            ],
+        )
+
+    def test_online_stale_hash_is_reported(self) -> None:
+        """A stale digest for either script fails the online check."""
+        self._write(code_sha="c" * 64, locked_triage=None)
+        (self.root / ".fullsend" / "lock.yaml").write_text(
+            (self.root / ".fullsend" / "lock.yaml")
+            .read_text()
+            .replace(self.code_sha, "c" * 64)
+        )
+        with patch.object(checker, "_fetch_pinned_content", side_effect=self._fetch):
+            diagnostics = checker.check_coordinator_guard_pin(self.root, online=True)
+        self.assertEqual(len(diagnostics), 1)
+        self.assertIn("CODE_SHA256 mismatch for pre-code.sh", diagnostics[0])
+
+    def test_online_fetch_failure_is_reported(self) -> None:
+        """A failed download surfaces its diagnostic instead of passing."""
+        with patch.object(
+            checker, "_fetch_pinned_content", return_value=(None, ["fetch failed"])
+        ):
+            self.assertEqual(
+                checker.check_coordinator_guard_pin(self.root, online=True),
+                ["fetch failed", "fetch failed"],
+            )
+
+
 class StandaloneSandboxPinTests(unittest.TestCase):
     """The standalone harness sandbox pins agree with the pinned release."""
 

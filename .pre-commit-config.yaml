@@ -241,7 +241,7 @@ repos:
         additional_dependencies:
           - pyyaml==6.0.4
         pass_filenames: false
-        files: ^(\.fullsend/(agents/[^/]+\.md|config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/pre-fix-branch-sync\.sh)|validator/internal/taxonomy/taxonomy\.go)$
+        files: ^(\.fullsend/(agents/[^/]+\.md|config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/(pre-fix-branch-sync|pre-coordinator-guard)\.sh)|validator/internal/taxonomy/taxonomy\.go)$
       - id: test-harness-integrity
         name: test-harness-integrity
         entry: python -B scripts/test_check_harness_integrity.py

@@ -1,9 +1,11 @@
 ---
 # Lock entries pinning fullsend-ai/agents v0.58.0 base script fields:
 # top-level pre_script/post_script, validation_loop.script, overlay scripts,
-# and forge scripts (issue #646). `fix` overrides top-level pre_script locally
-# with a wrapper that runs the base script. These are single-file pins, which
-# Fullsend v0.58.0 supports alongside directory pins. Run
+# and forge scripts (issue #646). `fix`, `triage`, and `code` override
+# top-level pre_script locally with a script that runs the base script, so
+# their upstream pre_script pins stay: the wrappers download and verify the
+# same bytes (scripts/check_harness_integrity.py compares them). These are
+# single-file pins, which Fullsend v0.58.0 supports alongside directory pins. Run
 # `fullsend lock --all --update` with normal network access to replace this
 # file with a complete, tool-generated lock covering every remote dependency.
 # yamllint disable rule:line-length
@@ -97,7 +99,7 @@ harnesses:
               fetched_at: 2026-12-04T00:43:39Z
     triage:
         source: harness/triage.yaml
-        sha256: ca2f67dcdeb6a08a64cc793f178cd0a8a7234e5a7a7d194a8d40a19abf041759  # pragma: allowlist secret
+        sha256: c1f5bc617b91373e9ac85094e2bf7a69fb1def6d5c70d2352ca9955c05cd3c64  # pragma: allowlist secret
         resolved_at: 2026-12-04T16:18:52Z
         dependencies:
             - field: pre_script

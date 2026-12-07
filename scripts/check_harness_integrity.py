@@ -2152,6 +2152,115 @@ def check_branch_sync_pin(
     return []
 
 
+_GUARD_PIN_PATH = Path(".fullsend") / "scripts" / "pre-coordinator-guard.sh"
+# Guard kind -> (digest variable, upstream script) for each guarded harness.
+_GUARD_UPSTREAMS = {
+    "triage": ("TRIAGE_SHA256", "pre-triage.sh"),
+    "code": ("CODE_SHA256", "pre-code.sh"),
+}
+_UPSTREAM_SCRIPT_URL = (
+    "https://raw.githubusercontent.com/fullsend-ai/agents/{tag}/scripts/{name}"
+)
+
+
+def _locked_pre_script_sha256(lock_data: dict | None, role: str) -> str | None:
+    """Return the locked ``pre_script`` digest of one harness, if recorded."""
+    harnesses = (lock_data or {}).get("harnesses")
+    entry = harnesses.get(role) if isinstance(harnesses, dict) else None
+    dependencies = entry.get("dependencies") if isinstance(entry, dict) else None
+    for dependency in dependencies if isinstance(dependencies, list) else []:
+        if isinstance(dependency, dict) and dependency.get("field") == "pre_script":
+            digest = dependency.get("sha256")
+            return digest if isinstance(digest, str) else None
+    return None
+
+
+def _guard_tag_diagnostics(repo_root: Path, display_path: str, tag: str) -> list[str]:
+    """Compare the guard tag with the base tag of each guarded harness."""
+    diagnostics: list[str] = []
+    for role in _GUARD_UPSTREAMS:
+        harness = repo_root / HARNESS_DIRECTORY / f"{role}.yaml"
+        try:
+            pinned_base = load_pinned_base(harness, harness_root=harness.parent)
+        except HarnessIntegrityError as error:
+            diagnostics.append(f"{_display_path(harness)}: {error}")
+            continue
+        base_tag = _BASE_TAG.search(pinned_base.fetch_url) if pinned_base else None
+        if base_tag is None:
+            diagnostics.append(
+                f"{_display_path(harness)}: no pinned base tag to compare with"
+            )
+        elif base_tag.group("tag") != tag:
+            diagnostics.append(
+                f"{display_path}: UPSTREAM_TAG {tag} differs from the "
+                f"{_display_path(harness)} base tag {base_tag.group('tag')}"
+            )
+    return diagnostics
+
+
+def check_coordinator_guard_pin(
+    repo_root: Path = REPO_ROOT, online: bool = False
+) -> list[str]:
+    """Check the coordinator guard's upstream pins for triage and code.
+
+    Offline, ``UPSTREAM_TAG`` must equal the ``base:`` tag of ``triage.yaml``
+    and ``code.yaml``, and each digest must equal the ``pre_script`` digest in
+    ``.fullsend/lock.yaml``. Online, each digest must equal the digest of the
+    upstream script at that tag, because a stale digest passes every local
+    test and then fails every triage and code run.
+    """
+    guard = repo_root / _GUARD_PIN_PATH
+    if not guard.is_file():
+        return []
+    display_path = _display_path(guard)
+    content = guard.read_text(encoding="utf-8")
+    tag_match = _WRAPPER_TAG.search(content)
+    digests: dict[str, str] = {}
+    for role, (variable, _name) in _GUARD_UPSTREAMS.items():
+        found = re.search(
+            rf'^{variable}="(?P<sha256>[0-9a-f]{{64}})"', content, re.MULTILINE
+        )
+        if found is not None:
+            digests[role] = found.group("sha256")
+    if tag_match is None or len(digests) != len(_GUARD_UPSTREAMS):
+        return [f"{display_path}: missing UPSTREAM_TAG or upstream SHA256 pin"]
+    tag = tag_match.group("tag")
+
+    diagnostics = _guard_tag_diagnostics(repo_root, display_path, tag)
+    if diagnostics:
+        return diagnostics
+
+    try:
+        lock_data = load_lock_file(repo_root)
+    except LockFileError as error:
+        return [f"{display_path}: {error}"]
+    for role, digest in digests.items():
+        locked = _locked_pre_script_sha256(lock_data, role)
+        if locked is not None and locked != digest:
+            diagnostics.append(
+                f"{display_path}: {_GUARD_UPSTREAMS[role][0]} {digest} differs "
+                f"from the {role} pre_script digest {locked} in "
+                f"{LOCK_FILE_PATH.as_posix()}"
+            )
+    if diagnostics or not online:
+        return diagnostics
+
+    for role, (variable, name) in _GUARD_UPSTREAMS.items():
+        fetched, fetch_diagnostics = _fetch_pinned_content(
+            _UPSTREAM_SCRIPT_URL.format(tag=tag, name=name), display_path
+        )
+        if fetched is None:
+            diagnostics.extend(fetch_diagnostics)
+            continue
+        actual_sha256 = hashlib.sha256(fetched).hexdigest()
+        if actual_sha256 != digests[role]:
+            diagnostics.append(
+                f"{display_path}: {variable} mismatch for {name} at {tag} "
+                f"(expected {digests[role]}, got {actual_sha256})"
+            )
+    return diagnostics
+
+
 def _top_level_pin_entries(
     content: str, line_pattern: re.Pattern[str]
 ) -> list[tuple[int, str]]:
@@ -2635,6 +2744,7 @@ def main(argv: list[str] | None = None) -> int:
         lock_error=lock_error,
     )
     diagnostics.extend(check_branch_sync_pin(REPO_ROOT, online=online))
+    diagnostics.extend(check_coordinator_guard_pin(REPO_ROOT, online=online))
     diagnostics.extend(check_standalone_sandbox_pin(REPO_ROOT, online=online))
 
     agent_files = discover_agent_files(REPO_ROOT)

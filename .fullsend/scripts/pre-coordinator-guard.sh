@@ -14,8 +14,10 @@
 #
 # The issue is the status issue when its number equals
 # FULLSEND_COORDINATOR_STATUS_ISSUE (when the runner has it) or when it carries
-# the coordinator-status label. The guard fails closed: a failed label lookup,
-# or a CLI without the pre-script output protocol, stops the run.
+# the coordinator-status label. The guard fails closed: a label lookup that
+# still fails after bounded retries, or a CLI without the pre-script output
+# protocol when the guard must skip, stops the run.
+# LABEL_LOOKUP_DELAY (seconds, default 2) sets the pause between retries.
 #
 # UPSTREAM_TAG must equal the tag in the `base:` URL of harness/triage.yaml and
 # harness/code.yaml. When the tag changes, update both digests with:
@@ -28,6 +30,7 @@ UPSTREAM_BASE="https://raw.githubusercontent.com/fullsend-ai/agents/${UPSTREAM_T
 TRIAGE_SHA256="00f61f10b603c79a74eb2ca12c46e756d199dc171c576c2d9ac875c204f0b6bf" # pragma: allowlist secret
 CODE_SHA256="5beea3c51b08f7e8a8979d0ad5682fa4acca08e15573a9dad200fed613f0328d" # pragma: allowlist secret
 STATUS_LABEL="coordinator-status"
+LABEL_LOOKUP_ATTEMPTS=3
 
 log_error() {
   local message="$*"
@@ -67,10 +70,19 @@ if [ -n "${FULLSEND_COORDINATOR_STATUS_ISSUE:-}" ] \
   && [ "${number}" = "${FULLSEND_COORDINATOR_STATUS_ISSUE}" ]; then
   reason="issue ${number} is the coordinator status issue"
 else
-  if ! labels="$(gh api "repos/${repo}/issues/${number}/labels" --paginate --jq '.[].name')"; then
-    log_error "Could not read the labels of issue ${number}; refusing to run"
-    exit 1
-  fi
+  # The code harness had no label read before this guard, so a transient
+  # API error (rate limit, 5xx) retries a bounded number of times before the
+  # guard fails closed.
+  labels=""
+  attempt=1
+  until labels="$(gh api "repos/${repo}/issues/${number}/labels" --paginate --jq '.[].name')"; do
+    if [ "${attempt}" -ge "${LABEL_LOOKUP_ATTEMPTS}" ]; then
+      log_error "Could not read the labels of issue ${number} after ${attempt} attempts; refusing to run"
+      exit 1
+    fi
+    attempt=$((attempt + 1))
+    sleep "${LABEL_LOOKUP_DELAY:-2}"
+  done
   if grep -qxF "${STATUS_LABEL}" <<<"${labels}"; then
     reason="issue ${number} carries the ${STATUS_LABEL} label"
   fi
