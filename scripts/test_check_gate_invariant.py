@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 if __package__:
@@ -148,6 +149,20 @@ UNSUPPORTED_GLOB_KEYWORD_SCRIPT_SOURCE = (
     "def scan() -> list[Path]:\n"
     "    scripts_dir = Path(__file__).resolve().parent\n"
     '    return sorted(scripts_dir.glob("*.py", recursive=True))\n'
+)
+CASE_INSENSITIVE_MIXED_CASE_SCANNING_SCRIPT_SOURCE = (
+    "from __future__ import annotations\n"
+    "from pathlib import Path\n"
+    "def scan() -> list[Path]:\n"
+    "    scripts_dir = Path(__file__).resolve().parent\n"
+    '    return sorted(scripts_dir.glob("*.PY", case_sensitive=False))\n'
+)
+NON_CONSTANT_CASE_SENSITIVE_SCRIPT_SOURCE = (
+    "from __future__ import annotations\n"
+    "from pathlib import Path\n"
+    "def scan(ignore_case: bool) -> list[Path]:\n"
+    "    scripts_dir = Path(__file__).resolve().parent\n"
+    '    return sorted(scripts_dir.glob("*.py", case_sensitive=ignore_case))\n'
 )
 
 
@@ -1308,6 +1323,64 @@ class CheckConfigTests(unittest.TestCase):
 
         self.assertEqual([], self.run_checker().diagnostics)
 
+    def test_glob_method_case_insensitive_detects_unmatched_files(self) -> None:
+        """Detect a case-insensitive scan's match on a case-sensitive filesystem.
+
+        ``Path(__file__).parent.glob("*.PY", case_sensitive=False)``
+        reads ``helper.py`` on Linux at runtime even though ``*.PY``
+        does not match ``helper.py`` case-sensitively. Discarding
+        ``case_sensitive`` previously under-approximated this scan as
+        matching nothing, reporting no diagnostic for a hook that only
+        selects ``scripts/foo.py`` (issue #751).
+        """
+        self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
+        self.write_script(
+            "scripts/test_scanner.py",
+            CASE_INSENSITIVE_MIXED_CASE_SCANNING_SCRIPT_SOURCE,
+        )
+        self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/helper.py", diagnostics[0])
+
+    def test_glob_method_non_constant_case_sensitive_is_ignored(self) -> None:
+        """Ignore a Path.glob call whose case_sensitive value isn't a constant.
+
+        A non-constant ``case_sensitive`` value cannot be evaluated
+        statically, so the scan is unrecognized syntax, not guessed at,
+        the same as a computed pattern.
+        """
+        self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
+        self.write_script(
+            "scripts/test_scanner.py", NON_CONSTANT_CASE_SENSITIVE_SCRIPT_SOURCE
+        )
+        self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_case_insensitive_glob_fallback_matches_pre_3_12(self) -> None:
+        """The pre-3.12 fallback resolves the same files as native matching.
+
+        ``Path.glob`` only accepts its own ``case_sensitive`` parameter
+        on Python 3.12+; below that floor,
+        ``checker._case_insensitive_glob`` evaluates the match
+        directly so the result stays accurate (issue #751).
+        """
+        self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
+        self.write_script(
+            "scripts/test_scanner.py",
+            CASE_INSENSITIVE_MIXED_CASE_SCANNING_SCRIPT_SOURCE,
+        )
+        self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
+
+        with unittest.mock.patch.object(checker.sys, "version_info", (3, 11, 0)):
+            diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/helper.py", diagnostics[0])
+
     def test_trigger_precision_rejects_unimported_unrelated_script(self) -> None:
         """Reject a files: trigger naming a script the entry never imports."""
         self.write_config(
@@ -1561,7 +1634,7 @@ class RepositoryConfigTests(unittest.TestCase):
 
         scans = checker._scripts_scan_patterns(tree, "scripts/test_lint.py")
 
-        self.assertIn(("scripts", "*.py"), scans)
+        self.assertIn(("scripts", "*.py", True), scans)
 
 
 if __name__ == "__main__":
