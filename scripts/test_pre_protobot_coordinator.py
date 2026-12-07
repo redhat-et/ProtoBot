@@ -965,6 +965,102 @@ class CoordinatorPreflightTests(unittest.TestCase):
             ],
         )
 
+    def test_verified_source_exclusion_review_comment_is_staged(self) -> None:
+        """A checklist exclusion linking a review comment (#discussion_r) is staged."""
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#discussion_r4567\n"
+        )
+        self._write_json_fixture(
+            "linked_review_comment",
+            {
+                "id": 4567,
+                "body": "Confirmed: ASK-3 is excluded from this work.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "write"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            exclusions,
+            [
+                {
+                    "source_issue": 99,
+                    "pull_request": 12,
+                    "ask_id": "ASK-3",
+                    "ask_text": "Support bulk import",
+                    "link": f"https://github.com/{REPO_SLUG}/pull/12#discussion_r4567",
+                    "reviewer": "maintainer",
+                }
+            ],
+        )
+
+    def test_verified_source_exclusion_review_is_staged(self) -> None:
+        """A checklist exclusion linking a review (#pullrequestreview) is staged."""
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#pullrequestreview-4567\n"
+        )
+        self._write_json_fixture(
+            "linked_review",
+            {
+                "id": 4567,
+                "body": "Confirmed: ASK-3 is excluded from this work.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "admin"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            exclusions,
+            [
+                {
+                    "source_issue": 99,
+                    "pull_request": 12,
+                    "ask_id": "ASK-3",
+                    "ask_text": "Support bulk import",
+                    "link": f"https://github.com/{REPO_SLUG}/pull/12#pullrequestreview-4567",
+                    "reviewer": "maintainer",
+                }
+            ],
+        )
+
+    def test_exclusion_link_to_a_different_pull_request_is_not_staged(self) -> None:
+        """An exclusion link that points to a different pull request number is rejected."""
+        self._write_checklist_pr(
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/13#issuecomment-4567\n",
+            number=12,
+        )
+        self._write_json_fixture(
+            "linked_issue_comment",
+            {
+                "id": 4567,
+                "body": "Confirmed: ASK-3 is excluded.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "write"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(exclusions, [])
+
     def test_bot_reviewer_exclusion_is_not_staged(self) -> None:
         """A linked comment from a bot author is rejected, not staged."""
         self._write_checklist_pr(

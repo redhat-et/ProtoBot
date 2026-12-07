@@ -95,7 +95,7 @@ _LINK_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def classify_link(url: str) -> dict[str, Any] | None:
+def classify_link(url: str | None) -> dict[str, Any] | None:
     """Classify a GitHub permalink as a review comment, issue comment, or review.
 
     Returns ``None`` when *url* does not match any of the three recognized
@@ -119,7 +119,7 @@ def classify_link(url: str) -> dict[str, Any] | None:
     return None
 
 
-def parse_checklist_items(pr_body: str) -> list[dict[str, str]]:
+def parse_checklist_items(pr_body: str | None) -> list[dict[str, str]]:
     """Return the exclusion-linked source-ask checklist items in *pr_body*."""
     return [
         {
@@ -131,7 +131,7 @@ def parse_checklist_items(pr_body: str) -> list[dict[str, str]]:
     ]
 
 
-def parse_source_issue(pr_body: str) -> int | None:
+def parse_source_issue(pr_body: str | None) -> int | None:
     """Return the first closing/related source issue number in *pr_body*."""
     match = _SOURCE_ISSUE_RE.search(pr_body or "")
     return int(match.group("number")) if match else None
@@ -198,6 +198,10 @@ def verify_candidate(
         expected_repo,
     ):
         return False, "exclusion link does not point to this repository"
+    if candidate.get("pull_request") is None or candidate.get(
+        "link_number"
+    ) != candidate.get("pull_request"):
+        return False, "exclusion link does not point to the claiming pull request"
     comment_body = candidate.get("comment_body")
     if not comment_body:
         return False, "linked review or comment could not be fetched"

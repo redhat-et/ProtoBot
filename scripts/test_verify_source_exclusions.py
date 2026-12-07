@@ -89,7 +89,7 @@ class ClassifyLinkTests(unittest.TestCase):
 
     def test_empty_url_returns_none(self) -> None:
         self.assertIsNone(checker.classify_link(""))
-        self.assertIsNone(checker.classify_link(None))  # type: ignore[arg-type]
+        self.assertIsNone(checker.classify_link(None))
 
 
 class ParseChecklistItemsTests(unittest.TestCase):
@@ -124,7 +124,7 @@ class ParseChecklistItemsTests(unittest.TestCase):
 
     def test_empty_body(self) -> None:
         self.assertEqual(checker.parse_checklist_items(""), [])
-        self.assertEqual(checker.parse_checklist_items(None), [])  # type: ignore[arg-type]
+        self.assertEqual(checker.parse_checklist_items(None), [])
 
 
 class ParseSourceIssueTests(unittest.TestCase):
@@ -139,6 +139,7 @@ class ParseSourceIssueTests(unittest.TestCase):
 
     def test_no_reference_returns_none(self) -> None:
         self.assertIsNone(checker.parse_source_issue("No issue reference here."))
+        self.assertIsNone(checker.parse_source_issue(None))
 
 
 class DiscoverCandidatesTests(unittest.TestCase):
@@ -192,6 +193,18 @@ class VerifyCandidateTests(unittest.TestCase):
         ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
         self.assertFalse(ok)
         self.assertIn("does not point to this repository", reason)
+
+    def test_rejects_a_link_pointing_to_a_different_pull_request(self) -> None:
+        candidate = _verified_candidate(link_number=13, pull_request=12)
+        ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+        self.assertFalse(ok)
+        self.assertIn("does not point to the claiming pull request", reason)
+
+    def test_rejects_a_candidate_with_missing_pull_request_number(self) -> None:
+        candidate = _verified_candidate(pull_request=None)
+        ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+        self.assertFalse(ok)
+        self.assertIn("does not point to the claiming pull request", reason)
 
     def test_rejects_an_unfetchable_comment(self) -> None:
         candidate = _verified_candidate(comment_body=None)
@@ -247,7 +260,7 @@ class VerifyCandidatesTests(unittest.TestCase):
     def test_splits_accepted_and_rejected_with_expected_staged_fields(self) -> None:
         accepted = _verified_candidate()
         rejected = _verified_candidate(
-            author_type="Bot", pull_request=13, ask_id="ASK-4"
+            author_type="Bot", pull_request=13, link_number=13, ask_id="ASK-4"
         )
         verified, rejected_list = checker.verify_candidates(
             [accepted, rejected], OWNER, REPO

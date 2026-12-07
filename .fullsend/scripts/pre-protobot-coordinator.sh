@@ -23,16 +23,14 @@
 #      staged for sandbox upload (Appendix C, "Trusted state and credential
 #      boundary").
 #   6. Assembles a credential-free snapshot (evidence report, open issues,
-#      open pull requests, live runs, review comments) and exits early -- via
-#      the pre-script output protocol -- when its digest matches the last
+#      open pull requests, live runs, review comments, verified source-ask
+#      exclusions discovered from open pull request checklists; issue #733;
+#      docs/architecture.md "Source provenance"; .fullsend/README.md
+#      "Source-ask exclusion verification") and exits early -- via the
+#      pre-script output protocol -- when its digest matches the last
 #      one a state-mutating run recorded, so an unchanged run skips model
 #      inference (docs/architecture.md, "Repository-owned coordinator and
 #      Fullsend integration", item 4, and its Notes).
-#   7. Discovers each open pull request's source-ask checklist exclusion
-#      claims, fetches the linked review or comment and the linked author's
-#      repository permission, and stages only the claims that verify (issue
-#      #733; docs/architecture.md "Source provenance"; .fullsend/README.md
-#      "Source-ask exclusion verification").
 #
 # Documented scope decisions (see .fullsend/README.md "Coordinator
 # preflight" for the long form):
@@ -353,6 +351,7 @@ echo "Stripped persisted Git credentials from the staged checkout"
 #   - open-pull-requests.json: open PRs ([{number, title, state, head, base, draft}])
 #   - live-runs.json: in-progress/queued workflow runs ([{id, name, head_branch, head_sha, status, conclusion, workflow_id, created_at, updated_at, html_url}])
 #   - review-comments.json: pull request review comments with author identity ([{id, pull_request_number, pull_request_url, path, line, author, user, author_association, body, created_at, updated_at, html_url}])
+#   - source-exclusions.json: verified source-ask exclusion claims ([{source_issue, pull_request, ask_id, ask_text, link, reviewer}])
 #   - state-digest.txt: sha256 of material snapshot inputs (for early-exit detection)
 snapshot_dir="${target_repo}/.fullsend-coordinator-snapshot"
 rm -rf "${snapshot_dir}"
