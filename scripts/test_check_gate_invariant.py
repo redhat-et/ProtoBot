@@ -157,6 +157,13 @@ CASE_INSENSITIVE_MIXED_CASE_SCANNING_SCRIPT_SOURCE = (
     "    scripts_dir = Path(__file__).resolve().parent\n"
     '    return sorted(scripts_dir.glob("*.PY", case_sensitive=False))\n'
 )
+CASE_INSENSITIVE_RGLOB_MIXED_CASE_SCANNING_SCRIPT_SOURCE = (
+    "from __future__ import annotations\n"
+    "from pathlib import Path\n"
+    "def scan() -> list[Path]:\n"
+    "    scripts_dir = Path(__file__).resolve().parent\n"
+    '    return sorted(scripts_dir.rglob("*.PY", case_sensitive=False))\n'
+)
 NON_CONSTANT_CASE_SENSITIVE_SCRIPT_SOURCE = (
     "from __future__ import annotations\n"
     "from pathlib import Path\n"
@@ -1380,6 +1387,49 @@ class CheckConfigTests(unittest.TestCase):
 
         self.assertEqual(1, len(diagnostics))
         self.assertIn("scripts/helper.py", diagnostics[0])
+
+    def test_case_insensitive_rglob_fallback_matches_nested_pre_3_12(self) -> None:
+        """The pre-3.12 fallback resolves nested files in case-insensitive rglob.
+
+        ``rglob`` scans expand to a recursive ``**`` pattern. On
+        interpreters below Python 3.12, ``_case_insensitive_glob``
+        exercises its recursive traversal and case-insensitive matching
+        to detect files at depth > 0 (issue #751).
+        """
+        self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
+        self.write_script(
+            "scripts/test_scanner.py",
+            CASE_INSENSITIVE_RGLOB_MIXED_CASE_SCANNING_SCRIPT_SOURCE,
+        )
+        self.write_script("scripts/nested/Helper.py", STDLIB_SCRIPT_SOURCE)
+
+        with unittest.mock.patch.object(checker.sys, "version_info", (3, 11, 0)):
+            diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/nested/Helper.py", diagnostics[0])
+
+    def test_case_insensitive_glob_fallback_handles_symlink_cycle(self) -> None:
+        """The pre-3.12 fallback terminates on symlink cycles during ** expansion."""
+        nested = self.root / "scripts" / "nested"
+        nested.mkdir(parents=True, exist_ok=True)
+        try:
+            (nested / "loop").symlink_to(self.root / "scripts")
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks not supported on this platform")
+
+        self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
+        self.write_script(
+            "scripts/test_scanner.py",
+            CASE_INSENSITIVE_RGLOB_MIXED_CASE_SCANNING_SCRIPT_SOURCE,
+        )
+        self.write_script("scripts/nested/Helper.py", STDLIB_SCRIPT_SOURCE)
+
+        with unittest.mock.patch.object(checker.sys, "version_info", (3, 11, 0)):
+            diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/nested/Helper.py", diagnostics[0])
 
     def test_trigger_precision_rejects_unimported_unrelated_script(self) -> None:
         """Reject a files: trigger naming a script the entry never imports."""

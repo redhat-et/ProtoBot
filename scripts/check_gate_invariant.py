@@ -1398,7 +1398,8 @@ def _case_insensitive_glob(base: Path, pattern: str) -> list[Path]:
     *pattern* segment matches one path component via
     :func:`fnmatch.translate`, compiled case-insensitively, except a
     literal ``**`` segment, which matches zero or more components the
-    way ``Path.glob`` matches it.
+    way ``Path.glob`` matches it. Directories are resolved before
+    cycle-checking to guard against symlink loops during traversal.
     """
     candidates = [base]
     for segment in pattern.split("/"):
@@ -1408,9 +1409,13 @@ def _case_insensitive_glob(base: Path, pattern: str) -> list[Path]:
             stack = list(candidates)
             while stack:
                 current = stack.pop()
-                if current in seen:
+                try:
+                    identity = current.resolve() if current.is_dir() else current
+                except (OSError, RuntimeError):
+                    identity = current
+                if identity in seen:
                     continue
-                seen.add(current)
+                seen.add(identity)
                 expanded.append(current)
                 if current.is_dir():
                     try:
