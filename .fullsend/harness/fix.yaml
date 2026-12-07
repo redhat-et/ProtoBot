@@ -17,6 +17,18 @@ pre_script: scripts/pre-fix-branch-sync.sh
 env:
     runner:
         FIX_CONFLICT_UPDATE_STRATEGY: rebase
+        # Temporary mitigation for issue #548. The upstream fix-commit counter
+        # counts merge commits and commits copied from the base branch, so
+        # FIX_ITERATION is inflated. The upstream pre-script reads caps on the
+        # runner, and the fix agent reads this value in the sandbox, so both
+        # contexts carry it. The bot cap stays at the upstream default of 5.
+        # Remove this override when the upstream counter excludes merge
+        # commits and copied commits. Issue 9562 tracks the merge commits
+        # only. If either exclusion is still missing on 2027-03-01, review by
+        # that date whether to keep or remove the override:
+        # https://github.com/fullsend-ai/fullsend/issues/9562
+        ITERATION_CAP_HUMAN: "20"
     sandbox:
         TIMEOUT_SECONDS: "2700"
         FIX_CONFLICT_UPDATE_STRATEGY: rebase
+        ITERATION_CAP_HUMAN: "20"
