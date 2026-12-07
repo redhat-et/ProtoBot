@@ -170,7 +170,7 @@ NON_CONSTANT_CASE_SENSITIVE_SCRIPT_SOURCE = (
     "from pathlib import Path\n"
     "def scan(ignore_case: bool) -> list[Path]:\n"
     "    scripts_dir = Path(__file__).resolve().parent\n"
-    '    return sorted(scripts_dir.glob("*.py", case_sensitive=ignore_case))\n'
+    '    return sorted(scripts_dir.glob("*.PY", case_sensitive=ignore_case))\n'
 )
 
 
@@ -1364,17 +1364,22 @@ class CheckConfigTests(unittest.TestCase):
         false-positive source maintainer review on issue #792 flagged;
         the scan now falls back to evaluating the pattern
         case-sensitively instead, the same as an omitted keyword.
+        Scanning an uppercase pattern (``*.PY``) flags an uppercase-named
+        file without matching a lowercase-named file, verifying the fallback
+        defaults to case-sensitive rather than case-insensitive resolution.
         """
         self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
         self.write_script(
             "scripts/test_scanner.py", NON_CONSTANT_CASE_SENSITIVE_SCRIPT_SOURCE
         )
         self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
+        self.write_script("scripts/matched.PY", STDLIB_SCRIPT_SOURCE)
 
         diagnostics = self.run_checker().diagnostics
 
         self.assertEqual(1, len(diagnostics))
-        self.assertIn("scripts/helper.py", diagnostics[0])
+        self.assertIn("scripts/matched.PY", diagnostics[0])
+        self.assertNotIn("scripts/helper.py", diagnostics[0])
 
     def test_case_insensitive_glob_fallback_matches_pre_3_12(self) -> None:
         """The pre-3.12 fallback resolves the same files as native matching.
