@@ -6,3 +6,130 @@ run:
 
 linters:
   default: standard
+  enable:
+    - gocyclo
+  settings:
+    gocyclo:
+      min-complexity: 10
+  exclusions:
+    rules:
+      # Pre-existing complexity ratchet (issue #757): each
+      # function below predates gocyclo enforcement in this
+      # module. One rule per function keeps new or modified
+      # functions subject to the gocyclo check.
+      - path: '^internal/cli/cli\.go$'
+        linters:
+          - gocyclo
+        text: 'func `Run`'
+      - path: '^internal/cli/cli\.go$'
+        linters:
+          - gocyclo
+        text: 'func `parseArgs`'
+      - path: '^internal/cli/readme_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestReadmeCommandExamples`'
+      - path: '^internal/gitcmd/git_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `assertNoUnmanagedGitCommands`'
+      - path: '^internal/layout/reader\.go$'
+        linters:
+          - gocyclo
+        text: 'func `loadDir`'
+      - path: '^internal/layout/reader\.go$'
+        linters:
+          - gocyclo
+        text: 'func `loadEntry`'
+      - path: '^internal/layout/reader\.go$'
+        linters:
+          - gocyclo
+        text: 'func `decodeRecord`'
+      - path: '^internal/layout/reader\.go$'
+        linters:
+          - gocyclo
+        text: 'func `inspectNode`'
+      - path: '^internal/layout/reader_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestReadValidRecords`'
+      - path: '^internal/layout/reader_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestReadMalformedYAML`'
+      - path: '^internal/layout/reader_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestReadEntryWithControlCharRejected`'
+      - path: '^internal/layout/reader_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestReadFieldsMatchDecodedRecord`'
+      - path: '^internal/revision/revision\.go$'
+        linters:
+          - gocyclo
+        text: 'func `Read`'
+      - path: '^internal/revision/revision\.go$'
+        linters:
+          - gocyclo
+        text: 'func `materialize`'
+      - path: '^internal/specvalidation/basenames_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestValidateBasenames`'
+      - path: '^internal/specvalidation/basenames_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestValidateBasenamesAfterLayoutRead`'
+      - path: '^internal/specvalidation/identifiers\.go$'
+        linters:
+          - gocyclo
+        text: 'func `validateDeletion`'
+      - path: '^internal/specvalidation/identifiers\.go$'
+        linters:
+          - gocyclo
+        text: 'func `repairedBaseRequirements`'
+      - path: '^internal/specvalidation/identifiers_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestValidateRequirementIDs`'
+      - path: '^internal/specvalidation/identifiers_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestCompareBaseValidatesBaseIDs`'
+      - path: '^internal/specvalidation/relationships\.go$'
+        linters:
+          - gocyclo
+        text: 'func `stronglyConnectedComponents`'
+      - path: '^internal/specvalidation/relationships_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestValidateRelationshipAcyclicity`'
+      - path: '^internal/specvalidation/schema\.go$'
+        linters:
+          - gocyclo
+        text: 'func `validateRequirementSchema`'
+      - path: '^internal/specvalidation/schema_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestValidateRecordSchema`'
+      - path: '^internal/splitgatecli/cli_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestRunClassifiesPaths`'
+      - path: '^internal/testtags/testtags_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestCheckDirectorySymlinkUnexpectedFile`'
+      - path: '^internal/testutil/fixtures_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestValidRequirementDocumentDefaults`'
+      - path: '^internal/testutil/fixtures_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestValidRequirementDocumentOptions`'
+      - path: '^internal/testutil/fixtures_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestValidInterfaceDocumentDefaultsAndOptions`'
