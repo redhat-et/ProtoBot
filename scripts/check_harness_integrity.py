@@ -2120,6 +2120,32 @@ def _check_standalone_sandbox_pin_file(path: Path) -> list[str]:
     return diagnostics
 
 
+def _has_top_level_base(path: Path) -> bool:
+    """Return True when the harness file declares a top-level ``base:``.
+
+    A name-gated standalone harness that carries a top-level ``base:`` pin is
+    base-backed, not standalone; ``check_harness_file`` treats it that way.
+    The line scan mirrors ``parse_pinned_base_from_content`` (quoted keys
+    included, so they cannot bypass the exemption); the parseable-YAML check
+    catches equivalent spellings such as flow style or a merge key. A file
+    whose YAML cannot be parsed is still checked as standalone; the YAML
+    error itself is reported by ``check_harness_files``.
+    """
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        # Unreadable: keep the file in the standalone set so the read
+        # error is reported there.
+        return False
+    for line in content.splitlines():
+        if _BASE_KEY_CANDIDATE.match(line):
+            return True
+    try:
+        return bool(_parsed_yaml_has_base(content))
+    except HarnessIntegrityError:
+        return False
+
+
 def _harness_base_tags(repo_root: Path) -> set[str]:
     """Return the tags pinned by the other harnesses' base URLs.
 
@@ -2168,7 +2194,9 @@ def check_standalone_sandbox_pin(
     """Check standalone harness pins against the pinned upstream release.
 
     The pinned ``fullsend-ai/agents`` release is the source of truth, not
-    upstream ``DefaultSandboxImage``. Offline, this check verifies nothing and
+    upstream ``DefaultSandboxImage``. A name-gated harness that declares a
+    top-level ``base:`` pin is base-backed, not standalone, and is not
+    checked here. Offline, this check verifies nothing and
     makes no network call. Online, the standalone harness's ``image:`` digest
     must equal the digest declared by the upstream ``harness/<role>.yaml`` at
     the tag pinned in its ``policy:`` URL, and the ``policy:`` URL's
@@ -2184,6 +2212,7 @@ def check_standalone_sandbox_pin(
         path
         for path in discover_harness_files(repo_root)
         if _is_standalone_harness(path, harness_root=harness_root)
+        and not _has_top_level_base(path)
     ]
     if not standalone or not online:
         return []

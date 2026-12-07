@@ -3216,6 +3216,18 @@ class StandaloneSandboxPinTests(unittest.TestCase):
             )
         fetch.assert_not_called()
 
+    def test_base_backed_coordinator_is_not_checked_as_standalone(self) -> None:
+        """A name-gated harness with a top-level base: pin is base-backed."""
+        base_pin = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
+            f"harness/review.yaml#sha256={'b' * 64}"
+        )
+        self._write_standalone(f'base: "{base_pin}"\n')
+        with patch.object(checker, "_fetch_pinned_content") as fetch:
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual([], diagnostics)
+        fetch.assert_not_called()
+
     def test_missing_role_is_reported(self) -> None:
         """A standalone harness without a role cannot pin its release."""
         self._write_standalone(self._standalone_content(role=None))

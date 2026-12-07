@@ -487,6 +487,40 @@ class FullsendPinUpdaterTests(unittest.TestCase):
         self.assertIn(f"image: {_new_image_pin()}\r\n".encode(), written)
         self.assertIn(f'policy: "{_new_policy_url()}"\r\n'.encode(), written)
 
+    def test_bom_file_with_stale_image_pin_is_rewritten(self) -> None:
+        bom_body = (
+            "\ufeff"
+            f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{'d' * 64}\n"
+            "role: retro\n"
+            f'policy: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v0.58.0/policies/base.yaml#sha256={"f" * 64}"\n'
+        )
+        standalone_path = self._write_pin_fixture(bom_body)
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
+            )
+
+        self.assertEqual(0, result)
+        written_bytes = standalone_path.read_bytes()
+        # Strict decode: the rewrite must stay valid UTF-8.
+        written = written_bytes.decode("utf-8")
+        self.assertIn(f"image: {_new_image_pin()}\n", written)
+        self.assertIn(f'policy: "{_new_policy_url()}"\n', written)
+        self.assertNotIn("d" * 64, written)
+
     def test_unparseable_image_line_raises_update_error(self) -> None:
         self._write_pin_fixture(
             _stale_standalone_harness().replace(

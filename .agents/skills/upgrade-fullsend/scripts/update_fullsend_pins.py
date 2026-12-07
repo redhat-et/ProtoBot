@@ -295,7 +295,10 @@ def discover_targets(
 def read_utf8(path: Path) -> tuple[bytes, str]:
     original = path.read_bytes()
     try:
-        return original, original.decode("utf-8")
+        # Decode with utf-8-sig so a leading BOM does not hide the first
+        # line from the anchored (?m)^ patterns. This matches the checker,
+        # which also decodes with utf-8-sig. A rewrite drops the BOM.
+        return original, original.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise UpdateError(f"target is not valid UTF-8: {path}") from exc
 
