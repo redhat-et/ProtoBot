@@ -1356,3 +1356,41 @@ Affected files are `scripts/test_lint.py` and this record. No document under
 `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md` describes
 the `test-lint-wrapper` proof's scope, so no architecture document changes
 accompany this amendment.
+
+## Amendment (December 2026, #760)
+
+**[Amended December 2026, #760]**
+
+PR #746 merged the review fixes for issue #731 and closed it, so the
+"Amendment (December 2026, #731)" section above is now accepted
+history and is corrected here rather than rewritten in place. Two
+gaps remain in that section.
+
+First, review feedback on PR #746 added a module-level `COVERS`
+declaration to `scripts/test_pre_protobot_coordinator.py`
+(`COVERS = ("scripts/verify_evidence_artifact.py",)`) so that script's
+test hook stays a legitimate trigger under Rule 2 point 4. That file
+should have been listed alongside `scripts/check_gate_invariant.py`,
+`scripts/test_check_gate_invariant.py`, and `.pre-commit-config.yaml`
+in the #731 amendment's "Affected files" paragraph. It is an affected
+file of that amendment and is noted here for the historical record.
+
+Second, the #731 amendment's Rule 2 point 4 says `COVERS` "explicitly
+names scripts" a test exercises without importing them, but does not
+state that the declared names must be string literals. The parser,
+`_module_covers` in `scripts/check_gate_invariant.py`
+(`scripts/check_gate_invariant.py:1499-1504`), walks a module-level
+`COVERS` tuple, list, or set and collects only elements that are an
+`ast.Constant` holding a `str` value; it applies the same check to a
+bare (non-sequence) `COVERS` assignment. A computed value, such as
+`COVERS = (str(PATH),)`, parses to an `ast.Call` node rather than an
+`ast.Constant`, so `_module_covers` silently excludes it: the script
+stays untracked for Rule 2 with no diagnostic identifying why.
+`COVERS` entries must be written as string literals for the parser to
+recognize them.
+
+Affected files are `scripts/check_gate_invariant.py`,
+`scripts/test_pre_protobot_coordinator.py`, and this record. No
+document under `docs/architecture/`, `docs/architecture.md`, or
+`docs/vision.md` describes the gate invariant's hook triggers.
+Therefore, no architecture document changes accompany this amendment.
