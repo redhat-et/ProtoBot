@@ -67,11 +67,12 @@ tip. Issue #755 amends criterion 4 of issue #549. Criterion 4 now covers
 governed-path conflicts, and non-governed conflicts hand off to the sandbox
 fix agent. On a rebase conflict, the wrapper reads the governed set from
 `REVIEW_PROTECTED_PATHS` in `.fullsend/harness/review.yaml`. The default path
-is the review harness config beside the script. `REVIEW_PROTECTED_PATHS_FILE`
-overrides that path. A trailing `/` entry matches a directory prefix, and any
-other entry matches one exact path. If the wrapper cannot read the governed
-set on a conflict, it fails closed. It treats the conflict as governed, pushes
-nothing, and exits non-zero.
+is the review harness config, resolved as `../harness/review.yaml` from the
+script's directory. `REVIEW_PROTECTED_PATHS_FILE` overrides that path. A
+trailing `/` entry matches a directory prefix, and any other entry matches one
+exact path. If the wrapper cannot read the governed set on a conflict, it fails
+closed. It treats the conflict as governed, pushes nothing, and exits
+non-zero.
 
 A conflict that touches any governed path keeps criterion 4 of issue #549.
 The wrapper aborts the rebase, restores `HEAD`, pushes nothing, and fails the
@@ -133,9 +134,9 @@ When the `base:` tag in `harness/fix.yaml` changes, `upgrade-fullsend` updates
 for a manual `base:` edit. `scripts/test_pre_fix_branch_sync.py` fails
 when the tags differ. The rebase and push behavior needs one live `/fs-fix`
 run on a stale branch, which the local tests cannot cover. The live conflict
-trial is still pending. No conflicting `agent/*` pull request existed when
-this change landed (PR #821 became mergeable), so the local tests are the
-current evidence.
+trial is still pending. PR #685 is a same-repository candidate for the trial;
+confirm its merge state before the trial. Until that trial runs, the local
+tests are the current evidence.
 
 ## Merge-conflict router
 
@@ -145,11 +146,12 @@ current evidence.
 commit (`base.sha` for pull request events, or `github.sha` for other events)
 with `persist-credentials: false`, and runs `scripts/conflict_router.py`.
 
-The router checks open pull requests whose head branch starts with `agent/`.
-It acts when `mergeable` is `CONFLICTING` or when the branch holds a merge
-commit that is not in the base branch (the delayed "Update branch" case). When
-`mergeable` is `UNKNOWN` or `null`, the router takes no action and leaves any
-existing `merge-conflict` label in place.
+The router checks open pull requests whose head branch starts with `agent/`
+and whose head repository is this repository. It acts when `mergeable` is
+`CONFLICTING` or when the branch holds a merge commit that is not in the base
+branch (the delayed "Update branch" case). When `mergeable` is `UNKNOWN` or
+`null`, the router takes no action and leaves any existing `merge-conflict`
+label in place.
 
 For an actionable pull request, the router creates the `merge-conflict` label
 if it is missing and applies `merge-conflict` and `needs-human`. It does not
@@ -165,17 +167,21 @@ removes `merge-conflict` and keeps `needs-human`. On a `pull_request`
 `closed` event, the router removes `merge-conflict` from that pull request and
 skips the open pull request scan.
 
-The workflow skips fork pull requests when `head.repo.id` differs from
-`github.repository_id`, and uses `pull_request` instead of
-`pull_request_target`. Job permissions are `contents: read`,
-`pull-requests: write`, and `issues: write` with `GITHUB_TOKEN`. The workflow
-does not trigger on comments or labels, so its writes cannot start a loop.
+The workflow skips fork pull requests for `pull_request` events when
+`head.repo.id` differs from `github.repository_id`, and uses `pull_request`
+instead of `pull_request_target`. During the scan, the router also skips any
+pull request whose head repository is not this repository. Job permissions are
+`contents: read`, `pull-requests: write`, and `issues: write` with
+`GITHUB_TOKEN`. The workflow does not trigger on comments or labels, so its
+writes cannot start a loop.
 
 ### Conflict recovery instructions
 
-For a conflicting pull request, use the `rebase-pr` procedure. Do not post
-`/fs-fix ... rebase and resolve conflicts`. That instruction cannot succeed
-under this harness.
+For a conflicting pull request, use the `rebase-pr` procedure. Do not
+post `/fs-fix ... rebase and resolve conflicts` as the recovery
+instruction. A governed-path conflict stops the run before the agent
+starts, and a non-governed conflict needs no such instruction, because
+the handoff lets the agent reconcile the branch.
 
 Keep `/fs-fix rebase` for a stale but mergeable branch. If a fix run is
 already in flight on a conflicting pull request, the branch-sync handoff lets
@@ -216,8 +222,9 @@ sandbox value, and that `count-fix-commits.jq` excludes both commit classes.
 The override does not unblock a branch that is behind its base and holds a
 merge commit between the base and `HEAD`. The branch-sync pre-script refuses
 that branch before the cap check. Such a branch needs a manual rebase or
-merge. The merge-conflict router labels that pull request with `merge-conflict`
-and `needs-human`, so the pull request does not sit unmarked. After merge, one
+merge. The merge-conflict router labels an `agent/*` pull request in that
+state with `merge-conflict` and `needs-human`, so it does not sit unmarked.
+The router ignores a pull request on any other head branch. After merge, one
 human `/fs-fix` run with 10 to 19 counted commits must pass the cap check; this
 proves the raised cap. One bot-triggered run at iteration 6 must stop at the
 bot cap; this proves the bot cap. The local tests pin the configuration only.

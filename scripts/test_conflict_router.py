@@ -94,11 +94,6 @@ with open(path, "a", encoding="utf-8") as fh:
         n="${rest%%/comments*}"
         cat "${FAKE_GH_DIR}/comments_${n}.json"
         ;;
-      repos/*/pulls/*)
-        rest="${path#*/pulls/}"
-        n="${rest%%\?*}"
-        cat "${FAKE_GH_DIR}/pull_${n}.json"
-        ;;
       *)
         echo "fake gh: unhandled api path: ${path}" >&2
         exit 1
@@ -109,6 +104,12 @@ with open(path, "a", encoding="utf-8") as fh:
     shift
     sub="${1:-}"
     shift || true
+    if [ "$sub" = "view" ]; then
+      n="${1:-}"
+      shift || true
+      cat "${FAKE_GH_DIR}/view_${n}.json"
+      exit 0
+    fi
     if [ "$sub" != "edit" ]; then
       echo "fake gh: unsupported pr subcommand: ${sub}" >&2
       exit 1
@@ -212,11 +213,14 @@ class ConflictRouterTests(unittest.TestCase):
     def _open_prs(self, prs: list[dict]) -> None:
         self._write_json("pulls.json", prs)
 
-    def _pr_summary(self, number: int, ref: str) -> dict:
+    def _pr_summary(self, number: int, ref: str, head_repo: str | None = "o/r") -> dict:
+        head: dict = {"ref": ref, "sha": HEAD_SHA}
+        if head_repo is not None:
+            head["repo"] = {"full_name": head_repo}
         return {
             "number": number,
             "state": "open",
-            "head": {"ref": ref, "sha": HEAD_SHA},
+            "head": head,
             "base": {"ref": "main", "sha": BASE_SHA},
         }
 
@@ -231,12 +235,12 @@ class ConflictRouterTests(unittest.TestCase):
         labels: tuple[str, ...] = (),
     ) -> None:
         self._write_json(
-            f"pull_{number}.json",
+            f"view_{number}.json",
             {
-                "number": number,
                 "mergeable": mergeable,
-                "head": {"ref": f"agent/{number}", "sha": head_sha},
-                "base": {"ref": base_ref, "sha": base_sha},
+                "headRefOid": head_sha,
+                "baseRefOid": base_sha,
+                "baseRefName": base_ref,
                 "labels": [{"name": name} for name in labels],
             },
         )
@@ -512,6 +516,105 @@ class ConflictRouterTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
 
+    def test_script_calls_pr_view_with_expected_fields(self) -> None:
+        """The detail fetch uses `gh pr view` with the expected field list."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._write_comments(7, [])
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "pr view 7 --repo o/r"
+            " --json mergeable,headRefOid,baseRefOid,baseRefName,labels",
+            self._log(),
+        )
+
+    def test_closed_event_calls_pr_view_with_labels_only(self) -> None:
+        """The closed handler fetches only the `labels` field."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="MERGEABLE", labels=("merge-conflict",))
+        self._seed_labels(7, ("merge-conflict",))
+
+        result = self._run(
+            EVENT_NAME="pull_request", EVENT_ACTION="closed", EVENT_PR="7"
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("pr view 7 --repo o/r --json labels", self._log())
+
+    def test_null_mergeable_takes_no_action_and_keeps_label(self) -> None:
+        """`mergeable: null` leaves an existing label in place, posts nothing."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable=None, labels=("merge-conflict",))
+        self._write_comments(7, [])
+        self._seed_labels(7, ("merge-conflict",))
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("merge-conflict", self._labels(7))
+        self.assertNotIn("--remove-label", self._log())
+        self.assertNotIn("--add-label", self._log())
+        self.assertEqual(self._comments(7), [])
+
+    def test_router_never_applies_fullsend_no_fix(self) -> None:
+        """The router never applies the `fullsend-no-fix` label."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._write_comments(7, [])
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("fullsend-no-fix", self._labels(7))
+        self.assertNotIn("fullsend-no-fix", self._log())
+
+    def test_list_parses_concatenated_page_arrays(self) -> None:
+        """Two concatenated JSON arrays on the list endpoint parse fully."""
+        first = self._pr_summary(7, "agent/7-fix")
+        second = self._pr_summary(9, "agent/9-fix")
+        (self.fixtures / "pulls.json").write_text(
+            json.dumps([first]) + json.dumps([second]), encoding="utf-8"
+        )
+        self._detail(7, mergeable="CONFLICTING")
+        self._detail(9, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._commits(9, [_regular_commit()])
+        self._write_comments(7, [])
+        self._write_comments(9, [])
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("pr view 7", self._log())
+        self.assertIn("pr view 9", self._log())
+        self.assertIn("checked=2", result.stdout)
+
+    def test_fork_and_missing_repo_list_entries_are_skipped(self) -> None:
+        """Fork or repo-less list entries get no `pr view` call."""
+        self._open_prs(
+            [
+                self._pr_summary(7, "agent/7-fix"),
+                self._pr_summary(9, "agent/9-fix", head_repo="fork/r"),
+                self._pr_summary(11, "agent/11-fix", head_repo=None),
+            ]
+        )
+        self._detail(7, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._write_comments(7, [])
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("pr view 7", self._log())
+        self.assertNotIn("pr view 9", self._log())
+        self.assertNotIn("pr view 11", self._log())
+        self.assertIn("checked=1", result.stdout)
+
     # -- workflow content ----------------------------------------------------
 
     def test_workflow_content(self) -> None:
@@ -544,8 +647,16 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertIn("python3 scripts/conflict_router.py", text)
         self.assertIn("runs-on: ubuntu-latest", text)
         self.assertIn("timeout-minutes: 10", text)
-        self.assertIn("group: conflict-router", text)
+        self.assertIn(
+            "conflict-router-${{ github.event_name }}-${{ github.event.action }}",
+            text,
+        )
+        self.assertIn("github.event.pull_request.number", text)
         self.assertIn("cancel-in-progress: true", text)
+        self.assertIn(
+            "github.event.pull_request.head.repo.id == github.repository_id", text
+        )
+        self.assertIn("|| github.sha", text)
 
         for name in ("EVENT_NAME", "EVENT_ACTION", "EVENT_PR"):
             self.assertIn(f"{name}: ${{{{ github.event", text)

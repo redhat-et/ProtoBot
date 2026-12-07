@@ -79,8 +79,6 @@ git_repo() {
 # handed to the sandbox fix agent instead of stopping the run. The governed
 # set is the REVIEW_PROTECTED_PATHS list from the review harness config.
 handoff=false
-handoff_conflicts=""
-handoff_base_sha=""
 handoff_attempt=0
 handoff_cap_value=3
 governed_paths_list=""
@@ -89,8 +87,17 @@ governed_paths_list=""
 # holds REVIEW_PROTECTED_PATHS: and take the value in the first pair of
 # double quotes. Return non-zero when the file or the key cannot be read.
 load_governed_paths() {
-  local file raw key_line line value entry trimmed
-  file="${REVIEW_PROTECTED_PATHS_FILE:-$(dirname "${BASH_SOURCE[0]}")/../harness/review.yaml}"
+  local file raw key_line line value entry trimmed script_dir
+  if [ -n "${REVIEW_PROTECTED_PATHS_FILE:-}" ]; then
+    file="${REVIEW_PROTECTED_PATHS_FILE}"
+  else
+    # Resolve the script directory so a relative BASH_SOURCE works.
+    if ! script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; then
+      log_error "Cannot resolve the script directory; the conflict is treated as governed. Nothing was pushed."
+      return 1
+    fi
+    file="${script_dir}/../harness/review.yaml"
+  fi
   if [ ! -r "${file}" ]; then
     log_error "Cannot read the governed paths file ${file}; the conflict is treated as governed. Nothing was pushed."
     return 1
@@ -219,13 +226,19 @@ prepare_handoff() {
 # Record the handoff. Add the needs-human label first. Then post one comment
 # that carries the handoff marker.
 record_handoff() {
-  local base_sha="${handoff_base_sha:-$(git_repo rev-parse --verify "${base_ref}")}"
+  local base_sha
+  if ! base_sha="$(git_repo rev-parse --verify "${base_ref}")"; then
+    log_error "Cannot read ${base_ref}; nothing was pushed."
+    return 1
+  fi
   if ! gh_authed pr edit "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --add-label needs-human; then
     log_error "Could not add the needs-human label to PR ${PR_NUMBER}; nothing was pushed."
     return 1
   fi
+  # A file name can carry Markdown characters. Keep the names out of the
+  # bot-authored comment. They stay in the log message.
   local body
-  body="<!-- protobot:fix-handoff --> Fix handoff: attempt ${handoff_attempt} of ${handoff_cap_value}. The rebase onto ${base_sha} conflicts in these files: ${handoff_conflicts}. The conflict is outside governed paths. The sandbox fix agent reconciles the rebase. A human must review the result or rebase by hand with the rebase-pr procedure."
+  body="<!-- protobot:fix-handoff --> Fix handoff: attempt ${handoff_attempt} of ${handoff_cap_value}. The rebase onto ${base_sha} does not apply cleanly. The conflict is outside governed paths. The sandbox fix agent reconciles the rebase. A human must review the result or rebase by hand with the rebase-pr procedure."
   if ! gh_authed api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" -f body="${body}"; then
     log_error "Could not post the handoff comment on PR ${PR_NUMBER}; nothing was pushed."
     return 1
@@ -350,7 +363,7 @@ rebase_onto_base() {
     return 1
   fi
 
-  local identity_name identity_email rebase_status=0 rebase_output conflicts
+  local identity_name identity_email rebase_status=0 rebase_output
   identity_name="${GIT_COMMITTER_NAME:-$(git_repo config user.name || true)}"
   identity_email="${GIT_COMMITTER_EMAIL:-$(git_repo config user.email || true)}"
   # --reapply-cherry-picks keeps a commit whose patch the base already holds
@@ -363,27 +376,45 @@ rebase_onto_base() {
     # --git-path is relative to the checkout, so ask for an absolute path.
     if [ -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-merge)" ] \
       || [ -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-apply)" ]; then
-      conflicts="$(git_repo diff --name-only --diff-filter=U || true)"
-      git_repo rebase --abort || true
+      # Read the unmerged paths as NUL-delimited raw bytes. git quotes
+      # non-ASCII, quote, tab, and newline characters in the default format,
+      # which would hide a governed path from the prefix match. Keep the
+      # list in a file so the git exit status is known.
+      local conflict_list="${work_dir}/conflicts" diff_failed=false abort_failed=false abort_output=""
+      local -a conflict_files=()
+      local conflict_file joined="" governed_hits=""
+      if ! git_repo diff -z --name-only --diff-filter=U > "${conflict_list}"; then
+        diff_failed=true
+      fi
+      while IFS= read -r -d '' conflict_file; do
+        conflict_files+=("${conflict_file}")
+      done < "${conflict_list}"
+      if ! abort_output="$(git_repo rebase --abort 2>&1)"; then
+        abort_failed=true
+      fi
+      if [ "${abort_failed}" = "true" ]; then
+        log_error "Could not abort the rebase: ${abort_output}. The checkout may still hold a rebase state. Nothing was pushed."
+        return 1
+      fi
+      if [ "${diff_failed}" = "true" ] || [ "${#conflict_files[@]}" -eq 0 ]; then
+        log_error "Cannot determine the conflicting files; the conflict is treated as governed. Nothing was pushed."
+        return 1
+      fi
       if ! load_governed_paths; then
         return 1
       fi
-      local governed_hits="" conflict_file joined=""
-      while IFS= read -r conflict_file; do
-        [ -z "${conflict_file}" ] && continue
+      for conflict_file in "${conflict_files[@]}"; do
         joined="${joined}${joined:+, }${conflict_file}"
         if is_governed "${conflict_file}"; then
           governed_hits="${governed_hits}${governed_hits:+, }${conflict_file}"
         fi
-      done <<< "${conflicts}"
+      done
       if [ -n "${governed_hits}" ]; then
         log_error "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in governed paths: ${governed_hits}. Resolve the conflict by hand; nothing was pushed."
         return 1
       fi
       handoff=true
-      handoff_conflicts="${joined:-unknown files}"
-      handoff_base_sha="$(git_repo rev-parse --verify "${base_ref}")"
-      echo "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in: ${handoff_conflicts}. The conflict is outside governed paths and is handed to the fix agent."
+      echo "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in: ${joined}. The conflict is outside governed paths and is handed to the fix agent."
       return 0
     else
       log_error "Rebasing ${pr_branch} onto origin/${base_branch} failed: ${rebase_output}. Nothing was pushed."
@@ -439,8 +470,9 @@ if [ "$(git_repo rev-parse --verify "${base_ref}")" != "${synced_base_sha}" ]; t
   fi
   if [ "${handoff}" = "true" ]; then
     # The second sync conflicted only in paths outside the governed set.
-    # Check the cap. Record the handoff. Do not run the upstream script
-    # again.
+    # Put the checkout back. Check the cap. Record the handoff. Do not run
+    # the upstream script again.
+    restore_original_head
     if ! prepare_handoff; then
       exit 1
     fi

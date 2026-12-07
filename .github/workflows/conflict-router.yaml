@@ -12,8 +12,8 @@
 # runs code from the pull request.
 #
 # The workflow does not trigger on comments or labels, so the comment and
-# label writes from the router cannot start a loop. The concurrency group
-# cancels an in-progress run when a newer one starts.
+# label writes from the router cannot start a loop. The concurrency group is
+# per event, so a closed cleanup is never cancelled by a scan.
 name: conflict-router
 
 on:  # yamllint disable-line rule:truthy
@@ -25,13 +25,14 @@ on:  # yamllint disable-line rule:truthy
     types: [synchronize, closed]
 
 concurrency:
-  group: conflict-router
+  group: conflict-router-${{ github.event_name }}-${{ github.event.action }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   conflict-router:
     # Fork pull requests run from the fork's copy with a token that cannot
     # write here. Skip them; the schedule run covers their next state.
+    # The script also skips fork entries in the open pull request list.
     if: >-
       github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.id == github.repository_id

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Route conflicted agent pull requests to a human (issue #755).
 
-Every open pull request whose head branch starts with ``agent/`` gets a
-defined next step when it conflicts with its base branch. The script labels
-the pull request, posts one comment per (head SHA, base SHA) pair, and keeps
-the labels tidy when the pull request becomes mergeable again. A human then
-rebases the pull request with the ``rebase-pr`` procedure.
+Every open pull request whose head branch starts with ``agent/`` and whose
+head repository is this repository gets a defined next step when it conflicts
+with its base branch. The script labels the pull request, posts one comment
+per (head SHA, base SHA) pair, and keeps the labels tidy when the pull
+request becomes mergeable again. A human then rebases the pull request with
+the ``rebase-pr`` procedure.
 
 GitHub computes ``mergeable`` asynchronously, and an "Update branch" merge
 commit can leave an agent branch that still merges cleanly but holds a merge
@@ -50,8 +51,11 @@ Environment inputs:
     Pull request number for a ``pull_request`` event. Optional.
 
 The script uses only the ``gh`` CLI and the Python standard library. It
-parses JSON in Python. ``gh api --paginate`` emits one JSON array per page,
-concatenated, and the parser accepts that stream.
+parses JSON in Python. Individual pull requests are read with
+``gh pr view --json``; ``mergeable``, ``headRefOid``, ``baseRefOid``,
+``baseRefName``, and ``labels`` come from that command. ``gh api --paginate``
+emits one JSON array per page, concatenated, and the parser accepts that
+stream.
 """
 
 from __future__ import annotations
@@ -110,17 +114,25 @@ def _redact(text: str) -> str:
     return text
 
 
-def _gh(args: list[str]) -> str:
-    """Run ``gh`` with *args* and return stdout.
+PR_VIEW_FIELDS = "mergeable,headRefOid,baseRefOid,baseRefName,labels"
 
-    Raise ``GhError`` with the redacted stderr on failure.
-    """
-    proc = subprocess.run(
+
+def _gh_run(args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Run ``gh`` with *args* and return the completed process."""
+    return subprocess.run(
         ["gh", *args],
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def _gh(args: list[str]) -> str:
+    """Run ``gh`` with *args* and return stdout.
+
+    Raise ``GhError`` with the redacted stderr on failure.
+    """
+    proc = _gh_run(args)
     if proc.returncode != 0:
         command = _redact(" ".join(["gh", *args]))
         message = _redact(proc.stderr).strip()
@@ -171,13 +183,35 @@ def _label_names(detail: object) -> list[str]:
     return names
 
 
-def _pull_request_field(detail: object, field: str) -> object:
+def _parse_pr_detail(detail: object) -> tuple[object, str, str, str | None, list[str]]:
+    """Validate a ``gh pr view`` payload and return the parsed fields.
+
+    Return ``(mergeable, head_sha, base_sha, base_ref, labels)``. A base ref
+    that fails the ref-name check is omitted; the base SHA is always kept.
+    Raise ``GhError`` when the payload is unusable.
+    """
     if not isinstance(detail, dict):
-        raise GhError("pull request detail is not a JSON object")
-    try:
-        return detail[field]
-    except KeyError as exc:
-        raise GhError(f"pull request detail has no '{field}'") from exc
+        raise GhError("pull request view is not a JSON object")
+    mergeable = detail.get("mergeable")
+    head_sha = _validate_sha(detail.get("headRefOid"), "head sha")
+    base_sha = _validate_sha(detail.get("baseRefOid"), "base sha")
+    base_ref_raw = detail.get("baseRefName")
+    if not isinstance(base_ref_raw, str) or not base_ref_raw:
+        raise GhError("pull request view has no 'baseRefName'")
+    # A ref name can break Markdown or mention users. Omit anything that
+    # is not a plain ref; the base SHA is enough for the comment.
+    base_ref = base_ref_raw if BASE_REF_RE.fullmatch(base_ref_raw) else None
+    labels = _label_names(detail)
+    return mergeable, head_sha, base_sha, base_ref, labels
+
+
+def _classify(mergeable: object, merge_commit: bool) -> str:
+    """Classify the merge state. Return ``action``, ``clean``, or ``unknown``."""
+    if mergeable == "CONFLICTING" or merge_commit:
+        return "action"
+    if mergeable == "MERGEABLE":
+        return "clean"
+    return "unknown"
 
 
 def _validate_sha(value: object, name: str) -> str:
@@ -243,12 +277,7 @@ def _ensure_merge_conflict_label(repo: str) -> None:
         "--description",
         MERGE_CONFLICT_DESCRIPTION,
     ]
-    proc = subprocess.run(
-        ["gh", *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    proc = _gh_run(args)
     if proc.returncode == 0:
         return
     stderr = _redact(proc.stderr)
@@ -347,36 +376,25 @@ def _process_open_pull_request(
         if not isinstance(number, int):
             raise GhError("open pull request entry has no integer 'number'")
         summary.checked += 1
-        detail = _gh_json(["api", f"repos/{repo}/pulls/{number}"])
-        labels = _label_names(detail)
-        mergeable = detail.get("mergeable") if isinstance(detail, dict) else None
-        if mergeable is None or mergeable == "UNKNOWN":
+        detail = _gh_json(
+            ["pr", "view", str(number), "--repo", repo, "--json", PR_VIEW_FIELDS]
+        )
+        if not isinstance(detail, dict):
+            raise GhError("pull request view is not a JSON object")
+        if detail.get("mergeable") is None or detail.get("mergeable") == "UNKNOWN":
             # GitHub has not computed the value yet. Take no action.
             return
-        head = _pull_request_field(detail, "head")
-        if not isinstance(head, dict):
-            raise GhError("pull request head is not a JSON object")
-        head_sha = _validate_sha(head.get("sha"), "head sha")
-        base = _pull_request_field(detail, "base")
-        if not isinstance(base, dict):
-            raise GhError("pull request base is not a JSON object")
-        base_sha = _validate_sha(base.get("sha"), "base sha")
-        base_ref_raw = base.get("ref")
-        if not isinstance(base_ref_raw, str) or not base_ref_raw:
-            raise GhError("pull request base has no 'ref'")
-        # A ref name can break Markdown or mention users. Omit anything that
-        # is not a plain ref; the base SHA is enough for the comment.
-        base_ref = base_ref_raw if BASE_REF_RE.fullmatch(base_ref_raw) else None
+        mergeable, head_sha, base_sha, base_ref, labels = _parse_pr_detail(detail)
         merge_commit = _has_merge_commit(repo, number)
-        conflicting = mergeable == "CONFLICTING"
-        if conflicting or merge_commit:
+        decision = _classify(mergeable, merge_commit)
+        if decision == "action":
             labelled, commented = _process_actionable(
                 repo,
                 number,
                 head_sha,
                 base_ref,
                 base_sha,
-                conflicting,
+                mergeable == "CONFLICTING",
                 merge_commit,
                 set(labels),
                 labels_ensurer,
@@ -384,7 +402,7 @@ def _process_open_pull_request(
             summary.labelled += int(labelled)
             summary.commented += int(commented)
             return
-        if mergeable == "MERGEABLE" and MERGE_CONFLICT_LABEL in labels:
+        if decision == "clean" and MERGE_CONFLICT_LABEL in labels:
             _remove_label(repo, number, MERGE_CONFLICT_LABEL)
             summary.unlabelled += 1
     except GhError as exc:
@@ -399,8 +417,17 @@ def _scan_open_pull_requests(repo: str, summary: _Summary) -> None:
     for pr in prs:
         head = pr.get("head") if isinstance(pr, dict) else None
         ref = head.get("ref") if isinstance(head, dict) else None
+        head_repo = head.get("repo") if isinstance(head, dict) else None
+        head_full_name = (
+            head_repo.get("full_name") if isinstance(head_repo, dict) else None
+        )
         if not isinstance(ref, str) or not ref.startswith("agent/"):
             # Not an agent branch. Ignore.
+            continue
+        # Skip fork pull requests. A missing head repository skips too.
+        if not isinstance(head_full_name, str):
+            continue
+        if head_full_name.lower() != repo.lower():
             continue
         _process_open_pull_request(repo, summary, pr, labels_ensurer)
 
@@ -410,7 +437,7 @@ def _handle_closed_pull_request(repo: str, summary: _Summary, number_raw: str) -
         raise GhError("EVENT_PR is not a plain pull request number")
     number = int(number_raw)
     summary.checked += 1
-    detail = _gh_json(["api", f"repos/{repo}/pulls/{number}"])
+    detail = _gh_json(["pr", "view", str(number), "--repo", repo, "--json", "labels"])
     labels = _label_names(detail)
     if MERGE_CONFLICT_LABEL in labels:
         _remove_label(repo, number, MERGE_CONFLICT_LABEL)

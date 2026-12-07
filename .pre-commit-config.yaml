@@ -432,7 +432,7 @@ repos:
         entry: python3 scripts/test_pre_fix_branch_sync.py
         language: system
         pass_filenames: false
-        files: ^(\.fullsend/scripts/pre-fix-branch-sync\.sh|\.fullsend/harness/fix\.yaml|scripts/host_tool\.py|scripts/test_pre_fix_branch_sync\.py)$
+        files: ^(\.fullsend/(scripts/pre-fix-branch-sync\.sh|harness/(fix|review)\.yaml)|scripts/host_tool\.py|scripts/test_pre_fix_branch_sync\.py)$
       - id: test-conflict-router
         name: test-conflict-router
         entry: python3 scripts/test_conflict_router.py

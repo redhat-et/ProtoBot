@@ -68,6 +68,31 @@ esac
 exec "${REAL_GIT}" "$@"
 """
 
+# Stands in for git on the conflict-read path: everything runs real git
+# except `diff`, which fails. It simulates an unreadable unmerged path set.
+FAKE_GIT_DIFF_FAIL = """#!/usr/bin/env bash
+case " $* " in
+  *" diff "*)
+    echo "simulated diff failure" >&2
+    exit 2
+    ;;
+esac
+exec "${REAL_GIT}" "$@"
+"""
+
+# Stands in for git on the rebase-abort path: everything runs real git
+# except `rebase --abort`, which fails. It simulates an abort the wrapper
+# cannot complete.
+FAKE_GIT_ABORT_FAIL = """#!/usr/bin/env bash
+case " $* " in
+  *" rebase --abort "*)
+    echo "simulated abort failure" >&2
+    exit 2
+    ;;
+esac
+exec "${REAL_GIT}" "$@"
+"""
+
 # Stands in for gh on the handoff path. State lives in $GH_STATE. Comments and
 # labels are stored one per line. The api --paginate read prints one line per
 # comment that carries the handoff marker.
@@ -472,7 +497,6 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(len(comments), 1)
         self.assertIn("attempt 1 of 3", comments[0])
         self.assertIn(base_sha, comments[0])
-        self.assertIn("feature.txt", comments[0])
         self.assertIn("rebase-pr", comments[0])
         self.assertEqual(
             _git(self.target, "rev-list", "--merges", "origin/main..origin/feature"), ""
@@ -538,8 +562,12 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
         self.assertNotIn("dummy-token", result.stdout + result.stderr)
 
-    def test_default_governed_paths_file_resolves_next_to_the_wrapper(self) -> None:
-        """Without the override, the wrapper reads ../harness/review.yaml."""
+    def _stage_default_layout(self) -> Path:
+        """Stage the .fullsend/scripts + .fullsend/harness layout.
+
+        Return the staged wrapper path. The staged copy carries the same
+        pinned-upstream substitution as self.wrapper.
+        """
         layout = Path(self._tmp.name) / ".fullsend"
         scripts_dir = layout / "scripts"
         harness_dir = layout / "harness"
@@ -553,14 +581,36 @@ class BranchSyncTests(unittest.TestCase):
         )
         default_wrapper = scripts_dir / "wrapper.sh"
         default_wrapper.write_text(staged.read_text())
-        self.wrapper = default_wrapper
+        return default_wrapper
+
+    def test_default_governed_paths_file_resolves_next_to_the_wrapper(self) -> None:
+        """Without the override, the wrapper reads ../harness/review.yaml."""
+        self.wrapper = self._stage_default_layout()
         self.env.pop("REVIEW_PROTECTED_PATHS_FILE")
         self._make_conflict("feature.txt")
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         comments = self._handoff_comments()
         self.assertEqual(len(comments), 1)
-        self.assertIn("feature.txt", comments[0])
+        self.assertIn("rebase-pr", comments[0])
+
+    def test_default_governed_paths_file_resolves_with_relative_script_path(
+        self,
+    ) -> None:
+        """The default resolution works when bash gets a relative script path."""
+        default_wrapper = self._stage_default_layout()
+        self.env.pop("REVIEW_PROTECTED_PATHS_FILE")
+        self._make_conflict("feature.txt")
+        result = subprocess.run(
+            [host_tool.require_host_binary("bash"), default_wrapper.name],
+            cwd=default_wrapper.parent,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self._handoff_comments()), 1)
 
     def test_decoy_comment_is_not_read_as_governed_paths(self) -> None:
         """A comment that names the key does not become the governed set."""
@@ -574,7 +624,7 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         comments = self._handoff_comments()
         self.assertEqual(len(comments), 1)
-        self.assertIn("feature.txt", comments[0])
+        self.assertIn("rebase-pr", comments[0])
 
     def test_second_rebase_governed_conflict_aborts_without_handoff(self) -> None:
         """A governed conflict in the second sync aborts and restores HEAD."""
@@ -612,6 +662,67 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
         self.assertEqual(self._handoff_comments(), [])
         self.assertEqual(self._handoff_labels(), [])
+
+    def test_non_ascii_governed_path_conflict_aborts_as_governed(self) -> None:
+        """A non-ASCII governed path is read raw and matched, not quoted away."""
+        self._make_conflict("docs/café.md")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertIn("docs/", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_conflict_with_unreadable_unmerged_set_fails_closed(self) -> None:
+        """A git diff failure on the conflict set treats the conflict as governed."""
+        self._make_conflict("feature.txt")
+        bin_dir = Path(self._tmp.name) / "bin"
+        (bin_dir / "git").unlink()
+        (bin_dir / "git").write_text(FAKE_GIT_DIFF_FAIL)
+        (bin_dir / "git").chmod(0o755)
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(REAL_GIT=host_tool.require_host_binary("git"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_rebase_abort_failure_stops_the_run(self) -> None:
+        """An abort the wrapper cannot complete stops the run before upstream."""
+        self._make_conflict("feature.txt")
+        bin_dir = Path(self._tmp.name) / "bin"
+        (bin_dir / "git").unlink()
+        (bin_dir / "git").write_text(FAKE_GIT_ABORT_FAIL)
+        (bin_dir / "git").chmod(0o755)
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run(REAL_GIT=host_tool.require_host_binary("git"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not abort the rebase", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_handoff_comment_omits_conflicting_file_names(self) -> None:
+        """Untrusted file names stay out of the comment; they stay in the log."""
+        self._make_conflict("@org/team")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("@org/team", result.stdout + result.stderr)
+        comments = self._handoff_comments()
+        self.assertEqual(len(comments), 1)
+        self.assertNotIn("@org/team", comments[0])
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
 
     def test_hash_mismatch_refuses_to_run_upstream(self) -> None:
         """An upstream script that differs from the pin never executes."""
@@ -873,6 +984,7 @@ class BranchSyncTests(unittest.TestCase):
     def test_second_rebase_conflict_hands_off_without_second_upstream_run(self) -> None:
         """A conflict in the second sync hands off; upstream runs only once."""
         before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
         stub_log = Path(self._tmp.name) / "stub-log"
         result = self._run(
             STUB_ADVANCE_CONFLICT=str(self.other),
@@ -883,10 +995,12 @@ class BranchSyncTests(unittest.TestCase):
         self.assertIn("handed to the fix agent", result.stdout)
         self.assertEqual(stub_log.read_text().splitlines(), ["run"])
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        moved_base = _git(self.other, "rev-parse", "main")
         comments = self._handoff_comments()
         self.assertEqual(len(comments), 1)
-        self.assertIn("feature.txt", comments[0])
         self.assertIn("attempt 1 of 3", comments[0])
+        self.assertIn(moved_base, comments[0])
         self.assertEqual(self._handoff_labels(), ["needs-human"])
 
     def test_second_rebase_conflict_fails_closed_when_governed_paths_unreadable(
