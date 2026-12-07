@@ -138,8 +138,36 @@ def missing_in_agents_md(agents_text: str) -> list[GovernancePhrase]:
     ]
 
 
+def _docstring_constant_ids(tree: ast.AST) -> set[int]:
+    """Return the ``id()`` of every ``ast.Constant`` node that is a docstring.
+
+    A docstring is the first statement of a ``Module``, ``ClassDef``,
+    ``FunctionDef``, or ``AsyncFunctionDef`` body, when that statement
+    is a bare string-literal expression. Matching by node identity
+    (rather than by value) means a docstring's text that happens to
+    recur as a plain literal elsewhere in the module -- e.g. a
+    ``print`` call -- is not excluded by matching the docstring's
+    text.
+    """
+    docstring_holders = (
+        ast.Module,
+        ast.ClassDef,
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+    )
+    return {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, docstring_holders)
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+        and isinstance(node.body[0].value.value, str)
+    }
+
+
 def _python_string_literals(path: Path) -> list[str]:
-    """Return every static string literal in the Python module at *path*.
+    """Return every static, non-docstring string literal in *path*.
 
     Uses the AST instead of a line-based search: Python merges
     adjacent string literals -- including an f-string followed by a
@@ -147,6 +175,13 @@ def _python_string_literals(path: Path) -> list[str]:
     text can span source lines. A single-line text search would miss
     a diagnostic phrase split across two source lines by that
     implicit concatenation.
+
+    Module, class, and function/async-function docstrings are
+    excluded (issue #804 N3): a docstring that merely mentions a
+    governance phrase -- in prose describing what a diagnostic used to
+    say, for example -- must not satisfy diagnostic parity for a
+    phrase the script no longer actually emits in a print or raise
+    statement.
     """
     try:
         source = path.read_text(encoding="utf-8")
@@ -156,16 +191,14 @@ def _python_string_literals(path: Path) -> list[str]:
         tree = ast.parse(source, filename=str(path))
     except SyntaxError as exc:
         raise GovernanceCheckError(f"cannot parse {path}: {exc}") from exc
+    docstring_ids = _docstring_constant_ids(tree)
     return [
         node.value
         for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in docstring_ids
     ]
-
-
-def _phrase_in_source(phrase: str, source_path: Path) -> bool:
-    """Return True when a string literal in *source_path* contains *phrase*."""
-    return any(phrase in literal for literal in _python_string_literals(source_path))
 
 
 def diagnostic_drift_errors(
@@ -174,23 +207,22 @@ def diagnostic_drift_errors(
 ) -> list[str]:
     """Return one diagnostic for each phrase whose source no longer emits it."""
     errors: list[str] = []
-    checked: dict[tuple[str, Path], bool | None] = {}
+    literals_by_source: dict[Path, list[str] | GovernanceCheckError] = {}
     for governance_phrase in phrases:
         relative_source = governance_phrase.diagnostic_source
         if relative_source is None:
             continue
         source_path = repo_root / relative_source
-        cache_key = (governance_phrase.phrase, source_path)
-        if cache_key not in checked:
+        if source_path not in literals_by_source:
             try:
-                checked[cache_key] = _phrase_in_source(
-                    governance_phrase.phrase, source_path
-                )
+                literals_by_source[source_path] = _python_string_literals(source_path)
             except GovernanceCheckError as exc:
-                errors.append(f"ERROR: {exc}")
-                checked[cache_key] = None
-                continue
-        if checked[cache_key] is False:
+                literals_by_source[source_path] = exc
+        cached = literals_by_source[source_path]
+        if isinstance(cached, GovernanceCheckError):
+            errors.append(f"ERROR: {cached}")
+            continue
+        if not any(governance_phrase.phrase in literal for literal in cached):
             errors.append(
                 "ERROR: diagnostic parity: "
                 f"{relative_source.as_posix()} no longer emits a string "
