@@ -37,6 +37,13 @@ is compared against the ``image:`` declared by the upstream
 ``policy:`` URL's ``#sha256=`` fragment is checked against the SHA-256 of
 the upstream ``policies/base.yaml`` at that tag.
 
+This module also validates that every local ``agent:``, ``pre_script:``,
+``post_script:``, and non-URL ``policy:`` top-level reference resolves to a
+file that exists under ``.fullsend/`` (issue #721): Fullsend's harness
+loader resolves these the same way at run time, so a typo here would
+otherwise pass every offline gate check and fail only when ``fullsend
+lint``/``fullsend run`` later runs ``ValidateFilesExist``.
+
 This module also validates every ``.fullsend/agents/*.md`` repository-owned
 agent definition (issue #748): each file must begin with YAML frontmatter
 declaring non-empty ``name``, ``description``, and ``tools`` keys, so a
@@ -192,6 +199,14 @@ _REQUIRED_STANDALONE_PRIVILEGE_LEVELS = {
     "post_script": "write",
 }
 _AGENT_FIELD_LINE = re.compile(r"^agent:[ \t]*(?P<rest>.*)$")
+# Top-level scalar fields that may name a file relative to `.fullsend/`
+# instead of composing it from a pinned base (issue #721). `policy:` only
+# counts here when its value is not a `http://`/`https://` URL -- a remote
+# pinned policy is verified elsewhere (e.g. check_standalone_sandbox_pin).
+_LOCAL_FILE_REFERENCE_FIELDS = ("agent", "pre_script", "post_script", "policy")
+_LOCAL_FILE_REFERENCE_FIELD_LINE = re.compile(
+    r"^(?P<key>agent|pre_script|post_script|policy):[ \t]*(?P<rest>.*)$"
+)
 _AGENT_FRONTMATTER_REQUIRED_KEYS = ("name", "description", "tools")
 # Mutation tools that a `privilege_levels.runtime: read` agent must never
 # declare (issue #748, revising the originally proposed blanket rule after
@@ -2056,6 +2071,77 @@ def check_harness_lock_online(
     return diagnostics
 
 
+def _parse_local_file_reference_fields(content: str) -> dict[str, str]:
+    """Return each top-level local-reference field's first scalar value.
+
+    Only a column-0 key counts, mirroring ``_parse_agent_field``: an
+    indented key under a nested mapping is not a top-level declaration. A
+    field whose value is empty, comment-only, or a duplicate of an
+    earlier top-level declaration of the same key is omitted.
+    """
+    found: dict[str, str] = {}
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped == "---":
+            continue
+        match = _LOCAL_FILE_REFERENCE_FIELD_LINE.match(line)
+        if match is None:
+            continue
+        key = match.group("key")
+        if key in found:
+            continue
+        rest = match.group("rest").split("#", 1)[0].strip()
+        if not rest:
+            continue
+        if rest[0] in "\"'":
+            rest = rest.strip(rest[0])
+        if rest:
+            found[key] = rest
+    return found
+
+
+def check_harness_local_file_references(
+    path: Path,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> list[str]:
+    """Return diagnostics for local file references that do not exist.
+
+    Each of ``agent``, ``pre_script``, ``post_script``, and a local (non-URL)
+    ``policy`` top-level scalar may name a file relative to ``.fullsend/``
+    (``harness_root.parent``) instead of composing it from a pinned base.
+    Fullsend's harness loader resolves these the same way at run time for a
+    standalone harness (issue #721): a typo here passes every offline gate
+    check silently and is only caught later by ``fullsend lint``/``fullsend
+    run``'s ``ValidateFilesExist``. A ``policy:`` value starting with
+    ``http://`` or ``https://`` is a remote pinned policy (verified
+    elsewhere, e.g. ``check_standalone_sandbox_pin``), not a local path, and
+    is skipped. A field that is absent is not reported here -- other checks
+    (e.g. ``check_standalone_privilege_levels``) enforce which fields a
+    given harness shape requires.
+    """
+    display_path = _display_path(path)
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        return [f"{display_path}: cannot read harness YAML ({type(error).__name__})"]
+
+    diagnostics: list[str] = []
+    fields = _parse_local_file_reference_fields(content)
+    for key in _LOCAL_FILE_REFERENCE_FIELDS:
+        value = fields.get(key)
+        if value is None:
+            continue
+        if key == "policy" and value.startswith(("http://", "https://")):
+            continue
+        target = harness_root.parent / value
+        if not target.is_file():
+            diagnostics.append(
+                f"{display_path}: {key} references a file that does not "
+                f"exist: {value} (resolved to {_display_path(target)})"
+            )
+    return diagnostics
+
+
 def check_harness_file(
     path: Path,
     online: bool = False,
@@ -2074,6 +2160,9 @@ def check_harness_file(
     diagnostics.extend(check_review_protected_paths(path, harness_root=harness_root))
     diagnostics.extend(
         check_standalone_privilege_levels(path, harness_root=harness_root)
+    )
+    diagnostics.extend(
+        check_harness_local_file_references(path, harness_root=harness_root)
     )
 
     if pinned_base is None or not online:
