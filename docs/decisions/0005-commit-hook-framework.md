@@ -1453,9 +1453,10 @@ temporary rehearsal directory when the check fails.
 `scripts/check_gate_invariant.py` lazily, inside the function body, the
 same way `fullsend_pre_commit_version` imports `scripts/lint.py`: a
 function-scope import is not scanned for a repository file this script
-only reaches (Decision item 1 and the checker docstring apply to the
-hook's own entry script at any nesting depth, not to a file it reaches
-via a module-scope import). A new `--no-invariant` flag skips the
+only reaches (Decision item 1 of this record limits a `language: system`
+hook to standard-library imports, and the `scripts/check_gate_invariant.py`
+docstring states that function and method bodies are not scanned, because
+they do not execute at import time). A new `--no-invariant` flag skips the
 preflight for isolated debugging of the rehearsal itself.
 
 This closes the parity gap `ci/Makefile`'s `rehearse-gate` task could
@@ -1481,7 +1482,9 @@ and fails on a violating configuration with a diagnostic naming the
 hook, and `RehearsePreflightTests` mocks `check_gate_invariant_preflight`
 to prove `main` halts before any temporary directory on a failing check,
 proceeds to rehearsal on a passing one, and skips the check entirely
-under `--no-invariant`.
+under `--no-invariant`. The test module imports neither
+`scripts/check_gate_invariant` nor PyYAML at module scope; the preflight
+imports the checker lazily, at run time.
 
 Rationale: A preflight check that only the CI task path exercises is not
 a rehearsal; it is a second, divergent implementation of "rehearse the
@@ -1491,7 +1494,9 @@ implementation both callers share. Moving the check into
 to chain it first, makes the script responsible for its own documented
 invariant.
 
-Affected files are `.pre-commit-config.yaml`, `scripts/rehearse_gate.py`,
+Affected files are `.pre-commit-config.yaml` (the `test-rehearse-gate`
+hook became `language: python` with `pyyaml==6.0.4` in
+`additional_dependencies`), `scripts/rehearse_gate.py`,
 `scripts/test_rehearse_gate.py`, and this record. No document under
 `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
 describes the gate rehearsal or the rehearsal invariant check.

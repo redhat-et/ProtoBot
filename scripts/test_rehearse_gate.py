@@ -3,10 +3,13 @@
 The gate-rehearsal job runs the gate on the Fullsend pre-commit version
 with a closed skip exception list (ADR-0005, Rehearsal). The inline
 shell that once held these rules could not be tested locally, so a
-regression surfaced only in CI. These tests pin each rule with the
-standard library only: they run under the rehearsal's minimal PATH, so
-they use only ``python3`` and ``git``, never ``bash`` or a POSIX
-utility, and they never run ``pre-commit`` or reach the network.
+regression surfaced only in CI. These tests pin each rule without
+importing a third-party package of their own: they run under the
+rehearsal's minimal PATH, so they use only ``python3`` and ``git``,
+never ``bash`` or a POSIX utility, and they never run ``pre-commit`` or
+reach the network. The ``test-rehearse-gate`` hook supplies PyYAML at
+run time through ``additional_dependencies`` (``pyyaml==6.0.4``), which
+the preflight's import of ``scripts/check_gate_invariant.py`` needs.
 """
 
 from __future__ import annotations
@@ -1698,7 +1701,7 @@ class AllowedSkipHookNameTests(unittest.TestCase):
 
     The skip predicate parses the display ``name`` that pre-commit
     prints and compares it with the hook id in ``ALLOWED_SKIP_HOOKS``.
-    The rehearsal is standard-library only, so it does not parse YAML to
+    The rehearsal does not parse YAML to
     resolve a name to an id. The gate configuration sets each allowed
     hook's name equal to its id; this test fails if that changes.
     """
@@ -1749,11 +1752,15 @@ class GateInvariantPreflightTests(TemporaryDirectoryTestCase):
     on different code paths, so a direct local run skipped it entirely.
 
     The ``test-rehearse-gate`` hook uses ``language: python`` with
-    pinned ``pyyaml`` (ADR-0005 Decision item 1) because the preflight
-    executes ``scripts.check_gate_invariant``, which imports PyYAML.
-    These tests verify that ``check_gate_invariant_preflight`` succeeds
-    on the checked-in gate configuration and fails with a diagnostic
-    naming the offending hook when given a violating configuration.
+    ``pyyaml==6.0.4`` in ``additional_dependencies`` (ADR-0005 Decision
+    item 1): the hook environment supplies PyYAML for the preflight's
+    import of ``scripts/check_gate_invariant.py`` at run time. These
+    tests verify that ``check_gate_invariant_preflight`` succeeds on the
+    checked-in gate configuration and fails with a diagnostic naming the
+    offending hook when given a violating configuration. The module
+    itself imports neither that module nor any module that imports
+    PyYAML, directly or through ``mock.patch``'s dotted-path form; the
+    preflight reaches the checker lazily, inside the function.
     ``RehearsePreflightTests`` below proves ``main`` acts on the result
     through dependency injection, mocking
     ``rehearsal.check_gate_invariant_preflight`` itself rather than the
@@ -1763,8 +1770,8 @@ class GateInvariantPreflightTests(TemporaryDirectoryTestCase):
     def test_preflight_passes_on_the_real_gate_configuration(self) -> None:
         # No mocking: proves the real `.pre-commit-config.yaml` satisfies
         # the invariant the preflight now enforces for local rehearsal,
-        # and that the dual-fallback import in `check_gate_invariant_
-        # preflight` resolves in this process's import context.
+        # and that the import branch in `check_gate_invariant_preflight`
+        # resolves in this process's import context.
         self.assertEqual(0, rehearsal.check_gate_invariant_preflight())
 
     def test_preflight_fails_on_violating_configuration(self) -> None:

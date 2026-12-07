@@ -283,6 +283,7 @@ repos:
         name: test-rehearse-gate
         entry: python scripts/test_rehearse_gate.py
         language: python
+        # The preflight imports PyYAML at run time (check_gate_invariant).
         additional_dependencies:
           - pyyaml==6.0.4
         pass_filenames: false
