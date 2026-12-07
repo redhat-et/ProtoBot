@@ -575,6 +575,53 @@ class CoordinatorPostScriptTests(unittest.TestCase):
         log = self._gh_log_text()
         self.assertNotIn(f"POST repos/{REPO_SLUG}/issues ", log)
 
+    def test_supersede_includes_reviewer_adequacy_link(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "old",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "new",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+            ],
+        )
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced by #43",
+                }
+            ],
+            reviewer_routing=[
+                {
+                    "token": "review-bad-plan",
+                    "pull_request": 778,
+                    "review_comment_url": "https://example/review/adequacy-1",
+                    "managed_issue": 42,
+                    "replan_summary": "plan needs update",
+                }
+            ],
+        )
+        self._write_proposal(proposal)
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertIn("Reviewer adequacy: https://example/review/adequacy-1", log)
+
 
 if __name__ == "__main__":
     unittest.main()

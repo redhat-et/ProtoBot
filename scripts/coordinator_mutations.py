@@ -147,14 +147,16 @@ def _requirement_ids_in_proposal(proposal: dict[str, Any]) -> dict[str, list[str
     claims: dict[str, list[str]] = {}
     for index, entry in enumerate(proposal.get("managed_issue_proposals", [])):
         where = f"managed_issue_proposals[{index}] ({entry.get('action')})"
-        requirement_ids: list[str] = []
         if entry.get("action") in ("create", "update"):
-            requirement_ids = list(entry.get("requirements") or [])
+            reqs = list(dict.fromkeys(entry.get("requirements") or []))
+            for req in reqs:
+                claims.setdefault(req, []).append(where)
         elif entry.get("action") in ("split", "combine"):
-            for resulting in entry.get("resulting_issues", []):
-                requirement_ids.extend(resulting.get("requirements") or [])
-        for requirement_id in requirement_ids:
-            claims.setdefault(requirement_id, []).append(where)
+            for r_idx, resulting in enumerate(entry.get("resulting_issues", [])):
+                res_where = f"managed_issue_proposals[{index}].resulting_issues[{r_idx}] ({entry.get('action')})"
+                reqs = list(dict.fromkeys(resulting.get("requirements") or []))
+                for req in reqs:
+                    claims.setdefault(req, []).append(res_where)
     return claims
 
 
@@ -225,6 +227,31 @@ def check_preconditions(
                         f"#{managed} is a pull request, not a managed issue"
                     )
 
+    for index, entry in enumerate(proposal.get("managed_issue_proposals", [])):
+        where = f"managed_issue_proposals[{index}] ({entry.get('action')})"
+        if entry.get("action") in ("create", "update"):
+            reqs = entry.get("requirements") or []
+            seen_reqs: set[str] = set()
+            for r in reqs:
+                if r in seen_reqs:
+                    errors.append(
+                        f"{where}.requirements: duplicate requirement ID {r!r} within entry"
+                    )
+                seen_reqs.add(r)
+        elif entry.get("action") in ("split", "combine"):
+            for r_idx, resulting in enumerate(entry.get("resulting_issues", [])):
+                res_where = (
+                    f"managed_issue_proposals[{index}].resulting_issues[{r_idx}]"
+                )
+                reqs = resulting.get("requirements") or []
+                seen_reqs = set()
+                for r in reqs:
+                    if r in seen_reqs:
+                        errors.append(
+                            f"{res_where}.requirements: duplicate requirement ID {r!r} within resulting issue"
+                        )
+                    seen_reqs.add(r)
+
     for requirement_id, locations in _requirement_ids_in_proposal(proposal).items():
         if len(locations) > 1:
             errors.append(
@@ -280,9 +307,9 @@ def check_preconditions(
         # proposals that change a managed issue's requirement scope.
         # `create` has nothing to rewrite yet, `relabel`-to-`needs-replan`
         # is explicitly exempt, and `supersede` is a status change with a
-        # conditional closure, not a scope rewrite; its own settled check
-        # is applied softly by `build_plan`, which defers an unsettled
-        # closure instead of failing the whole proposal.
+        # conditional closure, not a scope rewrite. Preserve active
+        # assignments: update, split, combine, and supersede all reject
+        # targets carrying 'assignment-active'.
         if action in ("update", "split", "combine"):
             for number in target_numbers:
                 issue = _issue_by_number(open_issues, number)
@@ -304,6 +331,17 @@ def check_preconditions(
                         f"{where}.issue: #{number} has a live run or open pull request "
                         "linked to it and is not eligible for a queued-only rewrite"
                     )
+        elif action == "supersede":
+            for number in target_numbers:
+                issue = _issue_by_number(open_issues, number)
+                if issue is None or issue.get("pull_request"):
+                    continue
+                labels = set(issue.get("labels") or [])
+                if "assignment-active" in labels:
+                    errors.append(
+                        f"{where}.issue: #{number} carries 'assignment-active'; an active "
+                        "assignment cannot be superseded until settled"
+                    )
 
     return errors
 
@@ -324,6 +362,29 @@ def _issue_body(entry: dict[str, Any]) -> str:
     lines.append("")
     lines.append("_(protobot-coordinator proposal)_")
     return "\n".join(lines)
+
+
+def _reviewer_links_for_issue(
+    issue_numbers: set[int],
+    reviewer_routing: list[dict[str, Any]],
+    review_comments: list[dict[str, Any]],
+) -> list[str]:
+    """Return reviewer adequacy comment URLs relevant to the given issues."""
+    links: list[str] = []
+    for entry in reviewer_routing:
+        target = entry.get("linked_source_issue") or entry.get("managed_issue")
+        if target in issue_numbers and entry.get("review_comment_url"):
+            links.append(entry["review_comment_url"])
+    for comment in review_comments:
+        url = comment.get("html_url")
+        body = comment.get("body") or ""
+        if not url:
+            continue
+        for num in issue_numbers:
+            if re.search(rf"(?:#|\bissue\s+){num}\b", body, re.IGNORECASE):
+                links.append(url)
+                break
+    return list(dict.fromkeys(links))
 
 
 def build_plan(
@@ -425,13 +486,34 @@ def build_plan(
                 )
         else:  # supersede
             number = entry["issue"]
+            replacement_issues = list(entry.get("replacement_issues", []))
+            target_set = {number, *replacement_issues}
+            reviewer_links = _reviewer_links_for_issue(
+                target_set,
+                proposal.get("reviewer_routing", []),
+                snapshot.get("review_comments", []),
+            )
+            issue_mutations.append(
+                {
+                    "op": "relabel_issue",
+                    "issue": number,
+                    "set_coordination_label": "superseded",
+                    "comment": (
+                        "Superseded by "
+                        f"{', '.join(f'#{r}' for r in replacement_issues)}: "
+                        f"{entry['rationale']}"
+                    ),
+                    "replacement_issues": replacement_issues,
+                }
+            )
             if _is_settled(number, open_pull_requests, live_runs):
                 closure_candidates.append(
                     {
                         "issue": number,
                         "reason": "supersede",
-                        "replacement_issues": entry["replacement_issues"],
+                        "replacement_issues": replacement_issues,
                         "rationale": entry["rationale"],
+                        "reviewer_links": reviewer_links,
                     }
                 )
             else:

@@ -255,10 +255,28 @@ while IFS= read -r item; do
     ;;
   relabel_issue)
     issue="$(echo "${item}" | jq -r '.issue')"
-    set_coordination_label "${issue}" "$(echo "${item}" | jq -r '.set_coordination_label')"
-    comment_file="$(mktemp -p "${work_dir}")"
-    echo "${item}" | jq -r '.comment' >"${comment_file}"
-    gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -f "body=@${comment_file}" >/dev/null
+    label="$(echo "${item}" | jq -r '.set_coordination_label')"
+    if [ "${label}" = "superseded" ]; then
+      replacements_ok=1
+      while IFS= read -r replacement; do
+        [ -n "${replacement}" ] || continue
+        if ! gh api "repos/${repo}/issues/${replacement}" >/dev/null 2>&1; then
+          log_error "Replacement issue #${replacement} for #${issue} does not exist; skipping relabel to superseded"
+          replacements_ok=0
+          break
+        fi
+      done < <(echo "${item}" | jq -r '.replacement_issues[]? // empty')
+      if [ "${replacements_ok}" -ne 1 ]; then
+        continue
+      fi
+    fi
+    set_coordination_label "${issue}" "${label}"
+    comment="$(echo "${item}" | jq -r '.comment // empty')"
+    if [ -n "${comment}" ]; then
+      comment_file="$(mktemp -p "${work_dir}")"
+      echo "${comment}" >"${comment_file}"
+      gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -f "body=@${comment_file}" >/dev/null
+    fi
     log_info "Relabeled issue #${issue}"
     ;;
   add_comment)
@@ -283,22 +301,25 @@ while IFS= read -r deferred; do
   log_info "Deferring action on #${issue}: ${reason}"
 done < <(jq -c '.deferred[]' "${plan_file}")
 
-# --- 4. Closure candidates: live main-HEAD recheck and settled verification -
+# --- 4. Closure candidates: live verification and closure -------------------
 while IFS= read -r candidate; do
   issue="$(echo "${candidate}" | jq -r '.issue')"
+  reason="$(echo "${candidate}" | jq -r '.reason')"
   rationale="$(echo "${candidate}" | jq -r '.rationale')"
 
-  set +e
-  current_main_sha="$(gh api "repos/${repo}/commits/main" --jq '.sha' 2>&1)"
-  main_status=$?
-  set -e
-  if [ "${main_status}" -ne 0 ]; then
-    log_error "Could not verify current main HEAD before closing #${issue}; deferring closure: ${current_main_sha}"
-    continue
-  fi
-  if [ "${current_main_sha}" != "${evaluated_main_sha}" ]; then
-    log_info "Deferring closure of #${issue}: main advanced (evaluated ${evaluated_main_sha}, now ${current_main_sha})"
-    continue
+  if [ "${reason}" = "completion" ]; then
+    set +e
+    current_main_sha="$(gh api "repos/${repo}/commits/main" --jq '.sha' 2>&1)"
+    main_status=$?
+    set -e
+    if [ "${main_status}" -ne 0 ]; then
+      log_error "Could not verify current main HEAD before closing #${issue}; deferring closure: ${current_main_sha}"
+      continue
+    fi
+    if [ "${current_main_sha}" != "${evaluated_main_sha}" ]; then
+      log_info "Deferring closure of #${issue}: main advanced (evaluated ${evaluated_main_sha}, now ${current_main_sha})"
+      continue
+    fi
   fi
 
   replacements_ok=1
@@ -314,11 +335,18 @@ while IFS= read -r candidate; do
     continue
   fi
 
+  reviewer_link_args=()
+  while IFS= read -r rlink; do
+    [ -n "${rlink}" ] || continue
+    reviewer_link_args+=(--reviewer-link "${rlink}")
+  done < <(echo "${candidate}" | jq -r '.reviewer_links[]? // empty')
+
   evidence_link="https://github.com/${repo}/commit/${evaluated_main_sha}/checks"
   closure_comment_file="$(mktemp -p "${work_dir}")"
   python3 "${target_repo}/scripts/coordinator_mutations.py" closure-comment \
     --evaluated-sha "${evaluated_main_sha}" \
     --evidence-link "${evidence_link}" \
+    "${reviewer_link_args[@]+"${reviewer_link_args[@]}"}" \
     --rationale "${rationale}" >"${closure_comment_file}"
   gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -f "body=@${closure_comment_file}" >/dev/null
   set_coordination_label "${issue}" "superseded"

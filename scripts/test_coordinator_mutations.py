@@ -396,6 +396,60 @@ class CheckPreconditionsTests(unittest.TestCase):
             any("is a pull request, not a managed issue" in e for e in errors)
         )
 
+    def test_supersede_rejects_assignment_active_issue(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "r",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "managed",
+                    "state": "open",
+                    "labels": ["queued", "assignment-active"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "replacement",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(any("assignment-active" in e for e in errors))
+
+    def test_duplicate_requirements_within_entry_reported(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "x",
+                    "requirements": ["REQ-API-00001", "REQ-API-00001"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, _snapshot(), STATUS_ISSUE)
+        self.assertTrue(any("duplicate requirement ID" in e for e in errors))
+        self.assertFalse(
+            any("claimed by more than one proposal entry" in e for e in errors)
+        )
+
     def test_reviewer_routing_link_to_pull_request_is_rejected(self) -> None:
         proposal = _valid_proposal(
             reviewer_routing=[
@@ -874,9 +928,12 @@ class BuildPlanTests(unittest.TestCase):
         self.assertEqual(len(plan["closure_candidates"]), 1)
         self.assertEqual(plan["closure_candidates"][0]["issue"], 42)
         self.assertEqual(plan["deferred"], [])
-        # Relabel to 'superseded' is applied during closure execution, not
-        # unconditionally in issue_mutations.
-        self.assertEqual(plan["issue_mutations"], [])
+        self.assertEqual(len(plan["issue_mutations"]), 1)
+        self.assertEqual(plan["issue_mutations"][0]["op"], "relabel_issue")
+        self.assertEqual(plan["issue_mutations"][0]["issue"], 42)
+        self.assertEqual(
+            plan["issue_mutations"][0]["set_coordination_label"], "superseded"
+        )
 
     def test_supersede_unsettled_is_deferred_not_closed(self) -> None:
         proposal = _valid_proposal(
@@ -898,7 +955,14 @@ class BuildPlanTests(unittest.TestCase):
                     "state": "open",
                     "labels": ["queued"],
                     "pull_request": False,
-                }
+                },
+                {
+                    "number": 43,
+                    "title": "replacement",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
             ],
             live_runs=[
                 {
@@ -919,7 +983,59 @@ class BuildPlanTests(unittest.TestCase):
         self.assertEqual(plan["closure_candidates"], [])
         self.assertEqual(len(plan["deferred"]), 1)
         self.assertEqual(plan["deferred"][0]["issue"], 42)
-        self.assertEqual(plan["issue_mutations"], [])
+        self.assertEqual(len(plan["issue_mutations"]), 1)
+        self.assertEqual(plan["issue_mutations"][0]["op"], "relabel_issue")
+
+    def test_supersede_derives_reviewer_links_from_routing_and_comments(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced by #43",
+                }
+            ],
+            reviewer_routing=[
+                {
+                    "token": "review-bad-plan",
+                    "pull_request": 778,
+                    "review_comment_url": "https://example/review/1",
+                    "managed_issue": 42,
+                    "replan_summary": "gap",
+                }
+            ],
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "old",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "new",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+            ],
+            review_comments=[
+                {
+                    "html_url": "https://example/comment/2",
+                    "body": "Relates to issue 43 and needs review",
+                }
+            ],
+        )
+        plan = mutations.build_plan(proposal, snapshot, STATUS_ISSUE)
+        self.assertEqual(len(plan["closure_candidates"]), 1)
+        candidate = plan["closure_candidates"][0]
+        self.assertIn("https://example/review/1", candidate["reviewer_links"])
+        self.assertIn("https://example/comment/2", candidate["reviewer_links"])
 
     def test_split_plan_generates_create_mutations_and_comment(self) -> None:
         proposal = _valid_proposal(

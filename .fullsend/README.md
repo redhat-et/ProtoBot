@@ -240,15 +240,15 @@ leaves an implementation detail open, are documented here rather than in
   `fullsend-ai[bot]`, or configured via `FULLSEND_COORDINATOR_BOT_LOGIN`).
   A match defers the run without invoking inference (docs/architecture.md,
   "Repository-owned coordinator and Fullsend integration", item 4 and its
-  Notes). Only a write-privileged stage can post that marker, so this is a
-  proposed convention for the post-script (#369) to adopt; until it does,
-  no prior digest is ever found, and the early exit fails open (never
-  incorrectly skips a run).
+  Notes). Only a write-privileged stage can post that marker; the
+  post-script (`scripts/post-protobot-coordinator.sh`, #369) adopts this
+  convention and writes the marker comment so subsequent runs with identical
+  staged state exit early.
 
 The preflight verifies the configured status issue and stages its number so
 the write-privileged post-script and the coordinator agent can honor the
 exclusion; it does not itself enforce closure or label exclusions
-(#369, #371) -- see the exclusions table below.
+(#370, #371) -- see the exclusions table below.
 
 ### Staged snapshot files
 
@@ -377,26 +377,33 @@ API double; `scripts/test_post_protobot_coordinator.py` exercises the wrapper
 itself against a fake `gh` CLI, following the same pattern
 `scripts/test_pre_protobot_coordinator.py` uses for the sibling pre-script.
 
-One scope decision this script makes, where the architecture document leaves
-an implementation detail open, is documented here rather than in
-`docs/architecture.md` because it is process detail, not specification: the
-coordinator agent definition (`agents/protobot-coordinator.md`, "Non-goals")
-is planning-only and never proposes closing a managed issue for
-*completion* -- only `supersede` carries an implied closure, once its
-replacement issues exist. Full evidence-driven completion closure
-(docs/architecture.md, "Completion and closure": "A managed issue closes
-only when every still-active scoped requirement has adequate tests") needs
-each managed issue's scoped requirement IDs, which live in the issue body;
-the staged `open-issues.json` snapshot carries only
-`number, title, state, labels, pull_request`, not the body. This script
-therefore implements the closure *mechanics* (HEAD recheck, settled check,
-evaluated-SHA/evidence/reviewer-link comment) completely and applies them to
-the one case the current proposal schema and snapshot support end to end:
-`supersede`. Completion closure activates once a future change supplies
-per-issue requirement scope in the staged snapshot or proposal (see
-`scripts/coordinator_mutations.py`'s module docstring for the full
-rationale). Admission and dispatch (`assignment-active`, `ready-to-code`)
-remain out of scope for this script; they belong to #370.
+Two scope decisions this script makes, where the architecture document leaves
+implementation details open, are documented here rather than in
+`docs/architecture.md` because they are process details, not specification:
+
+1. The coordinator agent definition (`agents/protobot-coordinator.md`,
+   "Non-goals") is planning-only and never proposes closing a managed issue
+   for _completion_ -- only `supersede` carries an implied closure, once its
+   replacement issues exist. Full evidence-driven completion closure
+   (docs/architecture.md, "Completion and closure": "A managed issue closes
+   only when every still-active scoped requirement has adequate tests") needs
+   each managed issue's scoped requirement IDs, which live in the issue body;
+   the staged `open-issues.json` snapshot carries only
+   `number, title, state, labels, pull_request`, not the body. This script
+   therefore implements the closure _mechanics_ (HEAD recheck, settled check,
+   evaluated-SHA/evidence/reviewer-link comment) completely and applies them to
+   the one case the current proposal schema and snapshot support end to end:
+   `supersede`. Completion closure activates once a future change supplies
+   per-issue requirement scope in the staged snapshot or proposal (see
+   `scripts/coordinator_mutations.py`'s module docstring for the full
+   rationale). Admission and dispatch (`assignment-active`, `ready-to-code`)
+   remain out of scope for this script; they belong to #370.
+2. For `relabel` proposals, scope fields (`intent`, `requirements`,
+   `dependencies`, `evidence_links`) must be omitted entirely rather than
+   echoed unchanged: the staged snapshot does not carry issue bodies, so the
+   validator cannot verify that echoed fields match the issue's existing
+   scope; requiring omission avoids accepting drifted scope on a label-only
+   action.
 
 ## Version pin
 
@@ -418,11 +425,12 @@ stop a triage run that already started.
 
 Store the issue number in the repository variable
 `FULLSEND_COORDINATOR_STATUS_ISSUE`. `scripts/pre-protobot-coordinator.sh`
-(see "Coordinator preflight" above) reads it and fails closed when it is
-missing, malformed, or does not resolve to an open issue in this repository;
-no other workflow reads the variable yet. The caller (#371) will also read it
-and pass `status_number` in the dispatch payload. Do not hard-code the number
-in workflows or scripts.
+(see "Coordinator preflight" above) and
+`scripts/post-protobot-coordinator.sh` read and enforce it live against the
+GitHub API, failing closed when it is missing, malformed, or does not resolve
+to an open issue in this repository; no other workflow reads the variable
+yet. The caller (#371) will also read it and pass `status_number` in the
+dispatch payload. Do not hard-code the number in workflows or scripts.
 
 ### Exclusions
 
@@ -445,4 +453,4 @@ tracks that guard.
 `TRIAGE_SKIP_LABELS` replaces the base value. Re-read the base value when you
 upgrade the Fullsend pin.
 
-The pending exclusions are tracked in #369, #371, and #710.
+The pending exclusions are tracked in #370, #371, and #710.
