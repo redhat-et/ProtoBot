@@ -149,7 +149,11 @@ _MAX_REPORTED_LINES = 10
 # the document (not header-limited) since the declaration sentence is
 # free-form prose, not a status field.
 _RISK_COUNT_PREAMBLE = re.compile(
-    r"accepted the ([\w-]+) recorded risks?",
+    r"\baccepted the ([\w-]+) recorded risks?",
+    re.IGNORECASE,
+)
+_PREAMBLE_NEGATION = re.compile(
+    r"\b(?:not|never|nobody(?:\s+has)?|no\s+one(?:\s+has)?|hasn't|hadn't|haven't|without)\s+(?:\w+\s+){0,3}$",
     re.IGNORECASE,
 )
 _CARDINAL_WORDS = {
@@ -175,7 +179,11 @@ _CARDINAL_WORDS = {
     "twenty": 20,
 }
 _ACCEPTED_RISKS_HEADING = re.compile(
-    r"^#{1,6}[ \t]+Accepted risks[ \t]*$",
+    r"^#{1,6}[ \t]+Accepted risks\b[ \t]*(?:[:(\-.\s].*)?$",
+    re.IGNORECASE,
+)
+_RESIDUAL_UNCERTAINTY_HEADING = re.compile(
+    r"^[ \t]*\*\*Residual uncertainty\b",
     re.IGNORECASE,
 )
 _HEADING_LINE = re.compile(r"^#{1,6}[ \t]+")
@@ -267,9 +275,10 @@ def _count_accepted_risk_bullets(text: str) -> int:
 
     Counts lines matching ``^- \\*\\*`` between the ``Accepted risks``
     heading (any level, e.g. ``###``) and the next heading line of any
-    level, so prose such as the ``Residual uncertainty`` paragraph does
-    not end the section early but a following ``### Adoption gates``
-    heading does.
+    level or ``**Residual uncertainty.**`` paragraph, so prose or bullet
+    items inside the ``Residual uncertainty`` paragraph do not add to
+    the bullet count, but a following ``### Adoption gates`` heading
+    ends the section as well.
     """
     count = 0
     in_section = False
@@ -279,7 +288,7 @@ def _count_accepted_risk_bullets(text: str) -> int:
             continue
         if not in_section:
             continue
-        if _HEADING_LINE.match(line):
+        if _HEADING_LINE.match(line) or _RESIDUAL_UNCERTAINTY_HEADING.match(line):
             break
         if _TOP_LEVEL_RISK_BULLET.match(line):
             count += 1
@@ -306,7 +315,14 @@ def _check_accepted_risk_count_parity(adr_path: str, content: str) -> list[str]:
     unfenced_content = "\n".join(
         line for idx, line in enumerate(lines) if not fenced[idx]
     )
-    match = _RISK_COUNT_PREAMBLE.search(unfenced_content)
+    match = None
+    for candidate in _RISK_COUNT_PREAMBLE.finditer(unfenced_content):
+        start = candidate.start()
+        preceding = unfenced_content[max(0, start - 80) : start]
+        if _PREAMBLE_NEGATION.search(preceding):
+            continue
+        match = candidate
+        break
     if match is None:
         return []
     raw_count = match.group(1)

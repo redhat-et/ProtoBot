@@ -1154,6 +1154,51 @@ Prose text without accepted risks section.
 """
         self.assertEqual([], checker._check_accepted_risk_count_parity("x.md", content))
 
+    def test_bulleted_items_in_residual_uncertainty_are_not_counted(self) -> None:
+        """Bulleted items under Residual uncertainty are not counted as accepted risks."""
+        content = self._MATCHING.replace(
+            "remain unverified.",
+            "remain unverified:\n- **Inherited grants.** Details.\n- **Folder grants.** Details.",
+        )
+        self.assertEqual([], checker._check_accepted_risk_count_parity("x.md", content))
+        self.assertEqual(2, checker._count_accepted_risk_bullets(content))
+
+    def test_heading_with_trailing_punctuation_or_annotation_matches(self) -> None:
+        """A heading with trailing colon or annotation matches and counts bullets."""
+        content_colon = self._MATCHING.replace(
+            "### Accepted risks", "### Accepted Risks:"
+        )
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", content_colon)
+        )
+        self.assertEqual(2, checker._count_accepted_risk_bullets(content_colon))
+
+        content_annotated = self._MATCHING.replace(
+            "### Accepted risks", "### Accepted risks (two):"
+        )
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", content_annotated)
+        )
+        self.assertEqual(2, checker._count_accepted_risk_bullets(content_annotated))
+
+    def test_negated_or_non_authorizing_preamble_does_not_trigger_parity_check(
+        self,
+    ) -> None:
+        """A negated preamble (e.g. 'has not accepted...') does not trigger parity check."""
+        content = self._MATCHING.replace(
+            "The maintainer accepted the two recorded risks.",
+            "The maintainer has not accepted the two recorded risks yet.",
+        )
+        self.assertEqual([], checker._check_accepted_risk_count_parity("x.md", content))
+
+        content_nobody = self._MATCHING.replace(
+            "The maintainer accepted the two recorded risks.",
+            "Nobody has accepted the two recorded risks.",
+        )
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", content_nobody)
+        )
+
 
 class CiIsEnabledTests(unittest.TestCase):
     def test_true_is_case_and_whitespace_insensitive(self) -> None:

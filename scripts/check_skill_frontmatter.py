@@ -85,6 +85,11 @@ ALLOWED_FRONTMATTER_KEYS = frozenset({"name", "description"})
 # See the module docstring's "Maintaining the table" for how to update
 # this. Every directory under .agents/skills/ must have an entry.
 REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
+    "adr-risk-governance": (
+        "accepted risks",
+        "residual uncertainty",
+        "executed-methods-only",
+    ),
     "adr-supersession": ("superseding", "amending"),
     "board-tidy": ("project board", "ready", "stale"),
     "drafting-specifications": ("review checkpoints", "ears candidates"),
