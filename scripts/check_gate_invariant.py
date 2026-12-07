@@ -58,12 +58,17 @@ Rules (ADR-0005):
   or top-level ``exclude:`` match. ``scripts/test_lint.py`` scans
   ``scripts/*.py`` to prove a repository-wide property, so a
   hand-maintained list of script names would silently skip that proof
-  for an omitted script (issue #687). Detection covers ``Path.glob``,
-  ``Path.rglob``, ``glob.glob``, and ``glob.iglob`` calls with a
-  constant pattern, passed positionally or as the ``pattern=`` keyword;
-  ``Path.glob``/``rglob`` also tolerate a ``case_sensitive`` keyword,
-  which does not change the pattern. A computed pattern, an
-  unrecognized keyword, and the ``types:`` filters, are not evaluated.
+  for an omitted script (issue #687). Detection covers ``Path.glob``
+  and ``Path.rglob`` calls with a constant pattern, passed positionally
+  or as the ``pattern=`` keyword, and a ``case_sensitive`` keyword
+  whose constant boolean value is honored when resolving matched files
+  rather than discarded (issue #751). It also covers ``glob.glob`` and
+  ``glob.iglob`` calls with a constant pattern passed positionally
+  only: unlike ``Path.glob``/``rglob``, those functions take a
+  ``pathname`` parameter, not ``pattern``, so a ``pattern=`` keyword
+  there raises ``TypeError`` rather than being accepted. A computed
+  pattern, an unrecognized keyword, and the ``types:`` filters, are not
+  evaluated.
 * A hook running a ``scripts/test_*.py`` module with a hook-level
   ``files:`` regex must not list a ``scripts/*.py`` file the entry
   script neither imports nor exercises (issue #731, Rule 2 from
@@ -85,6 +90,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import os
 import posixpath
 import re
@@ -105,7 +111,7 @@ ENTRY_INTERPRETERS = ("python", "python3")
 PATH_CHAIN_METHODS = ("resolve", "absolute")
 SCAN_REQUESTERS = ("glob", "rglob")
 MODULE_GLOB_FUNCTIONS = ("glob", "iglob")
-GLOB_METHOD_IGNORABLE_KEYWORDS = ("case_sensitive",)
+GLOB_METHOD_SUPPORTED_KEYWORDS = ("case_sensitive",)
 SCRIPTS_DIRECTORY = "scripts"
 EXACT_PIN_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+$")
 THIRD_PARTY_FIX = (
@@ -1260,15 +1266,22 @@ def _module_glob_scan(node: ast.Call) -> tuple[str, str] | None:
     return split
 
 
-def _glob_method_pattern_argument(node: ast.Call) -> ast.expr | None:
-    """Return the pattern argument of a ``Path.glob``/``rglob`` call.
+def _glob_method_pattern_argument(
+    node: ast.Call,
+) -> tuple[ast.expr, bool] | None:
+    """Return the pattern and ``case_sensitive`` value of a glob method call.
 
     The pattern may be passed positionally or as the ``pattern=``
-    keyword. Any other keyword argument must be one of
-    ``GLOB_METHOD_IGNORABLE_KEYWORDS`` (flags, such as
-    ``case_sensitive``, that Python 3.12+ accepts but that do not alter
-    the static pattern string). A call shaped any other way is treated
-    as unsupported rather than guessed at, and returns None.
+    keyword. ``Path.glob``/``rglob`` also accept a ``case_sensitive``
+    keyword (Python 3.12+, one of ``GLOB_METHOD_SUPPORTED_KEYWORDS``);
+    its constant boolean value is extracted and returned alongside the
+    pattern, defaulting to True (case-sensitive) when the call omits
+    it, rather than discarded -- discarding it previously
+    under-approximated a ``case_sensitive=False`` scan on a
+    case-sensitive filesystem (issue #751). A non-constant
+    ``case_sensitive`` value, an unrecognized keyword, or a call shaped
+    any other way is treated as unsupported rather than guessed at,
+    and returns None.
     """
     if len(node.args) > 1:
         return None
@@ -1283,40 +1296,55 @@ def _glob_method_pattern_argument(node: ast.Call) -> ast.expr | None:
         if len(pattern_keywords) != 1:
             return None
         pattern_node = pattern_keywords[0]
-    if any(
-        keyword.arg != "pattern" and keyword.arg not in GLOB_METHOD_IGNORABLE_KEYWORDS
-        for keyword in node.keywords
-    ):
-        return None
-    return pattern_node
+    case_sensitive = True
+    for keyword in node.keywords:
+        if keyword.arg == "pattern":
+            continue
+        if keyword.arg not in GLOB_METHOD_SUPPORTED_KEYWORDS:
+            return None
+        if not (
+            isinstance(keyword.value, ast.Constant)
+            and isinstance(keyword.value.value, bool)
+        ):
+            return None
+        case_sensitive = keyword.value.value
+    return pattern_node, case_sensitive
 
 
-def _scripts_scan_patterns(tree: ast.Module, script: str) -> list[tuple[str, str]]:
-    """Return the ``(directory, glob pattern)`` scans an entry script makes.
+def _scripts_scan_patterns(
+    tree: ast.Module, script: str
+) -> list[tuple[str, str, bool]]:
+    """Return the ``(directory, glob pattern, case_sensitive)`` scans.
 
     Only a scan of a directory under ``scripts/`` counts: the invariant
     protects a hook's coverage of repository gate scripts, not unrelated
     directory reads. The scan is a ``Path.glob``/``rglob`` call or a
     ``glob.glob``/``glob.iglob`` call. The pattern must be a constant
-    string, passed positionally or as the ``pattern=`` keyword; a
-    computed pattern is ignored rather than guessed at.
+    string, passed positionally or as the ``pattern=`` keyword (for
+    ``glob.glob``/``glob.iglob``, positionally only); a computed
+    pattern is ignored rather than guessed at. ``case_sensitive`` is
+    always True for ``glob.glob``/``glob.iglob``, which accept no such
+    keyword, and reflects the call's own value for
+    ``Path.glob``/``rglob``.
     """
     bindings = _name_bindings(tree)
-    scans: list[tuple[str, str]] = []
+    scans: list[tuple[str, str, bool]] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         module_scan = _module_glob_scan(node)
         if module_scan is not None:
-            scans.append(module_scan)
+            directory, effective = module_scan
+            scans.append((directory, effective, True))
             continue
         if not isinstance(node.func, ast.Attribute):
             continue
         if node.func.attr not in SCAN_REQUESTERS:
             continue
-        pattern = _glob_method_pattern_argument(node)
-        if pattern is None:
+        result = _glob_method_pattern_argument(node)
+        if result is None:
             continue
+        pattern, case_sensitive = result
         if not (isinstance(pattern, ast.Constant) and isinstance(pattern.value, str)):
             continue
         effective = pattern.value
@@ -1326,7 +1354,7 @@ def _scripts_scan_patterns(tree: ast.Module, script: str) -> list[tuple[str, str
             node.func.value, bindings, script, frozenset()
         ):
             if _is_scripts_scope(directory):
-                scans.append((directory, effective))
+                scans.append((directory, effective, case_sensitive))
     return list(dict.fromkeys(scans))
 
 
@@ -1361,15 +1389,84 @@ def _selection_patterns(
     return includes, excludes, None
 
 
+def _case_insensitive_glob(base: Path, pattern: str) -> list[Path]:
+    """Return paths under *base* matching *pattern*, ignoring case.
+
+    Reimplements enough of ``Path.glob`` for interpreters older than
+    Python 3.12, which do not accept ``Path.glob``'s own
+    ``case_sensitive`` parameter (issue #751): each ``/``-separated
+    *pattern* segment matches one path component via
+    :func:`fnmatch.translate`, compiled case-insensitively, except a
+    literal ``**`` segment, which matches zero or more components the
+    way ``Path.glob`` matches it. Directories are resolved before
+    cycle-checking to guard against symlink loops during traversal.
+    """
+    candidates = [base]
+    for segment in pattern.split("/"):
+        if segment == "**":
+            seen: set[Path] = set()
+            expanded: list[Path] = []
+            stack = list(candidates)
+            while stack:
+                current = stack.pop()
+                try:
+                    identity = current.resolve() if current.is_dir() else current
+                except (OSError, RuntimeError):
+                    identity = current
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                expanded.append(current)
+                if current.is_dir():
+                    try:
+                        stack.extend(current.iterdir())
+                    except OSError:
+                        continue
+            candidates = expanded
+            continue
+        regex = re.compile(fnmatch.translate(segment), re.IGNORECASE)
+        next_candidates: list[Path] = []
+        for candidate in candidates:
+            if not candidate.is_dir():
+                continue
+            try:
+                entries = list(candidate.iterdir())
+            except OSError:
+                continue
+            next_candidates.extend(
+                entry for entry in entries if regex.match(entry.name)
+            )
+        candidates = next_candidates
+    return candidates
+
+
 def _resolve_glob_files(
-    repo_root: Path, directory: str, glob_pattern: str
+    repo_root: Path,
+    directory: str,
+    glob_pattern: str,
+    case_sensitive: bool = True,
 ) -> list[str]:
-    """Return sorted repo-relative files matching a glob pattern."""
+    """Return sorted repo-relative files matching a glob pattern.
+
+    *case_sensitive* mirrors the value a ``Path.glob``/``rglob`` call
+    passes: False evaluates the match case-insensitively, so a scan
+    like ``Path.glob("*.PY", case_sensitive=False)``, which matches
+    ``helper.py`` at runtime, is not under-approximated as matching
+    nothing on a case-sensitive filesystem (issue #751).
+    ``Path.glob`` only accepts its own ``case_sensitive`` parameter on
+    Python 3.12+; below that floor, case-insensitive matching is
+    evaluated directly (``_case_insensitive_glob``) instead, so the
+    result is accurate on any supported interpreter.
+    """
+    base = repo_root / directory
     try:
-        matches = sorted(
-            (repo_root / directory).glob(glob_pattern),
-            key=lambda path: path.as_posix(),
-        )
+        if case_sensitive:
+            unsorted_matches = base.glob(glob_pattern)
+        elif sys.version_info >= (3, 12):
+            unsorted_matches = base.glob(glob_pattern, case_sensitive=False)
+        else:
+            unsorted_matches = _case_insensitive_glob(base, glob_pattern)
+        matches = sorted(unsorted_matches, key=lambda path: path.as_posix())
     except (OSError, ValueError, NotImplementedError):
         return []
     files: list[str] = []
@@ -1388,11 +1485,14 @@ def _unmatched_scanned_files(
     directory: str,
     glob_pattern: str,
     selection: tuple[list[re.Pattern[str]], list[re.Pattern[str]]],
+    case_sensitive: bool = True,
 ) -> list[str]:
     """Return the files a glob selects that the hook's selection skips."""
     includes, excludes = selection
     unmatched: list[str] = []
-    for relative in _resolve_glob_files(repo_root, directory, glob_pattern):
+    for relative in _resolve_glob_files(
+        repo_root, directory, glob_pattern, case_sensitive
+    ):
         included = all(pattern.search(relative) for pattern in includes)
         excluded = any(pattern.search(relative) for pattern in excludes)
         if not included or excluded:
@@ -1451,9 +1551,9 @@ def _check_file_triggers(
     if error is not None:
         return [_violation(display, subject, error)]
     diagnostics: list[str] = []
-    for directory, glob_pattern in scans:
+    for directory, glob_pattern, case_sensitive in scans:
         unmatched = _unmatched_scanned_files(
-            repo_root, directory, glob_pattern, (includes, excludes)
+            repo_root, directory, glob_pattern, (includes, excludes), case_sensitive
         )
         if unmatched:
             diagnostics.append(
@@ -1466,7 +1566,12 @@ def _check_file_triggers(
     return diagnostics
 
 
-def _glob_scan_files(repo_root: Path, directory: str, glob_pattern: str) -> set[str]:
+def _glob_scan_files(
+    repo_root: Path,
+    directory: str,
+    glob_pattern: str,
+    case_sensitive: bool = True,
+) -> set[str]:
     """Return the repo-relative files one directory glob scan selects.
 
     Unlike ``_unmatched_scanned_files``, every selected file is
@@ -1474,7 +1579,7 @@ def _glob_scan_files(repo_root: Path, directory: str, glob_pattern: str) -> set[
     to a hook's required triggers instead of comparing it against the
     hook's selection.
     """
-    return set(_resolve_glob_files(repo_root, directory, glob_pattern))
+    return set(_resolve_glob_files(repo_root, directory, glob_pattern, case_sensitive))
 
 
 def _module_covers(tree: ast.Module) -> set[str]:
@@ -1534,8 +1639,8 @@ def _required_trigger_scripts(
         cluster = {helper, *consumers}
         if dependencies & cluster:
             required |= cluster
-    for directory, glob_pattern in _scripts_scan_patterns(tree, script):
-        required |= _glob_scan_files(repo_root, directory, glob_pattern)
+    for directory, glob_pattern, case_sensitive in _scripts_scan_patterns(tree, script):
+        required |= _glob_scan_files(repo_root, directory, glob_pattern, case_sensitive)
     required |= _module_covers(tree)
     for member in list(required):
         if not _is_test_script(member):
