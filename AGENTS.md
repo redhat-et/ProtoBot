@@ -28,8 +28,8 @@
 
 ## Workflow files and CI boundaries
 
-1. **Workflow file restrictions.** Fullsend agents running via
-   GitHub workflows must not create or modify files under
+1. **Workflow file restrictions.** Fullsend agents in GitHub
+   workflows must not create or modify files under
    `.github/workflows/`. Local coding agents may create or modify
    them, except per Rule 2, when required and
    user-authorized.
@@ -42,6 +42,12 @@
    [`.github/workflows/ci-workflow.yaml`][ci-workflow] — reserved
    for manual human pull requests.
 
+3. **Protect Specification-class and Process-class paths.**
+   The review harness must list `REVIEW_PROTECTED_PATHS` including `docs/`.
+   Implementation-class directories `scripts/`, `validator/`, `tests/`
+   must not be protected.
+   [protected-paths skill](.agents/skills/protected-paths/SKILL.md).
+
 [ci-workflow]: .github/workflows/ci-workflow.yaml
 
 ## Context budget and prompt efficiency
@@ -51,14 +57,13 @@ triggers the finding;
 [scripts/check_baseline_ratchet.py](scripts/check_baseline_ratchet.py)
 rejects `.skillsaw-baseline.json` ceiling increases.
 
-1. **Respect the prompt context budget.** Never raise or delete a
-   `.skillsaw-baseline.json` ceiling row for an existing file. After a
-   genuine prose shrink, lower the `agents-md` warn limit and run
-   `skillsaw baseline`.
+1. **Respect the prompt context budget.** Never raise or delete an
+   existing file's `.skillsaw-baseline.json` ceiling row. After a genuine
+   prose shrink, lower the `agents-md` warn limit and run `skillsaw baseline`.
 2. **Consolidate or extract when adding prose.** Offset new rules by
-   consolidating prose or extracting detail into an on-demand
-   `.agents/skills/` skill.
-3. **Review agents must recognize budget consolidation.** Treat prose
+   consolidating prose or moving detail into an on-demand `.agents/skills/`
+   skill.
+3. **Review agents must recognize budget consolidation.** Treat
    consolidation offsetting an `AGENTS.md` addition as budget compliance,
    not scope creep, if it omits no governance requirement, defined
    keyword, or diagnostic name and introduces no undeclared alias or
@@ -67,17 +72,16 @@ rejects `.skillsaw-baseline.json` ceiling increases.
 
 ## Rules for creating or modifying sibling entries
 
-A governed scope's list or collection defines the sibling
-set. A **module README** is
-a directory's top-level `README.md` with `go.mod`.
+A governed scope's list or collection defines the sibling set.
+A **module README** is a directory's top-level `README.md` with `go.mod`.
 
 When creating or modifying a numbered rule in `AGENTS.md`, `docs/`
 specification document, skill file under `.agents/skills/`, module
-README, or entry in a future governed scope, these rules apply.
-Review agents enforce them reflexively on PRs creating, modifying,
-or consolidating entries within `AGENTS.md` itself.
+README, or future governed-scope entry, these rules apply.
+Review agents enforce them reflexively on `AGENTS.md` PRs creating,
+modifying, or consolidating entries.
 
-1. **Read all sibling entries first.** Read every other entry
+1. **Read all sibling entries first.** Read every sibling entry
    before drafting or revising one.
 
 2. **Reuse established terminology.** Match sibling entries' terms for
@@ -85,18 +89,18 @@ or consolidating entries within `AGENTS.md` itself.
    same list or governed collection is a defect.
 
 3. **Review agents must check sibling-entry terminology.** When reviewing
-   a PR creating or modifying an entry in a governed scope, verify
-   the new or changed entry reuses established sibling terminology
-   rather than inventing an alias. In a module README, check for
-   drift between neighboring paragraphs and between a CLI flag and its
-   description. Findings must include terminology drift within the
-   same list or governed collection, not only specification-hierarchy
-   checks. When `AGENTS.md` itself is modified, verify prose
-   consolidations do not introduce undeclared aliases for established
-   terms or omit grammatical referents in requirement clauses.
+   a governed-scope entry, verify it reuses established sibling
+   terminology, not an alias.
+   In a module README, check drift between neighboring
+   paragraphs and between a CLI flag and its description.
+   Findings must include terminology drift in the same
+   list or governed collection, not only specification-hierarchy
+   checks. On `AGENTS.md` PRs, verify consolidations keep grammatical
+   referents in requirement clauses and introduce no undeclared
+   aliases for established terms.
 
 4. **Match intra-entry restatement terminology.** When an entry
-   restates a requirement's cases in a separate enforcement or
+   restates a requirement's cases in an enforcement or
    consequence clause, both must use identical terminology.
    An undeclared alias or omitted term is a defect. Review agents must
    check this restatement; findings must include intra-entry
@@ -153,7 +157,7 @@ defines membership.
 
 ### Rules for creating or modifying specification documents
 
-When creating or modifying documents under `docs/`:
+For `docs/` documents:
 
 1. **Account for all components, interfaces, and constraints.**
    Specification documents must account for every
@@ -171,11 +175,10 @@ When creating or modifying documents under `docs/`:
    Architecture) where relevant.
 
 3. **Review agents must check cross-document coverage.** When
-   reviewing a PR creating or modifying a specification
-   document, verify the document accounts for components,
-   interfaces, and constraints from `components.md` and
-   `overview.md`. Findings must include coverage gaps, not
-   only formatting and cross-reference matching. Do not raise
+   reviewing a specification-document PR, verify the document
+   accounts for components, interfaces, and constraints from
+   `components.md` and `overview.md`. Findings must include coverage
+   gaps, not only formatting and cross-reference matching. Do not raise
    hierarchy-membership findings for unlisted `docs/` files.
    Beyond link freshness and heading alignment:
    register new capabilities where `components.md` enumerates
@@ -187,10 +190,9 @@ When creating or modifying documents under `docs/`:
 
 4. **Review agents must check for staleness introduced
    elsewhere.** When a PR changes a contract, lifecycle, or
-   behavior description in a specification document, search
-   every other governed `docs/` document for
-   prose describing that behavior and flag any
-   not updated to match.
+   behavior description in a specification document, search every other
+   governed `docs/` document for prose describing that behavior
+   and flag any not updated to match.
 
 5. **Preserve accepted and superseded architecture decision records.**
    Accepted and superseded records under `docs/decisions/` are
@@ -208,20 +210,20 @@ When creating or modifying documents under `docs/`:
 
 ### Rules for creating or modifying skill files
 
-When creating or modifying skill files under `.agents/skills/`:
+For `.agents/skills/` skill files:
 
 1. **Follow sibling formatting and structural conventions; keep
    behavioral fields independent.** Match sibling skills'
    backtick-quoting of refs (e.g., `` `upstream/main` ``), command
-   syntax, and structure; inconsistent sibling formatting is
-   a defect. Behavioral fields like dispatch parameters must follow
-   the skill's requirements, not copied configuration.
+   syntax, and structure; inconsistent sibling formatting is a defect.
+   Behavioral fields must follow the skill's requirements, not copied
+   configuration.
 
 2. **Link a GitHub issue or justify why none is needed.**
    When reversing or correcting a business rule, link an issue
-   describing incorrect prior behavior and impact, or justify why none
-   was filed in the PR description with that substance; comments do
-   not qualify; omitting both or a vacuous justification is a defect.
+   describing incorrect prior behavior and impact, or justify why none was filed
+   in the PR description, with that substance; comments do not qualify;
+   omitting both or a vacuous justification is a defect.
    Gating-condition or gated-action diffs are in scope; other edits are
    not (default in-scope if uncertain).
 
@@ -231,8 +233,8 @@ When creating or modifying skill files under `.agents/skills/`:
 
 4. **Review agents must check for a linked issue or
    justification.** When reviewing a PR creating or modifying a skill
-   file, verify the PR meets Rule 2's issue-or-justification
-   requirement; reject comments, vacuous justifications, and
+   file, verify Rule 2's issue-or-justification requirement;
+   reject comments, vacuous justifications, and
    non-substantive issues (default in-scope if uncertain). Findings
    must include missing or inadequate issues and justifications, not
    only formatting and specification-hierarchy checks.
@@ -247,9 +249,8 @@ A skill implementing or describing a ProtoBot or Specification
 Toolkit capability must be consistent with every governed `docs/`
 document. When creating, modifying, or reviewing one:
 
-1. **Register new Toolkit capabilities.** Add the capability to
-   `components.md` and distinguish it from repository process
-   skills.
+1. **Register new Toolkit capabilities.** Add the capability to `components.md`
+   and distinguish it from repository process skills.
 
 2. **Keep Toolkit frontmatter harness-agnostic.** Use `name`
    and `description` only, as required by the
@@ -257,8 +258,8 @@ document. When creating, modifying, or reviewing one:
    add harness-specific fields or placeholders (e.g.,
    `user-invocable`, `allowed-tools`, `$ARGUMENTS`).
 
-3. **Use ProtoBot's defined vocabulary.** State-driven EARS
-   uses `While`, not undeclared aliases. Skills persisting
+3. **Use ProtoBot's defined vocabulary.** State-driven EARS uses
+   `While`, not undeclared aliases. Skills persisting
    records use ADR-0002 relationships (`depends-on`,
    `conflicts-with`, `supersedes`, `related-to`); host-independent
    skills use non-persisted companion-role labels for companions.
@@ -274,8 +275,8 @@ document. When creating, modifying, or reviewing one:
    emit required properties as fields, not only as prose.
 
 5. **Review agents must check skill-to-spec alignment.** When
-   reviewing a PR creating or modifying a skill file, verify the skill
+   reviewing a PR creating or modifying a skill file, verify it
    against the specification hierarchy, not only sibling skills.
    Findings must include capability-registration gaps, harness-specific
-   frontmatter that violates Toolkit skill rules, and terminology
+   frontmatter violating Toolkit skill rules, and terminology
    conflicting with `overview.md` or `components.md`.
