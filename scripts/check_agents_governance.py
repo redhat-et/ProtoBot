@@ -165,16 +165,19 @@ def _phrase_in_source(phrase: str, source_path: Path) -> bool:
     return any(phrase in literal for literal in _python_string_literals(source_path))
 
 
-def diagnostic_drift_errors(repo_root: Path) -> list[str]:
+def diagnostic_drift_errors(
+    repo_root: Path,
+    phrases: tuple[GovernancePhrase, ...] = GOVERNANCE_PHRASES,
+) -> list[str]:
     """Return one diagnostic for each phrase whose source no longer emits it."""
     errors: list[str] = []
-    checked: dict[Path, bool | None] = {}
-    for governance_phrase in GOVERNANCE_PHRASES:
+    checked: dict[tuple[str, Path], bool | None] = {}
+    for governance_phrase in phrases:
         relative_source = governance_phrase.diagnostic_source
         if relative_source is None:
             continue
         source_path = repo_root / relative_source
-        cache_key = source_path
+        cache_key = (governance_phrase.phrase, source_path)
         if cache_key not in checked:
             try:
                 checked[cache_key] = _phrase_in_source(

@@ -161,6 +161,38 @@ class DiagnosticDriftTests(unittest.TestCase):
         self.assertIn("diagnostic parity", errors[0])
         self.assertIn("rewritten or replaced in place", errors[0])
 
+    def test_shared_diagnostic_source_evaluates_phrases_independently(self) -> None:
+        """Two phrases sharing one source must not share a cached boolean."""
+        shared_source = Path("scripts") / "check_adr_amendments.py"
+        phrases = (
+            checker.GovernancePhrase(
+                phrase="rewritten or replaced in place",
+                rationale="present in fixture",
+                diagnostic_source=shared_source,
+            ),
+            checker.GovernancePhrase(
+                phrase="absent governance phrase",
+                rationale="absent from fixture",
+                diagnostic_source=shared_source,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = _write_fixture_repo(Path(tmp))
+            # Present phrase followed by absent phrase:
+            errors = checker.diagnostic_drift_errors(repo_root, phrases=phrases)
+            self.assertEqual(1, len(errors))
+            self.assertIn("diagnostic parity", errors[0])
+            self.assertIn("absent governance phrase", errors[0])
+
+            # Absent phrase followed by present phrase:
+            phrases_reversed = (phrases[1], phrases[0])
+            errors_reversed = checker.diagnostic_drift_errors(
+                repo_root, phrases=phrases_reversed
+            )
+            self.assertEqual(1, len(errors_reversed))
+            self.assertIn("diagnostic parity", errors_reversed[0])
+            self.assertIn("absent governance phrase", errors_reversed[0])
+
 
 class CheckTests(unittest.TestCase):
     def test_valid_repo_passes(self) -> None:
