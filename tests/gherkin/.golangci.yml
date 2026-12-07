@@ -6,3 +6,18 @@ run:
 
 linters:
   default: standard
+  enable:
+    - gocyclo
+  settings:
+    gocyclo:
+      min-complexity: 10
+  exclusions:
+    rules:
+      # Pre-existing complexity ratchet (issue #757): each
+      # function below predates gocyclo enforcement in this
+      # module. One rule per function keeps new or modified
+      # functions subject to the gocyclo check.
+      - path: '^internal/reqtags/reqtags\.go$'
+        linters:
+          - gocyclo
+        text: 'func `scanFeatureFile`'

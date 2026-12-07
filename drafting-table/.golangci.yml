@@ -6,3 +6,262 @@ run:
 
 linters:
   default: standard
+  enable:
+    - gocyclo
+  settings:
+    gocyclo:
+      min-complexity: 10
+  exclusions:
+    rules:
+      # Pre-existing complexity ratchet (issue #757): each
+      # function below predates gocyclo enforcement in this
+      # module. One rule per function keeps new or modified
+      # functions subject to the gocyclo check.
+      - path: '^guard\.go$'
+        linters:
+          - gocyclo
+        text: 'func `inspectProject`'
+      - path: '^guard\.go$'
+        linters:
+          - gocyclo
+        text: 'func `decideWithInspectionFailure`'
+      - path: '^guard\.go$'
+        linters:
+          - gocyclo
+        text: 'func `decideTool`'
+      - path: '^guard_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestCredentialsSymlinkEscapeAndSearch`'
+      - path: '^guard_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestMultilineStorePathAndUserManifestFallback`'
+      - path: '^guard_test\.go$'
+        linters:
+          - gocyclo
+        text: 'TestPreservedSymlinksAreCheckedAtTheirCopyOrMoveDestination'
+      - path: '^guard_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestGuardExecutableRefusesControlFlowGovernedWrite`'
+      - path: '^guard_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `newFixture`'
+      - path: '^guard_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestInspectionFailureClosesWriteAndShellRoutes`'
+      - path: '^inspection\.go$'
+        linters:
+          - gocyclo
+        text: 'func `loadManifest`'
+      - path: '^inspection\.go$'
+        linters:
+          - gocyclo
+        text: 'func `gitRoot`'
+      - path: '^paths\.go$'
+        linters:
+          - gocyclo
+        text: 'func `resolveProjectPath`'
+      - path: '^paths\.go$'
+        linters:
+          - gocyclo
+        text: 'func `lexicalProjectPath`'
+      - path: '^paths\.go$'
+        linters:
+          - gocyclo
+        text: 'func `protectedStatePath`'
+      - path: '^reads\.go$'
+        linters:
+          - gocyclo
+        text: 'func `decideRead`'
+      - path: '^reads\.go$'
+        linters:
+          - gocyclo
+        text: 'func `readPathRefusal`'
+      - path: '^reads\.go$'
+        linters:
+          - gocyclo
+        text: 'func `scanSearchTree`'
+      - path: '^shell\.go$'
+        linters:
+          - gocyclo
+        text: 'func `parseSimpleShell`'
+      - path: '^shell\.go$'
+        linters:
+          - gocyclo
+        text: 'func `parseQuotedHereDocument`'
+      - path: '^shell\.go$'
+        linters:
+          - gocyclo
+        text: 'func `parseOtherShellRedirectsAtDepth`'
+      - path: '^shell\.go$'
+        linters:
+          - gocyclo
+        text: 'func `parseOtherHereDocument`'
+      - path: '^shell\.go$'
+        linters:
+          - gocyclo
+        text: 'func `otherShellSyntaxInspectableAtDepth`'
+      - path: '^shell\.go$'
+        linters:
+          - gocyclo
+        text: 'func `readShellTarget`'
+      - path: '^shell_analysis\.go$'
+        linters:
+          - gocyclo
+        text: 'func `inspectOtherShell`'
+      - path: '^shell_analysis\.go$'
+        linters:
+          - gocyclo
+        text: 'func `wrapperChangesDirectory`'
+      - path: '^shell_analysis\.go$'
+        linters:
+          - gocyclo
+        text: 'func `nestedShellCommandsAtDepth`'
+      - path: '^shell_analysis\.go$'
+        linters:
+          - gocyclo
+        text: 'func `shellCommandString`'
+      - path: '^shell_analysis\.go$'
+        linters:
+          - gocyclo
+        text: 'func `shellCommandSegments`'
+      - path: '^shell_analysis\.go$'
+        linters:
+          - gocyclo
+        text: 'func `skipHereDocument`'
+      - path: '^shell_analysis\.go$'
+        linters:
+          - gocyclo
+        text: 'func `unwrapCommand`'
+      - path: '^shell_analysis\.go$'
+        linters:
+          - gocyclo
+        text: 'func `shellEnablesAllexport`'
+      - path: '^shell_analysis\.go$'
+        linters:
+          - gocyclo
+        text: 'func `containsLiteralGovernedWrite`'
+      - path: '^shell_opaque\.go$'
+        linters:
+          - gocyclo
+        text: 'func `isCodeInterpreter`'
+      - path: '^shell_opaque\.go$'
+        linters:
+          - gocyclo
+        text: 'func `interpreterExecutesOpaqueCode`'
+      - path: '^shell_opaque\.go$'
+        linters:
+          - gocyclo
+        text: 'func `interpreterInfoOption`'
+      - path: '^shell_opaque\.go$'
+        linters:
+          - gocyclo
+        text: 'func `interpreterOption`'
+      - path: '^shell_opaque\.go$'
+        linters:
+          - gocyclo
+        text: 'func `sedExecutionOpaque`'
+      - path: '^shell_opaque\.go$'
+        linters:
+          - gocyclo
+        text: 'func `safeSedScript`'
+      - path: '^shell_opaque\.go$'
+        linters:
+          - gocyclo
+        text: 'func `perlOptionExecutesCode`'
+      - path: '^shell_opaque\.go$'
+        linters:
+          - gocyclo
+        text: 'func `gitSubcommand`'
+      - path: '^shell_opaque\.go$'
+        linters:
+          - gocyclo
+        text: 'func `gitConfigCommandWritesExecutableConfig`'
+      - path: '^shell_opaque\.go$'
+        linters:
+          - gocyclo
+        text: 'func `gitSubcommandCanExecuteCommands`'
+      - path: '^shell_opaque\.go$'
+        linters:
+          - gocyclo
+        text: 'func `gitExecutionConfigParameterizedKey`'
+      - path: '^shell_opaque_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestGitExecutionConfigDetection`'
+      - path: '^shell_opaque_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestGitConfigTypeOptionConsumesAttachedAndSeparateValues`'
+      - path: '^shell_opaque_test\.go$'
+        linters:
+          - gocyclo
+        text: 'func `TestGitConfigConversionFlagsDoNotConsumeKeys`'
+      - path: '^shell_policy\.go$'
+        linters:
+          - gocyclo
+        text: 'func `decideNoProjectTool`'
+      - path: '^shell_policy\.go$'
+        linters:
+          - gocyclo
+        text: 'func `decideDraftingShell`'
+      - path: '^shell_policy\.go$'
+        linters:
+          - gocyclo
+        text: 'func `decideOtherShell`'
+      - path: '^shell_policy\.go$'
+        linters:
+          - gocyclo
+        text: 'func `currentChangeSetMatches`'
+      - path: '^shell_policy\.go$'
+        linters:
+          - gocyclo
+        text: 'func `parseCLIForm`'
+      - path: '^shell_policy\.go$'
+        linters:
+          - gocyclo
+        text: 'func `parseOptionList`'
+      - path: '^shell_policy\.go$'
+        linters:
+          - gocyclo
+        text: 'func `validBranchSlug`'
+      - path: '^shell_protected_writes\.go$'
+        linters:
+          - gocyclo
+        text: 'func `shellWritesProtectedPathAfterDirectoryChange`'
+      - path: '^shell_protected_writes\.go$'
+        linters:
+          - gocyclo
+        text: 'func `shellWriterArgvProtected`'
+      - path: '^shell_writer_targets\.go$'
+        linters:
+          - gocyclo
+        text: 'func `preservedSymlinkTargets`'
+      - path: '^shell_writer_targets\.go$'
+        linters:
+          - gocyclo
+        text: 'func `linkCreationTargets`'
+      - path: '^shell_writer_targets\.go$'
+        linters:
+          - gocyclo
+        text: 'func `linkSourcesAndDestinationParent`'
+      - path: '^shell_writer_targets\.go$'
+        linters:
+          - gocyclo
+        text: 'func `sedInPlaceTargets`'
+      - path: '^shell_writer_targets\.go$'
+        linters:
+          - gocyclo
+        text: 'func `lnTargets`'
+      - path: '^shell_writer_targets\.go$'
+        linters:
+          - gocyclo
+        text: 'func `rsyncTargets`'
+      - path: '^writes\.go$'
+        linters:
+          - gocyclo
+        text: 'func `parsePatchTargets`'
