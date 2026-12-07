@@ -32,6 +32,18 @@ EXPECTED_TRUSTED_SHA_TOKENS = [
     "''",
 ]
 
+# Every event declared under `on:` in ci-workflow.yaml must resolve to
+# one of these tokens in TRUSTED_SHA. Without this mapping, a new
+# trigger (e.g. `schedule`) is accepted by the workflow parser but
+# falls through to the empty-string default, so the guard step only
+# fails at CI runtime instead of at author time (issue #770).
+TRIGGER_TRUSTED_SHA_TOKENS = {
+    "push": "(github.event_name == 'push' && github.sha)",
+    "pull_request": "github.event.pull_request.base.sha",
+    "merge_group": "github.event.merge_group.base_sha",
+    "workflow_dispatch": "inputs.base_sha",
+}
+
 
 def _trusted_sha_tokens(expression: str) -> list[str]:
     """Split a ``${{ ... }}`` expression into its ordered ``||`` tokens."""
@@ -88,6 +100,32 @@ class WorkflowTrustedSourceTests(unittest.TestCase):
         )
         with self.assertRaises(AssertionError):
             self._assert_trusted_sha_order(reordered)
+
+    def test_every_workflow_trigger_has_a_trusted_sha_token(self) -> None:
+        """Every `on:` trigger must resolve to a token in TRUSTED_SHA.
+
+        PyYAML (YAML 1.1) parses the bare `on:` mapping key as the
+        boolean `True`, not the string `"on"`; `self.workflow["on"]`
+        raises `KeyError`.
+        """
+        triggers = self.workflow[True]
+        trusted_sha = self.job.get("env", {}).get("TRUSTED_SHA", "")
+        for trigger in triggers:
+            with self.subTest(trigger=trigger):
+                self.assertIn(
+                    trigger,
+                    TRIGGER_TRUSTED_SHA_TOKENS,
+                    f"Workflow trigger {trigger!r} has no documented "
+                    "TRUSTED_SHA token mapping; add one to "
+                    "TRIGGER_TRUSTED_SHA_TOKENS and align TRUSTED_SHA in "
+                    "ci-workflow.yaml",
+                )
+                self.assertIn(
+                    TRIGGER_TRUSTED_SHA_TOKENS[trigger],
+                    trusted_sha,
+                    f"TRUSTED_SHA does not contain the expected token for "
+                    f"trigger {trigger!r}",
+                )
 
     def test_trusted_sha_names_no_head_source(self) -> None:
         trusted_sha = self.job.get("env", {}).get("TRUSTED_SHA", "")
