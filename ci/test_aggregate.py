@@ -296,6 +296,55 @@ class AggregateTests(unittest.TestCase):
                 with self.assertRaises(aggregate.AggregateError):
                     _evaluate(environ)
 
+    def test_multiple_unrecognized_members_all_succeed(self) -> None:
+        environ = _environ("implementation")
+        environ["NEEDS_JSON"] = _needs_with_extra(
+            {
+                "job-b": {"result": "success"},
+                "job-a": {"result": "success"},
+            }
+        )
+        code, stdout = _evaluate(environ)
+
+        self.assertEqual(0, code)
+        self.assertIn("ALL REQUIRED JOBS PASSED", stdout)
+        self.assertIn("job-a: success (not in trusted membership)", stdout)
+        self.assertIn("job-b: success (not in trusted membership)", stdout)
+
+    def test_multiple_unrecognized_members_mixed_results(self) -> None:
+        environ = _environ("implementation")
+        environ["NEEDS_JSON"] = _needs_with_extra(
+            {
+                "job-a": {"result": "success"},
+                "job-b": {"result": "failure"},
+            }
+        )
+        code, stdout = _evaluate(environ)
+
+        self.assertEqual(1, code)
+        self.assertIn("job-a: success (not in trusted membership)", stdout)
+        self.assertIn("::error::", stdout)
+        self.assertIn("job-b was failure (not in trusted membership)", stdout)
+        self.assertNotIn("job-a was", stdout)
+
+    def test_multiple_unrecognized_members_all_failing(self) -> None:
+        environ = _environ("implementation")
+        environ["NEEDS_JSON"] = _needs_with_extra(
+            {
+                "job-b": {"result": "failure"},
+                "job-a": {"result": "cancelled"},
+            }
+        )
+        code, stdout = _evaluate(environ)
+
+        self.assertEqual(1, code)
+        self.assertIn("::error::", stdout)
+        self.assertIn(
+            "job-a was cancelled (not in trusted membership); "
+            "job-b was failure (not in trusted membership)",
+            stdout,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
