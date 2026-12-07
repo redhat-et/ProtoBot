@@ -1308,3 +1308,52 @@ Affected documents are `docs/architecture/git-integration.md`,
 [Git and Project-Repository Integration](../architecture/git-integration.md)
 for the branch-protection contract and [CI tasks](../../ci/README.md) for
 the task reference.
+
+## Amendment (December 2026, #758)
+
+**[Amended December 2026, #758]**
+
+The December 2026 (#687) amendment above describes the `test-lint-wrapper`
+proof as showing only "no script invokes a bare shell interpreter." PR #738
+(closing #711) had already extended that proof before the #687 amendment was
+written, so the sentence was incomplete from the start. As of PR #754,
+`scripts/test_lint.py` proves two things for every file under `scripts/`
+(excluding `scripts/host_tool.py` and its test, which exist to be the
+resolution path other scripts route through): no file invokes a bare shell
+interpreter (`_BARE_SHELL_INTERPRETERS`: `bash`, `sh`, `zsh`, `ksh`, `dash`),
+and no file invokes a bare host utility absent from the gate rehearsal's
+minimal PATH (`_BARE_HOST_UTILITIES`: `sleep`, `cat`, `grep`, `sed`, `awk`,
+`head`, `tail`, `curl`, `wget`, `kill`, `timeout`, `ls`; distinct from
+`scripts/rehearse_gate.py`'s `MINIMAL_PATH_TOOLS`, issue #711).
+
+Both scanners share one AST traversal (`_bare_argv_program_violations` plus
+`_nested_body_violations`, unified by PR #754): each inspects direct
+`subprocess.run`/`call`/`check_call`/`check_output`/`Popen` call sites, and
+also parses static string and f-string bodies (such as a generated test
+wrapper script's embedded source, the issue #701 failure mode) as nested
+Python source and re-runs the same call-site scan over them. A wrapper body
+built dynamically at run time, rather than as a static string or f-string
+literal, still escapes both passes; this limit is unchanged by PR #754's
+unification.
+
+The `test-lint-wrapper` hook's `files:` trigger
+(`^(scripts/[^/]+\.py|\.github/workflows/ci-workflow\.yaml|\.fullsend/harness/[^/]+\.ya?ml)$`)
+already matches every `scripts/*.py` file that
+`BareSubprocessInvocationTests._scanned_scripts` globs, so the hook satisfies
+`scripts/check_gate_invariant.py`'s trigger-coverage rule (the December 2026
+#687 amendment above) without a module-level `COVERS` declaration: the glob
+and the trigger share the same wildcard scope rather than a hand-maintained
+subset.
+
+Negative fixtures proving the proof's current scope are
+`BareSubprocessInvocationTests.test_no_script_invokes_a_bare_shell_interpreter`
+and `test_no_script_invokes_a_bare_host_utility` (`scripts/test_lint.py`);
+positive fixtures proving the scanners still detect each failure mode include
+`test_scan_detects_bare_host_utility_fixture`,
+`test_scan_detects_bare_host_utility_in_fake_wrapper_body`, and
+`test_scan_detects_bare_shell_interpreter_in_fake_wrapper_body`.
+
+Affected files are `scripts/test_lint.py` and this record. No document under
+`docs/architecture/`, `docs/architecture.md`, or `docs/vision.md` describes
+the `test-lint-wrapper` proof's scope, so no architecture document changes
+accompany this amendment.
