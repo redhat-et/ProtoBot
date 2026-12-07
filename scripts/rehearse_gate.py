@@ -67,7 +67,8 @@ Usage::
 
 Before it copies the repository or builds a toolchain, the script runs
 ``scripts/check_gate_invariant.py`` against the checkout as a preflight
-step (ADR-0005). ``ci/run.py``'s ``rehearse-gate`` task already ran this
+step (ADR-0005). The preflight checks the working tree, not the
+revision. ``ci/run.py``'s ``rehearse-gate`` task already ran this
 check as a separate step ahead of this script, but a developer or agent
 who runs ``python3 scripts/rehearse_gate.py`` directly, the command
 ``AGENTS.md`` names for pre-push rehearsal, never saw it: the invariant
@@ -1439,7 +1440,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--rev",
         metavar="REV",
-        help="rehearse this committed revision instead of the working tree",
+        help=(
+            "rehearse this committed revision instead of the working tree "
+            "(the preflight checks the working tree, not the revision)"
+        ),
     )
     parser.add_argument(
         "--pre-commit",
@@ -1597,7 +1601,7 @@ def _rehearse(args: argparse.Namespace, work_root: Path) -> int:
         remove_external_gate_bin(minimal_bin, work_root)
 
 
-def check_gate_invariant_preflight() -> int:
+def check_gate_invariant_preflight(config_path: Path | None = None) -> int:
     """Run the ADR-0005 gate invariant check and return its exit code.
 
     ``scripts.check_gate_invariant`` is imported here, not at module
@@ -1610,12 +1614,14 @@ def check_gate_invariant_preflight() -> int:
     ``GATE INVARIANT PASSED`` line to stdout; this function forwards
     only the exit code, against the checkout (``REPO_ROOT``), not a
     rehearsal copy, since the check must run before any copy exists.
+    Pass *config_path* to check an alternate configuration file.
     """
-    try:
+    if __package__:
         from scripts.check_gate_invariant import main as check_gate_invariant_main
-    except ImportError:  # run directly as ``scripts/rehearse_gate.py``
+    else:
         from check_gate_invariant import main as check_gate_invariant_main
-    return check_gate_invariant_main([])
+    argv = ["--config", str(config_path)] if config_path is not None else []
+    return check_gate_invariant_main(argv)
 
 
 def main(argv: list[str] | None = None) -> int:

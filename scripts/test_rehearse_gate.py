@@ -1741,26 +1741,23 @@ class VersionPinTests(unittest.TestCase):
         )
 
 
-class GateInvariantPreflightTests(unittest.TestCase):
+class GateInvariantPreflightTests(TemporaryDirectoryTestCase):
     """``check_gate_invariant_preflight`` runs the ADR-0005 checker.
 
     #830: local rehearsal (``python3 scripts/rehearse_gate.py``) and
     ``ci/run.py``'s ``rehearse-gate`` task invoked the invariant checker
     on different code paths, so a direct local run skipped it entirely.
 
-    This test module is itself the entry script of the ``test-rehearse-
-    gate`` hook (``language: system``), so it is scanned for imports at
-    any nesting depth (ADR-0005) -- unlike a file it only reaches, which
-    is scanned at module scope only. It therefore imports neither
-    ``check_gate_invariant`` nor anything that imports PyYAML, directly
-    or through ``mock.patch``'s dotted-path form: either would be the
-    same unreviewed dependency ADR-0005 exists to catch, dodged rather
-    than declared. This test calls ``check_gate_invariant_preflight``
-    against the real repository instead, which proves the forwarding
-    without adding an import of its own. ``RehearsePreflightTests``
-    below proves ``main`` acts on the result through dependency
-    injection, mocking ``rehearsal.check_gate_invariant_preflight``
-    itself rather than the module it reaches.
+    The ``test-rehearse-gate`` hook uses ``language: python`` with
+    pinned ``pyyaml`` (ADR-0005 Decision item 1) because the preflight
+    executes ``scripts.check_gate_invariant``, which imports PyYAML.
+    These tests verify that ``check_gate_invariant_preflight`` succeeds
+    on the checked-in gate configuration and fails with a diagnostic
+    naming the offending hook when given a violating configuration.
+    ``RehearsePreflightTests`` below proves ``main`` acts on the result
+    through dependency injection, mocking
+    ``rehearsal.check_gate_invariant_preflight`` itself rather than the
+    module it reaches.
     """
 
     def test_preflight_passes_on_the_real_gate_configuration(self) -> None:
@@ -1769,6 +1766,28 @@ class GateInvariantPreflightTests(unittest.TestCase):
         # and that the dual-fallback import in `check_gate_invariant_
         # preflight` resolves in this process's import context.
         self.assertEqual(0, rehearsal.check_gate_invariant_preflight())
+
+    def test_preflight_fails_on_violating_configuration(self) -> None:
+        config = self.temporary_directory() / ".pre-commit-config.yaml"
+        config.write_text(
+            "repos:\n"
+            "  - repo: local\n"
+            "    hooks:\n"
+            "      - id: violating-hook\n"
+            "        name: violating-hook\n"
+            "        entry: python scripts/test_rehearse_gate.py\n"
+            "        language: python\n",
+            encoding="utf-8",
+        )
+        stderr = io.StringIO()
+        with (
+            contextlib.redirect_stderr(stderr),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            exit_code = rehearsal.check_gate_invariant_preflight(config)
+        self.assertEqual(1, exit_code)
+        self.assertIn("violating-hook", stderr.getvalue())
+        self.assertIn("ERROR:", stderr.getvalue())
 
 
 class RehearsePreflightTests(TemporaryDirectoryTestCase):

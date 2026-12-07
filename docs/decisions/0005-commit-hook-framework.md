@@ -1453,10 +1453,10 @@ temporary rehearsal directory when the check fails.
 `scripts/check_gate_invariant.py` lazily, inside the function body, the
 same way `fullsend_pre_commit_version` imports `scripts/lint.py`: a
 function-scope import is not scanned for a repository file this script
-only reaches (`### Rehearsal`'s import rule applies to the hook's own
-entry script at any nesting depth, not to a file it reaches via a
-module-scope import). A new `--no-invariant` flag skips the preflight
-for isolated debugging of the rehearsal itself.
+only reaches (Decision item 1 and the checker docstring apply to the
+hook's own entry script at any nesting depth, not to a file it reaches
+via a module-scope import). A new `--no-invariant` flag skips the
+preflight for isolated debugging of the rehearsal itself.
 
 This closes the parity gap `ci/Makefile`'s `rehearse-gate` task could
 not: `python3 scripts/rehearse_gate.py`, run directly, now proves the
@@ -1468,19 +1468,20 @@ environments described under `### Rehearsal`. `ci/Makefile`'s
 the same unmodified checkout, so the CI task's own step is a harmless,
 redundant repeat rather than a second code path.
 
-`scripts/test_rehearse_gate.py` covers the preflight through dependency
-injection: `RehearsePreflightTests` mocks the new
-`check_gate_invariant_preflight` function (not the module it reaches) to
-prove `main` halts before any temporary directory on a failing check,
+Because `GateInvariantPreflightTests` executes
+`check_gate_invariant_preflight`, which reaches
+`scripts/check_gate_invariant.py`'s `import yaml`, the
+`test-rehearse-gate` hook in `.pre-commit-config.yaml` is converted from
+`language: system` to `entry: python scripts/test_rehearse_gate.py`,
+`language: python`, with `additional_dependencies: [pyyaml==6.0.4]`,
+matching `test-lint-wrapper`. `scripts/test_rehearse_gate.py` covers the
+preflight: `GateInvariantPreflightTests` tests that
+`check_gate_invariant_preflight` passes on the real gate configuration
+and fails on a violating configuration with a diagnostic naming the
+hook, and `RehearsePreflightTests` mocks `check_gate_invariant_preflight`
+to prove `main` halts before any temporary directory on a failing check,
 proceeds to rehearsal on a passing one, and skips the check entirely
-under `--no-invariant`. It does not mock `scripts/check_gate_invariant`
-directly or import it at module scope: `scripts/test_rehearse_gate.py`
-is itself the `test-rehearse-gate` hook's entry script, so a
-module-scope or any-depth import of `scripts/check_gate_invariant.py`
-there would reach its module-scope `import yaml` and reproduce the exact
-violation class this amendment closes. `GateInvariantPreflightTests`
-instead calls `check_gate_invariant_preflight` against the real
-checked-in `.pre-commit-config.yaml` and asserts it passes.
+under `--no-invariant`.
 
 Rationale: A preflight check that only the CI task path exercises is not
 a rehearsal; it is a second, divergent implementation of "rehearse the
@@ -1490,8 +1491,8 @@ implementation both callers share. Moving the check into
 to chain it first, makes the script responsible for its own documented
 invariant.
 
-Affected files are `scripts/rehearse_gate.py` and
-`scripts/test_rehearse_gate.py`. No document under `docs/architecture/`,
-`docs/architecture.md`, or `docs/vision.md` describes the gate rehearsal
-or the rehearsal invariant check. Therefore, no architecture document
-changes accompany this amendment.
+Affected files are `.pre-commit-config.yaml`, `scripts/rehearse_gate.py`,
+`scripts/test_rehearse_gate.py`, and this record. No document under
+`docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
+describes the gate rehearsal or the rehearsal invariant check.
+Therefore, no architecture document changes accompany this amendment.
