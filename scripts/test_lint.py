@@ -12,6 +12,7 @@ import tempfile
 import textwrap
 import unittest
 import warnings
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -2305,6 +2306,38 @@ def _try_parse_python_body(body: str) -> ast.AST | None:
     return None
 
 
+def _iter_string_bodies(tree: ast.AST) -> Iterator[tuple[int, str]]:
+    """Yield ``(lineno, body)`` for each static string/f-string candidate in *tree*.
+
+    Walks *tree* once, reconstructing the text of each f-string
+    (``ast.JoinedStr``, substituting a placeholder identifier for each
+    formatted expression) and yielding it alongside its line number,
+    then doing the same for each standalone string constant. A string
+    constant that is itself one of an f-string's formatted parts is
+    skipped there, since ``ast.walk`` visits a ``JoinedStr`` node
+    before the child constants nested inside it, so this single pass
+    can record those child ids before it would otherwise revisit them
+    as top-level constants.
+    """
+    child_string_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            parts: list[str] = []
+            for v in node.values:
+                child_string_ids.add(id(v))
+                if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                    parts.append(v.value)
+                elif isinstance(v, ast.FormattedValue):
+                    parts.append("_placeholder")
+            yield node.lineno, "".join(parts)
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in child_string_ids
+        ):
+            yield node.lineno, node.value
+
+
 def _nested_body_violations(
     tree: ast.AST,
     path: Path,
@@ -2314,49 +2347,23 @@ def _nested_body_violations(
     """Scan *tree* for static string/f-string bodies invoking a bare *programs* call.
 
     Inspects static string and f-string bodies (such as generated test
-    wrapper scripts) by substituting placeholder identifiers for
-    formatted expressions, then parsing each candidate body as its own
-    Python source and re-running the direct-call scan over it. This
-    catches the issue #701 failure mode: a wrapper script's source
-    embedded as a string literal rather than invoked directly. A
-    wrapper body constructed dynamically at run time can still escape
-    the scan.
+    wrapper scripts) by parsing each candidate from ``_iter_string_bodies``
+    as its own Python source and re-running the direct-call scan over it.
+    This catches the issue #701 failure mode: a wrapper script's source
+    embedded as a string literal rather than invoked directly. A body
+    nested inside another string body, or constructed dynamically at run
+    time, can still escape the scan.
     """
     violations: list[str] = []
 
-    child_string_ids: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.JoinedStr):
-            for v in node.values:
-                child_string_ids.add(id(v))
-
-    for node in ast.walk(tree):
-        body: str | None = None
-        if isinstance(node, ast.JoinedStr):
-            parts: list[str] = []
-            for v in node.values:
-                if isinstance(v, ast.Constant) and isinstance(v.value, str):
-                    parts.append(v.value)
-                elif isinstance(v, ast.FormattedValue):
-                    parts.append("_placeholder")
-            body = "".join(parts)
-        elif (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and id(node) not in child_string_ids
-        ):
-            body = node.value
-
-        if body is None:
-            continue
-
+    for lineno, body in _iter_string_bodies(tree):
         nested_tree = _try_parse_python_body(body)
         if nested_tree is None:
             continue
 
         violations.extend(
             _bare_argv_program_violations(
-                nested_tree, path, programs, message_template, lineno=node.lineno
+                nested_tree, path, programs, message_template, lineno=lineno
             )
         )
 
@@ -2662,6 +2669,25 @@ class BareSubprocessInvocationTests(unittest.TestCase):
                     fixture.write_text(fixture_source, encoding="utf-8")
                     violations = _bare_host_utility_violations(fixture)
                 self.assertEqual([], violations)
+
+    def test_iter_string_bodies_extracts_constants_and_fstrings(self) -> None:
+        # _iter_string_bodies backs _nested_body_violations's candidate
+        # collection; exercise it directly for its two candidate
+        # shapes: a plain string constant and an f-string with
+        # placeholder substitution for its formatted value.
+        code = 'PLAIN = "echo plain"\nFSTR = f"echo {target}"\n'
+        tree = ast.parse(code)
+        bodies = list(_iter_string_bodies(tree))
+        self.assertEqual([(1, "echo plain"), (2, "echo _placeholder")], bodies)
+
+    def test_iter_string_bodies_skips_joined_str_children(self) -> None:
+        # A string segment inside an f-string is a child of its
+        # ast.JoinedStr node and must not also be yielded on its own,
+        # or the candidate would be scanned twice.
+        code = 'FSTR = f"prefix_{suffix}"\n'
+        tree = ast.parse(code)
+        bodies = list(_iter_string_bodies(tree))
+        self.assertEqual([(1, "prefix__placeholder")], bodies)
 
     def test_try_parse_python_body(self) -> None:
         # _try_parse_python_body backs both scanners' nested-body pass;
