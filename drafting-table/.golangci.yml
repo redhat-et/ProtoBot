@@ -40,7 +40,7 @@ linters:
       - path: '^guard_test\.go$'
         linters:
           - gocyclo
-        text: 'TestPreservedSymlinksAreCheckedAtTheirCopyOrMoveDestination'
+        text: 'func `TestPreservedSymlinksAreCheckedAtTheirCopyOrMoveDestination`'  # yamllint disable-line rule:line-length
       - path: '^guard_test\.go$'
         linters:
           - gocyclo
