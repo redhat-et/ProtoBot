@@ -113,10 +113,14 @@ def _load_config(path: Path) -> dict[str, Any]:
 
     PyYAML is imported here, not at module import time, so paths that
     read no configuration (``--print-pre-commit-version``,
-    ``--print-fullsend-pre-commit-version``, ``--all-files``,
-    ``--files``, and ``--check-parity``) run without PyYAML. An absent
-    file is an empty configuration — merge skew for the CI
-    configuration; any other read error propagates.
+    ``--print-fullsend-pre-commit-version``, ``--all-files``, and
+    ``--files``) run without PyYAML. ``--check-parity`` reads both
+    configurations to compare shared hooks' triggers
+    (``_check_hook_trigger_parity``), but only once every existing
+    configuration has already validated through ``pre-commit
+    validate-config``; a validation failure returns before PyYAML is
+    needed. An absent file is an empty configuration — merge skew for
+    the CI configuration; any other read error propagates.
     """
     if not path.exists():
         return {}
@@ -259,13 +263,70 @@ def _run_each_config(paths: list[Path], scope_args: list[str]) -> int:
     return first_rc
 
 
+def _hook_triggers(config: dict[str, Any]) -> dict[str, tuple[str, str]]:
+    """Map each hook ID in *config* to its normalized ``(files, exclude)``.
+
+    An omitted ``files`` or ``exclude`` key normalizes to the empty
+    string, pre-commit's effective default when the key is absent, so
+    an explicit empty pattern and an omitted key compare equal.
+    """
+    triggers: dict[str, tuple[str, str]] = {}
+    for repo in config.get("repos", []):
+        for hook in repo.get("hooks", []):
+            hook_id = hook.get("id")
+            if hook_id is None:
+                continue
+            triggers[hook_id] = (hook.get("files") or "", hook.get("exclude") or "")
+    return triggers
+
+
+def _check_hook_trigger_parity(configs: list[tuple[Path, dict[str, Any]]]) -> int:
+    """Compare shared hooks' ``files``/``exclude`` triggers across *configs*.
+
+    Only hook IDs present in every loaded configuration are compared;
+    a hook present in only one configuration is ignored here (it is
+    not shared, so there is nothing to diverge). Prints one line per
+    mismatched field and returns 1 when any mismatch is found, else 0.
+    Fewer than two configurations means nothing to compare.
+    """
+    if len(configs) < 2:
+        return 0
+    rc = 0
+    base_path, base_config = configs[0]
+    base_triggers = _hook_triggers(base_config)
+    for other_path, other_config in configs[1:]:
+        other_triggers = _hook_triggers(other_config)
+        for hook_id in sorted(set(base_triggers) & set(other_triggers)):
+            base_files, base_exclude = base_triggers[hook_id]
+            other_files, other_exclude = other_triggers[hook_id]
+            for field, base_value, other_value in (
+                ("files", base_files, other_files),
+                ("exclude", base_exclude, other_exclude),
+            ):
+                if base_value != other_value:
+                    print(
+                        f"PARITY CHECK FAILED: hook '{hook_id}' {field} "
+                        f"mismatch: {_relative(base_path)} "
+                        f"('{base_value}') != {_relative(other_path)} "
+                        f"('{other_value}')",
+                        file=sys.stderr,
+                    )
+                    rc = 1
+    return rc
+
+
 def _check_parity() -> int:
     """Validate every existing configuration without running hooks.
 
     ``pre-commit validate-config`` runs once per existing
     configuration; an absent CI configuration is merge skew and is
-    skipped. On success one line names every configuration and states
-    that it is valid.
+    skipped. Once every existing configuration validates, the gate and
+    CI configurations load (``_load_each_config``) so shared hooks'
+    ``files``/``exclude`` triggers can be compared
+    (``_check_hook_trigger_parity``); a divergent trigger fails parity
+    even though both files are independently valid pre-commit
+    configurations. On success one line names every configuration and
+    states that it is valid.
     """
     paths = _existing_config_paths()
     first_rc = 0
@@ -276,10 +337,14 @@ def _check_parity() -> int:
             return 1
         if rc != 0 and first_rc == 0:
             first_rc = rc
-    if first_rc == 0:
-        listing = ", ".join(_relative(path) for path in paths)
-        print(f"PARITY CHECK PASSED: {listing} valid.")
-    return first_rc
+    if first_rc != 0:
+        return first_rc
+    trigger_rc = _check_hook_trigger_parity(_load_each_config())
+    if trigger_rc != 0:
+        return trigger_rc
+    listing = ", ".join(_relative(path) for path in paths)
+    print(f"PARITY CHECK PASSED: {listing} valid.")
+    return 0
 
 
 def _bare_scope_args() -> list[str] | None:
@@ -338,7 +403,8 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "validate both pre-commit configurations (.pre-commit-config.yaml "
             "and .github/pre-commit-ci.yaml; a missing CI configuration is "
-            "merge skew and is skipped), without running any hooks"
+            "merge skew and is skipped) and compare shared hooks' files/exclude "
+            "triggers between them, without running any hooks"
         ),
     )
     online_group = parser.add_mutually_exclusive_group()
