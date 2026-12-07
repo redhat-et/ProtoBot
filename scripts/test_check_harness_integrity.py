@@ -2618,6 +2618,33 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
         self.assertIn("duplicates taxonomy.go path(s)", diagnostics[0])
         self.assertIn("Vision.md", diagnostics[0])
 
+    def test_attribute_taxonomy_diagnostic_prefixes_unattributed_error(self) -> None:
+        """_attribute_taxonomy_diagnostic prefixes errors lacking a taxonomy file prefix."""
+        error = checker.HarnessIntegrityError("syntax error in taxonomy declaration")
+        diagnostic = checker._attribute_taxonomy_diagnostic(error)
+        self.assertEqual(
+            f"{checker.TAXONOMY_RELATIVE_PATH}: syntax error in taxonomy declaration",
+            diagnostic,
+        )
+
+    def test_attribute_taxonomy_diagnostic_preserves_prefixed_error(self) -> None:
+        """_attribute_taxonomy_diagnostic preserves messages already prefixed with the path or read error."""
+        path_msg = f"{checker.TAXONOMY_RELATIVE_PATH}: duplicate path"
+        self.assertEqual(
+            path_msg,
+            checker._attribute_taxonomy_diagnostic(
+                checker.HarnessIntegrityError(path_msg)
+            ),
+        )
+
+        read_msg = f"cannot read {checker.TAXONOMY_RELATIVE_PATH} (FileNotFoundError)"
+        self.assertEqual(
+            read_msg,
+            checker._attribute_taxonomy_diagnostic(
+                checker.HarnessIntegrityError(read_msg)
+            ),
+        )
+
     def test_review_harness_basename_variant_requires_protected_paths(self) -> None:
         """Review harness variants (e.g. review-custom.yaml) require REVIEW_PROTECTED_PATHS."""
         self.write_taxonomy()
