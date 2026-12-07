@@ -127,19 +127,36 @@ def _branch_linked_issue(branch: str | None) -> int | None:
     return int(match.group(1))
 
 
+def check_settled_status(
+    issues: set[int],
+    open_pull_requests: list[dict[str, Any]],
+    live_runs: list[dict[str, Any]],
+) -> str | None:
+    """Return a diagnostic string if any issue in *issues* is unsettled, or None."""
+    for pull_request in open_pull_requests:
+        head = pull_request.get("head")
+        branch = head.get("ref") if isinstance(head, dict) else head
+        linked = _branch_linked_issue(branch)
+        if linked in issues:
+            return f"unsettled: open pull request linked to #{linked} (head: {branch})"
+    for run in live_runs:
+        branch = run.get("head_branch")
+        linked = _branch_linked_issue(branch)
+        if linked in issues:
+            return (
+                f"unsettled: live workflow run linked to #{linked} "
+                f"(head_branch: {branch})"
+            )
+    return None
+
+
 def _is_settled(
     number: int,
     open_pull_requests: list[dict[str, Any]],
     live_runs: list[dict[str, Any]],
 ) -> bool:
     """Return whether no open pull request or live run is linked to *number*."""
-    for pull_request in open_pull_requests:
-        if _branch_linked_issue(pull_request.get("head")) == number:
-            return False
-    for run in live_runs:
-        if _branch_linked_issue(run.get("head_branch")) == number:
-            return False
-    return True
+    return check_settled_status({number}, open_pull_requests, live_runs) is None
 
 
 def _requirement_ids_in_proposal(proposal: dict[str, Any]) -> dict[str, list[str]]:
@@ -506,7 +523,8 @@ def build_plan(
                     "replacement_issues": replacement_issues,
                 }
             )
-            if _is_settled(number, open_pull_requests, live_runs):
+            target_set = {number, *replacement_issues}
+            if check_settled_status(target_set, open_pull_requests, live_runs) is None:
                 closure_candidates.append(
                     {
                         "issue": number,
@@ -521,8 +539,8 @@ def build_plan(
                     {
                         "issue": number,
                         "reason": (
-                            "a live run or open pull request is linked to this issue; "
-                            "deferring closure until it settles"
+                            "a live run or open pull request is linked to this issue "
+                            "or its replacement issues; deferring closure until it settles"
                         ),
                     }
                 )
@@ -685,6 +703,36 @@ def _cmd_closure_comment(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_check_settled(args: argparse.Namespace) -> int:
+    issues = {args.issue, *(args.replacement_issue or [])}
+    try:
+        pulls_text = args.pulls_file.read_text(encoding="utf-8").strip()
+        pulls_data = json.loads(pulls_text) if pulls_text else []
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"could not parse pulls JSON from {args.pulls_file}: {exc}\n")
+        return 1
+    try:
+        runs_text = args.runs_file.read_text(encoding="utf-8").strip()
+        runs_data = json.loads(runs_text) if runs_text else []
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"could not parse runs JSON from {args.runs_file}: {exc}\n")
+        return 1
+
+    pulls = pulls_data if isinstance(pulls_data, list) else []
+    if isinstance(runs_data, dict):
+        runs = runs_data.get("workflow_runs", [])
+    elif isinstance(runs_data, list):
+        runs = runs_data
+    else:
+        runs = []
+
+    error = check_settled_status(issues, pulls, runs)
+    if error:
+        sys.stderr.write(f"{error}\n")
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -714,6 +762,17 @@ def main(argv: list[str] | None = None) -> int:
     closure_parser.add_argument("--reviewer-link", action="append", default=[])
     closure_parser.add_argument("--rationale", required=True)
     closure_parser.set_defaults(func=_cmd_closure_comment)
+
+    settled_parser = subparsers.add_parser(
+        "check-settled", help="verify an issue and its replacements are settled"
+    )
+    settled_parser.add_argument("--issue", type=int, required=True)
+    settled_parser.add_argument(
+        "--replacement-issue", type=int, action="append", default=[]
+    )
+    settled_parser.add_argument("--pulls-file", type=Path, required=True)
+    settled_parser.add_argument("--runs-file", type=Path, required=True)
+    settled_parser.set_defaults(func=_cmd_check_settled)
 
     args = parser.parse_args(argv)
     return args.func(args)

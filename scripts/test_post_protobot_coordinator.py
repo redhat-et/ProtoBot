@@ -74,7 +74,31 @@ shift || true
 
 case "${path}" in
   repos/*/commits/main)
-    cat "${FAKE_GH_MAIN_SHA_FILE}"
+    if [ -n "${FAKE_GH_MAIN_SHA_LIST:-}" ]; then
+      count=0
+      if [ -f "${FAKE_GH_MAIN_CALLS_FILE}" ]; then
+        count="$(cat "${FAKE_GH_MAIN_CALLS_FILE}")"
+      fi
+      count=$((count + 1))
+      echo "${count}" > "${FAKE_GH_MAIN_CALLS_FILE}"
+      python3 -c "import sys; shas = sys.argv[1].split(','); idx = min(int(sys.argv[2]) - 1, len(shas) - 1); print(shas[idx])" "${FAKE_GH_MAIN_SHA_LIST}" "${count}"
+    else
+      cat "${FAKE_GH_MAIN_SHA_FILE}"
+    fi
+    ;;
+  repos/*/pulls*)
+    if [ -n "${FAKE_GH_OPEN_PRS_FILE:-}" ] && [ -f "${FAKE_GH_OPEN_PRS_FILE}" ]; then
+      cat "${FAKE_GH_OPEN_PRS_FILE}"
+    else
+      echo "[]"
+    fi
+    ;;
+  repos/*/actions/runs*)
+    if [ -n "${FAKE_GH_LIVE_RUNS_FILE:-}" ] && [ -f "${FAKE_GH_LIVE_RUNS_FILE}" ]; then
+      cat "${FAKE_GH_LIVE_RUNS_FILE}"
+    else
+      echo "{\"workflow_runs\": []}"
+    fi
     ;;
   repos/*/issues/*/labels/*)
     label="${path##*/}"
@@ -197,6 +221,7 @@ class CoordinatorPostScriptTests(unittest.TestCase):
         (bin_dir / "gh").write_text(FAKE_GH)
         (bin_dir / "gh").chmod(0o755)
 
+        self.main_calls_file = tmp / "main_calls.txt"
         self.fixtures = tmp / "fixtures"
         self.fixtures.mkdir()
         self.gh_log = tmp / "gh.log"
@@ -216,6 +241,7 @@ class CoordinatorPostScriptTests(unittest.TestCase):
             "FULLSEND_COORDINATOR_STATUS_ISSUE": str(STATUS_ISSUE),
             "FAKE_GH_LOG": str(self.gh_log),
             "FAKE_GH_MAIN_SHA_FILE": str(self.fixtures / "main_sha"),
+            "FAKE_GH_MAIN_CALLS_FILE": str(self.main_calls_file),
             "FAKE_GH_STATUS_ISSUE_FILE": str(self.fixtures / "status_issue.json"),
             "FAKE_GH_STATUS_ISSUE_NUMBER": str(STATUS_ISSUE),
         }
@@ -621,6 +647,152 @@ class CoordinatorPostScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self._gh_log_text()
         self.assertIn("Reviewer adequacy: https://example/review/adequacy-1", log)
+
+    def test_supersede_defers_when_main_advances_during_execution(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "old",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ],
+        )
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced by #43",
+                }
+            ]
+        )
+        self._write_proposal(proposal)
+        advanced_sha = "f" * 40
+        result = self._run(
+            FAKE_GH_MAIN_SHA_LIST=f"{MAIN_SHA},{advanced_sha}",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertNotIn(f"PATCH repos/{REPO_SLUG}/issues/42 ", log)
+        self.assertIn("main advanced", result.stdout)
+
+    def test_supersede_defers_when_live_pr_in_progress(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "old",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ],
+        )
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced by #43",
+                }
+            ]
+        )
+        self._write_proposal(proposal)
+        prs_file = self.fixtures / "open_prs.json"
+        prs_file.write_text(
+            json.dumps([{"head": {"ref": "agent/42-fix"}}]),
+            encoding="utf-8",
+        )
+        result = self._run(FAKE_GH_OPEN_PRS_FILE=str(prs_file))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertNotIn(f"PATCH repos/{REPO_SLUG}/issues/42 ", log)
+        self.assertIn("unsettled", result.stdout)
+
+    def test_supersede_defers_when_live_run_in_progress(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "old",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ],
+        )
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced by #43",
+                }
+            ]
+        )
+        self._write_proposal(proposal)
+        runs_file = self.fixtures / "live_runs.json"
+        runs_file.write_text(
+            json.dumps({"workflow_runs": [{"id": 101, "head_branch": "agent/42-fix"}]}),
+            encoding="utf-8",
+        )
+        result = self._run(FAKE_GH_LIVE_RUNS_FILE=str(runs_file))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertNotIn(f"PATCH repos/{REPO_SLUG}/issues/42 ", log)
+        self.assertIn("unsettled", result.stdout)
+
+    def test_supersede_defers_when_replacement_issue_has_live_run(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "old",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ],
+        )
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced by #43",
+                }
+            ]
+        )
+        self._write_proposal(proposal)
+        runs_file = self.fixtures / "live_runs.json"
+        runs_file.write_text(
+            json.dumps({"workflow_runs": [{"id": 102, "head_branch": "agent/43-new"}]}),
+            encoding="utf-8",
+        )
+        result = self._run(FAKE_GH_LIVE_RUNS_FILE=str(runs_file))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertNotIn(f"PATCH repos/{REPO_SLUG}/issues/42 ", log)
+        self.assertIn("unsettled", result.stdout)
 
 
 if __name__ == "__main__":

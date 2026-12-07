@@ -1318,6 +1318,95 @@ class CliTests(unittest.TestCase):
             self.assertEqual(plan["evaluated_main_sha"], MAIN_SHA)
             self.assertEqual(plan["state_digest"], "sha256:" + "d" * 64)
 
+    def test_check_settled_cmd_passes_when_settled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            pulls_file = tmp / "pulls.json"
+            runs_file = tmp / "runs.json"
+            pulls_file.write_text("[]", encoding="utf-8")
+            runs_file.write_text("[]", encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "check-settled",
+                    "--issue",
+                    "42",
+                    "--replacement-issue",
+                    "43",
+                    "--pulls-file",
+                    str(pulls_file),
+                    "--runs-file",
+                    str(runs_file),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_check_settled_cmd_fails_when_pr_linked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            pulls_file = tmp / "pulls.json"
+            runs_file = tmp / "runs.json"
+            pulls_file.write_text(
+                json.dumps([{"head": {"ref": "agent/42-fix"}}]),
+                encoding="utf-8",
+            )
+            runs_file.write_text("[]", encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "check-settled",
+                    "--issue",
+                    "42",
+                    "--pulls-file",
+                    str(pulls_file),
+                    "--runs-file",
+                    str(runs_file),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("unsettled: open pull request linked to #42", result.stderr)
+
+    def test_check_settled_cmd_fails_when_run_linked_to_replacement(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            pulls_file = tmp / "pulls.json"
+            runs_file = tmp / "runs.json"
+            pulls_file.write_text("[]", encoding="utf-8")
+            runs_file.write_text(
+                json.dumps(
+                    {"workflow_runs": [{"id": 1, "head_branch": "agent/43-new"}]}
+                ),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "check-settled",
+                    "--issue",
+                    "42",
+                    "--replacement-issue",
+                    "43",
+                    "--pulls-file",
+                    str(pulls_file),
+                    "--runs-file",
+                    str(runs_file),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("unsettled: live workflow run linked to #43", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

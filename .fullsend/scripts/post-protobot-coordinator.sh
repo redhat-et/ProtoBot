@@ -307,21 +307,21 @@ while IFS= read -r candidate; do
   reason="$(echo "${candidate}" | jq -r '.reason')"
   rationale="$(echo "${candidate}" | jq -r '.rationale')"
 
-  if [ "${reason}" = "completion" ]; then
-    set +e
-    current_main_sha="$(gh api "repos/${repo}/commits/main" --jq '.sha' 2>&1)"
-    main_status=$?
-    set -e
-    if [ "${main_status}" -ne 0 ]; then
-      log_error "Could not verify current main HEAD before closing #${issue}; deferring closure: ${current_main_sha}"
-      continue
-    fi
-    if [ "${current_main_sha}" != "${evaluated_main_sha}" ]; then
-      log_info "Deferring closure of #${issue}: main advanced (evaluated ${evaluated_main_sha}, now ${current_main_sha})"
-      continue
-    fi
+  # 1. Live main-HEAD recheck before each candidate closure.
+  set +e
+  current_main_sha="$(gh api "repos/${repo}/commits/main" --jq '.sha' 2>&1)"
+  main_status=$?
+  set -e
+  if [ "${main_status}" -ne 0 ]; then
+    log_error "Could not verify current main HEAD before closing #${issue}; deferring closure: ${current_main_sha}"
+    continue
+  fi
+  if [ "${current_main_sha}" != "${evaluated_main_sha}" ]; then
+    log_info "Deferring closure of #${issue}: main advanced (evaluated ${evaluated_main_sha}, now ${current_main_sha})"
+    continue
   fi
 
+  # 2. Live replacement-issues existence check.
   replacements_ok=1
   while IFS= read -r replacement; do
     [ -n "${replacement}" ] || continue
@@ -332,6 +332,49 @@ while IFS= read -r candidate; do
     fi
   done < <(echo "${candidate}" | jq -r '.replacement_issues[]? // empty')
   if [ "${replacements_ok}" -ne 1 ]; then
+    continue
+  fi
+
+  # 3. Live settled recheck: verify no active run or open PR is linked to
+  # candidate or replacement issues.
+  live_prs_file="$(mktemp -p "${work_dir}")"
+  set +e
+  gh api "repos/${repo}/pulls?state=open&per_page=100" >"${live_prs_file}" 2>&1
+  prs_status=$?
+  set -e
+  if [ "${prs_status}" -ne 0 ]; then
+    log_error "Could not list open pull requests before closing #${issue}; deferring closure: $(cat "${live_prs_file}")"
+    continue
+  fi
+
+  live_runs_file="$(mktemp -p "${work_dir}")"
+  set +e
+  in_progress_runs="$(gh api "repos/${repo}/actions/runs?status=in_progress&per_page=100" 2>&1)"
+  in_progress_status=$?
+  queued_runs="$(gh api "repos/${repo}/actions/runs?status=queued&per_page=100" 2>&1)"
+  queued_status=$?
+  set -e
+  if [ "${in_progress_status}" -ne 0 ] || [ "${queued_status}" -ne 0 ]; then
+    log_error "Could not list in-flight workflow runs before closing #${issue}; deferring closure"
+    continue
+  fi
+  printf '%s\n%s\n' "${in_progress_runs}" "${queued_runs}" | jq -s '[.[].workflow_runs[]? // empty] | unique_by(.id)' >"${live_runs_file}"
+
+  settled_args=(--issue "${issue}")
+  while IFS= read -r replacement; do
+    [ -n "${replacement}" ] || continue
+    settled_args+=(--replacement-issue "${replacement}")
+  done < <(echo "${candidate}" | jq -r '.replacement_issues[]? // empty')
+
+  set +e
+  settled_output="$(python3 "${target_repo}/scripts/coordinator_mutations.py" check-settled \
+    "${settled_args[@]}" \
+    --pulls-file "${live_prs_file}" \
+    --runs-file "${live_runs_file}" 2>&1)"
+  settled_status=$?
+  set -e
+  if [ "${settled_status}" -ne 0 ]; then
+    log_info "Deferring closure of #${issue}: ${settled_output}"
     continue
   fi
 
