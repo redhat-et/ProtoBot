@@ -1,4 +1,4 @@
-"""Tests for the fix harness branch-sync pre-script (issue #549)."""
+"""Tests for the fix harness branch-sync pre-script (issues #549, #548)."""
 
 from __future__ import annotations
 
@@ -86,6 +86,35 @@ IDENTITY = {
     "GIT_COMMITTER_NAME": "dev",
     "GIT_COMMITTER_EMAIL": "dev@example.com",
 }
+
+
+def _harness_env_by_context() -> dict[str, dict[str, str]]:
+    """Split the fix.yaml env: block into its runner and sandbox mappings.
+
+    Values keep their YAML quoting.
+    """
+    contexts: dict[str, dict[str, str]] = {}
+    current: str | None = None
+    in_env = False
+    for line in FIX_HARNESS.read_text().splitlines():
+        if line == "env:":
+            in_env = True
+            continue
+        if not in_env:
+            continue
+        if line and not line.startswith("    "):
+            break
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 4 and stripped.endswith(":"):
+            current = stripped[:-1]
+            contexts[current] = {}
+        elif indent == 8 and ":" in stripped and current is not None:
+            key, _, value = stripped.partition(":")
+            contexts[current][key.strip()] = value.strip()
+    return contexts
 
 
 def _git_env() -> dict[str, str]:
@@ -546,10 +575,19 @@ class BranchSyncTests(unittest.TestCase):
 
     def test_harness_reconciles_conflicts_by_rebase(self) -> None:
         """The overlay replaces the upstream merge default for runner and sandbox."""
-        values = re.findall(
-            r"FIX_CONFLICT_UPDATE_STRATEGY:\s*\"?(\w+)\"?", FIX_HARNESS.read_text()
-        )
-        self.assertEqual(values, ["rebase", "rebase"])
+        env = _harness_env_by_context()
+        self.assertEqual(env["runner"]["FIX_CONFLICT_UPDATE_STRATEGY"], "rebase")
+        self.assertEqual(env["sandbox"]["FIX_CONFLICT_UPDATE_STRATEGY"], "rebase")
+
+    def test_harness_raises_human_cap_where_it_is_read(self) -> None:
+        """fix.yaml raises the human cap for the pre-script and the agent."""
+        env = _harness_env_by_context()
+        # Compare the literal scalar, including its quotes, so the overlay
+        # keeps one spelling.
+        self.assertEqual(env["runner"]["ITERATION_CAP_HUMAN"], '"20"')
+        self.assertEqual(env["sandbox"]["ITERATION_CAP_HUMAN"], '"20"')
+        # The bot cap stays at the upstream default of 5.
+        self.assertNotIn("ITERATION_CAP", env["runner"])
 
     def test_pinned_tag_matches_harness_base(self) -> None:
         """The wrapper's upstream tag equals the tag pinned in fix.yaml."""

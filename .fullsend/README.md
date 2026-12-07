@@ -104,6 +104,51 @@ When the `base:` tag in `harness/fix.yaml` changes, update `UPSTREAM_TAG` and
 when the tags differ. The rebase and push behavior needs one live `/fs-fix`
 run on a stale branch, which the local tests cannot cover.
 
+## Human fix-iteration cap override (#548)
+
+The pinned upstream `scripts/pre-fix.sh` stops a human `/fs-fix` request at
+`ITERATION_CAP_HUMAN`, which defaults to 10. The upstream script does not
+count the commits. The pinned upstream `reusable-dispatch.yml` in
+`fullsend-ai/fullsend`, pinned by the `uses:` SHA in
+`.github/workflows/fullsend.yaml`, counts them with
+`.github/scripts/count-fix-commits.jq` and passes the count plus one as
+`FIX_ITERATION`. No `with:` input, environment variable, or label in this
+repository changes that count. It counts every commit the bot authored,
+including merge commits and commits copied from the base branch, so the cap
+arrives early.
+[fullsend-ai/fullsend#9562](https://github.com/fullsend-ai/fullsend/issues/9562)
+tracks only the merge-commit exclusion. No upstream issue tracks the commits
+copied from the base branch yet.
+
+`harness/fix.yaml` raises the cap to 20 under `env.runner` and `env.sandbox`.
+Fullsend passes `env.runner` to host-side pre-scripts and keeps `env.sandbox`
+in the sandbox, so the override must appear in both. The upstream script
+enforces the cap, and the fix agent reads the sandbox value when it tells a
+maintainer how many attempts remain. The bot cap stays at the upstream
+default of 5.
+
+The override hides the counting defect. Remove it when the upstream counter
+excludes merge commits and commits copied from the base branch, and this
+repository upgrades the Fullsend pin. If either exclusion is still missing on
+2027-03-01, review by that date whether to keep or remove the override. On
+every pin bump, re-check that `pre-fix.sh` still reads
+`ITERATION_CAP_HUMAN` from `env.runner`, that the agent still reads the
+sandbox value, and that `count-fix-commits.jq` excludes both commit classes.
+
+The override does not unblock a branch that is behind its base and holds a
+merge commit between the base and `HEAD`. The branch-sync pre-script refuses
+that branch before the cap check. Such a branch needs a manual rebase or
+merge. After merge, one human `/fs-fix` run with 10 to 19 counted commits
+must pass the cap check; this proves the raised cap. One bot-triggered run at
+iteration 6 must stop at the bot cap; this proves the bot cap. The local
+tests pin the configuration only.
+
+Editing the harness changes its bytes, so the `harnesses.fix` `sha256` in
+`lock.yaml` must be refreshed. `scripts/check_harness_integrity.py` rejects a
+stale entry and names the refresh command.
+`scripts/test_pre_fix_branch_sync.py` pins both contexts, the value, and the
+absence of a bot-cap override in `env.runner`.
+
 ## Inherited script pins
 
 Every local harness overlay except `harness/fix.yaml` sets no `pre_script` or

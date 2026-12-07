@@ -42,6 +42,8 @@ agents:
       runtime: pi
       model: google-vertex/gemini-3.8-flash
       source: harness/fix.yaml
+      # Temporary mitigation in that harness:
+      # https://github.com/fullsend-ai/fullsend/issues/9562
     - name: prioritize
       runtime: pi
       model: google-vertex/gemini-3.8-flash
