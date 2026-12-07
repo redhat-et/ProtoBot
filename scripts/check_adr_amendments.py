@@ -149,7 +149,7 @@ _MAX_REPORTED_LINES = 10
 # the document (not header-limited) since the declaration sentence is
 # free-form prose, not a status field.
 _RISK_COUNT_PREAMBLE = re.compile(
-    r"accepted the (\w+) recorded risks?",
+    r"accepted the ([\w-]+) recorded risks?",
     re.IGNORECASE,
 )
 _CARDINAL_WORDS = {
@@ -174,7 +174,10 @@ _CARDINAL_WORDS = {
     "nineteen": 19,
     "twenty": 20,
 }
-_ACCEPTED_RISKS_HEADING = re.compile(r"^#{1,6}[ \t]+Accepted risks[ \t]*$")
+_ACCEPTED_RISKS_HEADING = re.compile(
+    r"^#{1,6}[ \t]+Accepted risks[ \t]*$",
+    re.IGNORECASE,
+)
 _HEADING_LINE = re.compile(r"^#{1,6}[ \t]+")
 _TOP_LEVEL_RISK_BULLET = re.compile(r"^- \*\*")
 
@@ -293,17 +296,29 @@ def _check_accepted_risk_count_parity(adr_path: str, content: str) -> list[str]:
     unauthorized or unverified risk added to the section without a
     matching maintainer-authorized preamble count is a governance
     violation, not a cosmetic inconsistency (see AGENTS.md's ADR risk
-    acceptance rule). ADRs with no such preamble declaration, or an
-    unparseable count word, are not checked (empty result). *adr_path*
-    is used only to label the returned diagnostic.
+    acceptance rule). An unparseable or out-of-range count word also
+    fails closed with a validation diagnostic. ADRs with no such preamble
+    declaration outside fenced code blocks are not checked (empty result).
+    *adr_path* is used only to label the returned diagnostic.
     """
-    match = _RISK_COUNT_PREAMBLE.search(content)
+    lines = content.splitlines()
+    fenced = fenced_code_mask(lines)
+    unfenced_content = "\n".join(
+        line for idx, line in enumerate(lines) if not fenced[idx]
+    )
+    match = _RISK_COUNT_PREAMBLE.search(unfenced_content)
     if match is None:
         return []
-    declared = _word_to_int(match.group(1))
+    raw_count = match.group(1)
+    declared = _word_to_int(raw_count)
     if declared is None:
-        return []
-    bullet_count = _count_accepted_risk_bullets(content)
+        return [
+            (
+                f"{adr_path}: unparseable accepted-risk count {raw_count!r} in preamble; "
+                "expected a cardinal word or digit."
+            )
+        ]
+    bullet_count = _count_accepted_risk_bullets(unfenced_content)
     if bullet_count == declared:
         return []
     return [

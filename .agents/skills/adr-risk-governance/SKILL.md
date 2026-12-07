@@ -7,8 +7,8 @@ description: >
   verification table, or when `scripts/check_adr_amendments.py`
   rejects an accepted-risk count mismatch. Covers the maintainer
   authorization requirement for accepted risks, the `Residual
-  uncertainty` segregation for unverified state, the executed-methods-
-  only rule for verification tables, and the
+  uncertainty` segregation for unverified state, the
+  executed-methods-only rule for verification tables, and the
   `_check_accepted_risk_count_parity` structural check and its
   "preamble declares N accepted risks but ### Accepted risks lists M
   items" diagnostic.
@@ -31,8 +31,9 @@ top-level bullets (`- **...**`). Unverified state, residual
 uncertainty, or an inherited/unconfirmed grant must never be added to
 `### Accepted risks` to make a count match — it belongs under a
 separate `**Residual uncertainty.**` paragraph or heading, or a
-follow-up issue. `docs/decisions/0006-coordinator-inference-credential-
-boundary.md` demonstrates this: two accepted risks under its preamble's
+follow-up issue.
+`docs/decisions/0006-coordinator-inference-credential-boundary.md`
+demonstrates this: two accepted risks under its preamble's
 "accepted the two recorded risks," with unverified inherited,
 organization, resource-level, public, and individual grants held
 separately under `**Residual uncertainty.**`.

@@ -1121,6 +1121,39 @@ Accepted on 2026-12-04. The maintainer accepted the two recorded risks.
         """The Residual uncertainty paragraph does not add to the bullet count."""
         self.assertEqual(2, checker._count_accepted_risk_bullets(self._MATCHING))
 
+    def test_case_insensitive_heading_matches(self) -> None:
+        """A title-cased '### Accepted Risks' heading matches and counts bullets."""
+        content = self._MATCHING.replace("### Accepted risks", "### Accepted Risks")
+        self.assertEqual([], checker._check_accepted_risk_count_parity("x.md", content))
+
+    def test_unparseable_or_out_of_range_cardinal_word_fails_closed(self) -> None:
+        """An unparseable or out-of-range cardinal word fails closed with a diagnostic."""
+        content = self._MATCHING.replace(
+            "the two recorded risks", "the twenty-five recorded risks"
+        )
+        messages = checker._check_accepted_risk_count_parity("x.md", content)
+        self.assertEqual(1, len(messages))
+        self.assertIn(
+            "unparseable accepted-risk count 'twenty-five' in preamble",
+            messages[0],
+        )
+
+    def test_preamble_in_fenced_code_block_is_ignored(self) -> None:
+        """A preamble phrase inside a fenced code block does not trigger parity check."""
+        content = """# ADR-0099: Example
+
+> Status: **Accepted** — December 2026
+
+```markdown
+Accepted on 2026-12-04. The maintainer accepted the two recorded risks.
+```
+
+## Context
+
+Prose text without accepted risks section.
+"""
+        self.assertEqual([], checker._check_accepted_risk_count_parity("x.md", content))
+
 
 class CiIsEnabledTests(unittest.TestCase):
     def test_true_is_case_and_whitespace_insensitive(self) -> None:
