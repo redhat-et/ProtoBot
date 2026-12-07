@@ -1404,34 +1404,24 @@ def _case_insensitive_glob(base: Path, pattern: str) -> list[Path]:
     *pattern* segment matches one path component via
     :func:`fnmatch.translate`, compiled case-insensitively, except a
     literal ``**`` segment, which matches zero or more components the
-    way ``Path.glob`` matches it. Directories are resolved before
-    cycle-checking to guard against symlink loops during traversal.
-    A directory symlink discovered during ``**`` expansion is kept as
-    a zero-component match for that position but never used as a base
-    to list further children -- neither to recurse for more ``**``
-    components nor to resolve the pattern's next literal segment --
-    mirroring ``Path.glob``'s default ``recurse_symlinks=False``
-    (issue #792).
+    way ``Path.glob`` matches it. Directory symlinks discovered during
+    ``**`` expansion are not recursed into, mirroring ``Path.glob``'s
+    default ``recurse_symlinks=False`` (issue #792); literal segments
+    continue to traverse symlinks.
     """
     candidates = [base]
     for segment in pattern.split("/"):
         if segment == "**":
-            seen: set[Path] = set()
             expanded: list[Path] = []
             stack = list(candidates)
             while stack:
                 current = stack.pop()
-                try:
-                    identity = current.resolve() if current.is_dir() else current
-                except (OSError, RuntimeError):
-                    identity = current
-                if identity in seen:
-                    continue
-                seen.add(identity)
                 expanded.append(current)
-                if current.is_dir() and not current.is_symlink():
+                if current.is_dir():
                     try:
-                        stack.extend(current.iterdir())
+                        for entry in current.iterdir():
+                            if entry.is_dir() and not entry.is_symlink():
+                                stack.append(entry)
                     except OSError:
                         continue
             candidates = expanded
@@ -1439,7 +1429,7 @@ def _case_insensitive_glob(base: Path, pattern: str) -> list[Path]:
         regex = re.compile(fnmatch.translate(segment), re.IGNORECASE)
         next_candidates: list[Path] = []
         for candidate in candidates:
-            if not candidate.is_dir() or candidate.is_symlink():
+            if not candidate.is_dir():
                 continue
             try:
                 entries = list(candidate.iterdir())

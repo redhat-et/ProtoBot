@@ -1422,20 +1422,10 @@ class CheckConfigTests(unittest.TestCase):
         """The pre-3.12 fallback terminates on symlink cycles during ** expansion.
 
         ``nested/loop`` points back to ``nested`` itself (a
-        self-referencing loop), so the cycle guard -- not
-        ``Path.glob``'s unrelated ``recurse_symlinks=False`` parity
-        fix (issue #792) -- is what has to stop the walk: a loop that
-        instead pointed at an ancestor directory would already be
-        blocked the first time any symlinked directory is seen,
-        masking a disabled guard. Asserting the *exact* match list,
-        not a substring of one diagnostic, catches that: mutating
-        ``identity = current.resolve()`` to ``identity = current``, or
-        disabling the ``identity in seen`` check, revisits
-        ``scripts/nested/Helper.py`` a second time through
-        ``scripts/nested/loop/Helper.py`` and duplicates it in the
-        result; the previous assertion only checked that the first
-        diagnostic's text contained "Helper.py", which both the
-        guarded and unguarded results satisfy.
+        self-referencing loop). Because directory symlinks encountered
+        during ``**`` expansion are not recursed into (mirroring
+        ``Path.glob``'s default ``recurse_symlinks=False``, issue #792),
+        traversal terminates without cycling or duplicating results.
         """
         nested = self.root / "scripts" / "nested"
         nested.mkdir(parents=True, exist_ok=True)
@@ -1487,6 +1477,33 @@ class CheckConfigTests(unittest.TestCase):
         matches = checker._case_insensitive_glob(self.root / "scripts", "**/*.PY")
 
         self.assertEqual([], matches)
+
+    def test_case_insensitive_glob_fallback_traverses_literal_symlink_segment(
+        self,
+    ) -> None:
+        """The pre-3.12 fallback traverses a literal symlink directory segment.
+
+        ``Path.glob``'s default ``recurse_symlinks=False`` applies only
+        to ``**`` recursion; a symlinked directory named literally in
+        the pattern (such as ``link_dir/*.PY``) is traversed by
+        ``Path.glob``, finding files inside the target directory
+        (issue #792).
+        """
+        nested = self.root / "scripts" / "nested"
+        nested.mkdir(parents=True, exist_ok=True)
+        outside = self.root / "outside"
+        outside.mkdir()
+        inside = outside / "Inside.py"
+        inside.write_text(STDLIB_SCRIPT_SOURCE, encoding="utf-8")
+        link_dir = nested / "link_dir"
+        try:
+            link_dir.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks not supported on this platform")
+
+        matches = checker._case_insensitive_glob(nested, "link_dir/*.PY")
+
+        self.assertEqual([link_dir / "Inside.py"], matches)
 
     def test_trigger_precision_rejects_unimported_unrelated_script(self) -> None:
         """Reject a files: trigger naming a script the entry never imports."""
