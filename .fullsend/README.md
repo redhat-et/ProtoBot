@@ -151,11 +151,15 @@ absence of a bot-cap override in `env.runner`.
 
 ## Inherited script pins
 
-Every local harness overlay except `harness/fix.yaml` sets no `pre_script` or
+Every local harness overlay except `harness/fix.yaml`,
+`harness/triage.yaml`, and `harness/code.yaml` sets no `pre_script` or
 `post_script`, so the pinned base harness values apply. `harness/fix.yaml`
 replaces the base `pre_script` with `scripts/pre-fix-branch-sync.sh`, whose
-wrapper runs the pinned upstream script. A local `pre_script` replaces the base
-value instead of chaining, so a new pre-script must run the base script itself.
+wrapper runs the pinned upstream script. `harness/triage.yaml` and
+`harness/code.yaml` replace it with `scripts/pre-coordinator-guard.sh`; the
+guard runs the pinned upstream script itself (see "Status issue guard"). A
+local `pre_script` replaces the base value instead of chaining, so a new
+pre-script must run the base script itself.
 Fullsend fetches the base `pre_script` from the pinned tag. The `#sha256=`
 fragment covers the harness YAML only, not the script. `.fullsend/lock.yaml`
 therefore pins each inherited `pre_script`/`post_script`, validation-loop,
@@ -430,29 +434,63 @@ Store the issue number in the repository variable
 (see "Coordinator preflight" above) and
 `scripts/post-protobot-coordinator.sh` read and enforce it live against the
 GitHub API, failing closed when it is missing, malformed, or does not resolve
-to an open issue in this repository; no other workflow reads the variable
-yet. The caller (#371) will also read it and pass `status_number` in the
-dispatch payload. Do not hard-code the number in workflows or scripts.
+to an open issue in this repository; nothing else reads the repository
+variable yet. The status issue guard reads the same name only from the runner
+environment (see "Status issue guard"). The caller (#371) will also read it
+and pass `status_number` in the dispatch payload. Do not hard-code the number
+in workflows or scripts.
 
 ### Exclusions
 
 | Exclusion | Status today | Owner |
 | --- | --- | --- |
-| Triage | Enforced for automatic paths. `TRIAGE_AUTO_CODE: off` stops promotion for every issue; the skip labels stop triage and keep promotion withheld. `/fs-triage` overrides the skip. | this configuration |
+| Triage | Enforced. `TRIAGE_AUTO_CODE: off` stops promotion for every issue; the skip labels stop automatic triage. The triage harness guard also skips a human `/fs-triage`. | this configuration |
 | Backlog and prioritization | No in-repo guard. Project #35 auto-add cannot exclude a label, so the issue can reappear in the backlog. Treat it as non-delivery. | accepted limitation |
-| `ready-to-code` dispatch | Not enforced. A direct label or `/fs-code` has no guard. | #710 |
+| `ready-to-code` dispatch | Enforced. The code harness guard skips the issue for a direct label or `/fs-code`. | this configuration |
 | `assignment-active` | `scripts/post-protobot-coordinator.sh` never applies it to any issue (dispatch is out of scope here) and refuses every mutation the status issue could be targeted by; the dispatch-time guard against ever labeling the status issue itself remains open. | #370 |
 | Source-issue closure | Not enforced; needs reviewer adequacy verification this script does not implement. | #371 |
 | Managed-implementation-issue closure | Partially enforced: `supersede` closure only, gated on live main-HEAD recheck, replacement-issue existence, and settled state (`scripts/post-protobot-coordinator.sh`, #369). Completion closure needs per-issue requirement scope the staged snapshot does not carry yet. | #371 |
 
-A human `/fs-triage` command overrides the skip labels. Do not run it on #705.
-The override can apply `triaged` or category labels, remove the skip labels, or
-close the issue as duplicate, not-planned, or completed. It can also split the
-issue into sub-issues and close the original as completed. The Fullsend shim
-and the triage and code harnesses have no status-issue guard today. Issue #710
-tracks that guard.
+### Status issue guard
+
+Upstream lets a human `/fs-triage` override the skip labels, and the code
+harness has no skip concept. `scripts/pre-coordinator-guard.sh` closes both
+gaps. `harness/triage.yaml` and `harness/code.yaml` set it as `pre_script`,
+and `COORDINATOR_GUARD_UPSTREAM` in `env.runner` selects `triage` or `code`.
+A local `pre_script` replaces the base value, so the guard runs the upstream
+`pre-triage.sh` or `pre-code.sh` itself, downloaded from the pinned tag and
+checked against a SHA-256 in the script, as `pre-fix-branch-sync.sh` does.
+Update `UPSTREAM_TAG` and both digests by hand when the `base:` tag changes.
+`scripts/check_harness_integrity.py` compares the tag with both harness `base:`
+tags and the digests with the `pre_script` digests in `.fullsend/lock.yaml`,
+and with `--online` with the upstream scripts at that tag; the guard is in the
+`harness-integrity` hook file pattern. The guard accepts only GitHub issue URLs,
+matching the GitHub-only forge in `.fullsend/config.yaml`; a Jira or GitLab
+tracker needs the guard extended first, because the local `pre_script` also
+replaces the Jira code overlay's.
+
+The guard treats an issue as the status issue when it carries the
+`coordinator-status` label, or when its number equals
+`FULLSEND_COORDINATOR_STATUS_ISSUE` and the runner environment has it. The
+shim does not forward `FULLSEND_COORDINATOR_STATUS_ISSUE` to the runner
+today, so the label is the working signal; apply it when you create the
+status issue. For a status issue the guard writes `skipped=true` through the
+pre-script output protocol before any label change or sandbox creation, so
+the run changes no labels and closes nothing. The Fullsend status notifier
+still posts one `⏭️ Skipped` completion comment on the issue. The guard fails
+closed when the label lookup fails after three attempts, or when it must skip
+and the CLI lacks that protocol. The guard needs no `.github/workflows/`
+change. The scaffold holds no harness files and no script with the guard's
+name, so a scaffold reinstall cannot overwrite the guard or its wiring.
+
+Test it on a scratch issue, never on #705: label the issue
+`coordinator-status`, then comment `/fs-triage`, add `ready-to-code`, and
+comment `/fs-code`. Each run must end as skipped with no label change, no
+closure, and one `⏭️ Skipped` comment. These harness files apply only after
+merge, so run this check after the merge and close #710 once it records
+skipped runs for `/fs-triage`, `ready-to-code`, and `/fs-code`.
 
 `TRIAGE_SKIP_LABELS` replaces the base value. Re-read the base value when you
 upgrade the Fullsend pin.
 
-The pending exclusions are tracked in #370, #371, and #710.
+The pending exclusions are tracked in #370 and #371.

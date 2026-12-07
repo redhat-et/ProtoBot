@@ -241,7 +241,7 @@ repos:
         additional_dependencies:
           - pyyaml==6.0.4
         pass_filenames: false
-        files: ^(\.fullsend/(agents/[^/]+\.md|config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/pre-fix-branch-sync\.sh)|validator/internal/taxonomy/taxonomy\.go)$
+        files: ^(\.fullsend/(agents/[^/]+\.md|config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/(pre-fix-branch-sync|pre-coordinator-guard)\.sh)|validator/internal/taxonomy/taxonomy\.go)$
       - id: test-harness-integrity
         name: test-harness-integrity
         entry: python -B scripts/test_check_harness_integrity.py
@@ -434,6 +434,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^(\.fullsend/scripts/post-protobot-coordinator\.sh|\.fullsend/harness/protobot-coordinator\.yaml|\.fullsend/config\.yaml|scripts/(validate_coordinator_proposal|coordinator_mutations|host_tool|test_post_protobot_coordinator)\.py)$
+      - id: test-pre-coordinator-guard
+        name: test-pre-coordinator-guard
+        entry: python3 scripts/test_pre_coordinator_guard.py
+        language: system
+        pass_filenames: false
+        files: ^(\.fullsend/scripts/pre-coordinator-guard\.sh|\.fullsend/harness/(triage|code)\.yaml|scripts/(host_tool|test_pre_coordinator_guard)\.py)$
       - id: test-ci
         name: test-ci
         entry: python3 scripts/test_ci.py

@@ -1,9 +1,17 @@
 ---
 base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/harness/triage.yaml#sha256=ba7c2d5949fe4e0f94e9b0120c847ef06cef7e9d632689371bf081c2506552e8"
 
+# Guard the coordinator status issue on every path, including a human
+# /fs-triage, which overrides the skip labels. A local pre_script replaces the
+# base value; the guard runs the pinned upstream pre-triage.sh itself. See
+# .fullsend/README.md.
+pre_script: scripts/pre-coordinator-guard.sh
+
 env:
     runner:
+        COORDINATOR_GUARD_UPSTREAM: triage
         TRIAGE_AUTO_CODE: "off"
         # The coordinator status issue (#705) is runner execution context, never
-        # delivery work. Triage must skip it unless a human runs /fs-triage.
+        # delivery work. Automatic triage skips it; the guard skips it on every
+        # path.
         TRIAGE_SKIP_LABELS: "coordinator-status"
