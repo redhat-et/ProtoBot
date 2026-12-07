@@ -531,3 +531,84 @@ remaining adoption scope is owned as follows:
 
 The live checks and the allowlist are follow-ups. They do not block adoption.
 The risk acceptance in [Accepted risks](#accepted-risks) remains in force.
+
+**[Amended December 2026, #735]**
+
+The maintainer decided on 2026-12-07 to close
+[issue #735](https://github.com/redhat-et/ProtoBot/issues/735) as
+**Not Planned**. Issue #735 will not run these checks. This amendment
+supersedes every earlier statement that these checks are follow-ups or are
+tracked in issue #735, including the header, Decision items 1 and 2,
+Consequences, Adoption gates, Accepted risks, and the #373 amendment. The
+status labels in [Verification results](#verification-results) are
+adoption-time records. The current disposition follows in this block.
+
+- Rationale: ProtoBot code makes no direct cloud API call and holds no cloud
+  credentials. Inference runs inside the Fullsend sandbox with a short-lived
+  scoped WIF credential that Fullsend delivers. The coordinator reuses the
+  existing repository principal set (condition
+  `assertion.repository == 'redhat-et/ProtoBot'`, mapped to
+  `attribute.repository`) and the `retro` role. This repository needs no
+  server-side role, mint, or IAM change. Remaining verification needs external
+  operator and hosting-team access. Operators need GCP project access with
+  Cloud Asset, Cloud Run, and Cloud Functions APIs enabled, plus mint-project
+  access. A hosted-mint caller allowlist requires action from the Fullsend
+  hosting team.
+- Residual uncertainty: Inherited, folder, organization, resource-level,
+  public, and individual-principal IAM grants remain unverified. The live mint
+  role allowlist (`ALLOWED_ROLES`), per-repo WIF repositories
+  (`PER_REPO_WIF_REPOS`), workflow host repositories (`WORKFLOW_HOST_REPOS`),
+  and allowed workflow files (`ALLOWED_WORKFLOW_FILES`) remain unverified. The
+  live hosted-mint commit remains unknown.
+- Accepted risks: The maintainer's 2026-12-04 acceptance in
+  [Accepted risks](#accepted-risks) remains in force. The broad
+  `roles/aiplatform.user` grant stays accepted (Broad inference role in
+  [Accepted risks](#accepted-risks) and
+  [Inference credential mechanism](#inference-credential-mechanism), item 3).
+  The missing mint caller-workflow binding stays accepted (Mint caller binding
+  in [Accepted risks](#accepted-risks) and
+  [Mint trust and caller authorization](#mint-trust-and-caller-authorization),
+  item 1).
+- Owner and revisit triggers: The maintainer owns this disposition. Any change
+  to the inference credential mechanism requires a new ADR per the
+  mechanism-change rule in [Consequences](#consequences), which covers
+  inference only. A change to the mint mechanism also requires a new ADR.
+  Verification reopens if the set of repository workflows that request
+  `id-token: write` changes, or if a workflow other than `fullsend.yaml` and
+  `prioritize.yml` requests it. Verification also reopens if a new repository
+  or principal set is added.
+- Separate repository-side blockers: Closing
+  [issue #735](https://github.com/redhat-et/ProtoBot/issues/735) does not
+  cover or close separate repository-side blockers.
+  [Issue #369](https://github.com/redhat-et/ProtoBot/issues/369) tracks the
+  missing `post_script`.
+  [Issue #371](https://github.com/redhat-et/ProtoBot/issues/371) tracks the
+  missing caller workflow.
+- Open checks: The checks below remain `unverified` or `blocked`, and no check
+  is `pending` today:
+  - [Inference credential mechanism](#inference-credential-mechanism), item 2:
+    inherited, folder, organization, resource-level, and public bindings
+    remain `unverified`.
+  - [Mint trust and caller authorization](#mint-trust-and-caller-authorization),
+    items 1 and 2: the live role allowlist and live configuration remain
+    `unverified`.
+  - [Verification results](#verification-results): inherited, resource-level,
+    and public grants, and the live mint policy, remain `unverified`. Asset
+    Inventory, Cloud Run, and mint status remain `blocked`.
+    [Issue #365](https://github.com/redhat-et/ProtoBot/issues/365) and
+    [issue #367](https://github.com/redhat-et/ProtoBot/issues/367) are
+    closed. Their `harness pending` and `Pending #365` labels describe the
+    adoption-time state and are not current.
+  - [Accepted risks](#accepted-risks), Residual uncertainty: inherited,
+    folder, organization, resource-level, public, and individual-principal IAM
+    grants and the live mint configuration remain `unverified`.
+
+This amendment updates
+[Architecture, Appendix
+C](../architecture.md#appendix-c-coordinator-execution-contract) (with
+[Environmental Constraints](../architecture.md#environmental-constraints) and
+[Repository-owned coordinator and Fullsend
+integration](../architecture.md#repository-owned-coordinator-and-fullsend-integration))
+and its mirror in
+[ProtoBot V2 Design, Appendix
+C](../architecture/ProtoBotV2.md#appendix-c-coordinator-execution-contract).
