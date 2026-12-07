@@ -12,26 +12,26 @@
 - When creating, modifying, or moving a `.pre-commit-config.yaml`
   hook, run `python3 scripts/rehearse_gate.py` before pushing;
   `pre-commit run --files` on configuration files does not exercise
-  newly gated hooks; report and never hide a failed rehearsal.
+  newly gated hooks; report, never hide, a failed rehearsal.
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
-  there; do not add them under `.claude/` directly.
+  there; never add them under `.claude/` directly.
 - Do not claim merge-time-only checks passed after a gate pass;
-  they commonly need network/Go toolchain access; a CI-configuration
-  run covers only hooks that ran. If a gate check
-  fails, do not hand-format files. If
-  `pre-commit run --files` cannot run, do not claim
-  gate checks passed; if [scripts/lint.py](scripts/lint.py) cannot run,
-  do not claim the CI configuration passed, even if the gate did.
-  If either cannot run, list the failing command, why, and each
-  skipped check in the pull request body.
+  they commonly need network/Go toolchain access; gate- and CI-configuration
+  runs cover only hooks that ran: report hooks passed vs. skipped
+  (e.g., `12 passed, 30 skipped (no files to check)`), not "all
+  hooks passed". If a gate check fails, do not hand-format files.
+  If `pre-commit run --files` cannot run, do not claim gate
+  checks passed; if [scripts/lint.py](scripts/lint.py) cannot
+  run, do not claim the CI configuration passed, even if the gate
+  did. If either cannot run, list the failing command, why, and
+  each skipped check in the pull request body.
 
 ## Workflow files and CI boundaries
 
 1. **Workflow file restrictions.** Fullsend agents in GitHub
-   workflows must not create or modify files under
-   `.github/workflows/`. Local coding agents may create or modify
-   them, except per Rule 2, when required and
+   workflows must not create or modify `.github/workflows/` files;
+   local coding agents may, except per Rule 2, when required and
    user-authorized.
 
 2. **New Go modules receive shared checks.** When
@@ -43,9 +43,8 @@
    for manual human pull requests.
 
 3. **Protect Specification-class and Process-class paths.**
-   The review harness must list `REVIEW_PROTECTED_PATHS` including `docs/`.
-   Implementation-class directories `scripts/`, `validator/`, `tests/`
-   must not be protected.
+   `REVIEW_PROTECTED_PATHS` must include `docs/` but not the
+   Implementation-class directories `scripts/`, `validator/`, `tests/`.
    [protected-paths skill](.agents/skills/protected-paths/SKILL.md).
 
 [ci-workflow]: .github/workflows/ci-workflow.yaml
@@ -248,20 +247,19 @@ A skill implementing or describing a ProtoBot or Specification
 Toolkit capability must be consistent with every governed `docs/`
 document. When creating, modifying, or reviewing one:
 
-1. **Register new Toolkit capabilities.** Add the capability to `components.md`,
+1. **Register new Toolkit capabilities.** Add them to `components.md`,
    distinct from repository process skills.
 
-2. **Keep Toolkit frontmatter harness-agnostic.** Use `name`
-   and `description` only, as required by the
-   [Adapter Contract][agent-harness-doc]. Do not
-   add harness-specific fields or placeholders (e.g.,
+2. **Keep Toolkit frontmatter harness-agnostic.** Use only `name`
+   and `description`, per the [Adapter Contract][agent-harness-doc];
+   do not add harness-specific fields or placeholders (e.g.,
    `user-invocable`, `allowed-tools`, `$ARGUMENTS`).
 
 3. **Use ProtoBot's defined vocabulary.** State-driven EARS uses
    `While`, not undeclared aliases. Skills persisting
    records use ADR-0002 relationships (`depends-on`,
    `conflicts-with`, `supersedes`, `related-to`); host-independent
-   skills use non-persisted companion-role labels for companions.
+   skills use non-persisted companion-role labels.
 
 4. **Emit machine-separable fields.** Distinguish vocabulary
    by layer: host-independent elicitation skills emit portable-response
