@@ -3,8 +3,9 @@
 
 Used as the ``check-markdown-atx-headings`` local pre-commit hook.
 CommonMark and markdownlint's ``MD018/no-missing-space-atx`` rule treat a
-``#`` at column 1 (allowing up to three leading spaces) immediately
-followed by a non-space, non-``#`` character as an invalid ATX heading.
+run of 1-6 ``#`` at column 1 (allowing up to three leading spaces)
+immediately followed by a non-space, non-``#`` character as an invalid
+ATX heading.
 Hard-wrapping prose to a line-length limit frequently lands a bare issue
 or PR reference such as ``#687`` at the start of a wrapped line, which
 trips this rule.
@@ -46,12 +47,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# A '#' at column 1 (up to three leading spaces, matching CommonMark's
-# ATX heading indentation allowance) immediately followed by a
-# non-whitespace, non-'#' character. A valid ATX heading has a space (or
+# A run of 1-6 '#' at column 1 (up to three leading spaces, matching
+# CommonMark's ATX heading indentation allowance) immediately followed by
+# a non-whitespace, non-'#' character. A valid ATX heading has a space (or
 # end of line) after the '#' run; this pattern only matches the invalid
 # "missing space" form that markdownlint reports as MD018.
-_BARE_HASH_LINE = re.compile(r"^ {0,3}#[^ \t\n\r#]")
+_BARE_HASH_LINE = re.compile(r"^ {0,3}#{1,6}[^ \t\n\r#]")
 
 
 def find_violations(text: str) -> list[tuple[int, str]]:

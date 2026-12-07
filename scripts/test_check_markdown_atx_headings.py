@@ -8,6 +8,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 if __package__:
     from scripts import check_markdown_atx_headings as checker
@@ -33,6 +34,21 @@ class FindViolationsNegativeTests(unittest.TestCase):
     def test_hash_word_missing_space(self) -> None:
         text = "#hashtag\n"
         self.assertEqual([(1, "#hashtag")], checker.find_violations(text))
+
+    def test_multi_hash_heading_missing_space(self) -> None:
+        for level in range(1, 7):
+            hashes = "#" * level
+            with self.subTest(level=level):
+                text = f"{hashes}Heading\n"
+                violations = checker.find_violations(text)
+                self.assertEqual([(1, f"{hashes}Heading")], violations)
+
+    def test_multi_hash_heading_indented_one_to_three_spaces(self) -> None:
+        for indent in (" ", "  ", "   "):
+            with self.subTest(indent=indent):
+                text = f"{indent}##Subheading\n"
+                violations = checker.find_violations(text)
+                self.assertEqual([(1, f"{indent}##Subheading")], violations)
 
     def test_multiple_violations_are_all_reported(self) -> None:
         text = "#687\ngood line\n#380's\n"
@@ -77,6 +93,10 @@ class FindViolationsPositiveTests(unittest.TestCase):
     def test_hash_followed_by_end_of_line_is_ignored(self) -> None:
         self.assertEqual([], checker.find_violations("#\n"))
 
+    def test_more_than_six_hashes_is_ignored(self) -> None:
+        # CommonMark ATX headings have at most 6 '#' characters.
+        self.assertEqual([], checker.find_violations("#######SevenHashes\n"))
+
 
 class CheckTests(unittest.TestCase):
     def test_check_reports_violation_and_returns_1(self) -> None:
@@ -102,11 +122,29 @@ class CheckTests(unittest.TestCase):
             exit_code = checker.check(["dummy_file.txt"])
         self.assertEqual(0, exit_code)
 
-    def test_check_with_no_files_reports_ok(self) -> None:
-        with contextlib.redirect_stdout(io.StringIO()) as captured_out:
-            exit_code = checker.check(["dummy_file.txt"])
-        self.assertEqual(0, exit_code)
-        self.assertIn("No Markdown files to check.", captured_out.getvalue())
+    def test_check_with_no_files_scans_repo_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "good.md").write_text(
+                "# Heading\n\nSome text.\n", encoding="utf-8"
+            )
+            with (
+                mock.patch.object(checker, "REPO_ROOT", tmp_path),
+                contextlib.redirect_stdout(io.StringIO()) as captured_out,
+            ):
+                exit_code = checker.check(None)
+            self.assertEqual(0, exit_code)
+            self.assertIn("1 Markdown file(s) OK.", captured_out.getvalue())
+
+    def test_check_with_no_files_when_repo_has_no_markdown_reports_ok(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(checker, "REPO_ROOT", Path(tmp)),
+                contextlib.redirect_stdout(io.StringIO()) as captured_out,
+            ):
+                exit_code = checker.check(None)
+            self.assertEqual(0, exit_code)
+            self.assertIn("No Markdown files to check.", captured_out.getvalue())
 
     def test_check_reports_unreadable_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -130,6 +168,15 @@ class MainTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             exit_code = checker.main(["dummy_file.txt"])
         self.assertEqual(0, exit_code)
+
+    def test_main_with_no_arguments_invokes_check_none(self) -> None:
+        with (
+            mock.patch.object(checker, "check", return_value=0) as mock_check,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            exit_code = checker.main([])
+        self.assertEqual(0, exit_code)
+        mock_check.assert_called_once_with(None)
 
     def test_unknown_flag_is_rejected(self) -> None:
         with (
