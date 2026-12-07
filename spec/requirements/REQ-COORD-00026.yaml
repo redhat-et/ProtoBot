@@ -5,7 +5,8 @@ text: >-
   The coordinator shall serialize each invocation in one fixed repository
   concurrency group that covers preflight, agent, and post-script execution,
   does not cancel an in-progress run, and excludes evidence and coder workflows,
-  with the parent and child runs using different concurrency groups.
+  with the caller workflow using the fixed repository group and the reusable
+  workflow it calls using a different concurrency group.
 applies_to:
   scopes:
     - coordinator

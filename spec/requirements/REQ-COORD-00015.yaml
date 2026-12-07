@@ -6,9 +6,8 @@ text: >-
   admit the failing requirement IDs not held by a live assignment as a single
   serialized repair assignment covering one managed issue, dispatch no other
   implementation work while the latest main evidence report records failures,
-  and pause a live-held failing assignment as needs-replan until its live run
-  and open pull request are closed or completed before adding its ID to the
-  repair issue.
+  and pause a live-held failing assignment as needs-replan, adding its ID to the
+  repair issue only after its live run and any open pull request are settled.
 applies_to:
   scopes:
     - coordinator

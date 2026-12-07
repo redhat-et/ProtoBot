@@ -2,9 +2,9 @@
 id: REQ-COORD-00017
 type: event-driven
 text: >-
-  When the reviewer reports a review-intent-gap or review-bad-plan finding, the
-  coordinator shall open or link a source issue for an intent gap and mark the
-  managed issue needs-replan and replan for a bad plan.
+  When the reviewer reports a finding, the coordinator shall open or link a
+  source issue for each review-intent-gap finding and mark the managed issue
+  needs-replan and replan for each review-bad-plan finding.
 applies_to:
   scopes:
     - coordinator

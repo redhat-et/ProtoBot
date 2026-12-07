@@ -5,10 +5,11 @@ text: >-
   When the coordinator admits a managed issue, the coordinator shall mark the
   issue assignment-active before applying ready-to-code with an App token,
   retain assignment-active after a dispatched coder run ends for any reason,
-  including failure or cancellation, a linked pull request closes unmerged, a
-  run partially writes coordination state, or dispatch is ambiguous until the
-  coordinator establishes run and pull request state, and not reapply
-  ready-to-code to a same-issue retrigger without first establishing that state.
+  including failure or cancellation, after a linked pull request closes
+  unmerged, after a run partially writes coordination state, or while dispatch
+  is ambiguous, until the coordinator establishes run and pull request state,
+  and not reapply ready-to-code to a same-issue retrigger without first
+  establishing that state.
 applies_to:
   scopes:
     - coordinator
