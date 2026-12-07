@@ -217,6 +217,19 @@ applied_file="${work_dir}/applied.ndjson"
 : >"${applied_file}"
 
 # --- 3. Apply issue_mutations ------------------------------------------------
+set +e
+current_main_sha="$(gh api "repos/${repo}/commits/main" --jq '.sha' 2>&1)"
+main_status=$?
+set -e
+if [ "${main_status}" -ne 0 ]; then
+  log_error "Could not verify current main HEAD before applying mutations; deferring apply: ${current_main_sha}"
+  exit 0
+fi
+if [ "${current_main_sha}" != "${evaluated_main_sha}" ]; then
+  log_info "Deferring coordinator apply: main advanced (evaluated ${evaluated_main_sha}, now ${current_main_sha})"
+  exit 0
+fi
+
 while IFS= read -r item; do
   op="$(echo "${item}" | jq -r '.op')"
   case "${op}" in
@@ -308,6 +321,7 @@ while IFS= read -r candidate; do
     --evidence-link "${evidence_link}" \
     --rationale "${rationale}" >"${closure_comment_file}"
   gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -f "body=@${closure_comment_file}" >/dev/null
+  set_coordination_label "${issue}" "superseded"
   gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/assignment-active" >/dev/null 2>&1 || true
   gh_issue_api PATCH "repos/${repo}/issues/${issue}" -f state=closed -f state_reason=not_planned >/dev/null
   log_info "Closed #${issue}: ${rationale}"

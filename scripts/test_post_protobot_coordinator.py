@@ -28,6 +28,11 @@ SCRIPT = REPO_ROOT / ".fullsend" / "scripts" / "post-protobot-coordinator.sh"
 VALIDATE_PROPOSAL = REPO_ROOT / "scripts" / "validate_coordinator_proposal.py"
 COORDINATOR_MUTATIONS = REPO_ROOT / "scripts" / "coordinator_mutations.py"
 
+COVERS = (
+    "scripts/coordinator_mutations.py",
+    "scripts/validate_coordinator_proposal.py",
+)
+
 REPO_SLUG = "octo/example"
 STATUS_ISSUE = 705
 MAIN_SHA = "a" * 40
@@ -476,6 +481,8 @@ class CoordinatorPostScriptTests(unittest.TestCase):
         self.assertIn(f"PATCH repos/{REPO_SLUG}/issues/42 ", log)
         self.assertIn("state=closed", log)
         self.assertIn(f"repos/{REPO_SLUG}/issues/42/comments", log)
+        self.assertIn(f"repos/{REPO_SLUG}/issues/42/labels", log)
+        self.assertIn("superseded", log)
         self.assertIn(MAIN_SHA, log)
 
     def test_supersede_defers_when_main_advanced(self) -> None:
@@ -542,8 +549,31 @@ class CoordinatorPostScriptTests(unittest.TestCase):
         log = self._gh_log_text()
         self.assertNotIn(f"PATCH repos/{REPO_SLUG}/issues/42 ", log)
         self.assertIn("does not exist", result.stderr)
-        # The relabel to 'superseded' still applies even though closure defers.
-        self.assertIn(f"repos/{REPO_SLUG}/issues/42/labels", log)
+        # The relabel to 'superseded' must not apply when replacement issues are missing.
+        self.assertNotIn(f"repos/{REPO_SLUG}/issues/42/labels", log)
+
+    def test_apply_defers_with_zero_mutations_when_main_advanced(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "Cover REQ-API-00009",
+                    "requirements": ["REQ-API-00009"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "grounded",
+                }
+            ]
+        )
+        self._write_proposal(proposal)
+        (self.fixtures / "main_sha").write_text("f" * 40, encoding="utf-8")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("main advanced", result.stdout)
+        log = self._gh_log_text()
+        self.assertNotIn(f"POST repos/{REPO_SLUG}/issues ", log)
 
 
 if __name__ == "__main__":

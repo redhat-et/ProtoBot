@@ -26,6 +26,8 @@ SCRIPT = REPO_ROOT / "scripts" / "coordinator_mutations.py"
 STATUS_ISSUE = 705
 MAIN_SHA = "a" * 40
 
+COVERS = ("scripts/validate_coordinator_proposal.py",)
+
 
 def _valid_proposal(**overrides: object) -> dict:
     proposal = {
@@ -273,6 +275,517 @@ class CheckPreconditionsTests(unittest.TestCase):
             mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE), []
         )
 
+    def test_update_rejects_pull_request(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "update",
+                    "issue": 42,
+                    "intent": "x",
+                    "requirements": ["REQ-API-00001"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "pr",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": True,
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any("is a pull request, not a managed issue" in e for e in errors)
+        )
+
+    def test_relabel_rejects_pull_request(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "relabel",
+                    "issue": 42,
+                    "coordination_label": "needs-replan",
+                    "rationale": "r",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "pr",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": True,
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any("is a pull request, not a managed issue" in e for e in errors)
+        )
+
+    def test_supersede_rejects_pull_request(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "r",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "pr",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": True,
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any("is a pull request, not a managed issue" in e for e in errors)
+        )
+
+    def test_supersede_rejects_replacement_issue_that_is_a_pull_request(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "r",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "managed",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "pr",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": True,
+                },
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any("is a pull request, not a managed issue" in e for e in errors)
+        )
+
+    def test_reviewer_routing_link_to_pull_request_is_rejected(self) -> None:
+        proposal = _valid_proposal(
+            reviewer_routing=[
+                {
+                    "token": "review-intent-gap",
+                    "pull_request": 1,
+                    "review_comment_url": "https://example/1",
+                    "source_issue_action": "link",
+                    "linked_source_issue": 42,
+                    "summary": "gap",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "pr",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": True,
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any("is a pull request, not a managed issue" in e for e in errors)
+        )
+
+    def test_split_requires_existing_open_issue(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "split",
+                    "issue": 42,
+                    "resulting_issues": [
+                        {
+                            "intent": "split 1",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                        {
+                            "intent": "split 2",
+                            "requirements": ["REQ-002"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                    ],
+                    "rationale": "split rationale",
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, _snapshot(), STATUS_ISSUE)
+        self.assertTrue(any("not an existing open issue" in e for e in errors))
+
+    def test_split_rejects_pull_request(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "split",
+                    "issue": 42,
+                    "resulting_issues": [
+                        {
+                            "intent": "split 1",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                    ],
+                    "rationale": "split rationale",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "pr",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": True,
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any("is a pull request, not a managed issue" in e for e in errors)
+        )
+
+    def test_split_requires_queued_label(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "split",
+                    "issue": 42,
+                    "resulting_issues": [
+                        {
+                            "intent": "split 1",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                    ],
+                    "rationale": "split rationale",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": [],
+                    "pull_request": False,
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(any("'queued' coordination" in e for e in errors))
+
+    def test_split_rejects_assignment_active_issue(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "split",
+                    "issue": 42,
+                    "resulting_issues": [
+                        {
+                            "intent": "split 1",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                    ],
+                    "rationale": "split rationale",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued", "assignment-active"],
+                    "pull_request": False,
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(any("assignment-active" in e for e in errors))
+
+    def test_split_rejects_overlapping_requirements(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "split",
+                    "issue": 42,
+                    "resulting_issues": [
+                        {
+                            "intent": "split 1",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                        {
+                            "intent": "split 2",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                    ],
+                    "rationale": "split rationale",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(any("claimed by more than one" in e for e in errors))
+
+    def test_combine_requires_existing_open_issues(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "combine",
+                    "source_issues": [42, 43],
+                    "resulting_issues": [
+                        {
+                            "intent": "combined",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        }
+                    ],
+                    "rationale": "combine rationale",
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, _snapshot(), STATUS_ISSUE)
+        self.assertTrue(any("not an existing open issue" in e for e in errors))
+
+    def test_combine_rejects_pull_request(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "combine",
+                    "source_issues": [42, 43],
+                    "resulting_issues": [
+                        {
+                            "intent": "combined",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        }
+                    ],
+                    "rationale": "combine rationale",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "managed",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "pr",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": True,
+                },
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any("is a pull request, not a managed issue" in e for e in errors)
+        )
+
+    def test_combine_requires_queued_label(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "combine",
+                    "source_issues": [42, 43],
+                    "resulting_issues": [
+                        {
+                            "intent": "combined",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        }
+                    ],
+                    "rationale": "combine rationale",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "managed",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "not queued",
+                    "state": "open",
+                    "labels": [],
+                    "pull_request": False,
+                },
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(any("'queued' coordination" in e for e in errors))
+
+    def test_combine_rejects_assignment_active_issue(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "combine",
+                    "source_issues": [42, 43],
+                    "resulting_issues": [
+                        {
+                            "intent": "combined",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        }
+                    ],
+                    "rationale": "combine rationale",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "managed",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "active",
+                    "state": "open",
+                    "labels": ["queued", "assignment-active"],
+                    "pull_request": False,
+                },
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(any("assignment-active" in e for e in errors))
+
+    def test_combine_rejects_overlapping_requirements(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "combine",
+                    "source_issues": [42, 43],
+                    "resulting_issues": [
+                        {
+                            "intent": "combined 1",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                        {
+                            "intent": "combined 2",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                    ],
+                    "rationale": "combine rationale",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "managed 1",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "managed 2",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(any("claimed by more than one" in e for e in errors))
+
     def test_create_is_exempt_from_queued_only_rule(self) -> None:
         proposal = _valid_proposal(
             managed_issue_proposals=[
@@ -361,11 +874,9 @@ class BuildPlanTests(unittest.TestCase):
         self.assertEqual(len(plan["closure_candidates"]), 1)
         self.assertEqual(plan["closure_candidates"][0]["issue"], 42)
         self.assertEqual(plan["deferred"], [])
-        # A relabel to 'superseded' applies immediately regardless of
-        # settlement.
-        self.assertEqual(
-            plan["issue_mutations"][0]["set_coordination_label"], "superseded"
-        )
+        # Relabel to 'superseded' is applied during closure execution, not
+        # unconditionally in issue_mutations.
+        self.assertEqual(plan["issue_mutations"], [])
 
     def test_supersede_unsettled_is_deferred_not_closed(self) -> None:
         proposal = _valid_proposal(
@@ -408,6 +919,107 @@ class BuildPlanTests(unittest.TestCase):
         self.assertEqual(plan["closure_candidates"], [])
         self.assertEqual(len(plan["deferred"]), 1)
         self.assertEqual(plan["deferred"][0]["issue"], 42)
+        self.assertEqual(plan["issue_mutations"], [])
+
+    def test_split_plan_generates_create_mutations_and_comment(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "split",
+                    "issue": 42,
+                    "resulting_issues": [
+                        {
+                            "intent": "part 1",
+                            "requirements": ["REQ-001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                        {
+                            "intent": "part 2",
+                            "requirements": ["REQ-002"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                    ],
+                    "rationale": "too large",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "large",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ]
+        )
+        plan = mutations.build_plan(proposal, snapshot, STATUS_ISSUE)
+        ops = plan["issue_mutations"]
+        self.assertEqual(len(ops), 3)
+        self.assertEqual(ops[0]["op"], "create_issue")
+        self.assertEqual(ops[0]["title"], "part 1")
+        self.assertEqual(ops[1]["op"], "create_issue")
+        self.assertEqual(ops[1]["title"], "part 2")
+        self.assertEqual(ops[2]["op"], "add_comment")
+        self.assertEqual(ops[2]["issue"], 42)
+        self.assertIn(
+            "Split by the protobot-coordinator into 2 new issue(s)",
+            ops[2]["body"],
+        )
+
+    def test_combine_plan_generates_create_mutations_and_comments(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "combine",
+                    "source_issues": [42, 43],
+                    "resulting_issues": [
+                        {
+                            "intent": "combined",
+                            "requirements": ["REQ-001", "REQ-002"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        }
+                    ],
+                    "rationale": "related work",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "part a",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "part b",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+            ]
+        )
+        plan = mutations.build_plan(proposal, snapshot, STATUS_ISSUE)
+        ops = plan["issue_mutations"]
+        self.assertEqual(len(ops), 3)
+        self.assertEqual(ops[0]["op"], "create_issue")
+        self.assertEqual(ops[0]["title"], "combined")
+        self.assertEqual(ops[1]["op"], "add_comment")
+        self.assertEqual(ops[1]["issue"], 42)
+        self.assertEqual(ops[2]["op"], "add_comment")
+        self.assertEqual(ops[2]["issue"], 43)
+        self.assertIn("Combined by the protobot-coordinator with [43]", ops[1]["body"])
+        self.assertIn("Combined by the protobot-coordinator with [42]", ops[2]["body"])
 
     def test_reviewer_routing_open_emits_create_issue(self) -> None:
         proposal = _valid_proposal(

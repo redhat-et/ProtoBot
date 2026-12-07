@@ -68,11 +68,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-try:
-    from validate_coordinator_proposal import validate_proposal
-except ImportError:  # imported as ``scripts.<module>``
-    from scripts.validate_coordinator_proposal import validate_proposal
-
 # A pull request or workflow run is linked to issue N when its branch
 # follows the `agent/<N>-...` or `issue/<N>-...` convention already used
 # across this repository's own history (see e.g. branches
@@ -207,14 +202,28 @@ def check_preconditions(
             entry.get("token") == "review-intent-gap"
             and entry.get("source_issue_action") == "link"
         ):
+            linked = entry.get("linked_source_issue")
             _reject_status_issue(
-                entry.get("linked_source_issue"),
+                linked,
                 f"reviewer_routing[{index}].linked_source_issue",
             )
+            if linked is not None:
+                issue = _issue_by_number(open_issues, linked)
+                if issue is not None and issue.get("pull_request"):
+                    errors.append(
+                        f"reviewer_routing[{index}].linked_source_issue: "
+                        f"#{linked} is a pull request, not a managed issue"
+                    )
         if entry.get("token") == "review-bad-plan":
-            _reject_status_issue(
-                entry.get("managed_issue"), f"reviewer_routing[{index}].managed_issue"
-            )
+            managed = entry.get("managed_issue")
+            _reject_status_issue(managed, f"reviewer_routing[{index}].managed_issue")
+            if managed is not None:
+                issue = _issue_by_number(open_issues, managed)
+                if issue is not None and issue.get("pull_request"):
+                    errors.append(
+                        f"reviewer_routing[{index}].managed_issue: "
+                        f"#{managed} is a pull request, not a managed issue"
+                    )
 
     for requirement_id, locations in _requirement_ids_in_proposal(proposal).items():
         if len(locations) > 1:
@@ -238,14 +247,31 @@ def check_preconditions(
         if action == "supersede":
             for replacement in entry.get("replacement_issues", []):
                 _reject_status_issue(replacement, f"{where}.replacement_issues")
+                rep = _issue_by_number(open_issues, replacement)
+                if rep is not None and rep.get("pull_request"):
+                    errors.append(
+                        f"{where}.replacement_issues: #{replacement} is a pull request, not a managed issue"
+                    )
 
         # Every existing-issue target must actually exist in the staged
-        # snapshot, regardless of action.
+        # snapshot and must be a managed issue, not a pull request.
         if action in ("update", "split", "combine", "supersede"):
             for number in target_numbers:
-                if _issue_by_number(open_issues, number) is None:
+                issue = _issue_by_number(open_issues, number)
+                if issue is None:
                     errors.append(
                         f"{where}.issue: #{number} is not an existing open issue"
+                    )
+                elif issue.get("pull_request"):
+                    errors.append(
+                        f"{where}.issue: #{number} is a pull request, not a managed issue"
+                    )
+        elif action == "relabel":
+            for number in target_numbers:
+                issue = _issue_by_number(open_issues, number)
+                if issue is not None and issue.get("pull_request"):
+                    errors.append(
+                        f"{where}.issue: #{number} is a pull request, not a managed issue"
                     )
 
         # The queued-only *scope rewrite* precondition
@@ -260,7 +286,7 @@ def check_preconditions(
         if action in ("update", "split", "combine"):
             for number in target_numbers:
                 issue = _issue_by_number(open_issues, number)
-                if issue is None:
+                if issue is None or issue.get("pull_request"):
                     continue
                 labels = set(issue.get("labels") or [])
                 if "queued" not in labels:
@@ -351,7 +377,6 @@ def build_plan(
                 }
             )
         elif action == "split":
-            new_numbers_placeholder = []
             for resulting in entry["resulting_issues"]:
                 issue_mutations.append(
                     {
@@ -363,7 +388,6 @@ def build_plan(
                         "labels": ["queued"],
                     }
                 )
-                new_numbers_placeholder.append(resulting["intent"])
             issue_mutations.append(
                 {
                     "op": "add_comment",
@@ -401,18 +425,6 @@ def build_plan(
                 )
         else:  # supersede
             number = entry["issue"]
-            issue_mutations.append(
-                {
-                    "op": "relabel_issue",
-                    "issue": number,
-                    "set_coordination_label": "superseded",
-                    "comment": (
-                        "Superseded by "
-                        f"{', '.join(f'#{r}' for r in entry['replacement_issues'])}: "
-                        f"{entry['rationale']}"
-                    ),
-                }
-            )
             if _is_settled(number, open_pull_requests, live_runs):
                 closure_candidates.append(
                     {
@@ -544,6 +556,11 @@ def build_closure_comment(
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
+    try:
+        from validate_coordinator_proposal import validate_proposal
+    except ImportError:  # imported as ``scripts.<module>``
+        from scripts.validate_coordinator_proposal import validate_proposal
+
     proposal = json.loads(args.proposal.read_text(encoding="utf-8"))
     schema_errors = validate_proposal(proposal)
     if schema_errors:
