@@ -13,10 +13,11 @@ linters:
       min-complexity: 10
   exclusions:
     rules:
-      # Pre-existing complexity ratchet (issue #757): each
+      # Pre-existing complexity exclusions (issue #757): each
       # function below predates gocyclo enforcement in this
-      # module. One rule per function keeps new or modified
-      # functions subject to the gocyclo check.
+      # module. Exclusions match by function name, grandfathering
+      # these existing functions until refactored while enforcing
+      # gocyclo on all new and non-exempted functions.
       - path: '^internal/cli/cli\.go$'
         linters:
           - gocyclo
