@@ -538,10 +538,11 @@ The maintainer decided on 2026-12-07 to close
 [issue #735](https://github.com/redhat-et/ProtoBot/issues/735) as
 **Not Planned**. Issue #735 will not run these checks. This amendment
 supersedes every earlier statement that these checks are follow-ups or are
-tracked in issue #735, including the header, Decision items 1 and 2,
-Consequences, Adoption gates, Accepted risks, and the #373 amendment. The
-status labels in [Verification results](#verification-results) are
-adoption-time records. The current disposition follows in this block.
+tracked in issue #735, including the header, Mint trust and caller
+authorization, items 1 and 2, Consequences, Adoption gates, Accepted risks,
+and the #373 amendment. The status labels in
+[Verification results](#verification-results) are adoption-time records. The
+current disposition follows in this block.
 
 - Rationale: ProtoBot code makes no direct cloud API call and holds no cloud
   credentials. Inference runs inside the Fullsend sandbox with a short-lived
@@ -600,10 +601,17 @@ adoption-time records. The current disposition follows in this block.
   - [Verification results](#verification-results): inherited, resource-level,
     and public grants, and the live mint policy, remain `unverified`. Asset
     Inventory, Cloud Run, and mint status remain `blocked`.
-    [Issue #365](https://github.com/redhat-et/ProtoBot/issues/365) and
-    [issue #367](https://github.com/redhat-et/ProtoBot/issues/367) are
-    closed. Their `harness pending` and `Pending #365` labels describe the
-    adoption-time state and are not current.
+    [Issue #365](https://github.com/redhat-et/ProtoBot/issues/365) closed when
+    [PR #708](https://github.com/redhat-et/ProtoBot/pull/708) merged the
+    coordinator harness (`.fullsend/harness/protobot-coordinator.yaml`, merge
+    commit `3d654a2`, 2026-12-04).
+    [Issue #367](https://github.com/redhat-et/ProtoBot/issues/367) closed when
+    [PR #729](https://github.com/redhat-et/ProtoBot/pull/729) merged the
+    pre-script (`.fullsend/scripts/pre-protobot-coordinator.sh`, merge commit
+    `f84b782`, 2026-12-04). This amendment supersedes the `not yet merged`
+    cell in [Verification results](#verification-results). Current status: the
+    implementation merged. The runtime sandbox inspection remains adoption
+    gate 3.
   - [Accepted risks](#accepted-risks), Residual uncertainty: inherited,
     folder, organization, resource-level, public, and individual-principal IAM
     grants and the live mint configuration remain `unverified`.
