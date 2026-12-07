@@ -31,8 +31,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / ".fullsend" / "scripts" / "pre-protobot-coordinator.sh"
 VERIFY_HARNESS_DIGEST = REPO_ROOT / "scripts" / "verify_harness_digest.py"
 VERIFY_EVIDENCE_ARTIFACT = REPO_ROOT / "scripts" / "verify_evidence_artifact.py"
+VERIFY_SOURCE_EXCLUSIONS = REPO_ROOT / "scripts" / "verify_source_exclusions.py"
 
-COVERS = ("scripts/verify_evidence_artifact.py",)
+COVERS = ("scripts/verify_evidence_artifact.py", "scripts/verify_source_exclusions.py")
 
 REPO_SLUG = "octo/example"
 STATUS_ISSUE = "705"
@@ -67,6 +68,27 @@ case "${path}" in
     ;;
   repos/*/pulls/comments\?*)
     cat "${FAKE_GH_REVIEW_COMMENTS_FILE}"
+    ;;
+  repos/*/pulls/comments/[0-9]*)
+    if [ ! -s "${FAKE_GH_LINKED_REVIEW_COMMENT_FILE}" ]; then
+      exit 1
+    fi
+    cat "${FAKE_GH_LINKED_REVIEW_COMMENT_FILE}"
+    ;;
+  repos/*/issues/comments/[0-9]*)
+    if [ ! -s "${FAKE_GH_LINKED_ISSUE_COMMENT_FILE}" ]; then
+      exit 1
+    fi
+    cat "${FAKE_GH_LINKED_ISSUE_COMMENT_FILE}"
+    ;;
+  repos/*/pulls/[0-9]*/reviews/[0-9]*)
+    if [ ! -s "${FAKE_GH_LINKED_REVIEW_FILE}" ]; then
+      exit 1
+    fi
+    cat "${FAKE_GH_LINKED_REVIEW_FILE}"
+    ;;
+  repos/*/collaborators/*/permission)
+    cat "${FAKE_GH_COLLABORATOR_PERMISSION_FILE}"
     ;;
   repos/*/pulls\?*)
     cat "${FAKE_GH_OPEN_PRS_FILE}"
@@ -107,6 +129,7 @@ HOST_TOOLS = (
     "jq",
     "mkdir",
     "mktemp",
+    "mv",
     "python3",
     "rm",
     "sha256sum",
@@ -204,6 +227,10 @@ class CoordinatorPreflightTests(unittest.TestCase):
             VERIFY_EVIDENCE_ARTIFACT,
             self.target / "scripts" / "verify_evidence_artifact.py",
         )
+        shutil.copy(
+            VERIFY_SOURCE_EXCLUSIONS,
+            self.target / "scripts" / "verify_source_exclusions.py",
+        )
         _git(self.target, "add", "-A")
         _git(self.target, "commit", "-q", "-m", "initial")
         self.commit_sha = _git(self.target, "rev-parse", "HEAD")
@@ -264,6 +291,10 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self._write_jq_stream_fixture("live_runs", [])
         self._write_jq_stream_fixture("queued_runs", [])
         self._write_jq_stream_fixture("review_comments", [])
+        self._write_json_fixture("linked_review_comment", {})
+        self._write_json_fixture("linked_issue_comment", {})
+        self._write_json_fixture("linked_review", {})
+        self._write_json_fixture("collaborator_permission", {"permission": "none"})
 
         self.env = {
             **rehearse_gate.without_untrusted_variables(os.environ),
@@ -286,6 +317,16 @@ class CoordinatorPreflightTests(unittest.TestCase):
             "FAKE_GH_LIVE_RUNS_FILE": str(self.fixtures / "live_runs.jq"),
             "FAKE_GH_QUEUED_RUNS_FILE": str(self.fixtures / "queued_runs.jq"),
             "FAKE_GH_REVIEW_COMMENTS_FILE": str(self.fixtures / "review_comments.jq"),
+            "FAKE_GH_LINKED_REVIEW_COMMENT_FILE": str(
+                self.fixtures / "linked_review_comment.json"
+            ),
+            "FAKE_GH_LINKED_ISSUE_COMMENT_FILE": str(
+                self.fixtures / "linked_issue_comment.json"
+            ),
+            "FAKE_GH_LINKED_REVIEW_FILE": str(self.fixtures / "linked_review.json"),
+            "FAKE_GH_COLLABORATOR_PERMISSION_FILE": str(
+                self.fixtures / "collaborator_permission.json"
+            ),
         }
         for name in ("GITHUB_ACTIONS", "GH_TOKEN"):
             self.env.pop(name, None)
@@ -325,6 +366,12 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self.assertTrue((snapshot_dir / "open-pull-requests.json").exists())
         self.assertTrue((snapshot_dir / "live-runs.json").exists())
         self.assertTrue((snapshot_dir / "review-comments.json").exists())
+        self.assertEqual(
+            json.loads(
+                (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+            ),
+            [],
+        )
         self.assertTrue((snapshot_dir / "state-digest.txt").exists())
         digest = (snapshot_dir / "state-digest.txt").read_text().strip()
         self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
@@ -872,6 +919,299 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self.assertEqual(
             comment["body"], "review-intent-gap requirement needs revision"
         )
+
+    # -- source-ask exclusion verification (#733) -------------------------
+
+    def _write_checklist_pr(self, body: str, number: int = 12) -> None:
+        self._write_jq_stream_fixture(
+            "open_prs",
+            [
+                {
+                    "number": number,
+                    "title": "feat(spec): add thing",
+                    "state": "open",
+                    "head": {"ref": "spec/thing"},
+                    "base": {"ref": "main"},
+                    "draft": False,
+                    "body": body,
+                }
+            ],
+        )
+
+    def test_verified_source_exclusion_is_staged(self) -> None:
+        """A checklist exclusion with a verified human write-level reviewer is staged."""
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567\n"
+        )
+        self._write_json_fixture(
+            "linked_issue_comment",
+            {
+                "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567",
+                "body": "Confirmed: ASK-3 is excluded from this work.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "write"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            exclusions,
+            [
+                {
+                    "source_issue": 99,
+                    "pull_request": 12,
+                    "ask_id": "ASK-3",
+                    "ask_text": "Support bulk import",
+                    "link": f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567",
+                    "reviewer": "maintainer",
+                }
+            ],
+        )
+
+    def test_verified_source_exclusion_review_comment_is_staged(self) -> None:
+        """A checklist exclusion linking a review comment (#discussion_r) is staged."""
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#discussion_r4567\n"
+        )
+        self._write_json_fixture(
+            "linked_review_comment",
+            {
+                "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#discussion_r4567",
+                "body": "Confirmed: ASK-3 is excluded from this work.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "write"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            exclusions,
+            [
+                {
+                    "source_issue": 99,
+                    "pull_request": 12,
+                    "ask_id": "ASK-3",
+                    "ask_text": "Support bulk import",
+                    "link": f"https://github.com/{REPO_SLUG}/pull/12#discussion_r4567",
+                    "reviewer": "maintainer",
+                }
+            ],
+        )
+
+    def test_verified_source_exclusion_review_is_staged(self) -> None:
+        """A checklist exclusion linking a review (#pullrequestreview) is staged."""
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#pullrequestreview-4567\n"
+        )
+        self._write_json_fixture(
+            "linked_review",
+            {
+                "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#pullrequestreview-4567",
+                "body": "Confirmed: ASK-3 is excluded from this work.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "admin"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            exclusions,
+            [
+                {
+                    "source_issue": 99,
+                    "pull_request": 12,
+                    "ask_id": "ASK-3",
+                    "ask_text": "Support bulk import",
+                    "link": f"https://github.com/{REPO_SLUG}/pull/12#pullrequestreview-4567",
+                    "reviewer": "maintainer",
+                }
+            ],
+        )
+
+    def test_exclusion_link_to_a_different_pull_request_is_not_staged(self) -> None:
+        """An exclusion link that points to a different pull request number is rejected."""
+        self._write_checklist_pr(
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/13#issuecomment-4567\n",
+            number=12,
+        )
+        self._write_json_fixture(
+            "linked_issue_comment",
+            {
+                "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/13#issuecomment-4567",
+                "body": "Confirmed: ASK-3 is excluded.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "write"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(exclusions, [])
+
+    def test_bot_reviewer_exclusion_is_not_staged(self) -> None:
+        """A linked comment from a bot author is rejected, not staged."""
+        self._write_checklist_pr(
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567\n"
+        )
+        self._write_json_fixture(
+            "linked_issue_comment",
+            {
+                "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567",
+                "body": "Confirmed: ASK-3 is excluded.",
+                "user": {"login": "some-bot[bot]", "type": "Bot"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "write"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(exclusions, [])
+        self.assertIn("source-ask exclusion claim", result.stderr)
+
+    def test_insufficient_permission_exclusion_is_not_staged(self) -> None:
+        """A human reviewer without write/maintain/admin permission is rejected."""
+        self._write_checklist_pr(
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567\n"
+        )
+        self._write_json_fixture(
+            "linked_issue_comment",
+            {
+                "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567",
+                "body": "Confirmed: ASK-3 is excluded.",
+                "user": {"login": "rando", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "read"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(exclusions, [])
+
+    def test_claim_not_naming_the_exact_ask_is_not_staged(self) -> None:
+        """An author's claim or quoted approval alone is not sufficient."""
+        self._write_checklist_pr(
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567\n"
+        )
+        self._write_json_fixture(
+            "linked_issue_comment",
+            {
+                "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567",
+                "body": "Sounds fine, approved.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "admin"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(exclusions, [])
+
+    def test_exclusion_link_to_a_different_repository_is_not_staged(self) -> None:
+        """An exclusion link that does not point at this repository is rejected."""
+        self._write_checklist_pr(
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            "https://github.com/someone-else/other/pull/5#issuecomment-4567\n"
+        )
+        self._write_json_fixture(
+            "linked_issue_comment",
+            {
+                "id": 4567,
+                "html_url": "https://github.com/someone-else/other/pull/5#issuecomment-4567",
+                "body": "Confirmed: ASK-3 is excluded.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "write"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(exclusions, [])
+
+    def test_unfetchable_linked_comment_is_rejected_and_not_staged(self) -> None:
+        """When gh api fails to fetch a linked comment, the exclusion is rejected and unstaged."""
+        self._write_checklist_pr(
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567\n"
+        )
+        (self.fixtures / "linked_issue_comment.json").unlink()
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(exclusions, [])
+        self.assertIn("could not be fetched", result.stdout)
+        self.assertIn("source-ask exclusion claim", result.stderr)
+
+    def test_exclusion_link_with_spoofed_fetched_comment_is_rejected(self) -> None:
+        """When the fetched comment actually belongs to a different PR than claimed, it is rejected."""
+        self._write_checklist_pr(
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567\n"
+        )
+        self._write_json_fixture(
+            "linked_issue_comment",
+            {
+                "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/13#issuecomment-4567",
+                "body": "Confirmed: ASK-3 is excluded.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "write"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(exclusions, [])
+        self.assertIn("does not belong to the claiming pull request", result.stdout)
 
     def test_recorded_digest_with_trailing_sha_extracts_marker_digest(self) -> None:
         """A comment containing subsequent sha256 hashes still extracts the marker digest."""

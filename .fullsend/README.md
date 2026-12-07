@@ -146,15 +146,17 @@ all agree; verifies `FULLSEND_COORDINATOR_STATUS_ISSUE` (see "Coordinator
 status issue" below); downloads and verifies the latest completed main
 evidence run's report; strips persisted Git credentials from the checkout;
 and assembles a credential-free snapshot (evidence report, open issues, open
-pull requests, live workflow runs, review comments) for sandbox upload.
+pull requests, live workflow runs, review comments, verified source-ask
+exclusions) for sandbox upload.
 It uses the pre-script output protocol (`FULLSEND_PRESCRIPT_OUTPUT`,
 `skipped=true`) to defer -- not fail -- a run that is merely stale or whose
 evidence is not ready yet, and fails closed (non-zero exit) only on
 integrity or configuration problems. Pure,
-network-free verification logic lives in `scripts/verify_harness_digest.py`
-and `scripts/verify_evidence_artifact.py` so it can be unit tested without a
-GitHub API double; `scripts/test_pre_protobot_coordinator.py` exercises the
-wrapper itself against a fake `gh` CLI.
+network-free verification logic lives in `scripts/verify_harness_digest.py`,
+`scripts/verify_evidence_artifact.py`, and `scripts/verify_source_exclusions.py`
+so it can be unit tested without a GitHub API double;
+`scripts/test_pre_protobot_coordinator.py` exercises the wrapper itself
+against a fake `gh` CLI.
 
 Three design decisions this script makes, where the architecture document
 leaves an implementation detail open, are documented here rather than in
@@ -215,10 +217,79 @@ The preflight writes the credential-free snapshot to
 - `review-comments.json`: Pull request review comments with author identity
   (`id`, `pull_request_number`, `pull_request_url`, `path`, `line`, `author`,
   `user`, `author_association`, `body`, `created_at`, `updated_at`, `html_url`).
+- `source-exclusions.json`: Verified source-ask exclusion claims
+  (`source_issue`, `pull_request`, `ask_id`, `ask_text`, `link`, `reviewer`).
+  See "Source-ask exclusion verification" below.
 - `state-digest.txt`: SHA-256 digest over the material snapshot inputs
   (`evidence-report.json`, `open-issues.json`, `open-pull-requests.json`,
-  `live-runs.json`, `review-comments.json`, `main_sha`, `status_issue`), used
-  for early-exit comparison against the status issue's recorded digest marker.
+  `live-runs.json`, `review-comments.json`, `source-exclusions.json`,
+  `main_sha`, `status_issue`), used for early-exit comparison against the
+  status issue's recorded digest marker.
+
+### Source-ask exclusion verification
+
+docs/architecture.md "Source provenance" requires that every source ask in a
+specification pull request's source-ask checklist map to a new or existing
+active requirement or to an explicit human-approved exclusion, and that an
+exclusion link an explicit GitHub human review or comment identifying the
+exact ask and the exclusion: "An author's claim or quoted approval is not
+sufficient." Issue #733 defines the checklist convention this preflight
+parses, since none existed before it, and adds the verification step.
+
+**Checklist convention.** A specification pull request's source-ask checklist
+is a GitHub task list in the pull request body. An item that maps an ask to
+an exclusion, rather than to a requirement, names an ask ID, the ask text,
+and a link to the GitHub review or comment that approved the exclusion:
+
+```markdown
+- [ ] ASK-3: Support bulk import — exclusion: https://github.com/o/r/pull/12#issuecomment-4567
+```
+
+The linked URL must be a GitHub review-comment (`#discussion_r<id>`),
+issue-comment (`#issuecomment-<id>`, pointing to the claiming pull request
+via either `/pull/<pr-number>#issuecomment-<id>` or
+`/issues/<pr-number>#issuecomment-<id>`), or review
+(`#pullrequestreview-<id>`) permalink. The pull request's own
+`Closes`/`Fixes`/`Resolves`/`Related to #<N>` reference supplies the source
+issue recorded alongside each of that pull request's exclusion claims. When
+multiple references appear, closing keywords take precedence over `Related to`,
+and the first matching reference is used under the convention of a single
+primary source issue per specification pull request.
+
+**Discovery scope.** The preflight parses every open pull request's body for
+exclusion-linked checklist items, not only pull requests it can independently
+classify as specification pull requests -- no in-repo path-taxonomy
+classifier is available to the preflight today. A checklist item outside a
+true specification pull request simply will not correspond to anything the
+coordinator agent or post-script treats as an ask.
+
+**Verification.** For each discovered claim, the preflight fetches the linked
+review or comment and the linked author's repository permission
+(`GET /repos/{owner}/{repo}/collaborators/{username}/permission`) through the
+GitHub API, then rejects the claim unless all of the following hold:
+
+- The link resolves to one of the three recognized GitHub permalink shapes
+  and points at this repository.
+- The link points to the claiming pull request, and the fetched review or
+  comment belongs to that pull request.
+- The linked review or comment was fetched successfully.
+- The linked author's GitHub `user.type` is `User`, not `Bot`.
+  `author_association` cannot prove write access, so it is not used here.
+- The linked author's repository permission is `admin`, `maintain`, or
+  `write`.
+- The linked review or comment's text contains the exact ask ID.
+- The linked review or comment's text states an exclusion (contains a word
+  from a small fixed vocabulary: "exclud", "out of scope", "won't
+  implement", "wont implement", "not required", "no requirement") in the
+  statement concerning the cited ask ID.
+
+A claim that fails any check is not staged in `source-exclusions.json` and
+is logged as a warning; it does not fail the preflight, since one malformed
+checklist entry in an unrelated open pull request must not block every
+coordinator run. The pure, network-free parsing and verification logic
+lives in `scripts/verify_source_exclusions.py` so it can be unit tested
+without a GitHub API double, matching the existing split for
+`scripts/verify_harness_digest.py` and `scripts/verify_evidence_artifact.py`.
 
 ## Version pin
 
