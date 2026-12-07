@@ -72,7 +72,10 @@ class GovernancePhrase:
 # Declared governance invariant phrases (issue #761). Keep this table
 # as plain data: an intentional rule change in AGENTS.md updates the
 # matching entry's `phrase` in the same PR instead of treating the
-# table as a permanent freeze.
+# table as a permanent freeze. If adding an entry with a
+# `diagnostic_source`, also update the `agents-governance` hook's
+# `files` regex in `.pre-commit-config.yaml` (enforced by
+# `test_check_agents_governance.py`).
 GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
     GovernancePhrase(
         phrase="rewritten or replaced in place",

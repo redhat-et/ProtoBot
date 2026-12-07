@@ -337,7 +337,9 @@ repos:
       # Enforces AGENTS.md governance invariant phrases and their
       # parity with scripts/check_adr_amendments.py's diagnostic
       # (issue #761). Offline per ADR-0005: reads file contents only,
-      # no VCS ref.
+      # no VCS ref. Any future diagnostic_source script added to
+      # GOVERNANCE_PHRASES must also be included in 'files' below;
+      # test_check_agents_governance.py enforces this coverage.
       - id: agents-governance
         name: agents-governance
         entry: python3 scripts/check_agents_governance.py

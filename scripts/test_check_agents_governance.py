@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -192,6 +193,83 @@ class DiagnosticDriftTests(unittest.TestCase):
             self.assertEqual(1, len(errors_reversed))
             self.assertIn("diagnostic parity", errors_reversed[0])
             self.assertIn("absent governance phrase", errors_reversed[0])
+
+    def test_unreadable_diagnostic_source_reports_error(self) -> None:
+        """A nonexistent diagnostic_source exercises the GovernanceCheckError branch."""
+        missing_source = Path("scripts") / "nonexistent_diagnostic_source.py"
+        phrase = checker.GovernancePhrase(
+            phrase="some invariant phrase",
+            rationale="test unreadable source error handling",
+            diagnostic_source=missing_source,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp)
+            errors = checker.diagnostic_drift_errors(repo_root, phrases=(phrase,))
+        self.assertEqual(1, len(errors))
+        self.assertIn("ERROR: cannot read", errors[0])
+        self.assertIn("nonexistent_diagnostic_source.py", errors[0])
+
+    def test_unparseable_diagnostic_source_reports_error(self) -> None:
+        """A broken diagnostic_source exercises the GovernanceCheckError branch on syntax error."""
+        phrase = checker.GovernancePhrase(
+            phrase="some invariant phrase",
+            rationale="test unparseable source error handling",
+            diagnostic_source=Path("scripts") / "broken_diagnostic_source.py",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp)
+            scripts_dir = repo_root / "scripts"
+            scripts_dir.mkdir()
+            (scripts_dir / "broken_diagnostic_source.py").write_text(
+                "def (:\n", encoding="utf-8"
+            )
+            errors = checker.diagnostic_drift_errors(repo_root, phrases=(phrase,))
+        self.assertEqual(1, len(errors))
+        self.assertIn("ERROR: cannot parse", errors[0])
+        self.assertIn("broken_diagnostic_source.py", errors[0])
+
+
+class PreCommitConfigTests(unittest.TestCase):
+    def _get_hook_files_pattern(self) -> re.Pattern[str]:
+        config_path = checker.REPO_ROOT / ".pre-commit-config.yaml"
+        self.assertTrue(config_path.is_file(), f"{config_path} does not exist")
+        text = config_path.read_text(encoding="utf-8")
+        match = re.search(
+            r"- id:\s*agents-governance\s*\n(?:[ \t]+[^\n]+\n)*?[ \t]+files:\s*(.+)$",
+            text,
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(
+            match,
+            "agents-governance hook or files pattern not found in .pre-commit-config.yaml",
+        )
+        assert match is not None
+        pattern_str = match.group(1).strip().strip("'\"")
+        return re.compile(pattern_str)
+
+    def test_agents_governance_hook_covers_all_diagnostic_sources(self) -> None:
+        """The agents-governance hook files regex must cover every diagnostic_source in GOVERNANCE_PHRASES."""
+        pattern = self._get_hook_files_pattern()
+        for phrase in checker.GOVERNANCE_PHRASES:
+            if phrase.diagnostic_source is not None:
+                source_posix = phrase.diagnostic_source.as_posix()
+                self.assertIsNotNone(
+                    pattern.search(source_posix),
+                    f"GOVERNANCE_PHRASES diagnostic_source '{source_posix}' "
+                    f"is not matched by .pre-commit-config.yaml's agents-governance "
+                    f"files pattern: {pattern.pattern}",
+                )
+
+    def test_unmatched_diagnostic_source_detected(self) -> None:
+        """Fails if a GovernancePhrase references a diagnostic_source not in the files pattern."""
+        pattern = self._get_hook_files_pattern()
+        unregistered = checker.GovernancePhrase(
+            phrase="foo",
+            rationale="bar",
+            diagnostic_source=Path("scripts") / "check_unregistered_future_script.py",
+        )
+        assert unregistered.diagnostic_source is not None
+        self.assertIsNone(pattern.search(unregistered.diagnostic_source.as_posix()))
 
 
 class CheckTests(unittest.TestCase):
