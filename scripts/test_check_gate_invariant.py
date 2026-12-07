@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import subprocess
 import sys
 import tempfile
@@ -1685,6 +1686,50 @@ class RepositoryConfigTests(unittest.TestCase):
         scans = checker._scripts_scan_patterns(tree, "scripts/test_lint.py")
 
         self.assertIn(("scripts", "*.py", True), scans)
+
+    def test_harness_integrity_hook_triggers_on_taxonomy(self) -> None:
+        """The harness-integrity hook must fire on taxonomy.go edits.
+
+        ``check_gate_invariant`` only validates ADR-0005 rules and
+        glob-scanned ``scripts/`` triggers; it is blind to a fixed
+        external dependency like
+        ``validator/internal/taxonomy/taxonomy.go`` (issue #798). This
+        guards the ``files:`` trigger added by PR #787 directly, so a
+        future edit that drops the branch from either gate
+        configuration fails here instead of silently passing parity
+        and gate-invariant checks.
+        """
+        target_path = "validator/internal/taxonomy/taxonomy.go"
+        config_rel_paths = [
+            Path(checker.DEFAULT_CONFIG_NAME),
+            Path(".github") / "pre-commit-ci.yaml",
+        ]
+
+        for rel_path in config_rel_paths:
+            full_path = checker.REPO_ROOT / rel_path
+            data, error = checker._load_config(full_path)
+            self.assertIsNone(error, f"Failed to load {rel_path}: {error}")
+            assert data is not None
+
+            hooks = [
+                hook
+                for repo in data.get("repos", [])
+                if isinstance(repo, dict)
+                for hook in repo.get("hooks", [])
+                if isinstance(hook, dict) and hook.get("id") == "harness-integrity"
+            ]
+            self.assertEqual(
+                1,
+                len(hooks),
+                f"Expected exactly one harness-integrity hook in {rel_path}",
+            )
+
+            files_regex = hooks[0].get("files", "")
+            self.assertTrue(
+                isinstance(files_regex, str) and re.search(files_regex, target_path),
+                f"harness-integrity 'files' regex {files_regex!r} in "
+                f"{rel_path} does not match {target_path}",
+            )
 
 
 if __name__ == "__main__":
