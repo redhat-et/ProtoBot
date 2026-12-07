@@ -186,7 +186,8 @@ App token.
    [the token request body][mint-token-body] with default
    [`level: write`][mint-token-level]) to [mint `matrix.role`][reusable-mint].
    A same-repository branch workflow can therefore mint the `retro` write role
-   or any other enrolled role allowed by the mint's role allowlist. The
+   or any other enrolled role allowed by the mint's role allowlist. The live
+   role allowlist is unverified and is tracked in [issue #735][issue-735]. The
    `retro` write role has `actions: read`, `contents: read`,
    `pull_requests: write`, `issues: write`, and `metadata: read`. The attacker
    can use the token directly, so the trusted post-script restriction does not
@@ -199,14 +200,16 @@ App token.
    maintainer risk acceptance. A server-side caller allowlist remains a
    recommended follow-up, and live mint verification remains a follow-up.
 
-2. **Record the mint configuration surface and access boundary.** The mint
-   configuration surface (`PER_REPO_WIF_REPOS`, `WORKFLOW_HOST_REPOS`,
-   `ALLOWED_WORKFLOW_FILES`, `ROLE_APP_IDS`, `ALLOWED_ROLES`,
-   `CUSTOM_ROLE_PERMISSIONS`, and `MINT_GITHUB_API_URL`) exposes no caller
-   workflow-ref binding. Full configuration is readable only by mint operators
-   with GCP viewer access on the mint project. The `/v1/status` endpoint
-   reports roles, workflow host repositories, version, and commit to any
-   workflow that passes the mint's own OIDC policy.
+2. **Record the mint configuration surface and access boundary.** Source
+   inspection of the pinned commit shows the mint configuration surface
+   (`PER_REPO_WIF_REPOS`, `WORKFLOW_HOST_REPOS`, `ALLOWED_WORKFLOW_FILES`,
+   `ROLE_APP_IDS`, `ALLOWED_ROLES`, `CUSTOM_ROLE_PERMISSIONS`, and
+   `MINT_GITHUB_API_URL`) exposes no caller workflow-ref binding. The live
+   configuration remains unverified and is tracked in
+   [issue #735][issue-735]. Full configuration is readable only by mint
+   operators with GCP viewer access on the mint project. The `/v1/status`
+   endpoint reports roles, workflow host repositories, version, and commit to
+   any workflow that passes the mint's own OIDC policy.
 
 ## Verification
 
@@ -225,7 +228,7 @@ policy check ran.
 | Sandbox receives the WIF credential files | Source inspection | External-account credentials file and OIDC token file delivered via `host_files` in [render.go][render-hostfiles]. Runner OIDC variables blocked in [run.go][run-oidc-deny]. | Code path only, harness pending. |
 | No raw GitHub token in `env.sandbox` | Source inspection plus harness review | `GH_TOKEN` stays in `env.runner` in [render.go][render-env]. Harness and #367 pre-script review pending. | Code path only, harness pending. |
 | No GitHub provider or authenticated GitHub proxy | Harness review | Coordinator harness (#365) and pre-script (#367) not yet merged. | Pending #365. |
-| Mint caller binding | Source inspection plus live policy check | Mint requires an enrolled repository, a non-empty owner, and a matching `job_workflow_ref` host and basename in [claims.go][claims-validate]. Same-repository branch caller controls `matrix` and ref. | Not met. Accepted risk on 2026-12-04. |
+| Mint caller binding | Source inspection | Source inspection shows the mint requires an enrolled repository, a non-empty owner, and a matching `job_workflow_ref` host and basename in [claims.go][claims-validate]. Same-repository branch caller controls `matrix` and ref. | Not met by inspected source. Live policy pending. Accepted risk on 2026-12-04. |
 | Live IAM policy, WIF provider condition, and mint status | Maintainer queries | Provider, project-level binding, and role verified. `cloudasset.googleapis.com` and `run.googleapis.com` disabled in `it-gcp-octo-fullsend`. `fullsend 0.58.0` reported `Mint discovery failed` (Cloud Functions API disabled; mint is likely in a different project). | Partial. Provider, project-level binding, and role verified. Asset Inventory, Cloud Run, and mint status blocked. |
 
 ### Maintainer verification procedure
@@ -425,16 +428,18 @@ adoption:
   met. The grant is pre-existing and shared with existing agents (and the
   project-level binding is shared with Hermes). The coordinator adds no new
   principal.
-- **Mint caller binding.** The hosted mint does not bind the caller workflow.
-  Any repository writer can add a branch workflow that mints an enrolled role,
-  including the `retro` write role with `pull_requests: write` and
-  `issues: write`. The gap is pre-existing and shared. The coordinator adds no
-  new role or mint path. The `retro` token cannot push code.
-- **Unverified residual state.** Inherited, folder, organization,
-  resource-level, public, and individual-principal IAM grants, and the live
-  mint configuration, are unverified because the Cloud Asset API, the Cloud
-  Run Admin API, and the mint project are not accessible. This uncertainty is
-  accepted as part of the risk acceptance.
+- **Mint caller binding.** Source inspection of the pinned commit shows the
+  hosted mint does not bind the caller workflow. Any repository writer can add
+  a branch workflow that mints an enrolled role, including the `retro` write
+  role with `pull_requests: write` and `issues: write`. The gap is pre-existing
+  and shared. The coordinator adds no new role or mint path. The `retro` token
+  cannot push code.
+
+**Residual uncertainty.** Inherited, folder, organization, resource-level,
+public, and individual-principal IAM grants, and the live mint configuration,
+remain unverified. The live checks are tracked in [issue #735][issue-735].
+This uncertainty is not a separate accepted risk. The maintainer's acceptance
+covers the two risks above.
 
 The same repository inference route and hosted mint are shared with existing
 agents. This acceptance covers the coordinator adoption. It does not re-decide
@@ -459,7 +464,7 @@ acceptance.
 
 - [ProtoBot V2 Design, Appendix C][v2-appendix-c]
 - [Architecture, Appendix C][arch-appendix-c]
-- [ADR-0004: Adopt ProtoBot V2](0004-adopt-protobot-v2.md)
+- [ADR-0004: Adopt ProtoBot V2][adr-0004]
 - [Fullsend ADR 0025: Provider Credential Delivery for Sandboxed
   Agents][fullsend-adr-0025]
 - [Fullsend ADR 0137: Inference Gateway Credential Route][fullsend-adr-0137]
@@ -478,6 +483,7 @@ Note: The remaining Appendix C link definitions in
 point to v0.45.0 (`3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74`). Adoption gate 1
 requires aligning them with v0.58.0 or re-inspecting the pinned version.
 
+[adr-0004]: 0004-adopt-protobot-v2.md
 [v2-coord-integration]: ../architecture/ProtoBotV2.md#repository-owned-coordinator-and-fullsend-integration
 [arch-coord-integration]: ../architecture.md#repository-owned-coordinator-and-fullsend-integration
 [v2-appendix-c]: ../architecture/ProtoBotV2.md#appendix-c-coordinator-execution-contract
@@ -508,6 +514,7 @@ requires aligning them with v0.58.0 or re-inspecting the pinned version.
 [issue-373]: https://github.com/redhat-et/ProtoBot/issues/373
 [issue-374]: https://github.com/redhat-et/ProtoBot/issues/374
 [issue-375]: https://github.com/redhat-et/ProtoBot/issues/375
+[issue-735]: https://github.com/redhat-et/ProtoBot/issues/735
 
 **[Amended December 2026, #373]**
 
