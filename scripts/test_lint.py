@@ -2314,10 +2314,11 @@ def _iter_string_bodies(tree: ast.AST) -> Iterator[tuple[int, str]]:
     formatted expression) and yielding it alongside its line number,
     then doing the same for each standalone string constant. A string
     constant that is itself one of an f-string's formatted parts is
-    skipped there, since ``ast.walk`` visits a ``JoinedStr`` node
-    before the child constants nested inside it, so this single pass
-    can record those child ids before it would otherwise revisit them
-    as top-level constants.
+    skipped there, since CPython's ``ast.walk`` visits in
+    breadth-first order (visiting a ``JoinedStr`` node before the child
+    constants nested inside it), so this single pass can record those
+    child ids before it would otherwise revisit them as top-level
+    constants.
     """
     child_string_ids: set[int] = set()
     for node in ast.walk(tree):
