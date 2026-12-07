@@ -1199,6 +1199,48 @@ Prose text without accepted risks section.
             [], checker._check_accepted_risk_count_parity("x.md", content_nobody)
         )
 
+    def test_line_wrapped_preamble_enforces_parity(self) -> None:
+        """A line-wrapped preamble matches and enforces bullet count parity."""
+        content_valid = self._MATCHING.replace(
+            "accepted the two recorded risks",
+            "accepted the\ntwo recorded risks",
+        )
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", content_valid)
+        )
+
+        content_mismatch = content_valid.replace(
+            "- **Risk two.** text",
+            "- **Risk two.** text\n- **Risk three.** text",
+        )
+        messages = checker._check_accepted_risk_count_parity("x.md", content_mismatch)
+        self.assertEqual(1, len(messages))
+        self.assertIn(
+            "preamble declares 2 accepted risks but ### Accepted risks lists 3 items",
+            messages[0],
+        )
+
+    def test_introductory_clause_does_not_negate_preamble(self) -> None:
+        """An introductory phrase like 'Without objection' does not negate acceptance."""
+        content_valid = self._MATCHING.replace(
+            "The maintainer accepted the two recorded risks.",
+            "Without objection the maintainer accepted the two recorded risks.",
+        )
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", content_valid)
+        )
+
+        content_mismatch = content_valid.replace(
+            "- **Risk two.** text",
+            "- **Risk two.** text\n- **Risk three.** text",
+        )
+        messages = checker._check_accepted_risk_count_parity("x.md", content_mismatch)
+        self.assertEqual(1, len(messages))
+        self.assertIn(
+            "preamble declares 2 accepted risks but ### Accepted risks lists 3 items",
+            messages[0],
+        )
+
 
 class CiIsEnabledTests(unittest.TestCase):
     def test_true_is_case_and_whitespace_insensitive(self) -> None:

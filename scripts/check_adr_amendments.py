@@ -145,15 +145,28 @@ _HEADER_LINE_LIMIT = 30
 _MAX_REPORTED_LINES = 10
 
 # Preamble declaration of an accepted-risk count, e.g. "accepted the two
-# recorded risks" or "accepted the 2 recorded risk". Matched anywhere in
-# the document (not header-limited) since the declaration sentence is
+# recorded risks" or "accepted the 2 recorded risk". Whitespace between
+# tokens is \s+ (not a literal space) so a hard-wrapped status line such
+# as "accepted the\ntwo recorded risks" still matches instead of silently
+# skipping the parity check (issue #826). Matched anywhere in the
+# document (not header-limited) since the declaration sentence is
 # free-form prose, not a status field.
 _RISK_COUNT_PREAMBLE = re.compile(
-    r"\baccepted the ([\w-]+) recorded risks?",
+    r"\baccepted\s+the\s+([\w-]+)\s+recorded\s+risks?",
     re.IGNORECASE,
 )
+# Anchored to the immediate predicate clause modifying "accepted": the
+# negation word or auxiliary-plus-negation pair must sit directly before
+# the preamble match with no intervening words. This deliberately excludes
+# broad introductory tokens like "without", which previously matched up to
+# three words back and treated unrelated intro clauses such as "Without
+# objection the maintainer accepted..." as negating the acceptance,
+# silently skipping the parity check (issue #826).
 _PREAMBLE_NEGATION = re.compile(
-    r"\b(?:not|never|nobody(?:\s+has)?|no\s+one(?:\s+has)?|hasn't|hadn't|haven't|without)\s+(?:\w+\s+){0,3}$",
+    r"\b(?:not|never)\s+$"
+    r"|\b(?:has|had|have)\s+(?:not|never)\s+$"
+    r"|\b(?:hasn't|hadn't|haven't)\s+$"
+    r"|\b(?:nobody|no\s+one)(?:\s+has)?\s+$",
     re.IGNORECASE,
 )
 _CARDINAL_WORDS = {
