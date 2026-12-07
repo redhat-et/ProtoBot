@@ -70,12 +70,21 @@ case "${path}" in
     cat "${FAKE_GH_REVIEW_COMMENTS_FILE}"
     ;;
   repos/*/pulls/comments/[0-9]*)
+    if [ ! -s "${FAKE_GH_LINKED_REVIEW_COMMENT_FILE}" ]; then
+      exit 1
+    fi
     cat "${FAKE_GH_LINKED_REVIEW_COMMENT_FILE}"
     ;;
   repos/*/issues/comments/[0-9]*)
+    if [ ! -s "${FAKE_GH_LINKED_ISSUE_COMMENT_FILE}" ]; then
+      exit 1
+    fi
     cat "${FAKE_GH_LINKED_ISSUE_COMMENT_FILE}"
     ;;
   repos/*/pulls/[0-9]*/reviews/[0-9]*)
+    if [ ! -s "${FAKE_GH_LINKED_REVIEW_FILE}" ]; then
+      exit 1
+    fi
     cat "${FAKE_GH_LINKED_REVIEW_FILE}"
     ;;
   repos/*/collaborators/*/permission)
@@ -940,6 +949,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
             "linked_issue_comment",
             {
                 "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567",
                 "body": "Confirmed: ASK-3 is excluded from this work.",
                 "user": {"login": "maintainer", "type": "User"},
             },
@@ -976,6 +986,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
             "linked_review_comment",
             {
                 "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#discussion_r4567",
                 "body": "Confirmed: ASK-3 is excluded from this work.",
                 "user": {"login": "maintainer", "type": "User"},
             },
@@ -1012,6 +1023,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
             "linked_review",
             {
                 "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#pullrequestreview-4567",
                 "body": "Confirmed: ASK-3 is excluded from this work.",
                 "user": {"login": "maintainer", "type": "User"},
             },
@@ -1048,6 +1060,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
             "linked_issue_comment",
             {
                 "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/13#issuecomment-4567",
                 "body": "Confirmed: ASK-3 is excluded.",
                 "user": {"login": "maintainer", "type": "User"},
             },
@@ -1071,6 +1084,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
             "linked_issue_comment",
             {
                 "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567",
                 "body": "Confirmed: ASK-3 is excluded.",
                 "user": {"login": "some-bot[bot]", "type": "Bot"},
             },
@@ -1095,6 +1109,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
             "linked_issue_comment",
             {
                 "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567",
                 "body": "Confirmed: ASK-3 is excluded.",
                 "user": {"login": "rando", "type": "User"},
             },
@@ -1118,6 +1133,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
             "linked_issue_comment",
             {
                 "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567",
                 "body": "Sounds fine, approved.",
                 "user": {"login": "maintainer", "type": "User"},
             },
@@ -1141,6 +1157,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
             "linked_issue_comment",
             {
                 "id": 4567,
+                "html_url": "https://github.com/someone-else/other/pull/5#issuecomment-4567",
                 "body": "Confirmed: ASK-3 is excluded.",
                 "user": {"login": "maintainer", "type": "User"},
             },
@@ -1153,6 +1170,48 @@ class CoordinatorPreflightTests(unittest.TestCase):
             (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
         )
         self.assertEqual(exclusions, [])
+
+    def test_unfetchable_linked_comment_is_rejected_and_not_staged(self) -> None:
+        """When gh api fails to fetch a linked comment, the exclusion is rejected and unstaged."""
+        self._write_checklist_pr(
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567\n"
+        )
+        (self.fixtures / "linked_issue_comment.json").unlink()
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(exclusions, [])
+        self.assertIn("could not be fetched", result.stdout)
+        self.assertIn("source-ask exclusion claim", result.stderr)
+
+    def test_exclusion_link_with_spoofed_fetched_comment_is_rejected(self) -> None:
+        """When the fetched comment actually belongs to a different PR than claimed, it is rejected."""
+        self._write_checklist_pr(
+            "- [ ] ASK-3: Support bulk import \u2014 exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567\n"
+        )
+        self._write_json_fixture(
+            "linked_issue_comment",
+            {
+                "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/13#issuecomment-4567",
+                "body": "Confirmed: ASK-3 is excluded.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "write"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        exclusions = json.loads(
+            (snapshot_dir / "source-exclusions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(exclusions, [])
+        self.assertIn("does not belong to the claiming pull request", result.stdout)
 
     def test_recorded_digest_with_trailing_sha_extracts_marker_digest(self) -> None:
         """A comment containing subsequent sha256 hashes still extracts the marker digest."""

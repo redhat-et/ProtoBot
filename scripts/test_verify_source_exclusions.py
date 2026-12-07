@@ -47,6 +47,7 @@ def _verified_candidate(**overrides: object) -> dict[str, object]:
         "link_repo": REPO,
         "link_number": 12,
         "link_id": 4567,
+        "html_url": EXCLUSION_URL,
         "comment_body": "Confirmed: ASK-3 is excluded from this pull request.",
         "author_login": "maintainer",
         "author_type": "User",
@@ -136,6 +137,12 @@ class ParseSourceIssueTests(unittest.TestCase):
 
     def test_case_insensitive_and_first_match_wins(self) -> None:
         self.assertEqual(checker.parse_source_issue("fixes #5\ncloses #6"), 5)
+
+    def test_prefers_closing_keyword_over_related_to(self) -> None:
+        body_related_first = "Related to #5\n\nCloses #99\n"
+        self.assertEqual(checker.parse_source_issue(body_related_first), 99)
+        body_closing_first = "Closes #99\n\nRelated to #5\n"
+        self.assertEqual(checker.parse_source_issue(body_closing_first), 99)
 
     def test_no_reference_returns_none(self) -> None:
         self.assertIsNone(checker.parse_source_issue("No issue reference here."))
@@ -246,6 +253,57 @@ class VerifyCandidateTests(unittest.TestCase):
         ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
         self.assertFalse(ok)
         self.assertIn("does not state the exclusion", reason)
+
+    def test_rejects_a_comment_whose_fetched_html_url_belongs_to_different_pull_request(
+        self,
+    ) -> None:
+        candidate = _verified_candidate(
+            html_url=f"https://github.com/{OWNER}/{REPO}/pull/13#issuecomment-4567"
+        )
+        ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+        self.assertFalse(ok)
+        self.assertIn("does not belong to the claiming pull request", reason)
+
+    def test_rejects_a_comment_whose_fetched_html_url_has_mismatched_id(self) -> None:
+        candidate = _verified_candidate(
+            html_url=f"https://github.com/{OWNER}/{REPO}/pull/12#issuecomment-9999"
+        )
+        ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+        self.assertFalse(ok)
+        self.assertIn("ID does not match the exclusion link", reason)
+
+    def test_rejects_a_comment_with_mismatched_issue_url(self) -> None:
+        candidate = _verified_candidate(
+            issue_url=f"https://api.github.com/repos/{OWNER}/{REPO}/issues/13"
+        )
+        ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+        self.assertFalse(ok)
+        self.assertIn("does not match the claiming pull request", reason)
+
+    def test_rejects_a_comment_with_mismatched_pull_request_url(self) -> None:
+        candidate = _verified_candidate(
+            pull_request_url=f"https://api.github.com/repos/{OWNER}/{REPO}/pulls/13"
+        )
+        ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+        self.assertFalse(ok)
+        self.assertIn("does not match the claiming pull request", reason)
+
+    def test_rejects_ask_id_and_exclusion_keyword_in_different_statements(self) -> None:
+        candidate = _verified_candidate(
+            ask_id="ASK-3",
+            comment_body="ASK-3 looks good. Unrelated note: ASK-4 is out of scope.",
+        )
+        ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+        self.assertFalse(ok)
+        self.assertIn("does not state the exclusion", reason)
+
+    def test_accepts_ask_id_and_exclusion_keyword_in_same_statement(self) -> None:
+        candidate = _verified_candidate(
+            ask_id="ASK-4",
+            comment_body="ASK-3 looks good. Unrelated note: ASK-4 is out of scope.",
+        )
+        ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+        self.assertTrue(ok, reason)
 
     def test_an_authors_claim_alone_is_not_sufficient(self) -> None:
         """A claimed/quoted approval with no real fetch is rejected, not trusted."""

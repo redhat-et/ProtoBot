@@ -60,9 +60,10 @@ _CHECKLIST_ITEM_RE = re.compile(
 
 # The same closing-keyword vocabulary the code-implementation commit
 # convention uses for the issue a pull request's commit body closes.
-_SOURCE_ISSUE_RE = re.compile(
-    r"(?i)\b(?:closes?|closed|fix(?:es|ed)?|resolves?|resolved|related to)\s*:?\s*#(?P<number>\d+)"
+_CLOSING_ISSUE_RE = re.compile(
+    r"(?i)\b(?:closes?|closed|fix(?:es|ed)?|resolves?|resolved)\s*:?\s*#(?P<number>\d+)"
 )
+_RELATED_ISSUE_RE = re.compile(r"(?i)\brelated to\s*:?\s*#(?P<number>\d+)")
 
 _EXCLUSION_KEYWORDS = (
     "exclud",
@@ -132,8 +133,16 @@ def parse_checklist_items(pr_body: str | None) -> list[dict[str, str]]:
 
 
 def parse_source_issue(pr_body: str | None) -> int | None:
-    """Return the first closing/related source issue number in *pr_body*."""
-    match = _SOURCE_ISSUE_RE.search(pr_body or "")
+    """Return the primary closing/related source issue number in *pr_body*.
+
+    Prefers closing issue references (Closes, Fixes, Resolves) over weaker
+    'Related to' references when multiple are present.
+    """
+    text = pr_body or ""
+    match = _CLOSING_ISSUE_RE.search(text)
+    if match:
+        return int(match.group("number"))
+    match = _RELATED_ISSUE_RE.search(text)
     return int(match.group("number")) if match else None
 
 
@@ -220,11 +229,65 @@ def verify_candidate(
                 f"permission (permission: {permission!r})"
             ),
         )
+    html_url = candidate.get("html_url")
+    if html_url:
+        fetched_link = classify_link(html_url)
+        if not fetched_link:
+            return (
+                False,
+                "fetched review or comment URL is not a recognized GitHub permalink",
+            )
+        if (fetched_link["owner"], fetched_link["repo"]) != (
+            expected_owner,
+            expected_repo,
+        ):
+            return (
+                False,
+                "fetched review or comment does not point to this repository",
+            )
+        if fetched_link["number"] != candidate.get("pull_request"):
+            return (
+                False,
+                "fetched review or comment does not belong to the claiming pull request",
+            )
+        if candidate.get("link_id") is not None and fetched_link["id"] != candidate.get(
+            "link_id"
+        ):
+            return (
+                False,
+                "fetched review or comment ID does not match the exclusion link",
+            )
+    pull_request = candidate.get("pull_request")
+    issue_url = candidate.get("issue_url")
+    if issue_url:
+        expected_issue_url = f"https://api.github.com/repos/{expected_owner}/{expected_repo}/issues/{pull_request}"
+        if issue_url != expected_issue_url:
+            return (
+                False,
+                "fetched comment issue_url does not match the claiming pull request",
+            )
+    pull_request_url = candidate.get("pull_request_url")
+    if pull_request_url:
+        expected_pr_url = f"https://api.github.com/repos/{expected_owner}/{expected_repo}/pulls/{pull_request}"
+        if pull_request_url != expected_pr_url:
+            return (
+                False,
+                "fetched review pull_request_url does not match the claiming pull request",
+            )
     if candidate["ask_id"] not in comment_body:
         return False, "linked review or comment does not name the exact ask"
-    lowered = comment_body.lower()
-    if not any(keyword in lowered for keyword in _EXCLUSION_KEYWORDS):
-        return False, "linked review or comment does not state the exclusion"
+    sentences = re.split(r"(?:\r?\n)+|(?<=[.!?;])\s+", comment_body)
+    ask_id = candidate["ask_id"]
+    has_exclusion_statement = any(
+        ask_id in sentence
+        and any(keyword in sentence.lower() for keyword in _EXCLUSION_KEYWORDS)
+        for sentence in sentences
+    )
+    if not has_exclusion_statement:
+        return (
+            False,
+            "linked review or comment does not state the exclusion for the cited ask",
+        )
     return True, ""
 
 

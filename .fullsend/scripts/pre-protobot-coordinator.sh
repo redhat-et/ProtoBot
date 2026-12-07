@@ -458,33 +458,41 @@ for ((candidate_index = 0; candidate_index < candidate_count; candidate_index++)
   author_login=""
   author_type=""
   permission=""
+  comment_html_url=""
+  comment_issue_url=""
+  comment_pull_request_url=""
   if [ -n "${link_kind}" ]; then
     link_owner="$(echo "${candidate_json}" | jq -r '.link_owner')"
     link_repo="$(echo "${candidate_json}" | jq -r '.link_repo')"
     link_number="$(echo "${candidate_json}" | jq -r '.link_number')"
     link_id="$(echo "${candidate_json}" | jq -r '.link_id')"
-    link_api_path=""
-    case "${link_kind}" in
-    review_comment) link_api_path="repos/${link_owner}/${link_repo}/pulls/comments/${link_id}" ;;
-    issue_comment) link_api_path="repos/${link_owner}/${link_repo}/issues/comments/${link_id}" ;;
-    review) link_api_path="repos/${link_owner}/${link_repo}/pulls/${link_number}/reviews/${link_id}" ;;
-    esac
-    if [ -n "${link_api_path}" ]; then
-      set +e
-      link_fetched_json="$(gh api "${link_api_path}" 2>/dev/null)"
-      link_fetch_status=$?
-      set -e
-      if [ "${link_fetch_status}" -eq 0 ] && [ -n "${link_fetched_json}" ]; then
-        comment_body="$(echo "${link_fetched_json}" | jq -r '.body // ""')"
-        author_login="$(echo "${link_fetched_json}" | jq -r '.user.login // ""')"
-        author_type="$(echo "${link_fetched_json}" | jq -r '.user.type // ""')"
-        if [ -n "${author_login}" ]; then
-          set +e
-          link_permission_json="$(gh api "repos/${link_owner}/${link_repo}/collaborators/${author_login}/permission" 2>/dev/null)"
-          link_permission_status=$?
-          set -e
-          if [ "${link_permission_status}" -eq 0 ]; then
-            permission="$(echo "${link_permission_json}" | jq -r '.permission // ""')"
+    if [ "${link_owner}" = "${repo_owner}" ] && [ "${link_repo}" = "${repo_name}" ]; then
+      link_api_path=""
+      case "${link_kind}" in
+      review_comment) link_api_path="repos/${repo_owner}/${repo_name}/pulls/comments/${link_id}" ;;
+      issue_comment) link_api_path="repos/${repo_owner}/${repo_name}/issues/comments/${link_id}" ;;
+      review) link_api_path="repos/${repo_owner}/${repo_name}/pulls/${link_number}/reviews/${link_id}" ;;
+      esac
+      if [ -n "${link_api_path}" ]; then
+        set +e
+        link_fetched_json="$(gh api "${link_api_path}" 2>/dev/null)"
+        link_fetch_status=$?
+        set -e
+        if [ "${link_fetch_status}" -eq 0 ] && [ -n "${link_fetched_json}" ]; then
+          comment_body="$(echo "${link_fetched_json}" | jq -r '.body // ""')"
+          author_login="$(echo "${link_fetched_json}" | jq -r '.user.login // ""')"
+          author_type="$(echo "${link_fetched_json}" | jq -r '.user.type // ""')"
+          comment_html_url="$(echo "${link_fetched_json}" | jq -r '.html_url // ""')"
+          comment_issue_url="$(echo "${link_fetched_json}" | jq -r '.issue_url // ""')"
+          comment_pull_request_url="$(echo "${link_fetched_json}" | jq -r '.pull_request_url // ""')"
+          if [ -n "${author_login}" ]; then
+            set +e
+            link_permission_json="$(gh api "repos/${repo_owner}/${repo_name}/collaborators/${author_login}/permission" 2>/dev/null)"
+            link_permission_status=$?
+            set -e
+            if [ "${link_permission_status}" -eq 0 ]; then
+              permission="$(echo "${link_permission_json}" | jq -r '.permission // ""')"
+            fi
           fi
         fi
       fi
@@ -495,12 +503,17 @@ for ((candidate_index = 0; candidate_index < candidate_count; candidate_index++)
     --arg author_login "${author_login}" \
     --arg author_type "${author_type}" \
     --arg permission "${permission}" \
-    '. + {
-      comment_body: ($comment_body | select(length > 0)),
-      author_login: ($author_login | select(length > 0)),
-      author_type: ($author_type | select(length > 0)),
-      permission: ($permission | select(length > 0))
-    }')"
+    --arg html_url "${comment_html_url}" \
+    --arg issue_url "${comment_issue_url}" \
+    --arg pull_request_url "${comment_pull_request_url}" \
+    '.
+    | if ($comment_body | length > 0) then .comment_body = $comment_body else . end
+    | if ($author_login | length > 0) then .author_login = $author_login else . end
+    | if ($author_type | length > 0) then .author_type = $author_type else . end
+    | if ($permission | length > 0) then .permission = $permission else . end
+    | if ($html_url | length > 0) then .html_url = $html_url else . end
+    | if ($issue_url | length > 0) then .issue_url = $issue_url else . end
+    | if ($pull_request_url | length > 0) then .pull_request_url = $pull_request_url else . end')"
   jq --argjson candidate "${fetched_candidate_json}" '. + [$candidate]' \
     "${exclusion_candidates_fetched_file}" >"${exclusion_candidates_fetched_file}.tmp"
   mv "${exclusion_candidates_fetched_file}.tmp" "${exclusion_candidates_fetched_file}"
