@@ -399,7 +399,7 @@ leaves implementation details open, are documented here rather than in
    each managed issue's scoped requirement IDs, which live in the issue body.
    The staged `open-issues.json` snapshot now carries each issue's `body`
    (issue #370, for the admission wrapper below), but this proposal-driven
-   closure path still has no per-issue requirement scope in the *proposal*
+   closure path still has no per-issue requirement scope in the _proposal_
    itself for `update`/`create` actions. This script therefore implements the
    closure _mechanics_ (HEAD recheck, settled check,
    evaluated-SHA/evidence/reviewer-link comment) completely and applies them to
@@ -500,12 +500,12 @@ Two scope decisions this module makes, not covered by
 `docs/architecture.md`:
 
 1. The single serialized repair assignment is identified by a dedicated
-   `repair-assignment` label *and* an admission marker this module writes
+   `repair-assignment` label _and_ an admission marker this module writes
    into its own repair issues; it is not a `docs/architecture.md`
    coordination label. A `repair-assignment`-labeled issue without the
    marker is reported as a conflict and never rewritten, dispatched, or
    folded into. If more than one open issue carries both (which correct
-   operation never produces), the lowest-numbered one is treated as *the*
+   operation never produces), the lowest-numbered one is treated as _the_
    repair issue and the rest are left for a human or a later run, not
    resolved automatically. A stale repair issue the run notices once main
    evidence is green or unknown is reported in the run's notes and is
