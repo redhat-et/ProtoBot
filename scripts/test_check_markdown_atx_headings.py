@@ -169,6 +169,54 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(1, exit_code)
             self.assertIn("cannot read file", captured_err.getvalue())
 
+    def test_check_reports_non_utf8_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_path = Path(tmp) / "invalid_utf8.md"
+            bad_path.write_bytes(b"\xff\xfe\x00\x00")
+            with contextlib.redirect_stderr(io.StringIO()) as captured_err:
+                exit_code = checker.check([str(bad_path)])
+            self.assertEqual(1, exit_code)
+            self.assertIn("cannot read file", captured_err.getvalue())
+
+    def test_check_with_no_files_ignores_excluded_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            agent_skill_dir = tmp_path / ".agents" / "skills"
+            agent_skill_dir.mkdir(parents=True)
+            (agent_skill_dir / "ignored.md").write_text(
+                "#687 unescaped in excluded dir\n", encoding="utf-8"
+            )
+            (tmp_path / "good.md").write_text(
+                "# Heading\n\nSome text.\n", encoding="utf-8"
+            )
+            with (
+                mock.patch.object(checker, "REPO_ROOT", tmp_path),
+                contextlib.redirect_stdout(io.StringIO()) as captured_out,
+            ):
+                exit_code = checker.check(None)
+            self.assertEqual(0, exit_code)
+            self.assertIn("1 Markdown file(s) OK.", captured_out.getvalue())
+
+    def test_check_with_mixed_violating_and_clean_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_path = Path(tmp) / "bad.md"
+            bad_path.write_text("#687 bad line\n", encoding="utf-8")
+            good_path = Path(tmp) / "good.md"
+            good_path.write_text("# Heading\n\nClean text.\n", encoding="utf-8")
+
+            with (
+                mock.patch.object(
+                    checker, "find_violations", wraps=checker.find_violations
+                ) as mock_find,
+                contextlib.redirect_stderr(io.StringIO()) as captured_err,
+            ):
+                exit_code = checker.check([str(bad_path), str(good_path)])
+
+            self.assertEqual(1, exit_code)
+            self.assertIn("MD018", captured_err.getvalue())
+            self.assertIn("#687", captured_err.getvalue())
+            self.assertEqual(2, mock_find.call_count)
+
 
 class MainTests(unittest.TestCase):
     def test_help_exits_zero(self) -> None:

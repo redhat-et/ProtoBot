@@ -65,6 +65,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # which this check does not.
 _BARE_HASH_LINE = re.compile(r"^ {0,3}#{1,6}[^ \t\n\r#]")
 
+# Paths excluded from repository-wide Markdown scans, matching the
+# ``exclude:`` pattern registered in ``.pre-commit-config.yaml`` and the
+# ignores in ``.github/markdownlint-cli2.yaml``.
+_DEFAULT_EXCLUDE = re.compile(
+    r"^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/)"
+)
+
 
 def find_violations(text: str) -> list[tuple[int, str]]:
     """Return ``(line_number, line_text)`` for each MD018-triggering line.
@@ -101,7 +108,7 @@ def _relative_posix_path(path_str: str) -> str:
     path = Path(path_str)
     if path.is_absolute():
         try:
-            path = path.resolve().relative_to(REPO_ROOT)
+            path = path.resolve().relative_to(REPO_ROOT.resolve())
         except ValueError:
             return Path(path_str).as_posix()
     return path.as_posix()
@@ -110,12 +117,17 @@ def _relative_posix_path(path_str: str) -> str:
 def check(files: list[str] | None) -> int:
     """Return 0 when none of *files* contain an MD018-triggering line.
 
-    With no *files*, every ``.md`` file in the repository is checked.
+    With no *files*, every ``.md`` file in the repository (excluding
+    paths matched by ``_DEFAULT_EXCLUDE``) is checked.
     """
     if files:
         targets = [Path(entry) for entry in files if entry.endswith(".md")]
     else:
-        targets = sorted(REPO_ROOT.rglob("*.md"))
+        targets = [
+            path
+            for path in sorted(REPO_ROOT.rglob("*.md"))
+            if not _DEFAULT_EXCLUDE.search(_relative_posix_path(str(path)))
+        ]
 
     if not targets:
         print("No Markdown files to check.")
@@ -126,7 +138,7 @@ def check(files: list[str] | None) -> int:
         rel_path = _relative_posix_path(str(path))
         try:
             text = path.read_text(encoding="utf-8")
-        except OSError as error:
+        except (OSError, UnicodeDecodeError) as error:
             print(f"ERROR: {rel_path}: cannot read file: {error}", file=sys.stderr)
             had_violation = True
             continue
@@ -154,7 +166,8 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "Markdown files to check (paths relative to the repository "
             "root); non-'.md' paths are ignored. With no arguments, every "
-            "'.md' file in the repository is checked."
+            "'.md' file in the repository (excluding vendored and agent "
+            "paths ignored by .pre-commit-config.yaml) is checked."
         ),
     )
     args = parser.parse_args(argv)
