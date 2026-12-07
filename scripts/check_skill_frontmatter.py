@@ -41,6 +41,19 @@ Maintaining the table:
   other; it cannot discover that an operation gained no term in either
   place because no one updated the table.
 
+A required term is matched with a word-boundary regex, not a plain
+substring check (issue #803): a hand-written substring scan let the
+prose fragment "already ... stalemate" satisfy the unrelated required
+terms "ready" and "stale" purely because one word embeds the other.
+``_term_pattern`` below disallows a letter, digit, or underscore
+immediately before or after a match (so ``ready`` cannot match inside
+``already``), while still tolerating two forms real skills rely on: a
+term prefixed by CLI-flag dashes (``--force-with-lease`` satisfies the
+table entry ``force-with-lease``) and a term pluralized with a
+trailing ``s`` (``dry-runs`` satisfies ``dry-run``). Hyphens are not
+treated as boundary characters, which is what lets the leading ``--``
+pass; only letters, digits, and underscores block a match.
+
 Besides the declared-term check, this validates the Adapter Contract
 (``docs/architecture/agent-harness/``): frontmatter must stay harness-
 agnostic, containing only ``name`` and ``description`` -- a harness-
@@ -112,6 +125,30 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
 }
 
 
+# Characters that block a required-term match at its boundary: letters,
+# digits, and underscores. Hyphens are deliberately excluded so a term
+# prefixed with CLI-flag dashes ("--force-with-lease") still matches the
+# bare table entry ("force-with-lease"); see the module docstring.
+_BOUNDARY_CHARS = "a-z0-9_"
+
+
+def _term_pattern(term: str) -> re.Pattern[str]:
+    """Compile a case-insensitive whole-word pattern for required *term*.
+
+    The term must not be preceded or followed by a letter, digit, or
+    underscore, which rejects a required term matching inside an
+    unrelated longer word (``ready`` inside ``already``). A trailing
+    literal ``s`` is tolerated before the closing boundary check so a
+    plural/inflected form in prose (``dry-runs`` for the required term
+    ``dry-run``) still matches.
+    """
+    normalized_term = re.escape(" ".join(term.split()))
+    return re.compile(
+        rf"(?<![{_BOUNDARY_CHARS}]){normalized_term}s?(?![{_BOUNDARY_CHARS}])",
+        re.IGNORECASE,
+    )
+
+
 def _relative_posix_path(path_str: str) -> str:
     """Return *path_str* as a posix path relative to ``REPO_ROOT`` if possible."""
     path = Path(path_str)
@@ -179,11 +216,11 @@ def check_skill_file(skill_name: str, text: str) -> list[str]:
                 "(see its module docstring)"
             )
         else:
-            normalized_description = " ".join(description_value.split()).lower()
+            normalized_description = " ".join(description_value.split())
             missing = [
                 term
                 for term in required_terms
-                if " ".join(term.split()).lower() not in normalized_description
+                if _term_pattern(term).search(normalized_description) is None
             ]
             if missing:
                 errors.append(
