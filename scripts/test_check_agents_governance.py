@@ -358,6 +358,28 @@ class PreCommitConfigTests(unittest.TestCase):
         assert unregistered.diagnostic_source is not None
         self.assertIsNone(pattern.search(unregistered.diagnostic_source.as_posix()))
 
+    def test_agents_governance_hook_has_always_run(self) -> None:
+        """The agents-governance hook must set always_run: true.
+
+        Without this flag, pre-commit can skip the governance check when
+        AGENTS.md is staged for deletion or renaming, silently
+        reintroducing the failure mode from Issue #804.
+        """
+        config_path = checker.REPO_ROOT / ".pre-commit-config.yaml"
+        self.assertTrue(config_path.is_file(), f"{config_path} does not exist")
+        text = config_path.read_text(encoding="utf-8")
+        match = re.search(
+            r"- id:\s*agents-governance\s*\n"
+            r"(?:(?![ \t]*- id:)[ \t]+[^\n]+\n)*?"
+            r"[ \t]+always_run:\s*(true|True)\b",
+            text,
+        )
+        self.assertIsNotNone(
+            match,
+            "agents-governance hook must specify always_run: true in "
+            ".pre-commit-config.yaml",
+        )
+
 
 class CheckTests(unittest.TestCase):
     def test_valid_repo_passes(self) -> None:
