@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/check_agents_governance.py."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+if __package__:
+    from scripts import check_agents_governance as checker
+else:
+    import check_agents_governance as checker
+
+_VALID_AGENTS_MD = """# AGENTS
+
+5. **Preserve accepted and superseded architecture decision records.**
+   Accepted and superseded records under `docs/decisions/` are
+   immutable: never rewritten or replaced in place, deleted, or
+   renamed.
+
+4. **Review agents must check for staleness introduced
+   elsewhere.** When a PR changes a contract, search
+   every other governed `docs/` document for
+   prose describing that behavior.
+
+Keep interaction contract for the first local Drafting Table.
+
+4. **Review agents must check for a linked issue or
+   justification.** When reviewing a PR creating or modifying a skill
+   file, verify the PR meets Rule 2's issue-or-justification
+   requirement; reject comments.
+"""
+
+_VALID_ADR_AMENDMENTS = '''
+def _report_mutations(rel_posix, mutations):
+    """Print a diagnostic for rewritten, deleted, or unauthorized text."""
+    print(
+        f"{rel_posix}: accepted or superseded decision text was rewritten "
+        "or replaced in place"
+    )
+'''
+
+_DRIFTED_ADR_AMENDMENTS = '''
+def _report_mutations(rel_posix, mutations):
+    """Print a diagnostic for rewritten, deleted, or unauthorized text."""
+    print(f"{rel_posix}: accepted or superseded decision text was changed")
+'''
+
+
+def _write_fixture_repo(
+    tmp_path: Path,
+    agents_md: str = _VALID_AGENTS_MD,
+    adr_amendments: str = _VALID_ADR_AMENDMENTS,
+) -> Path:
+    """Write a minimal repo tree with AGENTS.md and the ADR checker."""
+    (tmp_path / "AGENTS.md").write_text(agents_md, encoding="utf-8")
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / "check_adr_amendments.py").write_text(
+        adr_amendments, encoding="utf-8"
+    )
+    return tmp_path
+
+
+class NormalizeTests(unittest.TestCase):
+    def test_strips_backticks(self) -> None:
+        self.assertEqual("docs/ document", checker._normalize("`docs/` document"))
+
+    def test_collapses_wrapped_lines(self) -> None:
+        wrapped = "search\n   every other governed\n   docs/ document"
+        self.assertEqual(
+            "search every other governed docs/ document",
+            checker._normalize(wrapped),
+        )
+
+
+class MissingInAgentsMdTests(unittest.TestCase):
+    def test_valid_file_has_no_missing_phrases(self) -> None:
+        self.assertEqual([], checker.missing_in_agents_md(_VALID_AGENTS_MD))
+
+    def test_dropped_or_replaced_is_detected(self) -> None:
+        """Dropping 'or replaced' from Rule 5 is the issue #761 regression."""
+        corrupted = _VALID_AGENTS_MD.replace(
+            "never rewritten or replaced in place", "never rewritten in place"
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(1, len(missing))
+        self.assertEqual("rewritten or replaced in place", missing[0].phrase)
+
+    def test_dropped_every_is_detected(self) -> None:
+        corrupted = _VALID_AGENTS_MD.replace(
+            "search\n   every other governed", "search\n   other governed"
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(
+            ["search every other governed docs/ document"],
+            [p.phrase for p in missing],
+        )
+
+    def test_dropped_local_is_detected(self) -> None:
+        corrupted = _VALID_AGENTS_MD.replace(
+            "first local Drafting Table", "first Drafting Table"
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(["first local Drafting Table"], [p.phrase for p in missing])
+
+    def test_dropped_the_pr_meets_is_detected(self) -> None:
+        corrupted = _VALID_AGENTS_MD.replace(
+            "verify the PR meets Rule 2's issue-or-justification",
+            "verify Rule 2's issue-or-justification",
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(
+            ["verify the PR meets Rule 2's issue-or-justification requirement"],
+            [p.phrase for p in missing],
+        )
+
+
+class PythonStringLiteralsTests(unittest.TestCase):
+    def test_implicit_concatenation_spanning_lines_is_merged(self) -> None:
+        """An f-string plus a plain literal on the next line is one literal.
+
+        A per-line text search would see only the suffix on either
+        line and miss the full phrase; the AST walk must not.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.py"
+            path.write_text(_VALID_ADR_AMENDMENTS, encoding="utf-8")
+            literals = checker._python_string_literals(path)
+        self.assertTrue(
+            any("rewritten or replaced in place" in literal for literal in literals)
+        )
+
+    def test_unreadable_file_raises(self) -> None:
+        with self.assertRaises(checker.GovernanceCheckError):
+            checker._python_string_literals(Path("/nonexistent/check_foo.py"))
+
+    def test_unparseable_file_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "broken.py"
+            path.write_text("def (:\n", encoding="utf-8")
+            with self.assertRaises(checker.GovernanceCheckError):
+                checker._python_string_literals(path)
+
+
+class DiagnosticDriftTests(unittest.TestCase):
+    def test_real_repo_diagnostic_contains_phrase(self) -> None:
+        """Positive fixture: the real check_adr_amendments.py still matches."""
+        self.assertEqual([], checker.diagnostic_drift_errors(checker.REPO_ROOT))
+
+    def test_drifted_diagnostic_is_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = _write_fixture_repo(
+                Path(tmp), adr_amendments=_DRIFTED_ADR_AMENDMENTS
+            )
+            errors = checker.diagnostic_drift_errors(repo_root)
+        self.assertEqual(1, len(errors))
+        self.assertIn("diagnostic parity", errors[0])
+        self.assertIn("rewritten or replaced in place", errors[0])
+
+
+class CheckTests(unittest.TestCase):
+    def test_valid_repo_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = _write_fixture_repo(Path(tmp))
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                result = checker.check(repo_root=repo_root)
+        self.assertEqual(0, result)
+        self.assertIn("Validated 4", stdout.getvalue())
+
+    def test_missing_phrase_fails_with_actionable_diagnostic(self) -> None:
+        corrupted = _VALID_AGENTS_MD.replace(
+            "never rewritten or replaced in place", "never rewritten in place"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = _write_fixture_repo(Path(tmp), agents_md=corrupted)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                result = checker.check(repo_root=repo_root)
+        self.assertEqual(1, result)
+        self.assertIn("rewritten or replaced in place", stderr.getvalue())
+
+    def test_missing_agents_md_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                result = checker.check(repo_root=Path(tmp))
+        self.assertEqual(1, result)
+        self.assertIn("cannot read", stderr.getvalue())
+
+
+class MainTests(unittest.TestCase):
+    def test_main_returns_check_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = _write_fixture_repo(Path(tmp))
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                result = checker.main(["--repo-root", str(repo_root)])
+        self.assertEqual(0, result)
+
+    def test_main_ignores_positional_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = _write_fixture_repo(Path(tmp))
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                result = checker.main(["--repo-root", str(repo_root), "AGENTS.md"])
+        self.assertEqual(0, result)
+
+
+if __name__ == "__main__":
+    unittest.main()

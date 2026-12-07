@@ -334,6 +334,22 @@ repos:
           - pyyaml==6.0.4
         pass_filenames: false
         files: ^scripts/(check_skill_frontmatter|test_check_skill_frontmatter|frontmatter)\.py$
+      # Enforces AGENTS.md governance invariant phrases and their
+      # parity with scripts/check_adr_amendments.py's diagnostic
+      # (issue #761). Offline per ADR-0005: reads file contents only,
+      # no VCS ref.
+      - id: agents-governance
+        name: agents-governance
+        entry: python3 scripts/check_agents_governance.py
+        language: system
+        pass_filenames: false
+        files: ^(AGENTS\.md|scripts/check_(agents_governance|adr_amendments)\.py)$
+      - id: test-agents-governance
+        name: test-agents-governance
+        entry: python3 scripts/test_check_agents_governance.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(check_agents_governance|test_check_agents_governance)\.py$
       - id: validator-fixtures
         name: validator-fixtures
         entry: python3 scripts/check_validator_fixtures.py
