@@ -16,7 +16,7 @@
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
   there; do not add them under `.claude/` directly.
-- Do not claim merge-time-only checks passed after a gate pass, as
+- Do not claim merge-time-only checks passed after a gate pass;
   they commonly need network/Go toolchain access; a CI-configuration
   run covers only hooks that ran. If a gate check
   fails, do not hand-format files. If
@@ -222,7 +222,7 @@ For `.agents/skills/` skill files:
 2. **Link a GitHub issue or justify why none is needed.**
    When reversing or correcting a business rule, link an issue
    describing incorrect prior behavior and impact, or justify why none was filed
-   in the PR description, with that substance; comments do not qualify;
+   in the PR description with that substance; comments do not qualify;
    omitting both or a vacuous justification is a defect.
    Gating-condition or gated-action diffs are in scope; other edits are
    not (default in-scope if uncertain).
@@ -233,7 +233,7 @@ For `.agents/skills/` skill files:
 
 4. **Review agents must check for a linked issue or
    justification.** When reviewing a PR creating or modifying a skill
-   file, verify Rule 2's issue-or-justification requirement;
+   file, verify the PR meets Rule 2's issue-or-justification requirement;
    reject comments, vacuous justifications, and
    non-substantive issues (default in-scope if uncertain). Findings
    must include missing or inadequate issues and justifications, not
@@ -249,8 +249,8 @@ A skill implementing or describing a ProtoBot or Specification
 Toolkit capability must be consistent with every governed `docs/`
 document. When creating, modifying, or reviewing one:
 
-1. **Register new Toolkit capabilities.** Add the capability to `components.md`
-   and distinguish it from repository process skills.
+1. **Register new Toolkit capabilities.** Add the capability to `components.md`,
+   distinct from repository process skills.
 
 2. **Keep Toolkit frontmatter harness-agnostic.** Use `name`
    and `description` only, as required by the

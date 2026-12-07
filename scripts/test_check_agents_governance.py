@@ -31,7 +31,7 @@ Keep interaction contract for the first local Drafting Table.
 
 4. **Review agents must check for a linked issue or
    justification.** When reviewing a PR creating or modifying a skill
-   file, verify Rule 2's issue-or-justification requirement;
+   file, verify the PR meets Rule 2's issue-or-justification requirement;
    reject comments.
 """
 
@@ -109,13 +109,14 @@ class MissingInAgentsMdTests(unittest.TestCase):
         self.assertEqual(["first local Drafting Table"], [p.phrase for p in missing])
 
     def test_dropped_rule_referent_is_detected(self) -> None:
+        """Dropping 'the PR meets' from Rule 4 is the issue #761 regression."""
         corrupted = _VALID_AGENTS_MD.replace(
-            "verify Rule 2's issue-or-justification",
-            "verify the issue-or-justification",
+            "the PR meets ",
+            "",
         )
         missing = checker.missing_in_agents_md(corrupted)
         self.assertEqual(
-            ["verify Rule 2's issue-or-justification requirement"],
+            ["verify the PR meets Rule 2's issue-or-justification requirement"],
             [p.phrase for p in missing],
         )
 
