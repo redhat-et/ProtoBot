@@ -67,7 +67,7 @@ defined here. The Job Site face is named and bounded, not designed
 - **#30** ([`ears-manager` CLI Integration Contract](ears-manager-cli.md))
   defines the governed specification boundary. The SCM reads it, the way
   the Drafting Table does, and never writes through it.
-  #30 assigns change-set branch creation to `ears-manager change-set
+  `#30` assigns change-set branch creation to `ears-manager change-set
   create`, which cuts and checks out the branch before it writes the
   manifest ([`change-set create`](ears-manager-cli.md#change-set-create)).
 - **#31** ([Drafting Table WMS Integration](drafting-table-wms.md)) and
@@ -258,7 +258,7 @@ argument keeps the weight shown here:
 Two more facts count for the SCM:
 
 - **The Codex sandbox keeps `.git/` read-only and has no network.** Under
-  #33 every Git write and every `gh` command in Codex was the user's.
+  `#33` every Git write and every `gh` command in Codex was the user's.
   Codex documents that it starts an MCP server as its own process,
   outside the tool sandbox. The Codex fixture has not confirmed it yet
   ([Codex open point 8][codex-open]). If it holds, the role in Codex
@@ -1566,8 +1566,8 @@ Failed result:
   or context must be renewed outside the agent), `reconcile` (read state
   with `repo_state` or `approved_merge` before anything else), or
   `never` (a bug in the caller). `refresh-branch` is named apart from
-  #32's `refresh`, which means "read the state again", and `revise` is
-  the SCM's name for #30's `revise-request`.
+  `#32`'s `refresh`, which means "read the state again", and `revise` is
+  the SCM's name for `#30`'s `revise-request`.
 - **`diagnostics`** carries warnings, and every `ears-manager` envelope
   that the operation read, unchanged, when it explains the result.
 - **`trace`** is present only when the MCP request's `_meta` carried an

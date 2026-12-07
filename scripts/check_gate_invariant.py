@@ -147,7 +147,12 @@ HELPER_CONSUMERS: dict[str, frozenset[str]] = {
             "scripts/check_baseline_ratchet.py",
         }
     ),
-    "scripts/markdown_fence.py": frozenset({"scripts/check_validator_spec_parity.py"}),
+    "scripts/markdown_fence.py": frozenset(
+        {
+            "scripts/check_validator_spec_parity.py",
+            "scripts/check_markdown_atx_headings.py",
+        }
+    ),
 }
 
 

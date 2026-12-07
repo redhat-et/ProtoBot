@@ -47,7 +47,7 @@ sandbox-contract fixture.
 
 - **The hosted face behind the Gate.** `serve --transport streamable-http`
   exits non-zero and never listens. The hosted face is out of the scope of
-  #160.
+  `#160`.
 - **A bundled `ears-manager` CLI.** `ears-manager` is a separate executable
   and is not bundled with `source-control-manager`. The SCM invokes it through
   `ears-manager --output json`; [`internal/ears`](internal/ears/ears.go)

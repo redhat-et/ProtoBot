@@ -309,6 +309,27 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(markdown_fence|test_markdown_fence)\.py$
+      # Offline MD018 (no-missing-space-atx) check (issue #801):
+      # markdownlint-cli2 lives in .github/pre-commit-ci.yaml under
+      # ADR-0005 (Node.js + remote clone), leaving this gate with no
+      # Markdown syntax validation for a bare '#' at line start, a
+      # recurring hard-wrap failure mode (PR #746, PR #782).
+      - id: check-markdown-atx-headings
+        name: check-markdown-atx-headings
+        description: Flag a bare '#' at line start (MD018)
+        entry: python3 scripts/check_markdown_atx_headings.py
+        language: system
+        files: \.md$
+        # Match the markdownlint-cli2 ignores in .github/pre-commit-ci.yaml
+        # and .github/markdownlint-cli2.yaml so the offline gate does not
+        # fail on files CI never lints.
+        exclude: ^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/)
+      - id: test-markdown-atx-headings
+        name: test-markdown-atx-headings
+        entry: python3 scripts/test_check_markdown_atx_headings.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(check_markdown_atx_headings|test_check_markdown_atx_headings|markdown_fence)\.py$
       - id: test-frontmatter
         name: test-frontmatter
         entry: python3 scripts/test_frontmatter.py

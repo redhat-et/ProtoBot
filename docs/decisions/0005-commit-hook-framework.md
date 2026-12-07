@@ -1395,3 +1395,35 @@ files also include `scripts/check_gate_invariant.py` and
 `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
 describes the gate invariant's hook triggers. Therefore, no architecture
 document changes accompany this amendment.
+
+## Amendment (December 2026, #801)
+
+**[Amended December 2026, #801]**
+
+Issue #801 added `scripts/check_markdown_atx_headings.py`, an offline
+gate check for the MD018 (no-missing-space-atx) failure mode, and its
+companion test hook. The check imports `scripts/markdown_fence.py`'s
+`fenced_code_mask` inside a function body (guarded, per this ADR,
+because the import resolves differently when the module is reached as
+`scripts.<name>` rather than run directly), so the module-scope import
+scan does not see it. PR #818 therefore declares
+`scripts/check_markdown_atx_headings.py` as a `scripts/markdown_fence.py`
+consumer in `HELPER_CONSUMERS`
+(`scripts/check_gate_invariant.py`), alongside
+`scripts/check_validator_spec_parity.py`; the `test-markdown-atx-headings`
+hook's `files:` pattern may name both `markdown_fence.py` and
+`check_markdown_atx_headings.py`. The `HELPER_CONSUMERS` allowlist entry
+added by PR #818 is documented here as this amendment requires.
+
+The check itself does not change the rules of this record. It is an
+offline, standard-library-only equivalent for exactly the MD018 failure
+mode; `markdownlint-cli2` remains in `.github/pre-commit-ci.yaml` under
+this ADR.
+
+Affected files are `scripts/check_gate_invariant.py`,
+`scripts/check_markdown_atx_headings.py`,
+`scripts/test_check_markdown_atx_headings.py`, `.pre-commit-config.yaml`,
+and this record. No document under `docs/architecture/`,
+`docs/architecture.md`, or `docs/vision.md` describes the gate
+invariant's hook triggers. Therefore, no architecture document changes
+accompany this amendment.
