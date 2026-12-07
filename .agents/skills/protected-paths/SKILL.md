@@ -23,7 +23,8 @@ automated agents do not auto-approve changes to them
 enforces these rules mechanically. Any missing or disallowed path fails the
 `harness-integrity` pre-commit hook before human review. The hook runs when a
 direct `.fullsend/harness/*.yml` or `*.yaml` file, `.fullsend/config.yaml`,
-`.fullsend/lock.yaml`, or `.fullsend/scripts/pre-fix-branch-sync.sh` changes.
+`.fullsend/lock.yaml`, or `.fullsend/scripts/pre-fix-branch-sync.sh` changes,
+or when `validator/internal/taxonomy/taxonomy.go` changes.
 
 ## Contract sources
 
@@ -110,7 +111,7 @@ the checker rejects only this named three-directory set
 - **Command:** `python3 scripts/check_harness_integrity.py`
 - **Pre-commit hook:** `harness-integrity` in
   [.pre-commit-config.yaml](../../../.pre-commit-config.yaml), matching
-  `^\.fullsend/(config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/pre-fix-branch-sync\.sh)$`.
+  `^(\.fullsend/(config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/pre-fix-branch-sync\.sh)|validator/internal/taxonomy/taxonomy\.go)$`.
 - **Diagnostic shapes:**
   - `missing required REVIEW_PROTECTED_PATHS`
   - `missing required REVIEW_PROTECTED_PATHS in env.<context>`
