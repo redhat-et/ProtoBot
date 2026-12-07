@@ -11,20 +11,20 @@
   time in CI.
 - When creating, modifying, or moving a `.pre-commit-config.yaml`
   hook, run `python3 scripts/rehearse_gate.py` before pushing --
-  `pre-commit run --files` does not exercise newly gated hooks;
-  report, never hide, a failed rehearsal.
+  `pre-commit run --files` does not exercise newly gated hooks
+  on configuration files; report, never hide, a failed rehearsal.
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
   there; never add them under `.claude/` directly.
 - Do not claim merge-time-only checks passed after a gate pass;
   they need network/Go toolchain access; gate- and CI-configuration
   runs cover only hooks that ran: report hooks passed vs. skipped
-  (e.g., `12 applicable hooks passed, 30 skipped (no files to
-  check)`), not "all hooks passed". If a gate check fails, do not
-  hand-format files. If `pre-commit run --files` cannot run, do not
-  claim gate checks passed; if [scripts/lint.py](scripts/lint.py)
-  cannot run, do not claim the CI configuration passed, even if the
-  gate did. If either cannot run, list the failing command, why, and
+  (e.g., `12 passed, 30 skipped (no files to check)`), not "all
+  hooks passed". If a gate check fails, do not hand-format files.
+  If `pre-commit run --files` cannot run, do not claim gate
+  checks passed; if [scripts/lint.py](scripts/lint.py) cannot
+  run, do not claim the CI configuration passed, even if the gate
+  did. If either cannot run, list the failing command, why, and
   each skipped check in the pull request body.
 
 ## Workflow files and CI boundaries
