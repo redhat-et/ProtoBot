@@ -341,11 +341,17 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn(
-            "job-a was cancelled (not in trusted membership); "
-            "job-b was failure (not in trusted membership)",
-            stdout,
+        error_lines = [
+            line for line in stdout.splitlines() if line.startswith("::error::")
+        ]
+        self.assertEqual(
+            [
+                (
+                    "::error::job-a was cancelled (not in trusted membership); "
+                    "job-b was failure (not in trusted membership)"
+                )
+            ],
+            error_lines,
         )
 
 
