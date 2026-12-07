@@ -1462,13 +1462,18 @@ class CheckConfigTests(unittest.TestCase):
         descend into a directory symlink during ``**`` expansion;
         ``_case_insensitive_glob`` previously diverged by following
         ``current.iterdir()`` into any directory, symlinked or not
-        (issue #792).
+        (issue #792). ``outside/sub/Deep.py`` sits one level below
+        the symlink target so that reverting the skip yields
+        ``link_dir/sub/Deep.py`` in the matches, unlike
+        ``Path.glob``.
         """
         nested = self.root / "scripts" / "nested"
         nested.mkdir(parents=True, exist_ok=True)
+        helper = nested / "Helper.py"
+        helper.write_text(STDLIB_SCRIPT_SOURCE, encoding="utf-8")
         outside = self.root / "outside"
-        outside.mkdir()
-        (outside / "Inside.py").write_text(STDLIB_SCRIPT_SOURCE, encoding="utf-8")
+        (outside / "sub").mkdir(parents=True)
+        (outside / "sub" / "Deep.py").write_text(STDLIB_SCRIPT_SOURCE, encoding="utf-8")
         try:
             (nested / "link_dir").symlink_to(outside, target_is_directory=True)
         except (OSError, NotImplementedError):
@@ -1476,7 +1481,7 @@ class CheckConfigTests(unittest.TestCase):
 
         matches = checker._case_insensitive_glob(self.root / "scripts", "**/*.PY")
 
-        self.assertEqual([], matches)
+        self.assertEqual([helper], matches)
 
     def test_case_insensitive_glob_fallback_traverses_literal_symlink_segment(
         self,
