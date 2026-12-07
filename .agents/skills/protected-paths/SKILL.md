@@ -22,8 +22,8 @@ automated agents do not auto-approve changes to them
 [scripts/check_harness_integrity.py](../../../scripts/check_harness_integrity.py)
 enforces these rules mechanically. Any missing or disallowed path fails the
 `harness-integrity` pre-commit hook before human review. The hook runs when a
-direct `.fullsend/harness/*.yml` or `*.yaml` file or
-`.fullsend/scripts/pre-fix-branch-sync.sh` changes.
+direct `.fullsend/harness/*.yml` or `*.yaml` file, `.fullsend/config.yaml`,
+`.fullsend/lock.yaml`, or `.fullsend/scripts/pre-fix-branch-sync.sh` changes.
 
 ## Contract sources
 
@@ -110,7 +110,7 @@ the checker rejects only this named three-directory set
 - **Command:** `python3 scripts/check_harness_integrity.py`
 - **Pre-commit hook:** `harness-integrity` in
   [.pre-commit-config.yaml](../../../.pre-commit-config.yaml), matching
-  `^\.fullsend/(harness/[^/]+\.ya?ml|scripts/pre-fix-branch-sync\.sh)$`.
+  `^\.fullsend/(config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/pre-fix-branch-sync\.sh)$`.
 - **Diagnostic shapes:**
   - `missing required REVIEW_PROTECTED_PATHS`
   - `missing required REVIEW_PROTECTED_PATHS in env.<context>`
@@ -132,7 +132,9 @@ the checker rejects only this named three-directory set
   `scripts/check_harness_integrity.py`.
 - **For a taxonomy or checker change:** Edit
   [validator/internal/taxonomy/taxonomy.go](../../../validator/internal/taxonomy/taxonomy.go)
-  or the checker constants and their tests. Run
+  or the checker constants and their tests. When the taxonomy adds a
+  required path, add it to `REVIEW_PROTECTED_PATHS` in the review harness
+  and to the snapshot table. Run
   `python3 scripts/check_harness_integrity.py` and
   `python3 -m unittest discover -s scripts -p 'test_check_harness_integrity.py'`.
   The Go checks run at merge time in CI.

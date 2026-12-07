@@ -46,7 +46,7 @@
    The review harness must list `REVIEW_PROTECTED_PATHS` including `docs/`.
    Implementation-class directories `scripts/`, `validator/`, `tests/`
    must not be protected.
-   See [protected-paths skill](.agents/skills/protected-paths/SKILL.md).
+   [protected-paths skill](.agents/skills/protected-paths/SKILL.md).
 
 [ci-workflow]: .github/workflows/ci-workflow.yaml
 
@@ -91,7 +91,7 @@ modifying, or consolidating entries.
 3. **Review agents must check sibling-entry terminology.** When reviewing
    a governed-scope entry, verify it reuses established sibling
    terminology, not an alias.
-   In a module README, check for drift between neighboring
+   In a module README, check drift between neighboring
    paragraphs and between a CLI flag and its description.
    Findings must include terminology drift in the same
    list or governed collection, not only specification-hierarchy
@@ -222,7 +222,7 @@ For `.agents/skills/` skill files:
 2. **Link a GitHub issue or justify why none is needed.**
    When reversing or correcting a business rule, link an issue
    describing incorrect prior behavior and impact, or justify why none was filed
-   in the PR description with that substance; comments do not qualify;
+   in the PR description, with that substance; comments do not qualify;
    omitting both or a vacuous justification is a defect.
    Gating-condition or gated-action diffs are in scope; other edits are
    not (default in-scope if uncertain).
@@ -249,8 +249,8 @@ A skill implementing or describing a ProtoBot or Specification
 Toolkit capability must be consistent with every governed `docs/`
 document. When creating, modifying, or reviewing one:
 
-1. **Register new Toolkit capabilities.** Add the capability to `components.md`,
-   distinct from repository process skills.
+1. **Register new Toolkit capabilities.** Add the capability to `components.md`
+   and distinguish it from repository process skills.
 
 2. **Keep Toolkit frontmatter harness-agnostic.** Use `name`
    and `description` only, as required by the
