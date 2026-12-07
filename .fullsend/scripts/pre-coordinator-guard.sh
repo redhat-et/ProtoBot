@@ -49,6 +49,11 @@ case "${COORDINATOR_GUARD_UPSTREAM:-}" in
     ;;
 esac
 
+# ISSUE_URL is the issue's HTML URL. The pinned upstream pre-triage.sh requires
+# it (`: "${ISSUE_URL:?...}"`) and pre-code.sh validates it, so every run that
+# reaches this guard already has it; a missing or malformed value would make
+# the upstream script fail anyway. Fail closed here too: without the issue
+# identity the guard cannot tell whether this is the status issue.
 issue_url="${ISSUE_URL:-}"
 if [[ ! "${issue_url}" =~ ^https://[^/]+/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([0-9]+)$ ]]; then
   log_error "ISSUE_URL is not an issue URL: ${issue_url}"

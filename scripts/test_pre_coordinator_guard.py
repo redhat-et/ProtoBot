@@ -49,7 +49,9 @@ class GuardTest(unittest.TestCase):
         self.output = root / "prescript-output"
         self.bin_dir = bin_dir
 
-    def run_guard(self, kind: str = "code", sha: str | None = None, **extra: str):
+    def run_guard(
+        self, kind: str = "code", sha: str | None = None, **extra: str
+    ) -> subprocess.CompletedProcess[str]:
         digest = sha or hashlib.sha256(self.upstream.read_bytes()).hexdigest()
         script = GUARD.read_text()
         key = "CODE_SHA256" if kind == "code" else "TRIAGE_SHA256"
