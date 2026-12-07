@@ -320,6 +320,10 @@ repos:
         entry: python3 scripts/check_markdown_atx_headings.py
         language: system
         files: \.md$
+        # Match the markdownlint-cli2 ignores in .github/pre-commit-ci.yaml
+        # and .github/markdownlint-cli2.yaml so the offline gate does not
+        # fail on files CI never lints.
+        exclude: ^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/)
       - id: test-markdown-atx-headings
         name: test-markdown-atx-headings
         entry: python3 scripts/test_check_markdown_atx_headings.py

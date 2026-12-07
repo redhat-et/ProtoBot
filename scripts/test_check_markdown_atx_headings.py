@@ -50,6 +50,13 @@ class FindViolationsNegativeTests(unittest.TestCase):
                 violations = checker.find_violations(text)
                 self.assertEqual([(1, f"{indent}##Subheading")], violations)
 
+    def test_bare_hash_inside_html_block_is_flagged(self) -> None:
+        # Known divergence: markdownlint's MD018 ignores lines inside
+        # htmlFlow blocks; this check does not mask them (see the module
+        # docstring), so the line is flagged here.
+        text = "<div>\n#687 inside html\n</div>\n"
+        self.assertEqual([(2, "#687 inside html")], checker.find_violations(text))
+
     def test_multiple_violations_are_all_reported(self) -> None:
         text = "#687\ngood line\n#380's\n"
         violations = checker.find_violations(text)
@@ -96,6 +103,14 @@ class FindViolationsPositiveTests(unittest.TestCase):
     def test_more_than_six_hashes_is_ignored(self) -> None:
         # CommonMark ATX headings have at most 6 '#' characters.
         self.assertEqual([], checker.find_violations("#######SevenHashes\n"))
+
+    def test_seven_hashes_followed_by_text_is_not_flagged(self) -> None:
+        # Verified against markdownlint (MD018, v0.42.2): `####### text`
+        # has a space after the hash run, so it is not a "missing space"
+        # case and MD018 stays silent (MD041 still applies). Seven or
+        # more hashes are not an ATX heading, but that is not MD018's
+        # concern, so this check does not flag the line either.
+        self.assertEqual([], checker.find_violations("####### text\n"))
 
 
 class CheckTests(unittest.TestCase):

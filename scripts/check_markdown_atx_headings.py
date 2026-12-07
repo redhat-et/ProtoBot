@@ -33,6 +33,13 @@ violation. An indented code block (four or more leading spaces) is
 excluded by the same column-1..3 rule CommonMark uses for ATX headings,
 so no separate masking is needed for it.
 
+Unlike markdownlint's MD018, which also ignores lines inside ``htmlFlow``
+and ``mathFlow`` blocks (micromark block types), this check does not mask
+those blocks: a line such as ``#687`` inside an HTML block (``<div>`` …
+``</div>``) or a ``$$`` math block is flagged here while markdownlint
+stays silent. Masking them would require an HTML/math block parser well
+beyond this check's scope; wrap such lines in backticks or reword them.
+
 This check does not implement the rest of CommonMark's ATX heading
 grammar or markdownlint's other rules -- it only targets the MD018
 pattern that has caused repeated CI failures for coding agents.
@@ -51,7 +58,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # CommonMark's ATX heading indentation allowance) immediately followed by
 # a non-whitespace, non-'#' character. A valid ATX heading has a space (or
 # end of line) after the '#' run; this pattern only matches the invalid
-# "missing space" form that markdownlint reports as MD018.
+# "missing space" form that markdownlint reports as MD018. Seven or more
+# hashes are not an ATX heading in CommonMark, so the run is capped at
+# six; note markdownlint's MD018 regex (``^#+[^# \t]``) also flags seven or
+# more hashes directly followed by a non-space character (``#######text``),
+# which this check does not.
 _BARE_HASH_LINE = re.compile(r"^ {0,3}#{1,6}[^ \t\n\r#]")
 
 
