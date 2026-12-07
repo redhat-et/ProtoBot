@@ -84,7 +84,7 @@ except UpdateError as error:
     print(error, file=sys.stderr)
     raise SystemExit(2)
 PY
-)
+) || exit 2
 export FULLSEND_TARGET_VERSION
 ```
 
@@ -177,7 +177,7 @@ fallback.
 ## Step 5: Update repository pins
 
 Run the pin updater using Step 3's paths (`--write` is required on every
-upgrade to update every discovered pin, and the default is a dry run):
+upgrade, and the default is a dry run):
 
 ```bash
 python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
@@ -208,8 +208,7 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
 Pass `--harness-file` or `--workflow-file` only for non-default paths. Default
 discovery confines files to `--root` and rejects symlink escapes. Invalid
 releases, read errors, and resolution failures exit `2` before writes. Writes
-replace files atomically one at a time, not as a multi-file filesystem
-transaction.
+replace each file atomically, not as a multi-file transaction.
 
 Reusable-workflow pins match when both the 40-character SHA and release tag
 match. Quoted references retain their quotes with the tag comment outside the
@@ -218,16 +217,18 @@ scalar, preserving any separator or adding ` # `.
 The same `--write` run rewrites standalone harness `image:` digests and
 `policy:` pins from `harness/<role>.yaml` and `policies/base.yaml` at the
 target release, exiting `2` if `role:` or the upstream `image:` pin is missing.
-Because `docs/architecture.md` Appendix C, `docs/architecture/ProtoBotV2.md`,
-and `scripts/test_check_harness_integrity.py`
+On ProtoBot, because `docs/architecture.md` Appendix C,
+`docs/architecture/ProtoBotV2.md`, and `scripts/test_check_harness_integrity.py`
 (`test_real_protobot_coordinator_yaml`) embed the `policy:` and `image:` pins
-verbatim, update all three files when a release bump changes them. When a
-registered agent sets a `harness_digest`, recompute it after `--write`
-because the rewrite changes the harness bytes.
+verbatim, update all three files when a release bump changes them. On another
+target, update its embedded pins. When a registered agent sets a
+`harness_digest`, recompute it after `--write` because the rewrite changes the
+harness file bytes.
 
 On ProtoBot, also compare `FULLSEND_PRE_COMMIT_VERSION` in
-`scripts/lint.py` with the `PRECOMMIT_VERSION` in the target release's
-`images/sandbox/Containerfile`, and update the constant when they differ.
+`scripts/lint.py` with `PRECOMMIT_VERSION` in the target release's
+`images/sandbox/Containerfile`, and update `FULLSEND_PRE_COMMIT_VERSION` when
+they differ.
 
 ## Step 6: Verify and document the upgrade
 

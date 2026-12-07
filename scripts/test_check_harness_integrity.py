@@ -3257,6 +3257,18 @@ class StandaloneSandboxPinTests(unittest.TestCase):
         self.assertEqual(len(diagnostics), 1)
         self.assertIn("has no top-level image digest", diagnostics[0])
 
+    def test_upstream_harness_invalid_yaml_is_reported(self) -> None:
+        """A non-YAML upstream harness surfaces the parser message."""
+        with patch.object(
+            checker,
+            "_fetch_pinned_content",
+            side_effect=self._fake_fetch(upstream=b"image: [unclosed\n"),
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(len(diagnostics), 1)
+        self.assertIn("is not valid YAML (", diagnostics[0])
+        self.assertTrue(diagnostics[0].rstrip().endswith(")"))
+
     def test_fetch_failure_is_reported_not_raised(self) -> None:
         """A failed upstream download surfaces its diagnostic, not an error."""
 
@@ -3346,6 +3358,58 @@ class StandaloneSandboxPinTests(unittest.TestCase):
             self.assertEqual(
                 checker.check_standalone_sandbox_pin(self.root, online=True), []
             )
+
+    def test_mixed_base_tags_emit_one_diagnostic(self) -> None:
+        """Non-standalone harnesses on different tags are reported once."""
+        (self.harness_dir / "code.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v1.2.3/harness/code.yaml#sha256={"a" * 64}"\n',
+            encoding="utf-8",
+        )
+        (self.harness_dir / "fix.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v2.0.0/harness/fix.yaml#sha256={"b" * 64}"\n',
+            encoding="utf-8",
+        )
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fake_fetch()
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(
+            [".fullsend/harness: harness base tags disagree (v1.2.3, v2.0.0)"],
+            diagnostics,
+        )
+
+    def test_single_base_tag_from_multiple_files_still_compares(self) -> None:
+        """One shared base tag across files keeps the policy tag comparison."""
+        (self.harness_dir / "code.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v2.0.0/harness/code.yaml#sha256={"a" * 64}"\n',
+            encoding="utf-8",
+        )
+        (self.harness_dir / "fix.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v2.0.0/harness/fix.yaml#sha256={"b" * 64}"\n',
+            encoding="utf-8",
+        )
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fake_fetch()
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(
+            [
+                "policy tag v1.2.3 does not match harness base tag v2.0.0",
+            ],
+            [d.split(": ", maxsplit=1)[1] for d in diagnostics],
+        )
+
+    def test_no_base_tags_stay_silent(self) -> None:
+        """No non-standalone harnesses means no tag comparison diagnostic."""
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fake_fetch()
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual([], diagnostics)
 
     def test_base_harness_with_image_is_not_checked(self) -> None:
         """A base harness with an image line is outside this check."""

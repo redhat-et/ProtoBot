@@ -600,6 +600,47 @@ class FullsendPinUpdaterTests(unittest.TestCase):
         self.assertIn(f"policies/base.yaml#sha256={'f' * 64}", written)
         self.assertIn("v1.2.3/harness/review.yaml", written)
 
+    def test_standalone_harness_with_nested_base_pin_is_not_base_owned(self) -> None:
+        nested_base = (
+            "env:\n"
+            "  default:\n"
+            '    base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v9.9.9/harness/retro.yaml#sha256={"a" * 64}"\n'
+        )
+        standalone_path = self._write_pin_fixture(
+            nested_base + _stale_standalone_harness()
+        )
+
+        with patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()):
+            plan = updater.update_standalone_harness_file(
+                standalone_path, "v1.2.3", {}, 5.0
+            )
+
+        self.assertIsNotNone(plan)
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
+            )
+
+        self.assertEqual(0, result)
+        written = standalone_path.read_text(encoding="utf-8")
+        self.assertIn(f"image: {_new_image_pin()}\n", written)
+        self.assertIn(f'policy: "{_new_policy_url()}"', written)
+        # The nested base line survives; its pin may be refreshed by
+        # update_harness_file, but it must not block the standalone edits.
+        self.assertIn("harness/retro.yaml", written)
+
     def test_workflow_update_preserves_quoted_scalars_and_comment_formatting(
         self,
     ) -> None:

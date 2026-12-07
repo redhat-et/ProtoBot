@@ -2020,8 +2020,13 @@ def _check_standalone_image_pin(
         return [message]
     try:
         data = yaml.safe_load(upstream)
-    except yaml.YAMLError:
-        return [f"{display_path}: upstream harness {upstream_url} is not valid YAML"]
+    except yaml.YAMLError as error:
+        return [
+            (
+                f"{display_path}: upstream harness {upstream_url} "
+                f"is not valid YAML ({error})"
+            )
+        ]
     upstream_image = data.get("image") if isinstance(data, dict) else None
     upstream_reference = (
         _image_reference(upstream_image) if isinstance(upstream_image, str) else None
@@ -2115,12 +2120,13 @@ def _check_standalone_sandbox_pin_file(path: Path) -> list[str]:
     return diagnostics
 
 
-def _harness_base_tag(repo_root: Path) -> str | None:
-    """Return the tag shared by the other harnesses' base URLs, if any.
+def _harness_base_tags(repo_root: Path) -> set[str]:
+    """Return the tags pinned by the other harnesses' base URLs.
 
     Only non-standalone harness files pin a ``base:`` URL; their shared
     release tag is the release the repository's harnesses were upgraded
-    to. Returns None when no base tag exists or the files disagree.
+    to. Returns an empty set when no base tag exists, and the full set
+    when the files disagree.
     """
     harness_root = repo_root / HARNESS_DIRECTORY
     tags: set[str] = set()
@@ -2137,9 +2143,7 @@ def _harness_base_tag(repo_root: Path) -> str | None:
         match = _BASE_TAG.search(pinned_base.fetch_url)
         if match is not None:
             tags.add(match.group("tag"))
-    if len(tags) != 1:
-        return None
-    return tags.pop()
+    return tags
 
 
 def _standalone_policy_tag(path: Path) -> str | None:
@@ -2171,7 +2175,9 @@ def check_standalone_sandbox_pin(
     ``#sha256=`` fragment must equal the SHA-256 of the upstream
     ``policies/base.yaml`` at that tag. The standalone ``policy:`` tag must
     also equal the tag in the other harness files' ``base:`` URLs, because a
-    partial upgrade leaves the standalone harness on the old release.
+    partial upgrade leaves the standalone harness on the old release. When
+    the non-standalone harness files pin different tags, one diagnostic is
+    emitted and the per-file tag comparison is skipped.
     """
     harness_root = repo_root / HARNESS_DIRECTORY
     standalone = [
@@ -2181,8 +2187,16 @@ def check_standalone_sandbox_pin(
     ]
     if not standalone or not online:
         return []
-    base_tag = _harness_base_tag(repo_root)
+    base_tags = _harness_base_tags(repo_root)
+    base_tag: str | None = None
     diagnostics: list[str] = []
+    if len(base_tags) > 1:
+        diagnostics.append(
+            f"{HARNESS_DIRECTORY.as_posix()}: harness base tags disagree "
+            f"({', '.join(sorted(base_tags))})"
+        )
+    elif len(base_tags) == 1:
+        base_tag = next(iter(base_tags))
     for path in standalone:
         diagnostics.extend(_check_standalone_sandbox_pin_file(path))
         if base_tag is None:
