@@ -28,6 +28,11 @@
 #      one a state-mutating run recorded, so an unchanged run skips model
 #      inference (docs/architecture.md, "Repository-owned coordinator and
 #      Fullsend integration", item 4, and its Notes).
+#   7. Discovers each open pull request's source-ask checklist exclusion
+#      claims, fetches the linked review or comment and the linked author's
+#      repository permission, and stages only the claims that verify (issue
+#      #733; docs/architecture.md "Source provenance"; .fullsend/README.md
+#      "Source-ask exclusion verification").
 #
 # Documented scope decisions (see .fullsend/README.md "Coordinator
 # preflight" for the long form):
@@ -421,6 +426,100 @@ echo "${review_comments_stream}" | jq -s \
   }]' \
   >"${snapshot_dir}/review-comments.json"
 
+# --- 6b. Source-ask exclusion discovery and verification -------------------
+# docs/architecture.md "Source provenance": a specification pull request's
+# source-ask checklist maps each ask to a requirement or to an exclusion
+# that links an explicit human review or comment. "An author's claim or
+# quoted approval is not sufficient" -- this fetches the linked review or
+# comment and the linked author's repository permission through the GitHub
+# API and verifies them before staging an exclusion (issue #733;
+# .fullsend/README.md "Source-ask exclusion verification" for the checklist
+# convention and the staged file shape). A claim that fails verification is
+# simply not staged; it does not fail this script, since one malformed
+# checklist entry in an unrelated open pull request must not block every
+# coordinator run.
+repo_owner="${repo%%/*}"
+repo_name="${repo#*/}"
+
+open_prs_with_body_file="${work_dir}/open-prs-with-body.json"
+echo "${open_prs_stream}" | jq -s '[.[] | {number, body}]' >"${open_prs_with_body_file}"
+
+exclusion_candidates_file="${work_dir}/exclusion-candidates.json"
+python3 "${target_repo}/scripts/verify_source_exclusions.py" discover \
+  "${open_prs_with_body_file}" --out "${exclusion_candidates_file}"
+
+exclusion_candidates_fetched_file="${work_dir}/exclusion-candidates-fetched.json"
+echo '[]' >"${exclusion_candidates_fetched_file}"
+
+candidate_count="$(jq 'length' "${exclusion_candidates_file}")"
+for ((candidate_index = 0; candidate_index < candidate_count; candidate_index++)); do
+  candidate_json="$(jq -c ".[${candidate_index}]" "${exclusion_candidates_file}")"
+  link_kind="$(echo "${candidate_json}" | jq -r '.link_kind // empty')"
+  comment_body=""
+  author_login=""
+  author_type=""
+  permission=""
+  if [ -n "${link_kind}" ]; then
+    link_owner="$(echo "${candidate_json}" | jq -r '.link_owner')"
+    link_repo="$(echo "${candidate_json}" | jq -r '.link_repo')"
+    link_number="$(echo "${candidate_json}" | jq -r '.link_number')"
+    link_id="$(echo "${candidate_json}" | jq -r '.link_id')"
+    link_api_path=""
+    case "${link_kind}" in
+    review_comment) link_api_path="repos/${link_owner}/${link_repo}/pulls/comments/${link_id}" ;;
+    issue_comment) link_api_path="repos/${link_owner}/${link_repo}/issues/comments/${link_id}" ;;
+    review) link_api_path="repos/${link_owner}/${link_repo}/pulls/${link_number}/reviews/${link_id}" ;;
+    esac
+    if [ -n "${link_api_path}" ]; then
+      set +e
+      link_fetched_json="$(gh api "${link_api_path}" 2>/dev/null)"
+      link_fetch_status=$?
+      set -e
+      if [ "${link_fetch_status}" -eq 0 ] && [ -n "${link_fetched_json}" ]; then
+        comment_body="$(echo "${link_fetched_json}" | jq -r '.body // ""')"
+        author_login="$(echo "${link_fetched_json}" | jq -r '.user.login // ""')"
+        author_type="$(echo "${link_fetched_json}" | jq -r '.user.type // ""')"
+        if [ -n "${author_login}" ]; then
+          set +e
+          link_permission_json="$(gh api "repos/${link_owner}/${link_repo}/collaborators/${author_login}/permission" 2>/dev/null)"
+          link_permission_status=$?
+          set -e
+          if [ "${link_permission_status}" -eq 0 ]; then
+            permission="$(echo "${link_permission_json}" | jq -r '.permission // ""')"
+          fi
+        fi
+      fi
+    fi
+  fi
+  fetched_candidate_json="$(echo "${candidate_json}" | jq -c \
+    --arg comment_body "${comment_body}" \
+    --arg author_login "${author_login}" \
+    --arg author_type "${author_type}" \
+    --arg permission "${permission}" \
+    '. + {
+      comment_body: ($comment_body | select(length > 0)),
+      author_login: ($author_login | select(length > 0)),
+      author_type: ($author_type | select(length > 0)),
+      permission: ($permission | select(length > 0))
+    }')"
+  jq --argjson candidate "${fetched_candidate_json}" '. + [$candidate]' \
+    "${exclusion_candidates_fetched_file}" >"${exclusion_candidates_fetched_file}.tmp"
+  mv "${exclusion_candidates_fetched_file}.tmp" "${exclusion_candidates_fetched_file}"
+done
+
+rejected_exclusions_file="${work_dir}/source-exclusions-rejected.json"
+python3 "${target_repo}/scripts/verify_source_exclusions.py" verify \
+  "${exclusion_candidates_fetched_file}" \
+  --expected-owner "${repo_owner}" \
+  --expected-repo "${repo_name}" \
+  --out "${snapshot_dir}/source-exclusions.json" \
+  --rejected-out "${rejected_exclusions_file}"
+
+rejected_exclusion_count="$(jq 'length' "${rejected_exclusions_file}")"
+if [ "${rejected_exclusion_count}" -gt 0 ]; then
+  echo "WARNING: ${rejected_exclusion_count} source-ask exclusion claim(s) failed verification and were not staged" >&2
+fi
+
 # The digest covers only material content -- not `snapshot.json`'s
 # wall-clock `generated_at` timestamp, which would otherwise make the
 # digest differ on every run and defeat the early-exit comparison below.
@@ -433,6 +532,7 @@ staged_digest_input="$(
   printf 'open-pull-requests.json:%s\n' "$(content_digest "${snapshot_dir}/open-pull-requests.json")"
   printf 'live-runs.json:%s\n' "$(content_digest "${snapshot_dir}/live-runs.json")"
   printf 'review-comments.json:%s\n' "$(content_digest "${snapshot_dir}/review-comments.json")"
+  printf 'source-exclusions.json:%s\n' "$(content_digest "${snapshot_dir}/source-exclusions.json")"
   printf 'main_sha:%s\n' "${main_sha}"
   printf 'status_issue:%s\n' "${status_issue_raw}"
 )"

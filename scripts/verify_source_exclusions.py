@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Discover and verify source-ask exclusion claims for the coordinator.
+
+docs/architecture.md "Source provenance" requires that every source ask in
+a specification pull request's source-ask checklist map to a new or
+existing active requirement, or to an explicit human-approved exclusion:
+"Exclusions link to an explicit GitHub human review or comment that
+identifies the exact ask and the exclusion. The link alone is not proof.
+The coordinator's trusted preflight ... verifies the linked review through
+the GitHub API. It checks the review's content, confirms the author is
+human, and confirms the author holds write, maintain, or admin permission.
+An author's claim or quoted approval is not sufficient."
+
+Issue #367's preflight (``.fullsend/scripts/pre-protobot-coordinator.sh``)
+stages open pull requests and review comments but does not look at a pull
+request's source-ask checklist at all; issue #733 is the one that defines
+the checklist convention and the verification this module implements, since
+no discovery mechanism existed before it.
+
+Checklist convention (also documented in ``.fullsend/README.md``,
+"Source-ask exclusion verification"): a specification pull request records
+its source-ask checklist as a GitHub task list in the pull request body.
+An item mapping an ask to an exclusion follows this line shape, naming an
+ask ID, the ask text, and a link to the GitHub review or comment that
+approved the exclusion:
+
+    - [ ] ASK-3: Support bulk import — exclusion: https://github.com/o/r/pull/12#issuecomment-4567
+
+Items mapping an ask to a requirement ID instead are not this module's
+concern; only exclusion-linked lines are extracted. A pull request's
+``Closes #N`` / ``Fixes #N`` / ``Related to #N`` reference supplies the
+source issue number recorded alongside each of its exclusion claims.
+
+This module is pure and network-free -- the same split the sibling
+``verify_harness_digest.py`` and ``verify_evidence_artifact.py`` modules
+use -- so it can be unit tested without a GitHub API double. The calling
+shell script (``.fullsend/scripts/pre-protobot-coordinator.sh``) does the
+``gh api`` calls: it fetches each linked review or comment, resolves the
+linked author's repository permission, and feeds the results back into this
+module's ``verify`` mode as fully populated candidates.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+# A GitHub task-list line naming an ask ID, its text, and an exclusion link.
+# The ask text is captured non-greedily up to the "exclusion:" marker, so an
+# em dash, a hyphen, or a run of hyphens may separate it from the marker.
+_CHECKLIST_ITEM_RE = re.compile(
+    r"^-\s*\[[ xX]\]\s*(?P<ask_id>ASK-[^\s:]+):\s*(?P<ask_text>.+?)"
+    r"\s*[\u2014-]+\s*exclusion:\s*(?P<url>\S+)\s*$",
+    re.MULTILINE,
+)
+
+# The same closing-keyword vocabulary the code-implementation commit
+# convention uses for the issue a pull request's commit body closes.
+_SOURCE_ISSUE_RE = re.compile(
+    r"(?i)\b(?:closes?|closed|fix(?:es|ed)?|resolves?|resolved|related to)\s*:?\s*#(?P<number>\d+)"
+)
+
+_EXCLUSION_KEYWORDS = (
+    "exclud",
+    "out of scope",
+    "won't implement",
+    "wont implement",
+    "not required",
+    "no requirement",
+)
+
+_HUMAN_AUTHOR_TYPE = "User"
+_SUFFICIENT_PERMISSIONS = frozenset({"admin", "maintain", "write"})
+
+_REVIEW_COMMENT_URL_RE = re.compile(
+    r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)"
+    r"/pull/(?P<number>\d+)#discussion_r(?P<id>\d+)$"
+)
+_ISSUE_COMMENT_URL_RE = re.compile(
+    r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)"
+    r"/(?:issues|pull)/(?P<number>\d+)#issuecomment-(?P<id>\d+)$"
+)
+_REVIEW_URL_RE = re.compile(
+    r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)"
+    r"/pull/(?P<number>\d+)#pullrequestreview-(?P<id>\d+)$"
+)
+_LINK_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (_REVIEW_COMMENT_URL_RE, "review_comment"),
+    (_ISSUE_COMMENT_URL_RE, "issue_comment"),
+    (_REVIEW_URL_RE, "review"),
+)
+
+
+def classify_link(url: str) -> dict[str, Any] | None:
+    """Classify a GitHub permalink as a review comment, issue comment, or review.
+
+    Returns ``None`` when *url* does not match any of the three recognized
+    GitHub permalink shapes; an exclusion naming such a link cannot be
+    resolved to an API call and so cannot be verified. Otherwise returns a
+    dict with ``kind``, ``owner``, ``repo``, ``number`` (the pull request or
+    issue number embedded in the URL path), and ``id`` (the comment or
+    review ID embedded in the URL fragment).
+    """
+    candidate = (url or "").strip()
+    for pattern, kind in _LINK_PATTERNS:
+        match = pattern.match(candidate)
+        if match:
+            return {
+                "kind": kind,
+                "owner": match.group("owner"),
+                "repo": match.group("repo"),
+                "number": int(match.group("number")),
+                "id": int(match.group("id")),
+            }
+    return None
+
+
+def parse_checklist_items(pr_body: str) -> list[dict[str, str]]:
+    """Return the exclusion-linked source-ask checklist items in *pr_body*."""
+    return [
+        {
+            "ask_id": match.group("ask_id"),
+            "ask_text": match.group("ask_text").strip(),
+            "exclusion_url": match.group("url"),
+        }
+        for match in _CHECKLIST_ITEM_RE.finditer(pr_body or "")
+    ]
+
+
+def parse_source_issue(pr_body: str) -> int | None:
+    """Return the first closing/related source issue number in *pr_body*."""
+    match = _SOURCE_ISSUE_RE.search(pr_body or "")
+    return int(match.group("number")) if match else None
+
+
+def discover_candidates(pull_requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return one exclusion candidate per checklist item across *pull_requests*.
+
+    Each item of *pull_requests* needs ``number`` and ``body`` (the raw pull
+    request body text -- not the trimmed shape `open-pull-requests.json`
+    otherwise stages). Each returned candidate carries the checklist fields
+    plus the link classification (``link_kind``, ``link_owner``,
+    ``link_repo``, ``link_number``, ``link_id``; all ``None`` when the
+    exclusion URL did not classify), ready for the caller to fetch and feed
+    to ``verify_candidates``.
+    """
+    candidates: list[dict[str, Any]] = []
+    for pull_request in pull_requests:
+        body = pull_request.get("body") or ""
+        source_issue = parse_source_issue(body)
+        for item in parse_checklist_items(body):
+            link = classify_link(item["exclusion_url"])
+            candidates.append(
+                {
+                    "pull_request": pull_request.get("number"),
+                    "source_issue": source_issue,
+                    "ask_id": item["ask_id"],
+                    "ask_text": item["ask_text"],
+                    "exclusion_url": item["exclusion_url"],
+                    "link_kind": link["kind"] if link else None,
+                    "link_owner": link["owner"] if link else None,
+                    "link_repo": link["repo"] if link else None,
+                    "link_number": link["number"] if link else None,
+                    "link_id": link["id"] if link else None,
+                }
+            )
+    return candidates
+
+
+def verify_candidate(
+    candidate: dict[str, Any], expected_owner: str, expected_repo: str
+) -> tuple[bool, str]:
+    """Judge one fetched exclusion candidate; an author's claim is not proof.
+
+    *candidate* holds the checklist fields from ``discover_candidates`` plus
+    whatever the caller fetched for the linked review or comment:
+    ``comment_body``, ``author_login``, ``author_type`` (the GitHub API
+    ``user.type``, e.g. ``"User"`` or ``"Bot"``), and ``permission`` (the
+    repository permission level for ``author_login``, e.g. ``"admin"``,
+    ``"write"``, ``"read"``, or ``"none"``). Any of these may be missing or
+    empty when a ``gh api`` call failed or the link did not classify.
+
+    Returns ``(True, "")`` when every check passes. Otherwise returns
+    ``(False, reason)`` -- the exclusion is rejected and must not be staged
+    as verified.
+    """
+    if not candidate.get("link_kind"):
+        return (
+            False,
+            "exclusion link is missing or is not a recognized GitHub review/comment permalink",
+        )
+    if (candidate.get("link_owner"), candidate.get("link_repo")) != (
+        expected_owner,
+        expected_repo,
+    ):
+        return False, "exclusion link does not point to this repository"
+    comment_body = candidate.get("comment_body")
+    if not comment_body:
+        return False, "linked review or comment could not be fetched"
+    author_type = candidate.get("author_type")
+    if author_type != _HUMAN_AUTHOR_TYPE:
+        return (
+            False,
+            f"linked review or comment author is not human (type: {author_type!r})",
+        )
+    permission = candidate.get("permission")
+    if permission not in _SUFFICIENT_PERMISSIONS:
+        return (
+            False,
+            (
+                "linked review or comment author lacks write/maintain/admin "
+                f"permission (permission: {permission!r})"
+            ),
+        )
+    if candidate["ask_id"] not in comment_body:
+        return False, "linked review or comment does not name the exact ask"
+    lowered = comment_body.lower()
+    if not any(keyword in lowered for keyword in _EXCLUSION_KEYWORDS):
+        return False, "linked review or comment does not state the exclusion"
+    return True, ""
+
+
+def verify_candidates(
+    candidates: list[dict[str, Any]], expected_owner: str, expected_repo: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split *candidates* into ``(verified, rejected)`` staged-entry lists.
+
+    A verified entry carries exactly the fields the coordinator agent and
+    post-script need: ``source_issue``, ``pull_request``, ``ask_id``,
+    ``ask_text``, ``link``, and ``reviewer``. A rejected entry carries
+    enough to diagnose the rejection without restating the full candidate.
+    """
+    verified: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    for candidate in candidates:
+        ok, reason = verify_candidate(candidate, expected_owner, expected_repo)
+        if ok:
+            verified.append(
+                {
+                    "source_issue": candidate.get("source_issue"),
+                    "pull_request": candidate.get("pull_request"),
+                    "ask_id": candidate["ask_id"],
+                    "ask_text": candidate["ask_text"],
+                    "link": candidate["exclusion_url"],
+                    "reviewer": candidate.get("author_login"),
+                }
+            )
+        else:
+            rejected.append(
+                {
+                    "pull_request": candidate.get("pull_request"),
+                    "ask_id": candidate.get("ask_id"),
+                    "link": candidate.get("exclusion_url"),
+                    "reason": reason,
+                }
+            )
+    return verified, rejected
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="mode", required=True)
+
+    discover_parser = subparsers.add_parser(
+        "discover",
+        help="Extract exclusion-linked source-ask checklist items from open pull request bodies",
+    )
+    discover_parser.add_argument(
+        "pull_requests", type=Path, help="JSON array of {number, body}"
+    )
+    discover_parser.add_argument(
+        "--out", type=Path, required=True, help="Where to write discovered candidates"
+    )
+
+    verify_parser = subparsers.add_parser(
+        "verify", help="Verify fetched exclusion candidates"
+    )
+    verify_parser.add_argument(
+        "candidates", type=Path, help="JSON array of fetched candidates"
+    )
+    verify_parser.add_argument(
+        "--expected-owner",
+        required=True,
+        help="Repository owner an exclusion link must point to",
+    )
+    verify_parser.add_argument(
+        "--expected-repo",
+        required=True,
+        help="Repository name an exclusion link must point to",
+    )
+    verify_parser.add_argument(
+        "--out", type=Path, required=True, help="Verified exclusions output"
+    )
+    verify_parser.add_argument(
+        "--rejected-out",
+        type=Path,
+        required=True,
+        help="Rejected exclusion claims output (diagnostics; never staged)",
+    )
+
+    args = parser.parse_args(argv)
+
+    if args.mode == "discover":
+        pull_requests = json.loads(args.pull_requests.read_text(encoding="utf-8"))
+        candidates = discover_candidates(pull_requests)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(candidates, indent=2) + "\n", encoding="utf-8")
+        print(f"Discovered {len(candidates)} exclusion-linked checklist item(s)")
+        return 0
+
+    candidates = json.loads(args.candidates.read_text(encoding="utf-8"))
+    verified, rejected = verify_candidates(
+        candidates, args.expected_owner, args.expected_repo
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(verified, indent=2) + "\n", encoding="utf-8")
+    args.rejected_out.parent.mkdir(parents=True, exist_ok=True)
+    args.rejected_out.write_text(
+        json.dumps(rejected, indent=2) + "\n", encoding="utf-8"
+    )
+    print(f"Verified {len(verified)} exclusion(s); rejected {len(rejected)}")
+    for entry in rejected:
+        print(
+            "REJECTED exclusion (pull_request="
+            f"{entry['pull_request']}, ask_id={entry['ask_id']}): {entry['reason']}"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -400,12 +400,18 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(verify_evidence_artifact|test_verify_evidence_artifact)\.py$
+      - id: test-verify-source-exclusions
+        name: test-verify-source-exclusions
+        entry: python3 scripts/test_verify_source_exclusions.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(verify_source_exclusions|test_verify_source_exclusions)\.py$
       - id: test-pre-protobot-coordinator
         name: test-pre-protobot-coordinator
         entry: python3 scripts/test_pre_protobot_coordinator.py
         language: system
         pass_filenames: false
-        files: ^(\.fullsend/scripts/pre-protobot-coordinator\.sh|\.fullsend/harness/protobot-coordinator\.yaml|\.fullsend/config\.yaml|scripts/(verify_harness_digest|verify_evidence_artifact|host_tool|test_pre_protobot_coordinator)\.py)$
+        files: ^(\.fullsend/scripts/pre-protobot-coordinator\.sh|\.fullsend/harness/protobot-coordinator\.yaml|\.fullsend/config\.yaml|scripts/(verify_harness_digest|verify_evidence_artifact|verify_source_exclusions|host_tool|test_pre_protobot_coordinator)\.py)$
       - id: test-ci
         name: test-ci
         entry: python3 scripts/test_ci.py
