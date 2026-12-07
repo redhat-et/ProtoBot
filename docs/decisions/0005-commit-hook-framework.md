@@ -1379,7 +1379,7 @@ Second, the #731 amendment's Rule 2 point 4 says `COVERS` "explicitly
 names scripts" a test exercises without importing them, but does not
 state that the declared names must be string literals. The parser,
 `_module_covers` in `scripts/check_gate_invariant.py`
-(`scripts/check_gate_invariant.py:1499-1504`), walks a module-level
+(`scripts/check_gate_invariant.py:1585-1610`), walks a module-level
 `COVERS` tuple, list, or set and collects only elements that are an
 `ast.Constant` holding a `str` value; it applies the same check to a
 bare (non-sequence) `COVERS` assignment. A computed value, such as
