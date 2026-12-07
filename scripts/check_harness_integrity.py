@@ -1681,24 +1681,26 @@ def _normalize_agent_tools(value: object) -> list[str] | None:
 def _agent_runtime_privilege(
     agent_path: Path,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
-) -> str | None:
-    """Return the ``privilege_levels.runtime`` of the harness naming this agent.
+) -> tuple[str | None, list[str]]:
+    """Return ``(runtime, diagnostics)`` for the harness naming this agent.
 
-    Returns ``None`` when no harness file's top-level ``agent:`` field
+    Returns ``(None, [])`` when no harness file's top-level ``agent:`` field
     resolves to this agent file, or when the matching harness declares no
-    parseable top-level ``privilege_levels`` (for example, a harness that
-    inherits privilege levels from a pinned ``base:``). A harness with
-    malformed ``privilege_levels`` is reported elsewhere
-    (``check_standalone_privilege_levels``); it is treated here as
-    undetermined rather than duplicated.
+    top-level ``privilege_levels`` (for example, a harness that inherits
+    privilege levels from a pinned ``base:``). When a matching harness's
+    ``privilege_levels`` block fails to parse, returns ``(None, diagnostics)``
+    so the error is surfaced rather than silently failing open.
     """
     try:
         resolved_agent = agent_path.resolve()
     except OSError:
-        return None
+        return None, []
+
+    diagnostics: list[str] = []
+    matched_runtime: str | None = None
 
     for harness_path in sorted(
-        (*harness_root.glob("*.yaml"), *harness_root.glob("*.yml"))
+        (*harness_root.rglob("*.yaml"), *harness_root.rglob("*.yml"))
     ):
         try:
             harness_content = harness_path.read_text(encoding="utf-8-sig")
@@ -1714,12 +1716,26 @@ def _agent_runtime_privilege(
         if candidate != resolved_agent:
             continue
         levels, parse_diagnostics = _parse_privilege_levels(harness_content)
-        if parse_diagnostics or levels is None:
+        if parse_diagnostics:
+            diagnostics.extend(
+                f"{_display_path(harness_path)}: {diag}" for diag in parse_diagnostics
+            )
+            continue
+        if levels is not None and (
+            not isinstance(levels, dict) or "__malformed__" in levels
+        ):
+            diagnostics.append(
+                f"{_display_path(harness_path)}: invalid privilege_levels mapping"
+            )
+            continue
+        if levels is None:
             continue
         runtime = levels.get("runtime")
         if runtime:
-            return runtime
-    return None
+            matched_runtime = runtime
+            break
+
+    return matched_runtime, diagnostics
 
 
 def check_agent_frontmatter(
@@ -1764,7 +1780,10 @@ def check_agent_frontmatter(
         ]
 
     result: list[str] = []
-    runtime = _agent_runtime_privilege(path, harness_root=harness_root)
+    runtime, privilege_diagnostics = _agent_runtime_privilege(
+        path, harness_root=harness_root
+    )
+    result.extend(privilege_diagnostics)
     if runtime == "read":
         disallowed = sorted(set(tools) & _AGENT_READ_RUNTIME_DISALLOWED_TOOLS)
         if disallowed:
@@ -2613,7 +2632,9 @@ def main(argv: list[str] | None = None) -> int:
     diagnostics.extend(check_standalone_sandbox_pin(REPO_ROOT, online=online))
 
     agent_files = discover_agent_files(REPO_ROOT)
-    diagnostics.extend(check_agent_files(agent_files))
+    diagnostics.extend(
+        check_agent_files(agent_files, harness_root=REPO_ROOT / HARNESS_DIRECTORY)
+    )
     if diagnostics:
         for diagnostic in diagnostics:
             print(f"ERROR: {diagnostic}", file=sys.stderr)

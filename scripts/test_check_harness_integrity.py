@@ -1395,6 +1395,103 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
         self.assertEqual(1, result)
         self.assertIn("missing YAML frontmatter delimiter", stderr.getvalue())
 
+    def test_cli_main_rejects_disallowed_tool_under_read_runtime(self) -> None:
+        """main() rejects an agent declaring disallowed tools under runtime: read."""
+        harness_path = self.write_based_read_runtime_harness()
+        self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Bash\n---\nbody\n",
+            filename="custom-agent.md",
+        )
+        _write_empty_lock(self.root, harness_path)
+
+        stderr = io.StringIO()
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = checker.main([])
+
+        self.assertEqual(1, result)
+        self.assertIn(
+            "tools declares mutation tool(s) bash not permitted under privilege_levels.runtime: read",
+            stderr.getvalue(),
+        )
+
+    def test_harness_in_subdirectory_discovered_for_agent_privilege(self) -> None:
+        """A harness in a subdirectory under harness_root is discovered by rglob."""
+        nested_dir = self.harness_dir / "nested"
+        nested_dir.mkdir(parents=True)
+        path = nested_dir / "nested-harness.yaml"
+        path.write_text(
+            "role: retro\n"
+            "agent: agents/nested-agent.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n",
+            encoding="utf-8",
+        )
+        agent_path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Bash\n---\nbody\n",
+            filename="nested-agent.md",
+        )
+
+        diagnostics = checker.check_agent_frontmatter(
+            agent_path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any("mutation tool(s) bash" in d for d in diagnostics),
+            f"Expected mutation tool rejection from nested harness, got: {diagnostics}",
+        )
+
+    def test_malformed_privilege_levels_surfaces_diagnostic(self) -> None:
+        """A harness with malformed privilege_levels surfaces a diagnostic instead of failing open."""
+        path = self.harness_dir / "malformed.yaml"
+        path.write_text(
+            "role: retro\n"
+            "agent: agents/malformed-agent.md\n"
+            "privilege_levels:\n"
+            "  invalid mapping\n",
+            encoding="utf-8",
+        )
+        agent_path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Bash\n---\nbody\n",
+            filename="malformed-agent.md",
+        )
+
+        diagnostics = checker.check_agent_frontmatter(
+            agent_path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any("privilege_levels" in d for d in diagnostics),
+            f"Expected privilege_levels diagnostic, got: {diagnostics}",
+        )
+
+    def test_duplicate_privilege_levels_surfaces_diagnostic(self) -> None:
+        """A harness with duplicate privilege_levels surfaces a diagnostic instead of failing open."""
+        path = self.harness_dir / "duplicate.yaml"
+        path.write_text(
+            "role: retro\n"
+            "agent: agents/duplicate-agent.md\n"
+            "privilege_levels:\n"
+            "  runtime: read\n"
+            "privilege_levels:\n"
+            "  runtime: read\n",
+            encoding="utf-8",
+        )
+        agent_path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Bash\n---\nbody\n",
+            filename="duplicate-agent.md",
+        )
+
+        diagnostics = checker.check_agent_frontmatter(
+            agent_path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any("duplicate top-level privilege_levels" in d for d in diagnostics),
+            f"Expected duplicate privilege_levels diagnostic, got: {diagnostics}",
+        )
+
     def test_pre_commit_hook_trigger_matches_agent_paths(self) -> None:
         """The harness-integrity hook's files: pattern covers .fullsend/agents/*.md."""
         config_path = checker.REPO_ROOT / ".pre-commit-config.yaml"
