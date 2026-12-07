@@ -323,9 +323,12 @@ class AggregateTests(unittest.TestCase):
 
         self.assertEqual(1, code)
         self.assertIn("job-a: success (not in trusted membership)", stdout)
-        self.assertIn("::error::", stdout)
-        self.assertIn("job-b was failure (not in trusted membership)", stdout)
-        self.assertNotIn("job-a was", stdout)
+        error_lines = [
+            line for line in stdout.splitlines() if line.startswith("::error::")
+        ]
+        self.assertEqual(
+            ["::error::job-b was failure (not in trusted membership)"], error_lines
+        )
 
     def test_multiple_unrecognized_members_all_failing(self) -> None:
         environ = _environ("implementation")
