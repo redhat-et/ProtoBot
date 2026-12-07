@@ -452,13 +452,19 @@ jobs:
 
 
   # This job provides a single status check for merge gates. The
-  # specification profile skips the implementation-only jobs. A tag
-  # push runs the comparison-based gate jobs and skips only the
-  # split-gate job. A new non-default branch push skips the
-  # comparison-based gate jobs. The aggregate task accepts those
-  # expected skips. It still fails on a failed, cancelled, or
-  # unexpectedly skipped job, and the default branch always requires
-  # every job.
+  # aggregate runs from a trusted revision of ci/ (the comparison base,
+  # the default-branch copy, or the pushed commit), never from the pull
+  # request, so a pull request cannot change the aggregate logic that
+  # judges it. The workflow definition itself remains human-reviewed.
+  # The trusted evaluator's ALL_JOBS is authoritative; a member of
+  # NEEDS_JSON that it does not know must succeed. A skipped, failed,
+  # or cancelled unrecognized member fails the gate. The
+  # specification profile skips the implementation-only jobs. A tag push
+  # runs the comparison-based gate jobs and skips only the split-gate
+  # job. A new non-default branch push skips the comparison-based gate
+  # jobs. The aggregate task accepts those expected skips. It still
+  # fails on a failed, cancelled, or unexpectedly skipped job, and the
+  # default branch always requires every job.
   ci-success:
     name: CI Workflow - Success
     if: always()
@@ -473,16 +479,30 @@ jobs:
       - evidence
       - gate-rehearsal
     runs-on: ubuntu-latest
+    env:
+      EVENT_NAME: ${{ github.event_name }}
+      # Selector differs from scripts/select_comparison_base.py, which runs
+      # after a checkout; keep both aligned when the workflow triggers change.
+      TRUSTED_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha || (github.event_name == 'push' && github.sha) || '' }}
     steps:
-      - name: Checkout repository
+      - name: Guard against an empty trusted revision
+        run: |
+          if [ -z "$TRUSTED_SHA" ]; then
+            echo "::error::TRUSTED_SHA is empty; refusing to evaluate the aggregate without a trusted revision"
+            exit 1
+          fi
+
+      - name: Check out the trusted revision
         # https://github.com/actions/checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.TRUSTED_SHA }}
+          path: trusted
           persist-credentials: false
 
       - name: Check all jobs
+        working-directory: trusted
         env:
-          EVENT_NAME: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
           PROFILE: ${{ needs.split-gate.outputs.profile }}
           REF: ${{ github.ref }}
