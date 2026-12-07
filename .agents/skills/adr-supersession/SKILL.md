@@ -5,7 +5,8 @@ description: >
   transition and ordinary amendments on architecture decision records
   under `docs/decisions/`. Use when superseding an accepted ADR,
   amending an accepted ADR, or when the `adr-amendments` hook
-  rejects a status change or unmarked insertion.
+  rejects a status change or unmarked insertion. States the
+  affected-files convention for documentation-only amendments.
 ---
 
 # ADR Supersession Format
@@ -58,6 +59,22 @@ The `**[Amended Month Year]**` marker must occupy its own line, with
 nothing else on it. Month names must be full English names. The marker
 line must not sit inside a fenced (` ``` `) code block, an HTML
 comment, or a raw HTML preformatted block.
+
+When the amendment modifies only the ADR record, with no accompanying
+code change, the prose must follow the affected-files convention
+below.
+
+## Affected files
+
+When an amendment modifies only the ADR record — documenting a prior
+omission, correcting historical text, or clarifying architecture
+without accompanying code changes — its prose must state that the
+amendment changes only this record (for example, "This amendment
+changes only this record"). It must not list unchanged code files as
+affected files of the current amendment. Any code files affected by
+an earlier amendment must be explicitly attributed to that amendment
+by number (for example, "The #NNN amendment's affected files also
+include ...").
 
 ## Worked example
 
