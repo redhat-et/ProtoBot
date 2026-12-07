@@ -579,6 +579,49 @@ class FullsendPinUpdaterTests(unittest.TestCase):
         self.assertTrue(error.getvalue().startswith("ERROR:"))
         self.assertIn("role", error.getvalue())
 
+    def test_dotdot_role_is_rejected(self) -> None:
+        for role in ("..", "."):
+            with self.subTest(role=role):
+                standalone_body = _stale_standalone_harness().replace(
+                    "role: retro\n", f"role: {role}\n"
+                )
+                standalone = self._write_pin_fixture(standalone_body)
+                harness_before = self.harness.read_text(encoding="utf-8")
+                workflow_before = self.workflow.read_text(encoding="utf-8")
+                standalone_before = standalone.read_text(encoding="utf-8")
+
+                with (
+                    patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+                    patch.object(
+                        updater, "resolve_workflow_sha", return_value="c" * 40
+                    ),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()) as error,
+                ):
+                    result = updater.main(
+                        [
+                            "--version",
+                            "v1.2.3",
+                            "--root",
+                            str(self.root),
+                            "--write",
+                            "--skip-lock-refresh",
+                        ]
+                    )
+
+                self.assertEqual(2, result)
+                self.assertTrue(error.getvalue().startswith("ERROR:"))
+                self.assertIn("single path segment", error.getvalue())
+                self.assertEqual(
+                    harness_before, self.harness.read_text(encoding="utf-8")
+                )
+                self.assertEqual(
+                    workflow_before, self.workflow.read_text(encoding="utf-8")
+                )
+                self.assertEqual(
+                    standalone_before, standalone.read_text(encoding="utf-8")
+                )
+
     def test_upstream_harness_without_image_returns_error(self) -> None:
         self._write_pin_fixture(_stale_standalone_harness())
 

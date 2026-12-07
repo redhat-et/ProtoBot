@@ -58,6 +58,8 @@ STANDALONE_ROLE_PATTERN = re.compile(
     r"(?m)^role:[ \t]*[\"']?(?P<role>[A-Za-z0-9_.-]+)[\"']?"
     r"(?=[ \t]*(?:#.*)?\r?$)"
 )
+# Mirrors scripts/check_harness_integrity.py `_SAFE_PATH_SEGMENT`.
+_SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 
 NETWORK_READ_DEADLINE_SECONDS = 30
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -374,7 +376,12 @@ def _standalone_role(path: Path, text: str) -> str:
             f"{path}: missing or invalid top-level `role:`; "
             "expected a role such as `retro` to locate harness/<role>.yaml"
         )
-    return role_match.group("role")
+    role = role_match.group("role")
+    if role in {"", ".", ".."} or _SAFE_PATH_SEGMENT.fullmatch(role) is None:
+        raise UpdateError(
+            f"{path}: invalid top-level `role:`; role must be a single path segment"
+        )
+    return role
 
 
 def _fetch_upstream_image(upstream_url: str, path: Path, timeout: float) -> str:
