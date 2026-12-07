@@ -1254,6 +1254,20 @@ def required_protected_paths() -> frozenset[str]:
     return taxonomy_paths | ADDITIONAL_REQUIRED_PROTECTED_PATHS
 
 
+def _attribute_taxonomy_diagnostic(error: HarnessIntegrityError) -> str:
+    """Format a HarnessIntegrityError originating from taxonomy parsing.
+
+    Ensures the diagnostic string is attributed to TAXONOMY_RELATIVE_PATH if not
+    already prefixed with the taxonomy file path or read error prefix.
+    """
+    message = str(error)
+    if message.startswith(
+        (str(TAXONOMY_RELATIVE_PATH), f"cannot read {TAXONOMY_RELATIVE_PATH}")
+    ):
+        return message
+    return f"{TAXONOMY_RELATIVE_PATH}: {message}"
+
+
 def check_taxonomy_integrity() -> list[str]:
     """Validate that taxonomy.go can be loaded and stays disjoint from additional paths.
 
@@ -1264,12 +1278,7 @@ def check_taxonomy_integrity() -> list[str]:
         load_taxonomy_protected_paths()
         required_protected_paths()
     except HarnessIntegrityError as error:
-        message = str(error)
-        if message.startswith(
-            (str(TAXONOMY_RELATIVE_PATH), f"cannot read {TAXONOMY_RELATIVE_PATH}")
-        ):
-            return [message]
-        return [f"{TAXONOMY_RELATIVE_PATH}: {message}"]
+        return [_attribute_taxonomy_diagnostic(error)]
     return []
 
 
@@ -1320,13 +1329,7 @@ def check_review_protected_paths(
     try:
         required = required_protected_paths()
     except HarnessIntegrityError as error:
-        message = str(error)
-        if message.startswith(
-            (str(TAXONOMY_RELATIVE_PATH), f"cannot read {TAXONOMY_RELATIVE_PATH}")
-        ):
-            diagnostics.append(message)
-        else:
-            diagnostics.append(f"{TAXONOMY_RELATIVE_PATH}: {message}")
+        diagnostics.append(_attribute_taxonomy_diagnostic(error))
         return diagnostics
 
     for entry in entries:
