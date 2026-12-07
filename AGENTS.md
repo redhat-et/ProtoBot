@@ -17,7 +17,7 @@
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
   there; never add them under `.claude/` directly.
 - Do not claim merge-time-only checks passed after a gate pass;
-  they need network/Go toolchain access; gate- and CI-configuration
+  they commonly need network/Go toolchain access; gate- and CI-configuration
   runs cover only hooks that ran: report hooks passed vs. skipped
   (e.g., `12 passed, 30 skipped (no files to check)`), not "all
   hooks passed". If a gate check fails, do not hand-format files.
@@ -247,7 +247,7 @@ A skill implementing or describing a ProtoBot or Specification
 Toolkit capability must be consistent with every governed `docs/`
 document. When creating, modifying, or reviewing one:
 
-1. **Register new Toolkit capabilities.** Add it to `components.md`,
+1. **Register new Toolkit capabilities.** Add them to `components.md`,
    distinct from repository process skills.
 
 2. **Keep Toolkit frontmatter harness-agnostic.** Use only `name`
