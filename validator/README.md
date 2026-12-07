@@ -297,8 +297,9 @@ through `scripts/check_spec_validator.py`:
 
 - A pull request or merge group uses the base branch.
 - A push to the default branch uses the exact previous commit.
-- A push to another branch uses `push.before`, reduced to its merge
-  base with `HEAD`.
+- A push to a non-default branch starts no CI run, so no comparison
+  base is selected. Its `pull_request` run and the merge queue
+  validate the branch.
 - A `workflow_dispatch` run uses the required `base_sha` input, reduced
   to its merge base with `HEAD`. A base that equals the checked-out
   commit fails closed.
@@ -307,8 +308,8 @@ through `scripts/check_spec_validator.py`:
   version order as the comparison base. If no previous release tag
   exists, it uses the default-branch bootstrap base. A non-release tag
   uses the default-branch bootstrap base.
-- A push that creates a non-default branch has no comparison base, so the
-  comparison-based gate does not run.
+- The selector fails closed if it is asked to resolve an unreachable
+  non-default `push.before`.
 
 A default-branch push fails when the previous commit is unavailable. Any
 diagnostic fails the `validator` job.

@@ -4,13 +4,16 @@ name: CI Workflow
 
 on:  # yamllint disable-line rule:truthy
   push:
-    # Merge queue entries already run CI through the merge_group trigger.
-    # Skip the ephemeral gh-readonly-queue/** refs so each enqueued commit
-    # runs CI once (issue #312).
-    # Agent branches exist to back pull requests. The pull_request run
-    # validates them, so a push run is redundant. The push run also
-    # fails when the default branch moves ahead (issue #626).
-    branches-ignore: ["gh-readonly-queue/**", "agent/**"]
+    # Post-merge CI runs on the default branch. Every other branch is
+    # validated by its pull request and by the merge queue. A push run on
+    # a pull request branch is redundant, and it fails after a force-push
+    # when the previous tip is unreachable (issues #626, #766, #764).
+    # A positive list covers every non-default branch. The old ignore
+    # list named only known prefixes, so a new bot branch could
+    # reintroduce the failure. A tag push runs the gate with the
+    # previous release tag, or the default-branch bootstrap base when
+    # no earlier release tag exists, as its comparison base (issue #767).
+    branches: [main]
     tags: ["*"]
   pull_request:
     branches:
@@ -29,10 +32,11 @@ permissions:
 jobs:
   pre-commit:
     name: Pre-commit checks
-    # The comparison-based gate does not run on a push that creates a
-    # non-default branch. A new branch has no previous tip. A tag push
-    # runs the gate: the base is the previous release tag, or the
-    # default-branch bootstrap base when no release tag exists.
+    # The push trigger admits only the default branch and tags, so a
+    # non-default branch push starts no run. A tag push runs the gate: the
+    # base is the previous release tag, or the default-branch bootstrap
+    # base when no release tag exists. The zero-SHA condition below
+    # remains as defense in depth.
     if: &comparison_gate_runs >-
       !(github.event_name == 'push' && github.ref_type == 'branch' && github.event.before == '0000000000000000000000000000000000000000' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
@@ -233,14 +237,13 @@ jobs:
       # A pull request or merge group run compares the candidate with the
       # approved base, and allows revisions before merge. A push to the
       # default branch compares with the exact previous tip, so edits to
-      # approved text fail even after a history rewrite. A push to any
-      # other branch compares with the merge base of the previous branch
-      # tip, so a later push cannot revise text introduced in an earlier
-      # push. A tag push compares with the previous release tag, or with
-      # the default-branch bootstrap base when no release tag exists. A new
-      # non-default branch push does not run this job either. A base that
-      # the event requires but git cannot provide fails the step
-      # (scripts/select_comparison_base.py).
+      # approved text fail even after a history rewrite. The push trigger
+      # admits only the default branch and tags, so a non-default branch
+      # push starts no run. A tag push compares with the previous release
+      # tag, or with the default-branch bootstrap base when no release tag
+      # exists. The zero-SHA condition on this job remains as defense in
+      # depth. A base that the event requires but git cannot provide
+      # fails the step (scripts/select_comparison_base.py).
       - name: Select the comparison base
         id: base
         env:
@@ -264,7 +267,9 @@ jobs:
     name: Split gate and check profile
     # The split gate stays out of the release gate. A release-to-release
     # diff is mixed by construction, so the split gate cannot classify
-    # it. A new non-default branch push does not run this job either.
+    # it. The push trigger admits only the default branch and tags, so a
+    # non-default branch push starts no run; the zero-SHA condition
+    # remains as defense in depth.
     # See the anchor on pre-commit for the comparison gate.
     if: &split_gate_runs >-
       !(github.event_name == 'push' && (github.ref_type == 'tag' || (github.event.before == '0000000000000000000000000000000000000000' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch))))
@@ -461,10 +466,11 @@ jobs:
   # or cancelled unrecognized member fails the gate. The
   # specification profile skips the implementation-only jobs. A tag push
   # runs the comparison-based gate jobs and skips only the split-gate
-  # job. A new non-default branch push skips the comparison-based gate
-  # jobs. The aggregate task accepts those expected skips. It still
-  # fails on a failed, cancelled, or unexpectedly skipped job, and the
-  # default branch always requires every job.
+  # job. The push trigger admits only the default branch and tags, so
+  # no non-default branch push reaches this job. The aggregate still
+  # accepts the gate skips for a zero-SHA new-branch push, as defense in
+  # depth. It still fails on a failed, cancelled, or unexpectedly
+  # skipped job, and the default branch always requires every job.
   ci-success:
     name: CI Workflow - Success
     if: always()

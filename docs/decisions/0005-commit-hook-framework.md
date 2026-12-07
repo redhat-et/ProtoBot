@@ -1501,3 +1501,39 @@ hook became `language: python` with `pyyaml==6.0.4` in
 `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
 describes the gate rehearsal or the rehearsal invariant check.
 Therefore, no architecture document changes accompany this amendment.
+
+## Amendment (December 2026, #767)
+
+**[Amended December 2026, #767]**
+
+Issue #767 changes the `push` trigger in
+`.github/workflows/ci-workflow.yaml`. The workflow now runs the `push`
+trigger only on the default branch (`branches: [main]`) and on tags
+(`tags: ["*"]`). The trigger replaces
+`branches-ignore: ["gh-readonly-queue/**", "agent/**"]` with a
+positive branch list.
+
+A push to a non-default branch now starts no CI run. A `pull_request`
+into `main` validates the branch, and the merge queue validates a
+queued commit. The #679 and #694 statements about a push to another
+branch no longer describe an event that reaches CI.
+
+`scripts/select_comparison_base.py` and `ci/aggregate.py` keep their
+non-default-branch push paths as defense in depth. A future trigger
+change that admits a new non-default branch push would skip the
+comparison-based gate jobs, because `push.before` is the zero SHA, and
+the aggregate accepts those skips. A push to an existing non-default
+branch would run `pre-commit`, `validator`, and `split-gate`. The
+selector fails closed only when it cannot resolve or fetch
+`push.before`.
+
+Rationale: A force-push can replace the previous tip, so `push.before`
+can become unreachable. The redundant push run then failed, and the
+required `CI Workflow - Success` check blocked the Renovate pull
+requests #764 and #766. A positive branch list also covers new bot
+prefixes such as `dependabot/**`.
+
+Updated documents are `docs/architecture/git-integration.md`,
+`docs/architecture/components.md`,
+`docs/architecture/source-control-manager.md`, `ci/README.md`, and
+`validator/README.md`.

@@ -439,10 +439,12 @@ It is used by these callers:
   receive the full approved Schematic for context. See
   [ongoing obligations](user-interaction-flow.md#ongoing-obligations)
   and [open question Q19][q19].
-- **CI** — `ears-manager check` runs on every branch push to
-  validate that spec files are well-formed, all EARS statements
-  match required templates, and referential integrity holds. On
-  `pull_request` events, CI checks out the pull request head before
+- **CI** — `ears-manager check` runs in CI on `pull_request` events,
+  `merge_group` events, `workflow_dispatch` runs, pushes to the default
+  branch, and tag pushes whose names match the workflow tag filter. It
+  validates that spec files are well-formed, all EARS statements match
+  required templates, and referential integrity holds.
+  On `pull_request` events, CI checks out the pull request head before
   comparing against the artifact comparison base it computes.
   Every registered artifact path/canonical-content delta must have a matching
   `artifact_operations[]` entry with the same `artifact_id` in a proposed
@@ -1119,8 +1121,8 @@ flowchart TD
   Architecture follows the same branch → review → merge lifecycle
   as any other change. No special case needed.
 - **CI can validate branches.** Spec format, well-formedness,
-  proposed `base_commit` freshness, and consistency checks run on
-  branch pushes, just like code linting.
+  proposed `base_commit` freshness, and consistency checks run in
+  each branch's `pull_request` run, just like code linting.
 - **Concurrent work items don't conflict until merge.** Each work
   item has its own branch. Conflicts surface at merge time, which
   is when they need to be resolved anyway.
