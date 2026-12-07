@@ -104,14 +104,53 @@ def find_violations(text: str) -> list[tuple[int, str]]:
 
 
 def _relative_posix_path(path_str: str) -> str:
-    """Return *path_str* as a posix path relative to ``REPO_ROOT`` if possible."""
+    """Return *path_str* as a posix path relative to ``REPO_ROOT`` if possible.
+
+    Resolves both absolute and relative inputs against the current working
+    directory and derives the path relative to ``REPO_ROOT``. If the path is
+    outside ``REPO_ROOT`` (or fails to resolve), the posix representation of
+    *path_str* is returned.
+    """
     path = Path(path_str)
-    if path.is_absolute():
+    try:
+        return path.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
+    except (ValueError, OSError, RuntimeError):
+        return path.as_posix()
+
+
+def _find_repo_markdown_files(root: Path) -> list[Path]:
+    """Return sorted ``*.md`` files under *root*, guarding against symlink cycles.
+
+    Traverses directories starting from *root*. Directory symlinks are not
+    recursed into, and visited directory identities (via ``resolve()``) are
+    tracked to guard against symlink loops, mirroring the guard in
+    ``scripts/check_gate_invariant.py``.
+    """
+    md_files: list[Path] = []
+    seen_dirs: set[Path] = set()
+    stack: list[Path] = [root]
+    while stack:
+        current = stack.pop()
         try:
-            path = path.resolve().relative_to(REPO_ROOT.resolve())
-        except ValueError:
-            return Path(path_str).as_posix()
-    return path.as_posix()
+            identity = current.resolve() if current.is_dir() else current
+        except (OSError, RuntimeError):
+            identity = current
+        if identity in seen_dirs:
+            continue
+        seen_dirs.add(identity)
+        try:
+            for entry in current.iterdir():
+                try:
+                    if entry.is_dir():
+                        if not entry.is_symlink():
+                            stack.append(entry)
+                    elif entry.is_file() and entry.name.endswith(".md"):
+                        md_files.append(entry)
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return sorted(md_files)
 
 
 def check(files: list[str] | None) -> int:
@@ -125,7 +164,7 @@ def check(files: list[str] | None) -> int:
     else:
         targets = [
             path
-            for path in sorted(REPO_ROOT.rglob("*.md"))
+            for path in _find_repo_markdown_files(REPO_ROOT)
             if not _DEFAULT_EXCLUDE.search(_relative_posix_path(str(path)))
         ]
 
