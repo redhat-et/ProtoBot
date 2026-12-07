@@ -63,6 +63,23 @@ Usage::
     python3 scripts/rehearse_gate.py --keep             # keep the copy
     python3 scripts/rehearse_gate.py --quiet            # log only
     python3 scripts/rehearse_gate.py --pre-commit PATH --python PATH
+    python3 scripts/rehearse_gate.py --no-invariant     # skip the preflight
+
+Before it copies the repository or builds a toolchain, the script runs
+``scripts/check_gate_invariant.py`` against the working tree as a
+preflight step (ADR-0005), even under ``--rev``: the preflight checks
+the working tree's gate configuration, not the revision the copy is
+reset to. ``ci/run.py``'s ``rehearse-gate`` task already ran this
+check as a separate step ahead of this script, but a developer or agent
+who runs ``python3 scripts/rehearse_gate.py`` directly, the command
+``AGENTS.md`` names for pre-push rehearsal, never saw it: the invariant
+check existed only in the CI wrapper. A gate configuration that violates
+ADR-0005 could therefore rehearse clean locally and fail in CI (issue
+#830). The preflight closes that gap: it runs in both callers now, fails
+fast (under a second, no temporary copy) on a violation, and prints the
+same diagnostics ``scripts/check_gate_invariant.py`` always has. Pass
+``--no-invariant`` to skip it during isolated debugging of the rehearsal
+itself.
 
 Without ``--pre-commit``, the script builds a virtual environment in
 the temporary directory and installs
@@ -71,8 +88,13 @@ sandbox ships. Each of the two runs installs its hook environments from
 PyPI into a fresh ``PRE_COMMIT_HOME``: network access to PyPI is part of
 the gate invariant, and the runs must not share hook environments.
 
-Only Python standard library modules are used, so the script does not
-depend on a POSIX utility.
+Only Python standard library modules are imported at module scope, so
+the script does not depend on a POSIX utility. The preflight is the
+one run-time exception: it imports ``scripts/check_gate_invariant.py``,
+which imports PyYAML at module scope. The ``test-rehearse-gate`` hook
+declares ``pyyaml==6.0.4`` in its ``additional_dependencies``; a direct
+run of this script needs PyYAML in the ambient environment (or pass
+``--no-invariant`` to skip the preflight).
 
 The script diverges from the inline step in these ways:
 
@@ -151,9 +173,9 @@ PRE_COMMIT_HOOKS_REPOSITORY = "https://github.com/pre-commit/pre-commit-hooks"
 # hook needs a tracked matching file or an amendment. The entries are
 # hook ids, and the skip predicate sees the display ``name`` pre-commit
 # prints. Names equal ids for these two hooks in the gate configuration,
-# and a unit test fails if that stops holding. The script is
-# standard-library only, so it does not parse YAML to resolve a display
-# name to an id; a differing name fails closed as a disallowed hook.
+# and a unit test fails if that stops holding. The script does not
+# parse YAML to resolve a display name to an id; a differing name fails
+# closed as a disallowed hook.
 ALLOWED_SKIP_HOOKS = frozenset({"check-toml", "check-xml"})
 ALLOWED_SKIP_REASON = "no files to check"
 
@@ -1019,14 +1041,17 @@ def fullsend_pre_commit_version() -> str:
     """Return the pre-commit version the Fullsend sandbox ships.
 
     ``scripts/lint.py`` owns the pin. The import happens inside the
-    function, with the same dual fallback that ``scripts/lint.py`` uses
-    for ``ci``: when the module is reached as ``scripts.rehearse_gate``
-    a bare import does not resolve, and the gate-invariant checker only
-    resolves module-scope imports (ADR-0005).
+    function, branching on ``__package__`` for the same reason
+    ``check_gate_invariant_preflight`` does: a bare import does not
+    resolve when this module is reached as ``scripts.rehearse_gate``, and
+    the gate-invariant checker only resolves module-scope imports
+    (ADR-0005). A branch on ``__package__`` keeps an ``ImportError``
+    raised inside ``scripts/lint`` from being re-reported as "No module
+    named lint".
     """
-    try:
+    if __package__:
         from scripts.lint import FULLSEND_PRE_COMMIT_VERSION
-    except ImportError:  # run directly as ``scripts/rehearse_gate.py``
+    else:  # run directly as ``scripts/rehearse_gate.py``
         from lint import FULLSEND_PRE_COMMIT_VERSION
     return FULLSEND_PRE_COMMIT_VERSION
 
@@ -1424,7 +1449,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--rev",
         metavar="REV",
-        help="rehearse this committed revision instead of the working tree",
+        help=(
+            "rehearse this committed revision instead of the working tree "
+            "(the preflight checks the working tree, not the revision)"
+        ),
     )
     parser.add_argument(
         "--pre-commit",
@@ -1445,6 +1473,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--quiet",
         action="store_true",
         help="write the hook output to the log file only",
+    )
+    parser.add_argument(
+        "--no-invariant",
+        action="store_true",
+        help="skip the ADR-0005 gate invariant preflight check",
     )
     return parser.parse_args(argv)
 
@@ -1577,6 +1610,47 @@ def _rehearse(args: argparse.Namespace, work_root: Path) -> int:
         remove_external_gate_bin(minimal_bin, work_root)
 
 
+def check_gate_invariant_preflight(config_path: Path | None = None) -> int:
+    """Run the ADR-0005 gate invariant check and return its exit code.
+
+    ``scripts.check_gate_invariant`` is imported here, not at module
+    import time, for the same reason ``fullsend_pre_commit_version``
+    imports ``scripts.lint`` lazily: a bare import does not resolve when
+    this module is reached as ``scripts.rehearse_gate``, and the
+    gate-invariant checker only resolves module-scope imports
+    (ADR-0005). ``check_gate_invariant.main`` already prints one
+    ``ERROR:`` diagnostic per violation to stderr, or a
+    ``GATE INVARIANT PASSED`` line to stdout; this function forwards
+    only the exit code, against the working tree (``REPO_ROOT``), not a
+    rehearsal copy and not the revision named by ``--rev``, since the
+    check must run before any copy exists. *config_path* selects a
+    different gate configuration; the tests use it to run the check
+    against a synthetic violating configuration. If PyYAML is missing
+    from the ambient environment, an ``ERROR:`` message is printed to
+    stderr and 1 is returned without raising an unhandled exception.
+    """
+    # Branch on ``__package__`` rather than catch package fallback so
+    # that an ambient ``ImportError`` inside ``check_gate_invariant`` is
+    # not re-reported as "No module named check_gate_invariant". Catch
+    # ``ImportError`` here so callers get a clean diagnostic when PyYAML
+    # is missing instead of an unhandled traceback.
+    try:
+        if __package__:
+            from scripts.check_gate_invariant import main as check_gate_invariant_main
+        else:  # run directly as ``scripts/rehearse_gate.py``
+            from check_gate_invariant import main as check_gate_invariant_main
+    except ImportError:
+        print(
+            "ERROR: PyYAML is required to run the gate invariant preflight; "
+            "install it or pass --no-invariant",
+            file=sys.stderr,
+        )
+        return 1
+    if config_path is None:
+        return check_gate_invariant_main([])
+    return check_gate_invariant_main(["--config", str(config_path)])
+
+
 def main(argv: list[str] | None = None) -> int:
     """Rehearse the gate and return the process exit code."""
     args = _parse_args(argv)
@@ -1586,6 +1660,16 @@ def main(argv: list[str] | None = None) -> int:
         error_annotation(str(error))
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
+
+    if not args.no_invariant:
+        invariant_exit_code = check_gate_invariant_preflight()
+        if invariant_exit_code != 0:
+            error_annotation("gate invariant check failed; see the diagnostics above")
+            print(
+                "ERROR: gate invariant check failed; rehearsal not started",
+                file=sys.stderr,
+            )
+            return 1
 
     work_root = Path(tempfile.mkdtemp(prefix="protobot-gate-rehearsal."))
     try:

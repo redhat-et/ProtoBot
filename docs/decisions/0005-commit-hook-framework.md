@@ -1427,3 +1427,77 @@ and this record. No document under `docs/architecture/`,
 `docs/architecture.md`, or `docs/vision.md` describes the gate
 invariant's hook triggers. Therefore, no architecture document changes
 accompany this amendment.
+
+## Amendment (December 2026, #830)
+
+**[Amended December 2026, #830]**
+
+The December 2026 (#380) amendment above states that `ci/Makefile`'s
+`rehearse-gate` task runs `scripts/check_gate_invariant.py`, then
+`scripts/rehearse_gate.py`, "to keep the rehearsal code path identical
+for CI and developers." That identity held only through the `ci/` task:
+a caller that ran `python3 scripts/rehearse_gate.py` directly -- the
+command `AGENTS.md` names for pre-push rehearsal when a developer or
+agent creates, modifies, or moves a `.pre-commit-config.yaml` hook --
+never invoked `scripts/check_gate_invariant.py` at all. PR #778's gate
+configuration change rehearsed clean under direct local invocation and
+failed the `check_gate_invariant` diagnostic as soon as CI ran it
+through the `ci/` task, which issue #830 reports.
+
+`scripts/rehearse_gate.py` now runs the gate invariant check itself, as
+a preflight step, before it copies the repository or builds a toolchain:
+`main` calls the new `check_gate_invariant_preflight` function
+immediately after argument validation and returns 1 without creating a
+temporary rehearsal directory when the check fails.
+`check_gate_invariant_preflight` imports
+`scripts/check_gate_invariant.py` lazily, inside the function body, the
+same way `fullsend_pre_commit_version` imports `scripts/lint.py`: a
+function-scope import is not scanned for a repository file this script
+only reaches (Decision item 1 of this record limits a `language: system`
+hook to standard-library imports, and the `scripts/check_gate_invariant.py`
+docstring states that function and method bodies are not scanned, because
+they do not execute at import time). A new `--no-invariant` flag skips the
+preflight for isolated debugging of the rehearsal itself.
+
+This closes the parity gap `ci/Makefile`'s `rehearse-gate` task could
+not: `python3 scripts/rehearse_gate.py`, run directly, now proves the
+same invariant the `ci/` task proves, in both the job and isolated
+environments described under `### Rehearsal`. `ci/Makefile`'s
+`rehearse-gate` task is unchanged and still runs
+`scripts/check_gate_invariant.py` as a separate step ahead of
+`scripts/rehearse_gate.py`; the two checks now agree because they check
+the same unmodified checkout, so the CI task's own step is a harmless,
+redundant repeat rather than a second code path.
+
+Because `GateInvariantPreflightTests` executes
+`check_gate_invariant_preflight`, which reaches
+`scripts/check_gate_invariant.py`'s `import yaml`, the
+`test-rehearse-gate` hook in `.pre-commit-config.yaml` is converted from
+`language: system` to `entry: python scripts/test_rehearse_gate.py`,
+`language: python`, with `additional_dependencies: [pyyaml==6.0.4]`,
+matching `test-lint-wrapper`. `scripts/test_rehearse_gate.py` covers the
+preflight: `GateInvariantPreflightTests` tests that
+`check_gate_invariant_preflight` passes on the real gate configuration
+and fails on a violating configuration with a diagnostic naming the
+hook, and `RehearsePreflightTests` mocks `check_gate_invariant_preflight`
+to prove `main` halts before any temporary directory on a failing check,
+proceeds to rehearsal on a passing one, and skips the check entirely
+under `--no-invariant`. The test module imports neither
+`scripts/check_gate_invariant` nor PyYAML at module scope; the preflight
+imports the checker lazily, at run time.
+
+Rationale: A preflight check that only the CI task path exercises is not
+a rehearsal; it is a second, divergent implementation of "rehearse the
+gate," and the `### Rehearsal` name's whole purpose is one
+implementation both callers share. Moving the check into
+`scripts/rehearse_gate.py` itself, rather than relying on every caller
+to chain it first, makes the script responsible for its own documented
+invariant.
+
+Affected files are `.pre-commit-config.yaml` (the `test-rehearse-gate`
+hook became `language: python` with `pyyaml==6.0.4` in
+`additional_dependencies`), `scripts/rehearse_gate.py`,
+`scripts/test_rehearse_gate.py`, and this record. No document under
+`docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
+describes the gate rehearsal or the rehearsal invariant check.
+Therefore, no architecture document changes accompany this amendment.
