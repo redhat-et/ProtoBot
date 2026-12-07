@@ -682,6 +682,12 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertIn("format('closed-{0}', github.event.pull_request.number)", text)
         self.assertIn("'scan'", text)
         self.assertIn(
+            "github.event.pull_request.head.repo.id != github.repository_id",
+            text,
+        )
+        self.assertIn("format('fork-{0}', github.event.pull_request.number)", text)
+        self.assertIn("github.event_name == 'pull_request'", text)
+        self.assertIn(
             "cancel-in-progress: ${{ github.event.action != 'closed' }}", text
         )
         self.assertIn(

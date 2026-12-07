@@ -15,7 +15,8 @@
 # label writes from the router cannot start a loop. Scans share one
 # concurrency group, so a newer scan cancels an older one and two scans
 # never post the same comment. A closed cleanup gets its own group and is
-# never cancelled.
+# never cancelled. A fork pull request event gets its own per-pull-request
+# group and never joins a scan.
 name: conflict-router
 
 on:  # yamllint disable-line rule:truthy
@@ -29,11 +30,16 @@ on:  # yamllint disable-line rule:truthy
 # Scans (push, schedule, synchronize) share one group with cancel-in-progress
 # true, so a newer scan supersedes an older one and both never post the same
 # comment. Each closed run gets its own group with cancel-in-progress false,
-# so the label cleanup always finishes and is never cancelled by a scan.
+# so the label cleanup always finishes and is never cancelled by a scan. A
+# fork pull request event gets its own per-pull-request group. A fork can
+# cancel only its own runs, never a same-repository scan.
 concurrency:
   group: >-
-    conflict-router-${{ github.event.action == 'closed'
-      && format('closed-{0}', github.event.pull_request.number)
+    conflict-router-${{ (github.event.action == 'closed'
+        && format('closed-{0}', github.event.pull_request.number))
+      || ((github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.id != github.repository_id)
+          && format('fork-{0}', github.event.pull_request.number))
       || 'scan' }}
   cancel-in-progress: ${{ github.event.action != 'closed' }}
 
