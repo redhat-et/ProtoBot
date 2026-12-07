@@ -207,6 +207,8 @@ _LOCAL_FILE_REFERENCE_FIELDS = ("agent", "pre_script", "post_script", "policy")
 _LOCAL_FILE_REFERENCE_FIELD_LINE = re.compile(
     r"^(?P<key>agent|pre_script|post_script|policy):[ \t]*(?P<rest>.*)$"
 )
+_DOUBLE_QUOTED_SCALAR_LINE = re.compile(r'^"(?P<val>(?:[^"\\]|\\.)*)"(?P<trailing>.*)$')
+_SINGLE_QUOTED_SCALAR_LINE = re.compile(r"^'(?P<val>(?:[^']|'')*)'(?P<trailing>.*)$")
 _AGENT_FRONTMATTER_REQUIRED_KEYS = ("name", "description", "tools")
 # Mutation tools that a `privilege_levels.runtime: read` agent must never
 # declare (issue #748, revising the originally proposed blanket rule after
@@ -2090,11 +2092,32 @@ def _parse_local_file_reference_fields(content: str) -> dict[str, str]:
         key = match.group("key")
         if key in found:
             continue
-        rest = match.group("rest").split("#", 1)[0].strip()
+        rest = match.group("rest").strip()
         if not rest:
             continue
-        if rest[0] in "\"'":
-            rest = rest.strip(rest[0])
+        if rest.startswith('"'):
+            match_double = _DOUBLE_QUOTED_SCALAR_LINE.match(rest)
+            if match_double is None:
+                continue
+            trailing = match_double.group("trailing").strip()
+            if trailing and not trailing.startswith("#"):
+                continue
+            val = match_double.group("val")
+            if val:
+                found[key] = val
+            continue
+        if rest.startswith("'"):
+            match_single = _SINGLE_QUOTED_SCALAR_LINE.match(rest)
+            if match_single is None:
+                continue
+            trailing = match_single.group("trailing").strip()
+            if trailing and not trailing.startswith("#"):
+                continue
+            val = match_single.group("val").replace("''", "'")
+            if val:
+                found[key] = val
+            continue
+        rest = rest.split("#", 1)[0].strip()
         if rest:
             found[key] = rest
     return found
@@ -2133,7 +2156,25 @@ def check_harness_local_file_references(
             continue
         if key == "policy" and value.startswith(("http://", "https://")):
             continue
+        if Path(value).is_absolute():
+            diagnostics.append(
+                f"{display_path}: {key} references a path outside "
+                f"{_display_path(harness_root.parent)}: {value}"
+            )
+            continue
         target = harness_root.parent / value
+        try:
+            resolved_target = target.resolve()
+            resolved_parent = harness_root.parent.resolve()
+            is_within = resolved_target.is_relative_to(resolved_parent)
+        except (ValueError, OSError):
+            is_within = False
+        if not is_within:
+            diagnostics.append(
+                f"{display_path}: {key} references a path outside "
+                f"{_display_path(harness_root.parent)}: {value}"
+            )
+            continue
         if not target.is_file():
             diagnostics.append(
                 f"{display_path}: {key} references a file that does not "

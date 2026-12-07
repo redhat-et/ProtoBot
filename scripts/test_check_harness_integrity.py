@@ -1291,6 +1291,80 @@ class LocalFileReferenceIntegrityTests(unittest.TestCase):
             f"Expected missing pre_script diagnostic, got: {diagnostics}",
         )
 
+    def test_quoted_reference_with_hash_preserves_full_value(self) -> None:
+        """Preserve '#' characters inside quoted scalar file references."""
+        self.write_local_file("agents/my#agent.md")
+        self.write_local_file("scripts/my#pre.sh")
+        path = self.write_harness(
+            'agent: "agents/my#agent.md" # trailing comment\n'
+            "pre_script: 'scripts/my#pre.sh' # trailing comment\n"
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_harness_local_file_references(
+                path, harness_root=self.harness_dir
+            ),
+        )
+
+    def test_absolute_reference_path_is_rejected(self) -> None:
+        """Reject absolute paths for local file reference fields."""
+        path = self.write_harness(
+            "agent: /etc/shadow\n"
+            "pre_script: /bin/sh\n"
+            "post_script: /usr/bin/python3\n"
+            "policy: /tmp/policy.yaml\n"
+        )
+
+        diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(4, len(diagnostics))
+        for key, value in (
+            ("agent", "/etc/shadow"),
+            ("pre_script", "/bin/sh"),
+            ("post_script", "/usr/bin/python3"),
+            ("policy", "/tmp/policy.yaml"),
+        ):
+            self.assertTrue(
+                any(
+                    key in d and value in d and "references a path outside" in d
+                    for d in diagnostics
+                ),
+                f"Expected rejection diagnostic for {key}: {diagnostics}",
+            )
+
+    def test_path_traversal_outside_harness_root_parent_is_rejected(self) -> None:
+        """Reject relative path traversal escaping .fullsend/."""
+        path = self.write_harness(
+            "agent: ../../../../etc/passwd\npre_script: ../scripts/pre.sh\n"
+        )
+
+        diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(2, len(diagnostics))
+        self.assertTrue(
+            any(
+                "agent" in d
+                and "../../../../etc/passwd" in d
+                and "references a path outside" in d
+                for d in diagnostics
+            ),
+            f"Expected agent traversal diagnostic, got: {diagnostics}",
+        )
+        self.assertTrue(
+            any(
+                "pre_script" in d
+                and "../scripts/pre.sh" in d
+                and "references a path outside" in d
+                for d in diagnostics
+            ),
+            f"Expected pre_script traversal diagnostic, got: {diagnostics}",
+        )
+
 
 class AgentFrontmatterIntegrityTests(unittest.TestCase):
     """Tests for .fullsend/agents/*.md frontmatter validation (issue #748)."""
