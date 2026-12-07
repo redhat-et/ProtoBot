@@ -100,7 +100,7 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
         ),
     ),
     GovernancePhrase(
-        phrase="verify the PR meets Rule 2's issue-or-justification requirement",
+        phrase="verify Rule 2's issue-or-justification requirement",
         rationale=(
             "Grammatical referent for the skill-file review rule "
             "(AGENTS.md Agent Skills, 'Review agents must check for a "
