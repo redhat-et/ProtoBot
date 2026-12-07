@@ -22,7 +22,7 @@ rejected: that rule "needs judgment about synonyms. A skill can pass with
 the wrong words, or fail with correct words." Instead,
 ``REQUIRED_DESCRIPTION_TERMS`` below is a hand-maintained table mapping
 each skill directory name to the substrings its description must contain,
-checked case-insensitively against the rendered (YAML-folded)
+checked case-insensitively against the rendered (whitespace-normalized)
 ``description`` string. Every skill directory under ``.agents/skills/``
 must have an entry, even an empty one (``()``) for a skill whose body has
 no operations beyond prose (for example ``adr-supersession``); a skill
@@ -174,8 +174,12 @@ def check_skill_file(skill_name: str, text: str) -> list[str]:
                 "(see its module docstring)"
             )
         else:
-            lowered = description_value.lower()
-            missing = [term for term in required_terms if term.lower() not in lowered]
+            normalized_description = " ".join(description_value.split()).lower()
+            missing = [
+                term
+                for term in required_terms
+                if " ".join(term.split()).lower() not in normalized_description
+            ]
             if missing:
                 errors.append(
                     "description omits required operation term(s) "

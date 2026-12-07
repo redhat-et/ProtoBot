@@ -141,6 +141,21 @@ class CheckSkillFileTests(unittest.TestCase):
         self.assertEqual(1, len(errors))
         self.assertIn("no declared REQUIRED_DESCRIPTION_TERMS entry", errors[0])
 
+    def test_literal_block_scalar_with_wrapped_multiword_term_passes(self) -> None:
+        # Literal block scalar ('|') preserves newlines. A multi-word required
+        # term wrapped across lines must still match after whitespace normalization.
+        text = (
+            "---\n"
+            'name: "widget-triage"\n'
+            "description: |\n"
+            "  Use when triaging\n"
+            "  widgets. Inspects the gizmo.\n"
+            "---\n"
+            "body\n"
+        )
+        with self._required_terms(("triaging widgets", "gizmo")):
+            self.assertEqual([], checker.check_skill_file("widget-triage", text))
+
     def test_non_shell_skills_pass_without_false_positives(self) -> None:
         # A prose-only skill declares an empty required-terms tuple: a
         # non-empty description with no operation terms must still pass.
