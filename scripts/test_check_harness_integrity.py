@@ -16,6 +16,16 @@ if __package__:
 else:
     import check_harness_integrity as checker
 
+# Minimal valid frontmatter for stub local-file-reference fixtures (issue
+# #721): check_harness_local_file_references requires the referenced agent
+# file to exist, and main()'s check_agent_files validates every discovered
+# .fullsend/agents/*.md file's frontmatter regardless of which harness
+# references it, so a stub backing file must satisfy both.
+_STUB_AGENT_FRONTMATTER = (
+    "---\nname: stub\ndescription: Stub agent for local-file-reference tests.\n"
+    "tools: Read, Write\n---\nstub body\n"
+)
+
 
 class _TestResponse(io.BytesIO):
     """A byte response with a configurable final URL for isolated tests."""
@@ -49,13 +59,32 @@ def _write_empty_lock(repo_root: Path, *paths: Path) -> None:
 
 class HarnessIntegrityTests(unittest.TestCase):
     def setUp(self) -> None:
-        """Create an isolated harness directory for each test."""
+        """Create an isolated harness directory for each test.
+
+        Also stages the local files that this class's fixtures commonly
+        name in ``agent:``/``pre_script:``/``post_script:`` fields
+        (``agents/protobot-coordinator.md`` and ``scripts/pre.sh`` /
+        ``scripts/post.sh``), so existing fixtures that expect a clean pass
+        resolve those references against a real file, matching
+        ``check_harness_local_file_references`` (issue #721). Fixtures that
+        intentionally test a missing reference use a distinct filename
+        (e.g. ``agents/nonexistent.md``) and are unaffected.
+        """
         temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(temporary_directory.cleanup)
         self.root = Path(temporary_directory.name)
         self.harness_dir = self.root / ".fullsend" / "harness"
         self.harness_dir.mkdir(parents=True)
         self.path = self.harness_dir / "code.yaml"
+        agent_dir = self.root / ".fullsend" / "agents"
+        agent_dir.mkdir(parents=True)
+        (agent_dir / "protobot-coordinator.md").write_text(
+            _STUB_AGENT_FRONTMATTER, encoding="utf-8"
+        )
+        scripts_dir = self.root / ".fullsend" / "scripts"
+        scripts_dir.mkdir(parents=True)
+        (scripts_dir / "pre.sh").write_text("", encoding="utf-8")
+        (scripts_dir / "post.sh").write_text("", encoding="utf-8")
 
     def write_harness(self, content: str, filename: str = "code.yaml") -> Path:
         """Write one harness entry and return its path."""
@@ -1095,6 +1124,174 @@ class HarnessIntegrityTests(unittest.TestCase):
         )
 
 
+class LocalFileReferenceIntegrityTests(unittest.TestCase):
+    """Tests for local agent/script/policy file references (issue #721)."""
+
+    def setUp(self) -> None:
+        """Create an isolated .fullsend/ directory for each test."""
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name)
+        self.harness_dir = self.root / ".fullsend" / "harness"
+        self.harness_dir.mkdir(parents=True)
+
+    def write_harness(self, content: str, filename: str = "code.yaml") -> Path:
+        """Write one harness entry and return its path."""
+        target_path = self.harness_dir / filename
+        target_path.write_text(content, encoding="utf-8")
+        return target_path
+
+    def write_local_file(self, relative_path: str) -> Path:
+        """Create one file relative to .fullsend/ and return its path."""
+        target_path = self.harness_dir.parent / relative_path
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text("", encoding="utf-8")
+        return target_path
+
+    def test_missing_agent_file_is_rejected(self) -> None:
+        """Reject a harness naming an agent file that does not exist."""
+        path = self.write_harness("agent: agents/nonexistent.md\n")
+
+        diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("agent", diagnostics[0])
+        self.assertIn("agents/nonexistent.md", diagnostics[0])
+
+    def test_missing_pre_script_file_is_rejected(self) -> None:
+        """Reject a harness naming a pre_script file that does not exist."""
+        path = self.write_harness("pre_script: scripts/nonexistent.sh\n")
+
+        diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("pre_script", diagnostics[0])
+        self.assertIn("scripts/nonexistent.sh", diagnostics[0])
+
+    def test_missing_post_script_file_is_rejected(self) -> None:
+        """Reject a harness naming a post_script file that does not exist."""
+        path = self.write_harness("post_script: scripts/nonexistent.sh\n")
+
+        diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("post_script", diagnostics[0])
+        self.assertIn("scripts/nonexistent.sh", diagnostics[0])
+
+    def test_missing_local_policy_file_is_rejected(self) -> None:
+        """Reject a harness naming a local (non-URL) policy file that is absent.
+
+        This is the exact PR #708 failure mode this issue reports: a
+        standalone harness's `policy: policies/base.yaml` resolved against
+        `.fullsend/` to a file that did not exist, passing every offline
+        gate check and failing only at `fullsend lint`/`fullsend run` time.
+        """
+        path = self.write_harness('policy: "policies/base.yaml"\n')
+
+        diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("policy", diagnostics[0])
+        self.assertIn("policies/base.yaml", diagnostics[0])
+
+    def test_existing_local_references_pass_without_error(self) -> None:
+        """Accept agent/pre_script/post_script/policy references that exist."""
+        self.write_local_file("agents/coordinator.md")
+        self.write_local_file("scripts/pre.sh")
+        self.write_local_file("scripts/post.sh")
+        self.write_local_file("policies/base.yaml")
+        path = self.write_harness(
+            "agent: agents/coordinator.md\n"
+            "pre_script: scripts/pre.sh\n"
+            "post_script: scripts/post.sh\n"
+            'policy: "policies/base.yaml"\n'
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_harness_local_file_references(
+                path, harness_root=self.harness_dir
+            ),
+        )
+
+    def test_remote_pinned_policy_url_is_not_checked_locally(self) -> None:
+        """Skip a remote pinned ``policy:`` URL -- it has no local file to check."""
+        policy_url = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/"
+            "policies/base.yaml#sha256=" + "a" * 64
+        )
+        path = self.write_harness(f'policy: "{policy_url}"\n')
+
+        self.assertEqual(
+            [],
+            checker.check_harness_local_file_references(
+                path, harness_root=self.harness_dir
+            ),
+        )
+
+    def test_absent_fields_report_no_diagnostics(self) -> None:
+        """Do not require agent/pre_script/post_script/policy to be set.
+
+        Other checks (e.g. check_standalone_privilege_levels) enforce which
+        fields a given harness shape requires; this check only verifies
+        existence for fields that are actually set.
+        """
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            "v0.58.0/harness/code.yaml#sha256=" + "a" * 64 + '"\n'
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_harness_local_file_references(
+                path, harness_root=self.harness_dir
+            ),
+        )
+
+    def test_nested_field_is_not_treated_as_top_level(self) -> None:
+        """Ignore an indented agent/pre_script/post_script/policy key.
+
+        Only a column-0 key is a top-level declaration, mirroring
+        _parse_agent_field's existing convention.
+        """
+        path = self.write_harness(
+            "env:\n  default:\n    agent: agents/nonexistent.md\n"
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_harness_local_file_references(
+                path, harness_root=self.harness_dir
+            ),
+        )
+
+    def test_check_harness_file_surfaces_missing_local_reference(self) -> None:
+        """check_harness_file includes the missing-local-reference diagnostic."""
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            "v0.58.0/harness/code.yaml#sha256=" + "a" * 64 + '"\n'
+            "pre_script: scripts/nonexistent.sh\n"
+        )
+
+        diagnostics = checker.check_harness_file(path, harness_root=self.harness_dir)
+
+        self.assertTrue(
+            any(
+                "pre_script" in diagnostic and "scripts/nonexistent.sh" in diagnostic
+                for diagnostic in diagnostics
+            ),
+            f"Expected missing pre_script diagnostic, got: {diagnostics}",
+        )
+
+
 class AgentFrontmatterIntegrityTests(unittest.TestCase):
     """Tests for .fullsend/agents/*.md frontmatter validation (issue #748)."""
 
@@ -1394,6 +1591,10 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
             "  post_script: write\n",
             encoding="utf-8",
         )
+        scripts_dir = self.root / ".fullsend" / "scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        (scripts_dir / "pre.sh").write_text("", encoding="utf-8")
+        (scripts_dir / "post.sh").write_text("", encoding="utf-8")
         return path
 
     def test_cli_main_validates_real_agent_files(self) -> None:
@@ -3252,6 +3453,10 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
             "post_script: scripts/post.sh\n",
             filename="code.yaml",
         )
+        scripts_dir = self.root / ".fullsend" / "scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        (scripts_dir / "pre.sh").write_text("", encoding="utf-8")
+        (scripts_dir / "post.sh").write_text("", encoding="utf-8")
         _write_empty_lock(self.root, self.harness_dir / "code.yaml")
         if self.taxonomy_path.exists():
             self.taxonomy_path.unlink()
@@ -4061,6 +4266,11 @@ class StandaloneSandboxPinMainTests(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.harness_dir = self.root / ".fullsend" / "harness"
         self.harness_dir.mkdir(parents=True)
+        agent_dir = self.root / ".fullsend" / "agents"
+        agent_dir.mkdir(parents=True)
+        (agent_dir / "protobot-coordinator.md").write_text(
+            _STUB_AGENT_FRONTMATTER, encoding="utf-8"
+        )
 
     def _write_standalone(self, image_digest: str) -> Path:
         """Write protobot-coordinator.yaml with the given image digest."""
