@@ -1095,6 +1095,328 @@ class HarnessIntegrityTests(unittest.TestCase):
         )
 
 
+class AgentFrontmatterIntegrityTests(unittest.TestCase):
+    """Tests for .fullsend/agents/*.md frontmatter validation (issue #748)."""
+
+    def setUp(self) -> None:
+        """Create isolated harness and agent directories for each test."""
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name)
+        self.harness_dir = self.root / ".fullsend" / "harness"
+        self.agent_dir = self.root / ".fullsend" / "agents"
+        self.harness_dir.mkdir(parents=True)
+        self.agent_dir.mkdir(parents=True)
+
+    def write_read_runtime_harness(
+        self,
+        agent_filename: str = "protobot-coordinator.md",
+        harness_filename: str = "protobot-coordinator.yaml",
+    ) -> Path:
+        """Write a standalone-style harness naming agent_filename under runtime: read."""
+        path = self.harness_dir / harness_filename
+        path.write_text(
+            "role: retro\n"
+            f"agent: agents/{agent_filename}\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def write_agent(
+        self, content: str, filename: str = "protobot-coordinator.md"
+    ) -> Path:
+        """Write one agent definition file and return its path."""
+        path = self.agent_dir / filename
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def test_valid_coordinator_agent_frontmatter_passes(self) -> None:
+        """protobot-coordinator.md with tools: Read, Write under runtime: read passes."""
+        self.write_read_runtime_harness()
+        path = self.write_agent(
+            "---\n"
+            "name: protobot-coordinator\n"
+            "description: Snapshot-only planning judgment.\n"
+            "tools: Read, Write\n"
+            "---\n\n# protobot-coordinator agent\n"
+        )
+
+        self.assertEqual(
+            [], checker.check_agent_frontmatter(path, harness_root=self.harness_dir)
+        )
+
+    def test_missing_frontmatter_rejected(self) -> None:
+        """Agent markdown lacking YAML frontmatter delimiters is rejected."""
+        self.write_read_runtime_harness()
+        path = self.write_agent(
+            "# protobot-coordinator agent\n\nNo frontmatter here.\n"
+        )
+
+        diagnostics = checker.check_agent_frontmatter(
+            path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any("missing YAML frontmatter delimiter" in d for d in diagnostics),
+            f"Expected missing frontmatter diagnostic, got: {diagnostics}",
+        )
+
+    def test_missing_closing_delimiter_rejected(self) -> None:
+        """Agent markdown with an opening but no closing '---' is rejected."""
+        path = self.write_agent("---\nname: x\ndescription: y\ntools: Read\n")
+
+        diagnostics = checker.check_agent_frontmatter(
+            path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any("missing closing YAML frontmatter delimiter" in d for d in diagnostics),
+            f"Expected missing closing delimiter diagnostic, got: {diagnostics}",
+        )
+
+    def test_missing_or_empty_tools_rejected(self) -> None:
+        """Frontmatter missing 'tools' or with an empty list/string is rejected."""
+        for frontmatter_body in (
+            "name: x\ndescription: y\n",
+            "name: x\ndescription: y\ntools: []\n",
+            "name: x\ndescription: y\ntools: ''\n",
+            "name: x\ndescription: y\ntools: ', ,'\n",
+        ):
+            with self.subTest(frontmatter_body=frontmatter_body):
+                path = self.write_agent(f"---\n{frontmatter_body}---\nbody\n")
+                diagnostics = checker.check_agent_frontmatter(
+                    path, harness_root=self.harness_dir
+                )
+                self.assertTrue(
+                    diagnostics,
+                    f"Expected a diagnostic for {frontmatter_body!r}, got none",
+                )
+                self.assertTrue(
+                    any("tools" in d for d in diagnostics),
+                    f"Expected a 'tools' diagnostic for {frontmatter_body!r}, got: "
+                    f"{diagnostics}",
+                )
+
+    def test_missing_name_or_description_rejected(self) -> None:
+        """Frontmatter missing 'name' or 'description' is rejected."""
+        path = self.write_agent("---\ntools: Read\n---\nbody\n")
+
+        diagnostics = checker.check_agent_frontmatter(
+            path, harness_root=self.harness_dir
+        )
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("name", diagnostics[0])
+        self.assertIn("description", diagnostics[0])
+
+    def test_unauthorized_mutation_tools_rejected_for_read_runtime(self) -> None:
+        """Agent under runtime: read harness declaring 'bash' or 'edit' is rejected."""
+        self.write_read_runtime_harness()
+        for tools_value in ("Read, Bash", "Read, Edit", "Bash, Edit"):
+            with self.subTest(tools_value=tools_value):
+                path = self.write_agent(
+                    f"---\nname: x\ndescription: y\ntools: {tools_value}\n---\nbody\n"
+                )
+                diagnostics = checker.check_agent_frontmatter(
+                    path, harness_root=self.harness_dir
+                )
+                self.assertTrue(
+                    any(
+                        "not permitted under privilege_levels.runtime: read" in d
+                        for d in diagnostics
+                    ),
+                    f"Expected a mutation-tool diagnostic for {tools_value!r}, got: "
+                    f"{diagnostics}",
+                )
+
+    def test_unrecognized_tool_rejected_for_read_runtime(self) -> None:
+        """A tool outside the read-runtime allowlist is rejected even if not bash/edit."""
+        self.write_read_runtime_harness()
+        path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Shell\n---\nbody\n"
+        )
+
+        diagnostics = checker.check_agent_frontmatter(
+            path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any("not on the read-runtime allowlist" in d for d in diagnostics),
+            f"Expected an unrecognized-tool diagnostic, got: {diagnostics}",
+        )
+
+    def test_write_alone_is_allowed_for_read_runtime(self) -> None:
+        """'write' is not treated as a disallowed mutation tool by itself."""
+        self.write_read_runtime_harness()
+        path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Write\n---\nbody\n"
+        )
+
+        self.assertEqual(
+            [], checker.check_agent_frontmatter(path, harness_root=self.harness_dir)
+        )
+
+    def test_mutation_tools_allowed_when_runtime_is_not_read(self) -> None:
+        """An agent whose harness does not declare runtime: read is unrestricted."""
+        path = self.harness_dir / "write-agent.yaml"
+        path.write_text(
+            "role: retro\n"
+            "agent: agents/write-agent.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: write\n"
+            "  post_script: write\n",
+            encoding="utf-8",
+        )
+        agent_path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Write, Edit, Bash\n---\nbody\n",
+            filename="write-agent.md",
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_agent_frontmatter(agent_path, harness_root=self.harness_dir),
+        )
+
+    def test_unreferenced_agent_skips_runtime_restriction(self) -> None:
+        """An agent file with no harness naming it is not runtime-restricted."""
+        path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Write, Edit, Bash\n---\nbody\n",
+            filename="orphan.md",
+        )
+
+        self.assertEqual(
+            [], checker.check_agent_frontmatter(path, harness_root=self.harness_dir)
+        )
+
+    def test_tools_as_yaml_list_is_accepted(self) -> None:
+        """A YAML list form of 'tools' is accepted alongside the comma-separated string form."""
+        self.write_read_runtime_harness()
+        path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools:\n  - Read\n  - Write\n---\nbody\n"
+        )
+
+        self.assertEqual(
+            [], checker.check_agent_frontmatter(path, harness_root=self.harness_dir)
+        )
+
+    def test_discover_agent_files_finds_markdown_files(self) -> None:
+        """discover_agent_files finds .md files in the configured agent directory."""
+        path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read\n---\nbody\n"
+        )
+
+        files = checker.discover_agent_files(self.root)
+        self.assertEqual([path], files)
+
+    def test_check_agent_files_aggregates_diagnostics(self) -> None:
+        """check_agent_files collects diagnostics across multiple agent files."""
+        self.write_read_runtime_harness()
+        good = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Write\n---\nbody\n"
+        )
+        bad = self.write_agent("no frontmatter\n", filename="bad.md")
+
+        diagnostics = checker.check_agent_files(
+            [good, bad], harness_root=self.harness_dir
+        )
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("bad.md", diagnostics[0])
+
+    def write_based_read_runtime_harness(
+        self,
+        agent_filename: str = "custom-agent.md",
+        harness_filename: str = "custom-agent.yaml",
+    ) -> Path:
+        """Write a non-standalone harness with an explicit base pin and agent field.
+
+        Used for main()-level tests instead of write_read_runtime_harness's
+        standalone (base-less) "protobot-coordinator.yaml" form: main()'s
+        taxonomy gate re-derives harness_root from the module-level
+        REPO_ROOT default rather than the REPO_ROOT patched for the test,
+        so a base-less standalone harness fixture spuriously trips the
+        taxonomy gate under a patched REPO_ROOT. A harness with its own
+        base pin avoids that unrelated pre-existing edge case while still
+        exercising check_agent_files through main().
+        """
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
+        path = self.harness_dir / harness_filename
+        path.write_text(
+            f'base: "{base}"\n'
+            "pre_script: scripts/pre.sh\n"
+            "post_script: scripts/post.sh\n"
+            f"agent: agents/{agent_filename}\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def test_cli_main_validates_real_agent_files(self) -> None:
+        """main() validates .fullsend/agents/*.md alongside harness files."""
+        harness_path = self.write_based_read_runtime_harness()
+        self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Write\n---\nbody\n",
+            filename="custom-agent.md",
+        )
+        _write_empty_lock(self.root, harness_path)
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = checker.main([])
+
+        self.assertEqual(0, result)
+        self.assertIn("Validated 1 agent definition file(s).", stdout.getvalue())
+        self.assertEqual("", stderr.getvalue())
+
+    def test_cli_main_reports_invalid_agent_file(self) -> None:
+        """main() fails when an agent file has invalid frontmatter."""
+        harness_path = self.write_based_read_runtime_harness()
+        self.write_agent("no frontmatter at all\n", filename="custom-agent.md")
+        _write_empty_lock(self.root, harness_path)
+
+        stderr = io.StringIO()
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = checker.main([])
+
+        self.assertEqual(1, result)
+        self.assertIn("missing YAML frontmatter delimiter", stderr.getvalue())
+
+    def test_pre_commit_hook_trigger_matches_agent_paths(self) -> None:
+        """The harness-integrity hook's files: pattern covers .fullsend/agents/*.md."""
+        config_path = checker.REPO_ROOT / ".pre-commit-config.yaml"
+        content = config_path.read_text(encoding="utf-8")
+
+        match = re.search(
+            r"id: harness-integrity\n(?:.*\n)*?\s*files: (?P<pattern>\S+)", content
+        )
+        self.assertIsNotNone(match, "Expected to find the harness-integrity hook")
+        pattern = match.group("pattern")
+
+        for sample in (
+            ".fullsend/agents/protobot-coordinator.md",
+            ".fullsend/agents/another-agent.md",
+        ):
+            with self.subTest(sample=sample):
+                self.assertIsNotNone(
+                    re.match(pattern, sample),
+                    f"Expected {sample!r} to match files: {pattern!r}",
+                )
+
+
 class HarnessLockCoverageTests(unittest.TestCase):
     def setUp(self) -> None:
         """Create an isolated harness directory and lock path for each test."""

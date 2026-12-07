@@ -127,7 +127,7 @@ repos:
         additional_dependencies:
           - pyyaml==6.0.4
         pass_filenames: false
-        files: ^(\.fullsend/(config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/pre-fix-branch-sync\.sh)|validator/internal/taxonomy/taxonomy\.go)$
+        files: ^(\.fullsend/(agents/[^/]+\.md|config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/pre-fix-branch-sync\.sh)|validator/internal/taxonomy/taxonomy\.go)$
       - id: zizmor
         name: zizmor
         description: "Find security issues in GitHub Actions CI/CD setups"
