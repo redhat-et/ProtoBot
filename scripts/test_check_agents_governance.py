@@ -34,6 +34,10 @@ Keep interaction contract for the first local Drafting Table.
    justification.** When reviewing a PR creating or modifying a skill
    file, verify the PR meets Rule 2's issue-or-justification requirement;
    reject comments.
+
+6. **Accepted risks require authorization; verification tables state
+   executed methods only.** Flag an unauthorized risk or unverified
+   live-validation claim as a blocking governance violation.
 """
 
 _VALID_ADR_AMENDMENTS = '''
@@ -120,6 +124,15 @@ class MissingInAgentsMdTests(unittest.TestCase):
             ["verify the PR meets Rule 2's issue-or-justification requirement"],
             [p.phrase for p in missing],
         )
+
+    def test_dropped_executed_methods_only_is_detected(self) -> None:
+        """Dropping 'executed methods only' from Rule 6 is issue #827."""
+        corrupted = _VALID_AGENTS_MD.replace(
+            "verification tables state\n   executed methods only",
+            "verification tables state\n   validated results",
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(["executed methods only"], [p.phrase for p in missing])
 
 
 class PythonStringLiteralsTests(unittest.TestCase):
@@ -367,7 +380,7 @@ class CheckTests(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 result = checker.check(repo_root=repo_root)
         self.assertEqual(0, result)
-        self.assertIn("Validated 4", stdout.getvalue())
+        self.assertIn("Validated 5", stdout.getvalue())
 
     def test_missing_phrase_fails_with_actionable_diagnostic(self) -> None:
         corrupted = _VALID_AGENTS_MD.replace(
