@@ -1315,25 +1315,24 @@ the task reference.
 
 The December 2026 (#687) amendment above describes the `test-lint-wrapper`
 proof as showing only "no script invokes a bare shell interpreter." PR #738
-(closing #711) had already extended that proof before the #687 amendment was
-written, so the sentence was incomplete from the start. As of PR #754,
-`scripts/test_lint.py` proves two things for every file under `scripts/`
-(excluding `scripts/host_tool.py` and its test, which exist to be the
-resolution path other scripts route through): no file invokes a bare shell
-interpreter (`_BARE_SHELL_INTERPRETERS`: `bash`, `sh`, `zsh`, `ksh`, `dash`),
-and no file invokes a bare host utility absent from the gate rehearsal's
-minimal PATH (`_BARE_HOST_UTILITIES`: `sleep`, `cat`, `grep`, `sed`, `awk`,
-`head`, `tail`, `curl`, `wget`, `kill`, `timeout`, `ls`; distinct from
-`scripts/rehearse_gate.py`'s `MINIMAL_PATH_TOOLS`, issue #711).
+(closing #711) extended that proof later, so the sentence became stale.
+As of issue #754, fixed by PR #775, `scripts/test_lint.py` proves two things
+for every `scripts/*.py` file (excluding `scripts/host_tool.py` and its test,
+which exist to be the resolution path other scripts route through): no file
+invokes a bare shell interpreter (`_BARE_SHELL_INTERPRETERS`: `bash`, `sh`,
+`zsh`, `ksh`, `dash`), and no file invokes a bare host utility absent from the
+gate rehearsal's minimal PATH (`_BARE_HOST_UTILITIES`: `sleep`, `cat`, `grep`,
+`sed`, `awk`, `head`, `tail`, `curl`, `wget`, `kill`, `timeout`, `ls`; distinct
+from `scripts/rehearse_gate.py`'s `MINIMAL_PATH_TOOLS`, issue #711).
 
 Both scanners share one AST traversal (`_bare_argv_program_violations` plus
-`_nested_body_violations`, unified by PR #754): each inspects direct
+`_nested_body_violations`, unified by PR #775): each inspects direct
 `subprocess.run`/`call`/`check_call`/`check_output`/`Popen` call sites, and
 also parses static string and f-string bodies (such as a generated test
-wrapper script's embedded source, the issue #701 failure mode) as nested
+wrapper script's embedded source, the PR #701 failure mode) as nested
 Python source and re-runs the same call-site scan over them. A wrapper body
 built dynamically at run time, rather than as a static string or f-string
-literal, still escapes both passes; this limit is unchanged by PR #754's
+literal, still escapes both passes; this limit is unchanged by PR #775's
 unification.
 
 The `test-lint-wrapper` hook's `files:` trigger
@@ -1341,7 +1340,7 @@ The `test-lint-wrapper` hook's `files:` trigger
 already matches every `scripts/*.py` file that
 `BareSubprocessInvocationTests._scanned_scripts` globs, so the hook satisfies
 `scripts/check_gate_invariant.py`'s trigger-coverage rule (the December 2026
-#687 amendment above) without a module-level `COVERS` declaration: the glob
+`#687` amendment above) without a module-level `COVERS` declaration: the glob
 and the trigger share the same wildcard scope rather than a hand-maintained
 subset.
 
