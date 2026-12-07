@@ -217,9 +217,9 @@ The preflight writes the credential-free snapshot to
 - `review-comments.json`: Pull request review comments with author identity
   (`id`, `pull_request_number`, `pull_request_url`, `path`, `line`, `author`,
   `user`, `author_association`, `body`, `created_at`, `updated_at`, `html_url`).
-- `source-exclusions.json`: Verified source-ask exclusion claims (`source_issue`,
-  `pull_request`, `ask_id`, `ask_text`, `link`, `reviewer`). See "Source-ask
-  exclusion verification" below.
+- `source-exclusions.json`: Verified source-ask exclusion claims
+  (`source_issue`, `pull_request`, `ask_id`, `ask_text`, `link`, `reviewer`).
+  See "Source-ask exclusion verification" below.
 - `state-digest.txt`: SHA-256 digest over the material snapshot inputs
   (`evidence-report.json`, `open-issues.json`, `open-pull-requests.json`,
   `live-runs.json`, `review-comments.json`, `source-exclusions.json`,
@@ -246,9 +246,10 @@ and a link to the GitHub review or comment that approved the exclusion:
 ```
 
 The linked URL must be a GitHub review-comment (`#discussion_r<id>`),
-issue-comment (`#issuecomment-<id>`, pointing to the claiming pull request via
-either `/pull/<pr-number>#issuecomment-<id>` or `/issues/<pr-number>#issuecomment-<id>`),
-or review (`#pullrequestreview-<id>`) permalink. The pull request's own
+issue-comment (`#issuecomment-<id>`, pointing to the claiming pull request
+via either `/pull/<pr-number>#issuecomment-<id>` or
+`/issues/<pr-number>#issuecomment-<id>`), or review
+(`#pullrequestreview-<id>`) permalink. The pull request's own
 `Closes`/`Fixes`/`Resolves`/`Related to #<N>` reference supplies the source
 issue recorded alongside each of that pull request's exclusion claims. When
 multiple references appear, closing keywords take precedence over `Related to`,
