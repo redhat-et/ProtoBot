@@ -919,11 +919,16 @@ class PrepareCopyTests(TemporaryDirectoryTestCase):
 class CopyConfigurationTests(TemporaryDirectoryTestCase):
     def test_copy_repository_excludes_nested_claude_worktrees(self) -> None:
         # shutil.ignore_patterns matches a basename at any depth, so
-        # ``.worktrees`` excludes a top-level directory but never a
-        # nested ``.claude/worktrees/`` Claude Code session worktree:
-        # its basename is ``worktrees`` (no leading dot). Both are host
-        # state and must be excluded from the rehearsal copy (#734),
-        # while the rest of ``.claude/`` and tracked files survive.
+        # ``.worktrees`` excludes any entry named ``.worktrees`` at any
+        # depth but never a nested ``.claude/worktrees/`` Claude Code
+        # session worktree: its basename is ``worktrees`` (no leading
+        # dot). Both are host state and must be excluded from the
+        # rehearsal copy (#734), while the rest of ``.claude/`` and
+        # tracked files survive. A sibling ``worktrees`` directory
+        # outside ``.claude`` must also survive: a predicate that
+        # dropped the ``.claude`` parent check (excluding any
+        # ``worktrees`` entry regardless of parent) would still pass
+        # without it.
         source = self.temporary_directory() / "source"
         source.mkdir()
         (source / ".worktrees" / "session1").mkdir(parents=True)
@@ -936,12 +941,17 @@ class CopyConfigurationTests(TemporaryDirectoryTestCase):
         )
         (source / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
         (source / "tracked.txt").write_text("ok", encoding="utf-8")
+        (source / "worktrees" / "session3").mkdir(parents=True)
+        (source / "worktrees" / "session3" / "file.txt").write_text(
+            "keep", encoding="utf-8"
+        )
 
         destination = self.temporary_directory() / "destination"
         rehearsal.copy_repository(source, destination)
 
         self.assertTrue((destination / "tracked.txt").exists())
         self.assertTrue((destination / ".claude" / "settings.json").exists())
+        self.assertTrue((destination / "worktrees" / "session3" / "file.txt").exists())
         self.assertFalse((destination / ".worktrees").exists())
         self.assertFalse((destination / ".claude" / "worktrees").exists())
 
