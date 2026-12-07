@@ -21,17 +21,6 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-workflow.yaml"
 
-# The trusted-revision expression must prefer the comparison base over
-# the pushed commit, and must fall back to the empty string (which the
-# guard step rejects) instead of to a pull-request head source.
-EXPECTED_TRUSTED_SHA_TOKENS = [
-    "github.event.pull_request.base.sha",
-    "github.event.merge_group.base_sha",
-    "inputs.base_sha",
-    "(github.event_name == 'push' && github.sha)",
-    "''",
-]
-
 # Every event declared under `on:` in ci-workflow.yaml must resolve to
 # one of these tokens in TRUSTED_SHA. Without this mapping, a new
 # trigger (e.g. `schedule`) is accepted by the workflow parser but
@@ -43,6 +32,19 @@ TRIGGER_TRUSTED_SHA_TOKENS = {
     "merge_group": "github.event.merge_group.base_sha",
     "workflow_dispatch": "inputs.base_sha",
 }
+
+# The trusted-revision expression must prefer the comparison base over
+# the pushed commit, and must fall back to the empty string (which the
+# guard step rejects) instead of to a pull-request head source.
+# Derived from TRIGGER_TRUSTED_SHA_TOKENS so the expected token
+# literals have a single source of truth (issue #797).
+EXPECTED_TRUSTED_SHA_TOKENS = [
+    TRIGGER_TRUSTED_SHA_TOKENS["pull_request"],
+    TRIGGER_TRUSTED_SHA_TOKENS["merge_group"],
+    TRIGGER_TRUSTED_SHA_TOKENS["workflow_dispatch"],
+    TRIGGER_TRUSTED_SHA_TOKENS["push"],
+    "''",
+]
 
 
 def _trusted_sha_tokens(expression: str) -> list[str]:
@@ -59,6 +61,9 @@ class WorkflowTrustedSourceTests(unittest.TestCase):
         cls.workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         cls.job = cls.workflow["jobs"]["ci-success"]
         cls.steps = cls.job["steps"]
+
+    def _trusted_sha(self) -> str:
+        return str(self.job.get("env", {}).get("TRUSTED_SHA", ""))
 
     def _checkouts(self) -> list[dict]:
         return [
@@ -90,8 +95,7 @@ class WorkflowTrustedSourceTests(unittest.TestCase):
         self.assertEqual(EXPECTED_TRUSTED_SHA_TOKENS, _trusted_sha_tokens(expression))
 
     def test_trusted_sha_is_the_expected_ordered_expression(self) -> None:
-        trusted_sha = self.job.get("env", {}).get("TRUSTED_SHA", "")
-        self._assert_trusted_sha_order(trusted_sha)
+        self._assert_trusted_sha_order(self._trusted_sha())
 
     def test_ordered_token_assertion_rejects_a_reordered_expression(self) -> None:
         reordered = (
@@ -106,10 +110,15 @@ class WorkflowTrustedSourceTests(unittest.TestCase):
 
         PyYAML (YAML 1.1) parses the bare `on:` mapping key as the
         boolean `True`, not the string `"on"`; `self.workflow["on"]`
-        raises `KeyError`.
+        raises `KeyError`. Quoting `"on":` in the workflow file makes
+        PyYAML resolve the string key instead, so fall back to it
+        rather than raising.
         """
-        triggers = self.workflow[True]
-        trusted_sha = self.job.get("env", {}).get("TRUSTED_SHA", "")
+        triggers = self.workflow.get(True) or self.workflow.get("on")
+        self.assertIsInstance(
+            triggers, dict, "Workflow 'on:' trigger configuration must be a mapping"
+        )
+        tokens = _trusted_sha_tokens(self._trusted_sha())
         for trigger in triggers:
             with self.subTest(trigger=trigger):
                 self.assertIn(
@@ -122,13 +131,13 @@ class WorkflowTrustedSourceTests(unittest.TestCase):
                 )
                 self.assertIn(
                     TRIGGER_TRUSTED_SHA_TOKENS[trigger],
-                    trusted_sha,
+                    tokens,
                     f"TRUSTED_SHA does not contain the expected token for "
                     f"trigger {trigger!r}",
                 )
 
     def test_trusted_sha_names_no_head_source(self) -> None:
-        trusted_sha = self.job.get("env", {}).get("TRUSTED_SHA", "")
+        trusted_sha = self._trusted_sha()
         for head_source in (
             "github.event.pull_request.head",
             "github.head_ref",
