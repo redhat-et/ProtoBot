@@ -1,0 +1,559 @@
+"""Tests for the conflict router (issue #755).
+
+Exercises ``scripts/conflict_router.py`` against a hermetic fake ``gh`` CLI
+that serves canned GitHub API responses from fixture files and logs every
+invocation, following the pattern in ``test_pre_protobot_coordinator.py``.
+The test runs the script as a subprocess with ``PATH`` pointing at the fake
+and a dummy ``GH_TOKEN``. No network access is used.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+if __package__:
+    from scripts import host_tool
+else:
+    import host_tool
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / "scripts" / "conflict_router.py"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "conflict-router.yaml"
+
+COVERS = ("scripts/conflict_router.py",)
+
+REPO = "o/r"
+HEAD_SHA = "a" * 40
+BASE_SHA = "b" * 40
+BASE_SHA_2 = "c" * 40
+MARKER = f"<!-- protobot:conflict-router:{HEAD_SHA}:{BASE_SHA} -->"
+
+HOST_TOOLS = ("bash", "cat", "python3")
+
+FAKE_GH = r"""#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${FAKE_GH_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "${FAKE_GH_LOG}"
+fi
+if [ -n "${FAKE_GH_FAIL:-}" ]; then
+  echo "fake gh: forced failure" >&2
+  exit 1
+fi
+cmd="${1:-}"
+case "$cmd" in
+  api)
+    shift
+    method="GET"
+    path=""
+    body=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --paginate) shift ;;
+        -X) method="$2"; shift 2 ;;
+        -f) body="$2"; shift 2 ;;
+        --*) shift ;;
+        *) path="$1"; shift ;;
+      esac
+    done
+    if [ "$method" = "POST" ]; then
+      case "$path" in
+        repos/*/issues/*/comments)
+          rest="${path#*issues/}"
+          n="${rest%%/comments*}"
+          python3 -c '
+import json, sys
+path, body = sys.argv[1], sys.argv[2]
+with open(path, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps([{"body": body}]))
+' "${FAKE_GH_DIR}/comments_${n}.json" "${body#body=}"
+          printf '{"id": 1}\n'
+          exit 0
+          ;;
+        *)
+          echo "fake gh: unhandled POST path: ${path}" >&2
+          exit 1
+          ;;
+      esac
+    fi
+    case "$path" in
+      repos/*/pulls\?*)
+        cat "${FAKE_GH_DIR}/pulls.json"
+        ;;
+      repos/*/pulls/*/commits\?*)
+        rest="${path#*/pulls/}"
+        n="${rest%%/commits*}"
+        cat "${FAKE_GH_DIR}/commits_${n}.json"
+        ;;
+      repos/*/issues/*/comments\?*)
+        rest="${path#*issues/}"
+        n="${rest%%/comments*}"
+        cat "${FAKE_GH_DIR}/comments_${n}.json"
+        ;;
+      repos/*/pulls/*)
+        rest="${path#*/pulls/}"
+        n="${rest%%\?*}"
+        cat "${FAKE_GH_DIR}/pull_${n}.json"
+        ;;
+      *)
+        echo "fake gh: unhandled api path: ${path}" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  pr)
+    shift
+    sub="${1:-}"
+    shift || true
+    if [ "$sub" != "edit" ]; then
+      echo "fake gh: unsupported pr subcommand: ${sub}" >&2
+      exit 1
+    fi
+    n="${1:-}"
+    shift
+    add=""
+    remove=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --repo) shift 2 ;;
+        --add-label) add="$2"; shift 2 ;;
+        --remove-label) remove="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    python3 -c '
+import sys
+path, add, remove = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(path, encoding="utf-8") as fh:
+        labels = [l for l in fh.read().split() if l]
+except FileNotFoundError:
+    labels = []
+if add:
+    for name in add.split(","):
+        if name and name not in labels:
+            labels.append(name)
+if remove:
+    drop = {name for name in remove.split(",") if name}
+    labels = [l for l in labels if l not in drop]
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(" ".join(labels))
+' "${FAKE_GH_DIR}/labels_${n}" "$add" "$remove"
+    ;;
+  label)
+    shift
+    sub="${1:-}"
+    shift || true
+    if [ "$sub" != "create" ]; then
+      echo "fake gh: unsupported label subcommand: ${sub}" >&2
+      exit 1
+    fi
+    if [ -f "${FAKE_GH_DIR}/label_create_fail" ]; then
+      cat "${FAKE_GH_DIR}/label_create_fail" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  *)
+    echo "fake gh: unsupported command: ${cmd}" >&2
+    exit 1
+    ;;
+esac
+"""
+
+
+def _regular_commit(sha: str = "e" * 40) -> dict:
+    return {"sha": sha, "parents": [sha]}
+
+
+def _merge_commit(sha: str = "f" * 40) -> dict:
+    return {"sha": sha, "parents": ["e" * 40, "0" * 40]}
+
+
+class ConflictRouterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        """Build a temp fixture directory, a fake `gh`, and a minimal env."""
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp = Path(self._tmp.name)
+
+        self.fixtures = tmp / "fixtures"
+        self.fixtures.mkdir()
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        for tool in HOST_TOOLS:
+            (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
+        (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
+        (bin_dir / "gh").chmod(0o755)
+
+        self.log = tmp / "gh.log"
+        self.log.write_text("", encoding="utf-8")
+
+        self._write_json("pulls.json", [])
+
+        self.env = {
+            "PATH": str(bin_dir),
+            "HOME": str(tmp),
+            "GH_TOKEN": "test-token",  # pragma: allowlist secret
+            "GH_REPO": REPO,
+            "FAKE_GH_DIR": str(self.fixtures),
+            "FAKE_GH_LOG": str(self.log),
+        }
+
+    # -- fixture helpers ---------------------------------------------------
+
+    def _write_json(self, name: str, obj: object) -> None:
+        (self.fixtures / name).write_text(json.dumps(obj), encoding="utf-8")
+
+    def _open_prs(self, prs: list[dict]) -> None:
+        self._write_json("pulls.json", prs)
+
+    def _pr_summary(self, number: int, ref: str) -> dict:
+        return {
+            "number": number,
+            "state": "open",
+            "head": {"ref": ref, "sha": HEAD_SHA},
+            "base": {"ref": "main", "sha": BASE_SHA},
+        }
+
+    def _detail(
+        self,
+        number: int,
+        *,
+        mergeable: object,
+        head_sha: str = HEAD_SHA,
+        base_sha: str = BASE_SHA,
+        base_ref: str = "main",
+        labels: tuple[str, ...] = (),
+    ) -> None:
+        self._write_json(
+            f"pull_{number}.json",
+            {
+                "number": number,
+                "mergeable": mergeable,
+                "head": {"ref": f"agent/{number}", "sha": head_sha},
+                "base": {"ref": base_ref, "sha": base_sha},
+                "labels": [{"name": name} for name in labels],
+            },
+        )
+
+    def _commits(self, number: int, commits: list[dict]) -> None:
+        self._write_json(f"commits_{number}.json", commits)
+
+    def _comments(self, number: int) -> list[dict]:
+        """Parse the concatenated comment arrays the fake appends."""
+        path = self.fixtures / f"comments_{number}.json"
+        if not path.exists():
+            return []
+        text = path.read_text(encoding="utf-8")
+        comments: list[dict] = []
+        decoder = json.JSONDecoder()
+        index = 0
+        while index < len(text):
+            while index < len(text) and text[index] in " \t\r\n":
+                index += 1
+            if index >= len(text):
+                break
+            value, index = decoder.raw_decode(text, index)
+            comments.extend(value)
+        return comments
+
+    def _write_comments(self, number: int, comments: list[dict]) -> None:
+        self._write_json(f"comments_{number}.json", comments)
+
+    def _seed_labels(self, number: int, labels: tuple[str, ...]) -> None:
+        (self.fixtures / f"labels_{number}").write_text(
+            " ".join(labels), encoding="utf-8"
+        )
+
+    def _labels(self, number: int) -> list[str]:
+        path = self.fixtures / f"labels_{number}"
+        if not path.exists():
+            return []
+        return path.read_text(encoding="utf-8").split()
+
+    def _log(self) -> str:
+        return self.log.read_text(encoding="utf-8")
+
+    def _run(self, **extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [host_tool.require_host_binary("python3"), str(SCRIPT)],
+            env={**self.env, **extra},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # -- behavior tests ------------------------------------------------------
+
+    def test_conflicting_agent_pr_gets_labels_and_one_comment(self) -> None:
+        """A conflicting agent pull request is routed to a human."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._write_comments(7, [])
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(self._labels(7)), ["merge-conflict", "needs-human"])
+        self.assertIn("add-label merge-conflict,needs-human", self._log())
+        comments = self._comments(7)
+        self.assertEqual(len(comments), 1)
+        body = comments[0]["body"]
+        self.assertIn(MARKER, body)
+        self.assertIn(BASE_SHA, body)
+        self.assertIn("main", body)
+        self.assertIn("rebase-pr", body)
+
+    def test_second_run_posts_no_second_comment(self) -> None:
+        """A repeated run is idempotent: no second comment, no label errors."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._write_comments(7, [])
+
+        first = self._run()
+        second = self._run()
+
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(len(self._comments(7)), 1)
+        self.assertEqual(sorted(self._labels(7)), ["merge-conflict", "needs-human"])
+        post_count = len(re.findall(r"^api -X POST ", self._log(), re.MULTILINE))
+        self.assertEqual(post_count, 1)
+
+    def test_mergeable_pr_loses_merge_conflict_keeps_needs_human(self) -> None:
+        """A mergeable pull request loses `merge-conflict` and gets no comment."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="MERGEABLE", labels=("merge-conflict", "needs-human"))
+        self._commits(7, [_regular_commit()])
+        self._write_comments(7, [])
+        self._seed_labels(7, ("merge-conflict", "needs-human"))
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--remove-label merge-conflict", self._log())
+        self.assertNotIn("merge-conflict", self._labels(7))
+        self.assertIn("needs-human", self._labels(7))
+        self.assertEqual(self._comments(7), [])
+
+    def test_merge_commit_routes_pr_even_when_mergeable(self) -> None:
+        """A commit with two parents routes the pull request to a human."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="MERGEABLE")
+        self._commits(7, [_regular_commit(), _merge_commit()])
+        self._write_comments(7, [])
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(self._labels(7)), ["merge-conflict", "needs-human"])
+        comments = self._comments(7)
+        self.assertEqual(len(comments), 1)
+        self.assertIn("merge commit", comments[0]["body"])
+
+    def test_conflicting_human_pr_is_ignored(self) -> None:
+        """A pull request whose head is not `agent/` gets no action."""
+        self._open_prs([self._pr_summary(8, "docs/typo-fix")])
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("pulls/8", self._log())
+        self.assertIn("checked=0", result.stdout)
+
+    def test_new_base_sha_produces_a_new_comment(self) -> None:
+        """Marker de-duplication is per (head SHA, base SHA) pair."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._write_comments(7, [])
+
+        first = self._run()
+        self.assertEqual(first.returncode, 0, first.stderr)
+
+        self._detail(7, mergeable="CONFLICTING", base_sha=BASE_SHA_2)
+        second = self._run()
+
+        self.assertEqual(second.returncode, 0, second.stderr)
+        comments = self._comments(7)
+        self.assertEqual(len(comments), 2)
+        self.assertIn(f"conflict-router:{HEAD_SHA}:{BASE_SHA_2}", comments[1]["body"])
+
+    def test_unknown_mergeable_leaves_label_in_place(self) -> None:
+        """`UNKNOWN` mergeable state takes no label or comment action."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="UNKNOWN", labels=("merge-conflict",))
+        self._write_comments(7, [])
+        self._seed_labels(7, ("merge-conflict",))
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("merge-conflict", self._labels(7))
+        self.assertNotIn("--remove-label", self._log())
+        self.assertNotIn("--add-label", self._log())
+        self.assertEqual(self._comments(7), [])
+
+    def test_closed_event_removes_label_and_skips_scan(self) -> None:
+        """A closed pull request loses `merge-conflict`; no open scan runs."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="MERGEABLE", labels=("merge-conflict", "needs-human"))
+        self._seed_labels(7, ("merge-conflict", "needs-human"))
+
+        result = self._run(
+            EVENT_NAME="pull_request", EVENT_ACTION="closed", EVENT_PR="7"
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("pulls?state=open", self._log())
+        self.assertIn("--remove-label merge-conflict", self._log())
+        self.assertNotIn("merge-conflict", self._labels(7))
+        self.assertIn("needs-human", self._labels(7))
+
+    def test_gh_failure_exits_non_zero(self) -> None:
+        """A `gh` failure makes the run exit with a non-zero status."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+
+        result = self._run(FAKE_GH_FAIL="1")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("test-token", result.stderr)
+
+    def test_unsafe_base_ref_is_omitted_from_comment(self) -> None:
+        """A base ref with Markdown-breaking characters is left out of the body."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="CONFLICTING", base_ref="main`@team")
+        self._commits(7, [_regular_commit()])
+        self._write_comments(7, [])
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        comments = self._comments(7)
+        self.assertEqual(len(comments), 1)
+        body = comments[0]["body"]
+        self.assertNotIn("main`@team", body)
+        self.assertIn(BASE_SHA, body)
+        self.assertIn("rebase-pr", body)
+
+    def test_second_run_makes_no_add_label_call(self) -> None:
+        """Labels the pull request already has are not applied again."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._write_comments(7, [])
+
+        first = self._run()
+        self.assertEqual(first.returncode, 0, first.stderr)
+
+        self._detail(
+            7, mergeable="CONFLICTING", labels=("merge-conflict", "needs-human")
+        )
+        second = self._run()
+
+        self.assertEqual(second.returncode, 0, second.stderr)
+        add_label_calls = len(
+            re.findall(r"^pr edit .*--add-label", self._log(), re.MULTILINE)
+        )
+        self.assertEqual(add_label_calls, 1)
+        self.assertEqual(len(self._comments(7)), 1)
+
+    def test_label_created_once_per_scan(self) -> None:
+        """Two actionable pull requests create the label only once."""
+        self._open_prs(
+            [self._pr_summary(7, "agent/7-fix"), self._pr_summary(9, "agent/9-fix")]
+        )
+        self._detail(7, mergeable="CONFLICTING")
+        self._detail(9, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._commits(9, [_regular_commit()])
+        self._write_comments(7, [])
+        self._write_comments(9, [])
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        create_calls = len(re.findall(r"^label create ", self._log(), re.MULTILINE))
+        self.assertEqual(create_calls, 1)
+
+    def test_label_create_already_exists_is_tolerated(self) -> None:
+        """Label creation that fails only because the label exists continues."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._write_comments(7, [])
+        (self.fixtures / "label_create_fail").write_text(
+            'label with name "merge-conflict" already exists\n', encoding="utf-8"
+        )
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(self._labels(7)), ["merge-conflict", "needs-human"])
+
+    def test_label_create_other_failure_is_an_error(self) -> None:
+        """A label creation failure other than "already exists" exits non-zero."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._write_comments(7, [])
+        (self.fixtures / "label_create_fail").write_text(
+            "api error: 500 Internal Server Error\n", encoding="utf-8"
+        )
+
+        result = self._run()
+
+        self.assertNotEqual(result.returncode, 0)
+
+    # -- workflow content ----------------------------------------------------
+
+    def test_workflow_content(self) -> None:
+        """The workflow exists, triggers on the three events, and is safe."""
+        text = WORKFLOW.read_text(encoding="utf-8")
+
+        self.assertIn("name: conflict-router", text)
+        self.assertRegex(text, r"(?m)^on:")
+        self.assertRegex(text, r"(?m)^  push:")
+        self.assertRegex(text, r"branches:\s*\[main\]")
+        self.assertRegex(text, r"(?m)^  schedule:")
+        self.assertIn('cron: "*/15 * * * *"', text)
+        self.assertRegex(text, r"(?m)^  pull_request:")
+        self.assertIn("synchronize", text)
+        self.assertIn("closed", text)
+
+        self.assertNotIn("pull_request_target:", text)
+        self.assertNotRegex(text, r"(?m)^pull_request_target:")
+        match = re.search(r"(?m)^    permissions:\n((?:^      \S[^\n]*\n)+)", text)
+        self.assertIsNotNone(match, "job-level permissions block not found")
+        job_permissions = re.findall(r"^      ([a-z-]+):", match.group(1), re.MULTILINE)
+        self.assertEqual(
+            sorted(job_permissions), ["contents", "issues", "pull-requests"]
+        )
+        self.assertNotRegex(text, r"(?m)^permissions:")
+
+        self.assertIn("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", text)
+        self.assertIn("persist-credentials: false", text)
+        self.assertIn("github.event.pull_request.base.sha", text)
+        self.assertIn("python3 scripts/conflict_router.py", text)
+        self.assertIn("runs-on: ubuntu-latest", text)
+        self.assertIn("timeout-minutes: 10", text)
+        self.assertIn("group: conflict-router", text)
+        self.assertIn("cancel-in-progress: true", text)
+
+        for name in ("EVENT_NAME", "EVENT_ACTION", "EVENT_PR"):
+            self.assertIn(f"{name}: ${{{{ github.event", text)
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("run:"):
+                self.assertNotIn("${{", line)
+
+
+if __name__ == "__main__":
+    unittest.main()

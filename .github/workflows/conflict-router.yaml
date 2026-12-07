@@ -1,0 +1,66 @@
+---
+# yamllint disable rule:line-length
+# Route conflicted agent pull requests to a human.
+#
+# Triggers: a push to `main`, a schedule every 15 minutes, and same-repository
+# pull request events (`synchronize`, `closed`). Fork pull requests are
+# skipped with the `if:` guard below: their head repository id differs from
+# `github.repository_id`. The workflow does not use `pull_request_target`.
+#
+# The job checks out the trusted base commit (`base.sha` for a pull request
+# event) and runs `scripts/conflict_router.py` from that checkout. It never
+# runs code from the pull request.
+#
+# The workflow does not trigger on comments or labels, so the comment and
+# label writes from the router cannot start a loop. The concurrency group
+# cancels an in-progress run when a newer one starts.
+name: conflict-router
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    branches: [main]
+  schedule:
+    - cron: "*/15 * * * *"
+  pull_request:
+    types: [synchronize, closed]
+
+concurrency:
+  group: conflict-router
+  cancel-in-progress: true
+
+jobs:
+  conflict-router:
+    # Fork pull requests run from the fork's copy with a token that cannot
+    # write here. Skip them; the schedule run covers their next state.
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.id == github.repository_id
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout the trusted base
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # For a pull request event, check out the base commit, never the
+          # head. The job must not run code from the pull request.
+          ref: >-
+            ${{ github.event_name == 'pull_request'
+                && github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Run the conflict router
+        # Event data passes through the environment. It is never interpolated
+        # into the shell command.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+        run: python3 scripts/conflict_router.py

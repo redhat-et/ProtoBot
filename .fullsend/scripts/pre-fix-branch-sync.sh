@@ -9,8 +9,12 @@
 # workspace onto origin/<base>, so the upstream script resolves pre-commit tools
 # from the rebased tree, then runs the upstream script, and only then publishes
 # the result with a lease. If the upstream script moved origin/<base>, it
-# rebases once more before publishing. A conflicting rebase or an upstream
-# failure aborts the run before any push and restores the original HEAD.
+# rebases once more before publishing. A conflicting rebase that touches
+# only paths outside the governed set is handed to the sandbox fix agent and
+# restores the original HEAD. The agent reconciles the rebase with
+# FIX_CONFLICT_UPDATE_STRATEGY: rebase. A conflicting rebase that touches a
+# governed path, or an upstream failure, aborts the run before any push.
+# No code path creates a merge commit.
 #
 # UPSTREAM_TAG must equal the tag in the `base:` URL of harness/fix.yaml.
 # When the tag changes, update UPSTREAM_SHA256 with:
@@ -68,6 +72,164 @@ fi
 
 git_repo() {
   git -C "${target_repo}" "$@"
+}
+
+# --- Handoff helpers: governed paths and the handoff cap ------------------
+# A rebase conflict that touches only paths outside the governed set is
+# handed to the sandbox fix agent instead of stopping the run. The governed
+# set is the REVIEW_PROTECTED_PATHS list from the review harness config.
+handoff=false
+handoff_conflicts=""
+handoff_base_sha=""
+handoff_attempt=0
+handoff_cap_value=3
+governed_paths_list=""
+
+# Print the governed path entries, one per line. Read the first line that
+# holds REVIEW_PROTECTED_PATHS: and take the value in the first pair of
+# double quotes. Return non-zero when the file or the key cannot be read.
+load_governed_paths() {
+  local file raw key_line line value entry trimmed
+  file="${REVIEW_PROTECTED_PATHS_FILE:-$(dirname "${BASH_SOURCE[0]}")/../harness/review.yaml}"
+  if [ ! -r "${file}" ]; then
+    log_error "Cannot read the governed paths file ${file}; the conflict is treated as governed. Nothing was pushed."
+    return 1
+  fi
+  line=""
+  while IFS= read -r raw || [ -n "${raw}" ]; do
+    # Only a line whose first non-space text is the key counts. A comment
+    # line such as "# REVIEW_PROTECTED_PATHS: ..." does not match.
+    key_line="${raw#"${raw%%[![:space:]]*}"}"
+    case "${key_line}" in
+      REVIEW_PROTECTED_PATHS:*)
+        line="${key_line}"
+        break
+        ;;
+    esac
+  done < "${file}"
+  case "${line}" in
+    *\"*\"*) ;;
+    *)
+      log_error "Cannot read REVIEW_PROTECTED_PATHS in ${file}; the conflict is treated as governed. Nothing was pushed."
+      return 1
+      ;;
+  esac
+  value="${line#*\"}"
+  value="${value%%\"*}"
+  governed_paths_list=""
+  local IFS=','
+  local -a entries=()
+  read -ra entries <<< "${value}"
+  for entry in "${entries[@]}"; do
+    trimmed="${entry#"${entry%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    [ -z "${trimmed}" ] && continue
+    governed_paths_list="${governed_paths_list}${trimmed}
+"
+  done
+  if [ -z "${governed_paths_list}" ]; then
+    log_error "REVIEW_PROTECTED_PATHS in ${file} holds no entries; the conflict is treated as governed. Nothing was pushed."
+    return 1
+  fi
+  return 0
+}
+
+# Return 0 when the path is governed. An entry that ends with / is a
+# directory prefix. Any other entry is an exact path match.
+is_governed() {
+  local path="$1" entry
+  while IFS= read -r entry; do
+    [ -z "${entry}" ] && continue
+    case "${entry}" in
+      */)
+        if [ "${path}" = "${entry%/}" ] || [[ "${path}" == "${entry}"* ]]; then
+          return 0
+        fi
+        ;;
+      *)
+        if [ "${path}" = "${entry}" ]; then
+          return 0
+        fi
+        ;;
+    esac
+  done <<< "${governed_paths_list}"
+  return 1
+}
+
+# Print the handoff cap. The default is 3. FIX_HANDOFF_CAP sets an integer
+# override. An invalid value falls back to 3.
+handoff_cap() {
+  local cap="${FIX_HANDOFF_CAP:-3}"
+  case "${cap}" in
+    ''|*[!0-9]*) printf '3' ;;
+    *) printf '%s' "$((10#${cap}))" ;;
+  esac
+}
+
+# Run gh with the token scoped to the command. The token never reaches a
+# file or a process argument list.
+gh_authed() {
+  GH_TOKEN="${PUSH_TOKEN:-${GH_TOKEN:-}}" gh "$@"
+}
+
+# Count the pull request comments that carry the handoff marker. With
+# --paginate, gh applies --jq to each page, so emit one line per match and
+# count the lines here.
+count_handoff_comments() {
+  local output line count=0
+  if ! output="$(gh_authed api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments?per_page=100" --jq '.[] | select(.body | contains("<!-- protobot:fix-handoff -->")) | .id')"; then
+    return 1
+  fi
+  if [ -n "${output}" ]; then
+    while IFS= read -r line; do
+      [ -z "${line}" ] && continue
+      count=$((count + 1))
+    done <<< "${output}"
+  fi
+  printf '%s' "${count}"
+}
+
+# Check the handoff prerequisites and the cap before the upstream script
+# runs. Set handoff_attempt and handoff_cap_value on success.
+prepare_handoff() {
+  local missing="" cap count
+  [ -z "${PR_NUMBER:-}" ] && missing="${missing} PR_NUMBER"
+  [ -z "${REPO_FULL_NAME:-}" ] && missing="${missing} REPO_FULL_NAME"
+  if [ -z "${PUSH_TOKEN:-}" ] && [ -z "${GH_TOKEN:-}" ]; then
+    missing="${missing} PUSH_TOKEN or GH_TOKEN"
+  fi
+  if [ -n "${missing}" ]; then
+    log_error "Cannot hand off the conflict to the fix agent: missing${missing}. Nothing was pushed."
+    return 1
+  fi
+  cap="$(handoff_cap)"
+  if ! count="$(count_handoff_comments)"; then
+    log_error "Cannot count the handoff comments on PR ${PR_NUMBER}; nothing was pushed."
+    return 1
+  fi
+  if [ "${count}" -ge "${cap}" ]; then
+    log_error "The fix handoff cap of ${cap} is reached for PR ${PR_NUMBER}. Rebase by hand with the rebase-pr procedure. Nothing was pushed."
+    return 1
+  fi
+  handoff_attempt=$((count + 1))
+  handoff_cap_value="${cap}"
+  return 0
+}
+
+# Record the handoff. Add the needs-human label first. Then post one comment
+# that carries the handoff marker.
+record_handoff() {
+  local base_sha="${handoff_base_sha:-$(git_repo rev-parse --verify "${base_ref}")}"
+  if ! gh_authed pr edit "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --add-label needs-human; then
+    log_error "Could not add the needs-human label to PR ${PR_NUMBER}; nothing was pushed."
+    return 1
+  fi
+  local body
+  body="<!-- protobot:fix-handoff --> Fix handoff: attempt ${handoff_attempt} of ${handoff_cap_value}. The rebase onto ${base_sha} conflicts in these files: ${handoff_conflicts}. The conflict is outside governed paths. The sandbox fix agent reconciles the rebase. A human must review the result or rebase by hand with the rebase-pr procedure."
+  if ! gh_authed api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" -f body="${body}"; then
+    log_error "Could not post the handoff comment on PR ${PR_NUMBER}; nothing was pushed."
+    return 1
+  fi
 }
 
 # TARGET_BRANCH is the pull request base that the workflow dispatched and that
@@ -143,7 +305,7 @@ if ! git_repo merge-base --is-ancestor "refs/remotes/origin/${pr_branch}" HEAD; 
   exit 1
 fi
 
-# --- 4. Rebase; a conflict stops the run before any push ------------------
+# --- 4. Rebase; a governed conflict stops the run before any push ----------
 original_head="$(git_repo rev-parse HEAD)"
 rebased=false
 
@@ -203,7 +365,26 @@ rebase_onto_base() {
       || [ -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-apply)" ]; then
       conflicts="$(git_repo diff --name-only --diff-filter=U || true)"
       git_repo rebase --abort || true
-      log_error "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in: ${conflicts:-unknown files}. Resolve the conflict by hand; nothing was pushed."
+      if ! load_governed_paths; then
+        return 1
+      fi
+      local governed_hits="" conflict_file joined=""
+      while IFS= read -r conflict_file; do
+        [ -z "${conflict_file}" ] && continue
+        joined="${joined}${joined:+, }${conflict_file}"
+        if is_governed "${conflict_file}"; then
+          governed_hits="${governed_hits}${governed_hits:+, }${conflict_file}"
+        fi
+      done <<< "${conflicts}"
+      if [ -n "${governed_hits}" ]; then
+        log_error "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in governed paths: ${governed_hits}. Resolve the conflict by hand; nothing was pushed."
+        return 1
+      fi
+      handoff=true
+      handoff_conflicts="${joined:-unknown files}"
+      handoff_base_sha="$(git_repo rev-parse --verify "${base_ref}")"
+      echo "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in: ${handoff_conflicts}. The conflict is outside governed paths and is handed to the fix agent."
+      return 0
     else
       log_error "Rebasing ${pr_branch} onto origin/${base_branch} failed: ${rebase_output}. Nothing was pushed."
     fi
@@ -215,9 +396,29 @@ rebase_onto_base() {
 rebase_onto_base || exit 1
 synced_base_sha="$(git_repo rev-parse --verify "${base_ref}")"
 
-# --- 5. Run the pinned upstream pre-script on the synced tree -------------
-# It resolves pre-commit tools from the checkout, so it must see the rebased
-# tree. If it fails (for example the iteration cap), put the checkout back.
+# --- 5. Hand off a non-governed conflict; else run the upstream pre-script --
+# On a handoff, check the cap, run the upstream script on the unmodified
+# checkout, record the handoff, and stop. The sandbox agent rebases.
+if [ "${handoff}" = "true" ]; then
+  if ! prepare_handoff; then
+    exit 1
+  fi
+  upstream_status=0
+  bash "${upstream}" || upstream_status=$?
+  if [ "${upstream_status}" -ne 0 ]; then
+    log_error "Upstream pre-fix.sh failed (exit ${upstream_status}); nothing was pushed."
+    restore_original_head
+    exit "${upstream_status}"
+  fi
+  if ! record_handoff; then
+    exit 1
+  fi
+  exit 0
+fi
+
+# Run the pinned upstream pre-script on the synced tree. It resolves
+# pre-commit tools from the checkout, so it must see the rebased tree. If
+# it fails (for example the iteration cap), put the checkout back.
 upstream_status=0
 bash "${upstream}" || upstream_status=$?
 if [ "${upstream_status}" -ne 0 ]; then
@@ -228,12 +429,25 @@ fi
 
 # When the forge reports a conflict, the upstream script fetches the base
 # branch itself. If that moved origin/<base>, the sync above is stale, so sync
-# again before publishing.
+# again before publishing. A handoff exits before this point, so the sandbox
+# agent does the rebase.
 if [ "$(git_repo rev-parse --verify "${base_ref}")" != "${synced_base_sha}" ]; then
   echo "origin/${base_branch} moved while the upstream script ran; syncing again"
   if ! rebase_onto_base; then
     restore_original_head
     exit 1
+  fi
+  if [ "${handoff}" = "true" ]; then
+    # The second sync conflicted only in paths outside the governed set.
+    # Check the cap. Record the handoff. Do not run the upstream script
+    # again.
+    if ! prepare_handoff; then
+      exit 1
+    fi
+    if ! record_handoff; then
+      exit 1
+    fi
+    exit 0
   fi
 fi
 
