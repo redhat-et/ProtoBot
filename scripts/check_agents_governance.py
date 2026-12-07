@@ -110,6 +110,14 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
             "linked issue or justification')"
         ),
     ),
+    GovernancePhrase(
+        phrase="executed methods only",
+        rationale=(
+            "Verification table accuracy (AGENTS.md Specification "
+            "Document Hierarchy, 'Accepted risks require authorization; "
+            "verification tables state executed methods only')"
+        ),
+    ),
 )
 
 
