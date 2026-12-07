@@ -9,6 +9,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 if __package__:
     from scripts import check_agents_governance as checker
@@ -147,6 +148,48 @@ class PythonStringLiteralsTests(unittest.TestCase):
             with self.assertRaises(checker.GovernanceCheckError):
                 checker._python_string_literals(path)
 
+    def test_module_docstring_excluded(self) -> None:
+        """A module docstring must not count as a diagnostic string literal."""
+        source = '"""Module docstring mentioning rewritten or replaced in place."""\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.py"
+            path.write_text(source, encoding="utf-8")
+            literals = checker._python_string_literals(path)
+        self.assertEqual([], literals)
+
+    def test_function_docstring_excluded_but_body_string_included(self) -> None:
+        """A function docstring is excluded; a body literal is not."""
+        source = (
+            "def _report_mutations(rel_posix, mutations):\n"
+            '    """Print a diagnostic for rewritten or replaced in place."""\n'
+            '    print(f"{rel_posix}: accepted or superseded decision text")\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.py"
+            path.write_text(source, encoding="utf-8")
+            literals = checker._python_string_literals(path)
+        self.assertFalse(
+            any("rewritten or replaced in place" in literal for literal in literals)
+        )
+        self.assertTrue(
+            any(
+                "accepted or superseded decision text" in literal
+                for literal in literals
+            )
+        )
+
+    def test_class_docstring_excluded(self) -> None:
+        """A class docstring is excluded from string literals."""
+        source = (
+            "class Foo:\n"
+            '    """Docstring mentioning rewritten or replaced in place."""\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.py"
+            path.write_text(source, encoding="utf-8")
+            literals = checker._python_string_literals(path)
+        self.assertEqual([], literals)
+
 
 class DiagnosticDriftTests(unittest.TestCase):
     def test_real_repo_diagnostic_contains_phrase(self) -> None:
@@ -162,6 +205,49 @@ class DiagnosticDriftTests(unittest.TestCase):
         self.assertEqual(1, len(errors))
         self.assertIn("diagnostic parity", errors[0])
         self.assertIn("rewritten or replaced in place", errors[0])
+
+    def test_docstring_phrase_does_not_satisfy_diagnostic_parity(self) -> None:
+        """An invariant phrase appearing only in a docstring must trigger a diagnostic drift error."""
+        docstring_only_source = (
+            '"""Module docstring mentioning rewritten or replaced in place."""\n'
+            "\n"
+            "def _report_mutations(rel_posix, mutations):\n"
+            '    print(f"{rel_posix}: accepted or superseded decision text was changed")\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = _write_fixture_repo(
+                Path(tmp), adr_amendments=docstring_only_source
+            )
+            errors = checker.diagnostic_drift_errors(repo_root)
+        self.assertEqual(1, len(errors))
+        self.assertIn("diagnostic parity", errors[0])
+        self.assertIn("rewritten or replaced in place", errors[0])
+
+    def test_shared_diagnostic_source_is_parsed_once(self) -> None:
+        """Multiple phrases sharing one diagnostic_source parse it only once (issue #804 N2)."""
+        shared_source = Path("scripts") / "check_adr_amendments.py"
+        phrases = (
+            checker.GovernancePhrase(
+                phrase="rewritten or replaced in place",
+                rationale="present in fixture",
+                diagnostic_source=shared_source,
+            ),
+            checker.GovernancePhrase(
+                phrase="accepted or superseded",
+                rationale="also present in fixture",
+                diagnostic_source=shared_source,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = _write_fixture_repo(Path(tmp))
+            with mock.patch.object(
+                checker,
+                "_python_string_literals",
+                wraps=checker._python_string_literals,
+            ) as wrapped:
+                errors = checker.diagnostic_drift_errors(repo_root, phrases=phrases)
+        self.assertEqual([], errors)
+        wrapped.assert_called_once_with(repo_root / shared_source)
 
     def test_shared_diagnostic_source_evaluates_phrases_independently(self) -> None:
         """Two phrases sharing one source must not share a cached boolean."""

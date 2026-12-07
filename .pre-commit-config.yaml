@@ -340,12 +340,16 @@ repos:
       # no VCS ref. Any future diagnostic_source script added to
       # GOVERNANCE_PHRASES must also be included in 'files' below;
       # test_check_agents_governance.py enforces this coverage.
+      # always_run: true fails the hook closed on a staged deletion
+      # or rename of AGENTS.md, which 'files' alone would skip
+      # (issue #804).
       - id: agents-governance
         name: agents-governance
         entry: python3 scripts/check_agents_governance.py
         language: system
         pass_filenames: false
         files: ^(AGENTS\.md|scripts/check_(agents_governance|adr_amendments)\.py)$
+        always_run: true
       - id: test-agents-governance
         name: test-agents-governance
         entry: python3 scripts/test_check_agents_governance.py
