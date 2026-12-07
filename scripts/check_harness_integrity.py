@@ -83,6 +83,11 @@ try:
 except ImportError:  # pragma: no cover - PyYAML is a declared hook dependency
     yaml = None
 
+try:
+    from frontmatter import split_frontmatter
+except ImportError:  # imported as ``scripts.<module>``
+    from scripts.frontmatter import split_frontmatter
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS_DIRECTORY = Path(".fullsend") / "harness"
 AGENT_DIRECTORY = Path(".fullsend") / "agents"
@@ -1639,20 +1644,21 @@ def parse_agent_frontmatter(content: str) -> tuple[dict | None, list[str]]:
     text between them is parsed as a YAML mapping. On any failure,
     ``frontmatter`` is ``None`` and ``diagnostics`` explains why.
     """
-    lines = content.splitlines()
-    if not lines or lines[0].strip() != "---":
+    split = split_frontmatter(content)
+    if split is None:
+        # Distinguish the two failure modes split_frontmatter reports only
+        # as None: an opening delimiter on the first line means the closing
+        # delimiter is missing; anything else means the block never opened.
+        lines = content.splitlines(keepends=True)
+        first_line = lines[0].rstrip("\n") if lines else ""
+        if re.fullmatch(r"---[ \t]*", first_line):
+            return None, ["missing closing YAML frontmatter delimiter ('---')"]
         return None, ["missing YAML frontmatter delimiter ('---') at start of file"]
-
-    end_index = next(
-        (i for i in range(1, len(lines)) if lines[i].strip() == "---"), None
-    )
-    if end_index is None:
-        return None, ["missing closing YAML frontmatter delimiter ('---')"]
 
     if yaml is None:
         return None, ["PyYAML is required to validate agent frontmatter"]
 
-    frontmatter_text = "\n".join(lines[1:end_index])
+    frontmatter_text, _body = split
     try:
         data = yaml.safe_load(frontmatter_text)
     except yaml.YAMLError as error:

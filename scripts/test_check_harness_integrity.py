@@ -1176,6 +1176,45 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
             f"Expected missing closing delimiter diagnostic, got: {diagnostics}",
         )
 
+    def test_indented_opening_delimiter_rejected(self) -> None:
+        """An indented opening '   ---' is rejected as missing frontmatter."""
+        path = self.write_agent(
+            "   ---\nname: x\ndescription: y\ntools: Read\n---\nbody\n"
+        )
+
+        diagnostics = checker.check_agent_frontmatter(
+            path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any("missing YAML frontmatter delimiter" in d for d in diagnostics),
+            f"Expected missing frontmatter diagnostic, got: {diagnostics}",
+        )
+
+    def test_indented_closing_delimiter_rejected(self) -> None:
+        """An indented closing '   ---' is rejected as a missing closing delimiter."""
+        path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read\n   ---\nbody\n"
+        )
+
+        diagnostics = checker.check_agent_frontmatter(
+            path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any("missing closing YAML frontmatter delimiter" in d for d in diagnostics),
+            f"Expected missing closing delimiter diagnostic, got: {diagnostics}",
+        )
+
+    def test_column_zero_delimiters_accepted(self) -> None:
+        """A valid agent file with column-0 delimiters passes."""
+        self.write_read_runtime_harness()
+        path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read\n---\nbody\n"
+        )
+
+        self.assertEqual(
+            [], checker.check_agent_frontmatter(path, harness_root=self.harness_dir)
+        )
+
     def test_missing_or_empty_tools_rejected(self) -> None:
         """Frontmatter missing 'tools' or with an empty list/string is rejected."""
         for frontmatter_body in (
@@ -1493,25 +1532,36 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
         )
 
     def test_pre_commit_hook_trigger_matches_agent_paths(self) -> None:
-        """The harness-integrity hook's files: pattern covers .fullsend/agents/*.md."""
-        config_path = checker.REPO_ROOT / ".pre-commit-config.yaml"
-        content = config_path.read_text(encoding="utf-8")
+        """The harness-integrity hook's files: pattern covers .fullsend/agents/*.md.
 
-        match = re.search(
-            r"id: harness-integrity\n(?:.*\n)*?\s*files: (?P<pattern>\S+)", content
-        )
-        self.assertIsNotNone(match, "Expected to find the harness-integrity hook")
-        pattern = match.group("pattern")
+        Both the local gate (.pre-commit-config.yaml) and the CI gate
+        (.github/pre-commit-ci.yaml) must trigger on agent definition files.
+        """
+        for config_name in (".pre-commit-config.yaml", ".github/pre-commit-ci.yaml"):
+            with self.subTest(config=config_name):
+                config_path = checker.REPO_ROOT / config_name
+                content = config_path.read_text(encoding="utf-8")
 
-        for sample in (
-            ".fullsend/agents/protobot-coordinator.md",
-            ".fullsend/agents/another-agent.md",
-        ):
-            with self.subTest(sample=sample):
-                self.assertIsNotNone(
-                    re.match(pattern, sample),
-                    f"Expected {sample!r} to match files: {pattern!r}",
+                match = re.search(
+                    r"id: harness-integrity\n(?:.*\n)*?\s*files: (?P<pattern>\S+)",
+                    content,
                 )
+                self.assertIsNotNone(
+                    match,
+                    f"Expected to find the harness-integrity hook in {config_name}",
+                )
+                pattern = match.group("pattern")
+
+                for sample in (
+                    ".fullsend/agents/protobot-coordinator.md",
+                    ".fullsend/agents/another-agent.md",
+                ):
+                    with self.subTest(sample=sample):
+                        self.assertIsNotNone(
+                            re.match(pattern, sample),
+                            f"Expected {sample!r} to match files: {pattern!r} "
+                            f"in {config_name}",
+                        )
 
 
 class HarnessLockCoverageTests(unittest.TestCase):
