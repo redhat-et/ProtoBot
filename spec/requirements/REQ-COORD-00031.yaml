@@ -2,10 +2,11 @@
 id: REQ-COORD-00031
 type: event-driven
 text: >-
-  When the coordinator verifies a human-approved exclusion, the coordinator
-  shall verify the linked review content, confirm that the author is human and
-  holds write, maintain, or admin permission, and treat an author's claim or
-  quoted approval alone as insufficient.
+  When trusted preflight verifies a human-approved exclusion, the coordinator
+  shall confirm that the linked review identifies the exact ask and the
+  exclusion, confirm that the author is human and holds write, maintain, or
+  admin permission, and treat the link, an author's claim, or quoted approval
+  alone as insufficient.
 applies_to:
   scopes:
     - coordinator

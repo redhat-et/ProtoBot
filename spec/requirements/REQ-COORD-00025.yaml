@@ -4,8 +4,8 @@ type: ubiquitous
 text: >-
   The coordinator shall exclude the coordinator status issue from triage,
   backlog, ready-to-code, assignment-active, and source or managed issue
-  closure, and ensure that a merged linked pull request does not close a source
-  or managed issue.
+  closure, and not treat a merged linked pull request as closing a source or
+  managed issue.
 applies_to:
   scopes:
     - coordinator

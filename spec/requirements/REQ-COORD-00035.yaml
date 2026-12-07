@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00035
+type: ubiquitous
+text: >-
+  The coordinator caller shall construct exactly one fixed matrix entry that
+  recovery cannot replace with arbitrary entries or roles, mint or receive no
+  App token, and receive no token through outputs or artifacts.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

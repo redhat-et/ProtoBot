@@ -3,8 +3,9 @@ id: REQ-COORD-00018
 type: ubiquitous
 text: >-
   The coordinator shall rewrite only managed implementation issues, preserve
-  active assignments, edit only unstarted issues, and account for every gap with
-  a queued, active, or dependency-blocked issue or report it unassigned.
+  active assignments, edit only the implementation content of unstarted issues,
+  and account for every gap with a queued, active, or dependency-blocked issue
+  or report it unassigned.
 applies_to:
   scopes:
     - coordinator

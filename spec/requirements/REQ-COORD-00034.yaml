@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00034
+type: event-driven
+text: >-
+  When the independent reviewer verifies each approved ask of a source issue as
+  adequately implemented on current main or covered by a verified human-approved
+  exclusion, the coordinator shall close the source issue.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

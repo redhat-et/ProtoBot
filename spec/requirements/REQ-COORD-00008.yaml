@@ -3,9 +3,9 @@ id: REQ-COORD-00008
 type: ubiquitous
 text: >-
   The coordinator shall keep authenticated GitHub access and GitHub tokens out
-  of the coordinator agent, its sandbox, artifacts, logs, and untrusted content,
-  and require the coordinator agent to base its judgments only on the staged
-  snapshot.
+  of the coordinator agent, its sandbox, artifacts, logs, untrusted content, and
+  the independently dispatched reviewer, and require the coordinator agent to
+  base its judgments only on the staged snapshot.
 applies_to:
   scopes:
     - coordinator

@@ -1,8 +1,8 @@
 ---
 id: REQ-COORD-00033
-type: unwanted-behavior
+type: state-driven
 text: >-
-  If a live run or open pull request exists for a managed issue, then the
+  While a live run or open pull request exists for a managed issue, the
   coordinator shall neither close the issue nor release assignment-active.
 applies_to:
   scopes:

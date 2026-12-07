@@ -1,0 +1,14 @@
+---
+id: REQ-COORD-00036
+type: event-driven
+text: >-
+  When trusted preflight runs, the coordinator shall verify, before inference,
+  that the triggering event is a main evidence workflow completion, a dispatched
+  coder run completion or failure, an unmerged close of a pull request linked to
+  a live assignment, a state change on an issue or pull request relevant to a
+  live assignment, or a manual workflow dispatch on main.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active
