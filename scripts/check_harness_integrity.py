@@ -37,6 +37,17 @@ is compared against the ``image:`` declared by the upstream
 ``policy:`` URL's ``#sha256=`` fragment is checked against the SHA-256 of
 the upstream ``policies/base.yaml`` at that tag.
 
+This module also validates every ``.fullsend/agents/*.md`` repository-owned
+agent definition (issue #748): each file must begin with YAML frontmatter
+declaring non-empty ``name``, ``description``, and ``tools`` keys, so a
+missing ``tools`` declaration can never silently fall back to the runtime's
+full default tool set. When a harness's top-level ``agent:`` field names the
+file and that harness declares ``privilege_levels.runtime: read``, ``tools``
+must omit ``bash`` and ``edit`` and contain only tools on the read-runtime
+allowlist (``read``, ``write``, ``grep``, ``find``, ``ls``); ``write`` alone
+is not a mutation tool here, it is the one capability a read-runtime agent
+needs to stage its structured output document.
+
 When a harness overlay does not set its own script fields, the inherited base
 script applies, but the harness's ``#sha256=`` fragment covers only the
 composed YAML, not that separate script file (issue #646). This module
@@ -72,8 +83,14 @@ try:
 except ImportError:  # pragma: no cover - PyYAML is a declared hook dependency
     yaml = None
 
+try:
+    from frontmatter import split_frontmatter
+except ImportError:  # imported as ``scripts.<module>``
+    from scripts.frontmatter import split_frontmatter
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS_DIRECTORY = Path(".fullsend") / "harness"
+AGENT_DIRECTORY = Path(".fullsend") / "agents"
 LOCK_FILE_PATH = Path(".fullsend") / "lock.yaml"
 # Base script fields a harness overlay can inherit from its pinned base
 # instead of setting locally. Mirrors the field names fullsend's own
@@ -174,6 +191,20 @@ _REQUIRED_STANDALONE_PRIVILEGE_LEVELS = {
     "runtime": "read",
     "post_script": "write",
 }
+_AGENT_FIELD_LINE = re.compile(r"^agent:[ \t]*(?P<rest>.*)$")
+_AGENT_FRONTMATTER_REQUIRED_KEYS = ("name", "description", "tools")
+# Mutation tools that a `privilege_levels.runtime: read` agent must never
+# declare (issue #748, revising the originally proposed blanket rule after
+# the coordinator agent's `tools: Read, Write` declaration showed a bare
+# "no mutation tools" rule rejects the write-only output capability a
+# read-runtime agent legitimately needs).
+_AGENT_READ_RUNTIME_DISALLOWED_TOOLS = frozenset({"bash", "edit"})
+# The complete set of tools a `privilege_levels.runtime: read` agent may
+# declare. `write` is allowed (not just omitted) so a read-runtime agent can
+# stage its single structured output document; nothing here grants
+# repository, issue, or pull request mutation, which only the trusted
+# post-script can perform.
+_AGENT_READ_RUNTIME_ALLOWED_TOOLS = frozenset({"read", "write", "grep", "find", "ls"})
 _REVIEW_PROTECTED_PATHS_KEY = "REVIEW_PROTECTED_PATHS"
 _REVIEW_PROTECTED_PATHS_LINE = re.compile(
     r"^[ \t]*REVIEW_PROTECTED_PATHS:[ \t]*(?P<rest>.*)$"
@@ -1583,6 +1614,222 @@ def check_standalone_privilege_levels(
     return []
 
 
+def _parse_agent_field(content: str) -> str | None:
+    """Return a harness file's top-level ``agent:`` scalar value, or None.
+
+    Only a column-0 ``agent:`` key counts: an indented key under a nested
+    mapping is not a top-level declaration.
+    """
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped == "---":
+            continue
+        match = _AGENT_FIELD_LINE.match(line)
+        if match is None:
+            continue
+        rest = match.group("rest").split("#", 1)[0].strip()
+        if not rest:
+            return None
+        if rest[0] in "\"'":
+            rest = rest.strip(rest[0])
+        return rest or None
+    return None
+
+
+def parse_agent_frontmatter(content: str) -> tuple[dict | None, list[str]]:
+    """Parse an agent definition's leading YAML frontmatter block.
+
+    Returns ``(frontmatter, diagnostics)``. The file must begin with a line
+    that is exactly ``---`` and contain a matching closing ``---`` line; the
+    text between them is parsed as a YAML mapping. On any failure,
+    ``frontmatter`` is ``None`` and ``diagnostics`` explains why.
+    """
+    split = split_frontmatter(content)
+    if split is None:
+        # Distinguish the two failure modes split_frontmatter reports only
+        # as None: an opening delimiter on the first line means the closing
+        # delimiter is missing; anything else means the block never opened.
+        lines = content.splitlines(keepends=True)
+        first_line = lines[0].rstrip("\n") if lines else ""
+        if re.fullmatch(r"---[ \t]*", first_line):
+            return None, ["missing closing YAML frontmatter delimiter ('---')"]
+        return None, ["missing YAML frontmatter delimiter ('---') at start of file"]
+
+    if yaml is None:
+        return None, ["PyYAML is required to validate agent frontmatter"]
+
+    frontmatter_text, _body = split
+    try:
+        data = yaml.safe_load(frontmatter_text)
+    except yaml.YAMLError as error:
+        return None, [f"cannot parse YAML frontmatter: {error}"]
+
+    if not isinstance(data, dict):
+        return None, ["YAML frontmatter must be a mapping"]
+    return data, []
+
+
+def _normalize_agent_tools(value: object) -> list[str] | None:
+    """Normalize a frontmatter ``tools`` value into a tool-name list.
+
+    Accepts a comma-separated string (e.g. ``"Read, Write"``) or a YAML list
+    of strings; returns lowercase tool names. Returns ``None`` when the
+    value's shape is neither, so a caller can distinguish "wrong shape" from
+    "empty".
+    """
+    if isinstance(value, str):
+        return [part.strip().lower() for part in value.split(",") if part.strip()]
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return [item.strip().lower() for item in value if item.strip()]
+    return None
+
+
+def _agent_runtime_privilege(
+    agent_path: Path,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> tuple[str | None, list[str]]:
+    """Return ``(runtime, diagnostics)`` for the harness naming this agent.
+
+    Returns ``(None, [])`` when no harness file's top-level ``agent:`` field
+    resolves to this agent file, or when the matching harness declares no
+    top-level ``privilege_levels`` (for example, a harness that inherits
+    privilege levels from a pinned ``base:``). When a matching harness's
+    ``privilege_levels`` block fails to parse, returns ``(None, diagnostics)``
+    so the error is surfaced rather than silently failing open.
+    """
+    try:
+        resolved_agent = agent_path.resolve()
+    except OSError:
+        return None, []
+
+    diagnostics: list[str] = []
+    matched_runtime: str | None = None
+
+    for harness_path in sorted(
+        (*harness_root.rglob("*.yaml"), *harness_root.rglob("*.yml"))
+    ):
+        try:
+            harness_content = harness_path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            continue
+        declared_agent = _parse_agent_field(harness_content)
+        if declared_agent is None:
+            continue
+        try:
+            candidate = (harness_root.parent / declared_agent).resolve()
+        except OSError:
+            continue
+        if candidate != resolved_agent:
+            continue
+        levels, parse_diagnostics = _parse_privilege_levels(harness_content)
+        if parse_diagnostics:
+            diagnostics.extend(
+                f"{_display_path(harness_path)}: {diag}" for diag in parse_diagnostics
+            )
+            continue
+        if levels is not None and (
+            not isinstance(levels, dict) or "__malformed__" in levels
+        ):
+            diagnostics.append(
+                f"{_display_path(harness_path)}: invalid privilege_levels mapping"
+            )
+            continue
+        if levels is None:
+            continue
+        runtime = levels.get("runtime")
+        if runtime:
+            matched_runtime = runtime
+            break
+
+    return matched_runtime, diagnostics
+
+
+def check_agent_frontmatter(
+    path: Path,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> list[str]:
+    """Validate one ``.fullsend/agents/*.md`` file's YAML frontmatter.
+
+    Requires valid frontmatter declaring non-empty ``name``, ``description``,
+    and ``tools`` keys, with ``tools`` an explicit non-empty string or list
+    (never silently defaulting to the runtime's full tool set). When the
+    harness naming this agent declares ``privilege_levels.runtime: read``,
+    ``tools`` must omit ``bash`` and ``edit`` and contain only tools on the
+    read-runtime allowlist (``read``, ``write``, ``grep``, ``find``, ``ls``).
+    """
+    display_path = _display_path(path)
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        return [f"{display_path}: cannot read agent file ({type(error).__name__})"]
+
+    frontmatter, diagnostics = parse_agent_frontmatter(content)
+    if diagnostics:
+        return [f"{display_path}: {diag}" for diag in diagnostics]
+
+    missing_keys = [
+        key for key in _AGENT_FRONTMATTER_REQUIRED_KEYS if not frontmatter.get(key)
+    ]
+    if missing_keys:
+        return [
+            f"{display_path}: frontmatter missing required key(s): "
+            + ", ".join(missing_keys)
+        ]
+
+    tools = _normalize_agent_tools(frontmatter["tools"])
+    if not tools:
+        return [
+            (
+                f"{display_path}: frontmatter 'tools' must be a non-empty string "
+                "or list of tool names"
+            )
+        ]
+
+    result: list[str] = []
+    runtime, privilege_diagnostics = _agent_runtime_privilege(
+        path, harness_root=harness_root
+    )
+    result.extend(privilege_diagnostics)
+    if runtime == "read":
+        disallowed = sorted(set(tools) & _AGENT_READ_RUNTIME_DISALLOWED_TOOLS)
+        if disallowed:
+            result.append(
+                f"{display_path}: tools declares mutation tool(s) "
+                + ", ".join(disallowed)
+                + " not permitted under privilege_levels.runtime: read"
+            )
+        unknown = sorted(
+            set(tools)
+            - _AGENT_READ_RUNTIME_ALLOWED_TOOLS
+            - _AGENT_READ_RUNTIME_DISALLOWED_TOOLS
+        )
+        if unknown:
+            allowed = ", ".join(sorted(_AGENT_READ_RUNTIME_ALLOWED_TOOLS))
+            result.append(
+                f"{display_path}: tools declares unrecognized tool(s) "
+                + ", ".join(unknown)
+                + f" not on the read-runtime allowlist ({allowed})"
+            )
+    return result
+
+
+def discover_agent_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Return Markdown agent definition files inside the configured agent directory."""
+    directory = repo_root / AGENT_DIRECTORY
+    return sorted(directory.glob("*.md"))
+
+
+def check_agent_files(
+    files: Iterable[Path],
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> list[str]:
+    """Validate each agent definition file and collect all diagnostics."""
+    diagnostics: list[str] = []
+    for path in sorted(files):
+        diagnostics.extend(check_agent_frontmatter(path, harness_root=harness_root))
+    return diagnostics
+
+
 def _fetch_pinned_content(
     fetch_url: str, display_path: str, *, url_label: str = "pinned base URL"
 ) -> tuple[bytes | None, list[str]]:
@@ -2389,6 +2636,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     diagnostics.extend(check_branch_sync_pin(REPO_ROOT, online=online))
     diagnostics.extend(check_standalone_sandbox_pin(REPO_ROOT, online=online))
+
+    agent_files = discover_agent_files(REPO_ROOT)
+    diagnostics.extend(
+        check_agent_files(agent_files, harness_root=REPO_ROOT / HARNESS_DIRECTORY)
+    )
     if diagnostics:
         for diagnostic in diagnostics:
             print(f"ERROR: {diagnostic}", file=sys.stderr)
@@ -2396,6 +2648,8 @@ def main(argv: list[str] | None = None) -> int:
 
     validation_mode = "online integrity" if online else "offline structure"
     print(f"Validated {len(files)} harness file(s) ({validation_mode}).")
+    if agent_files:
+        print(f"Validated {len(agent_files)} agent definition file(s).")
     return 0
 
 
