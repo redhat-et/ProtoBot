@@ -101,6 +101,9 @@ replacement decision; removal step R6 retires the superseded V1
 architecture documents under `docs/architecture/`.
 ```
 
+Under the affected-files convention, this amendment states that it
+changes only this record.
+
 ## What stays unauthorized
 
 - Deleting or renaming an accepted or superseded ADR, including when a
