@@ -255,9 +255,10 @@ leaves an implementation detail open, are documented here rather than in
   pre/post scripts) must exist and match it, or the run fails closed. See
   `scripts/verify_harness_digest.py` for the digest format.
 - **Triggering-event allowlisting** (docs/architecture.md lines ~938-939) is
-  explicitly out of scope: the native caller that would carry the original
-  GitHub event through the fixed `workflow_dispatch` matrix entry does not
-  exist yet (#371), so there is no env var contract to validate against.
+  explicitly out of scope: the native caller (#371) now exists, but its
+  fixed `workflow_dispatch` matrix entry carries only the status issue, not
+  the original GitHub event, so there is still no env var contract to
+  validate against.
 - **Staged-state digest and early exit.** The script computes a digest over
   the material parts of the staged snapshot (not the snapshot's own
   generation timestamp) and looks for a marker comment,
@@ -566,11 +567,26 @@ Store the issue number in the repository variable
 (see "Coordinator preflight" above) and
 `scripts/post-protobot-coordinator.sh` read and enforce it live against the
 GitHub API, failing closed when it is missing, malformed, or does not resolve
-to an open issue in this repository; nothing else reads the repository
-variable yet. The status issue guard reads the same name only from the runner
-environment (see "Status issue guard"). The caller (#371) will also read it
-and pass `status_number` in the dispatch payload. Do not hard-code the number
-in workflows or scripts.
+to an open issue in this repository. The status issue guard reads the same
+name only from the runner environment (see "Status issue guard"). The native
+caller (`.github/workflows/protobot-coordinator.yaml`) also reads it, requires
+an open issue in this repository, and passes `status_number` and
+`event_payload.issue.number` in the dispatch payload. The harness maps the
+runner's `ISSUE_NUMBER` export to `FULLSEND_COORDINATOR_STATUS_ISSUE` under
+`env.runner`, so the scripts read the number the caller validated. Do not
+hard-code the number in workflows or scripts.
+
+### Native caller rollout
+
+The caller runs nothing unless the repository variable
+`PROTOBOT_COORDINATOR_ENABLED` is `true`, so enabling the coordinator is a
+deliberate step taken for the smoke test. The caller triggers on completion
+of `CI Workflow` on main and of the `fullsend` shim (which covers coder runs
+and unmerged pull request closes), on closed or reopened issues, on
+`assignment-active`, `ready-to-code`, and `needs-replan` label changes, and
+on manual `workflow_dispatch` on main. It has no pull request trigger. Runs
+are serialized in one non-cancelling group, so a burst of events queues
+instead of cancelling a run.
 
 ### Exclusions
 

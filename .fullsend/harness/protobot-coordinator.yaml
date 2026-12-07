@@ -53,3 +53,15 @@ policy: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/policies/b
 image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:bbad1fb38a2345a232bf49b6edb24ac63c4210780ea63ea89f820ba328e0dea4
 providers:
   - vertex-ai
+
+# The pre- and post-scripts read the coordinator status issue number from
+# FULLSEND_COORDINATOR_STATUS_ISSUE and fail closed when it is unset.
+# Nothing else delivers a repository variable to host-side scripts, so map
+# it from ISSUE_NUMBER, which the Fullsend runner exports from the matrix
+# entry's `event_payload.issue.number`. The native caller
+# (.github/workflows/protobot-coordinator.yaml) sets that field from the
+# repository variable of the same name after validating the issue, so the
+# scripts see the value the caller validated.
+env:
+  runner:
+    FULLSEND_COORDINATOR_STATUS_ISSUE: "${ISSUE_NUMBER}"
