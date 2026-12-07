@@ -655,6 +655,13 @@ class MainCheckParityTests(unittest.TestCase):
         )
         paths_patcher.start()
         self.addCleanup(paths_patcher.stop)
+        # Trigger comparison is not most of these tests' focus: both
+        # configurations load empty by default, so no hook ID is ever
+        # shared and nothing can mismatch. Tests exercising the trigger
+        # comparison itself override this with their own patch.
+        load_patcher = patch.object(checker, "_load_config", return_value={})
+        load_patcher.start()
+        self.addCleanup(load_patcher.stop)
 
     def _validate_call(self, path: Path) -> call:
         return call(
@@ -663,22 +670,33 @@ class MainCheckParityTests(unittest.TestCase):
             check=False,
         )
 
+    def _config(self, hooks: dict[str, dict[str, str]]) -> dict[str, object]:
+        """Build a minimal one-repo configuration from ``id -> {files, exclude}``."""
+        return {
+            "repos": [
+                {
+                    "repo": "local",
+                    "hooks": [
+                        {"id": hook_id, **fields} for hook_id, fields in hooks.items()
+                    ],
+                }
+            ]
+        }
+
     _PARITY_SUCCESS_LINE = (
         "PARITY CHECK PASSED: .pre-commit-config.yaml, "
         ".github/pre-commit-ci.yaml valid.\n"
     )
 
-    def test_check_parity_validates_each_configuration_without_reading_one(
+    def test_check_parity_validates_each_configuration_then_reads_both(
         self,
     ) -> None:
         # --check-parity validates the configurations through
-        # pre-commit itself; the wrapper reads none of them, so the
-        # offline path needs no PyYAML.
-        def _fail_if_called(path: Path) -> None:
-            self.fail("--check-parity must not read a configuration")
-
+        # pre-commit first; once both validate, it loads each
+        # configuration (_load_each_config) to compare shared hooks'
+        # files/exclude triggers.
         with (
-            patch.object(checker, "_load_config", side_effect=_fail_if_called),
+            patch.object(checker, "_load_config", return_value={}) as mock_load,
             patch("subprocess.run") as mock_run,
         ):
             mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
@@ -693,9 +711,26 @@ class MainCheckParityTests(unittest.TestCase):
             ],
             mock_run.call_args_list,
         )
+        self.assertEqual(
+            [call(checker.CONFIG_PATH), call(checker.CI_CONFIG_PATH)],
+            mock_load.call_args_list,
+        )
         # The success line names both configuration paths, claims
         # validity alone, and makes no cache claim.
         self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
+    def test_validate_config_failure_skips_trigger_comparison(self) -> None:
+        # A configuration that fails pre-commit's own validation never
+        # reaches trigger comparison; there is no point parsing a
+        # configuration pre-commit itself rejects.
+        with (
+            patch.object(checker, "_load_config") as mock_load,
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=1)
+            rc = checker.main(["--check-parity"])
+        self.assertEqual(1, rc)
+        mock_load.assert_not_called()
 
     def test_online_does_not_change_the_parity_output(self) -> None:
         # --online allows network access and zizmor's online audits;
@@ -713,6 +748,108 @@ class MainCheckParityTests(unittest.TestCase):
             ],
             mock_run.call_args_list,
         )
+        self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
+    def test_check_parity_detects_hook_files_mismatch(self) -> None:
+        # A shared hook's files: pattern diverges between the gate and
+        # CI configurations: parity fails and the mismatch is named.
+        gate_config = self._config({"my-hook": {"files": r"\.py$"}})
+        ci_config = self._config({"my-hook": {"files": r"\.go$"}})
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(1, rc)
+        message = buf.getvalue()
+        self.assertIn("PARITY CHECK FAILED", message)
+        self.assertIn("'my-hook'", message)
+        self.assertIn("files mismatch", message)
+        self.assertIn(r"\.py$", message)
+        self.assertIn(r"\.go$", message)
+
+    def test_check_parity_detects_hook_exclude_mismatch(self) -> None:
+        # A shared hook's exclude: pattern diverges between the gate
+        # and CI configurations: parity fails and the mismatch is
+        # named.
+        gate_config = self._config({"my-hook": {"exclude": r"^vendor/"}})
+        ci_config = self._config({"my-hook": {"exclude": r"^third_party/"}})
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(1, rc)
+        message = buf.getvalue()
+        self.assertIn("PARITY CHECK FAILED", message)
+        self.assertIn("'my-hook'", message)
+        self.assertIn("exclude mismatch", message)
+        self.assertIn("^vendor/", message)
+        self.assertIn("^third_party/", message)
+
+    def test_check_parity_passes_with_identical_triggers(self) -> None:
+        # Identical files/exclude triggers for a shared hook, and a
+        # hook present in only one configuration, both pass cleanly.
+        gate_config = self._config(
+            {
+                "shared-hook": {"files": r"\.py$", "exclude": r"^vendor/"},
+                "gate-only-hook": {"files": r"\.sh$"},
+            }
+        )
+        ci_config = self._config(
+            {
+                "shared-hook": {"files": r"\.py$", "exclude": r"^vendor/"},
+                "ci-only-hook": {"files": r"\.go$"},
+            }
+        )
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(0, rc)
+        self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
+    def test_check_parity_treats_an_omitted_trigger_as_empty(self) -> None:
+        # An omitted files:/exclude: key and an explicit empty string
+        # are pre-commit-equivalent (match everything); they must not
+        # be reported as a mismatch.
+        gate_config = self._config({"shared-hook": {}})
+        ci_config = self._config({"shared-hook": {"files": "", "exclude": ""}})
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(0, rc)
         self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
 
     def test_missing_pre_commit_binary_fails_with_the_pinned_version(self) -> None:
