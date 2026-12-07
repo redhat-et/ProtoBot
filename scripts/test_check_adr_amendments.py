@@ -1199,12 +1199,36 @@ Prose text without accepted risks section.
             [], checker._check_accepted_risk_count_parity("x.md", content_nobody)
         )
 
+        mismatch_content = self._MATCHING.replace(
+            "- **Risk two.** text",
+            "- **Risk two.** text\n- **Risk three.** text",
+        )
+        mismatch_nobody = mismatch_content.replace(
+            "The maintainer accepted the two recorded risks.",
+            "Nobody has accepted the two recorded risks.",
+        )
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", mismatch_nobody)
+        )
+
+        mismatch_no_one = mismatch_content.replace(
+            "The maintainer accepted the two recorded risks.",
+            "No one has accepted the two recorded risks.",
+        )
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", mismatch_no_one)
+        )
+
     def test_negated_preamble_with_adverb_does_not_trigger_parity_check(self) -> None:
         """Negated preambles with intervening adverbs skip the parity check."""
         test_phrases = (
             "The maintainer has not yet accepted the two recorded risks.",
             "The maintainer has not formally accepted the two recorded risks.",
             "Nobody formally accepted the two recorded risks.",
+            "Nobody formally has accepted the two recorded risks.",
+            "Nobody has formally accepted the two recorded risks.",
+            "No one has yet accepted the two recorded risks.",
+            "Nobody had accepted the two recorded risks.",
             "The maintainer hasn't yet accepted the two recorded risks.",
         )
         mismatch_content = self._MATCHING.replace(
