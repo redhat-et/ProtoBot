@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/check_markdown_atx_headings.py."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+if __package__:
+    from scripts import check_markdown_atx_headings as checker
+else:
+    import check_markdown_atx_headings as checker
+
+
+class FindViolationsNegativeTests(unittest.TestCase):
+    """Lines that must be flagged as MD018 violations."""
+
+    def test_bare_issue_number_at_column_one(self) -> None:
+        text = "some text\n#687 amendment above\nmore text\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(2, "#687 amendment above")], violations)
+
+    def test_bare_issue_number_indented_one_to_three_spaces(self) -> None:
+        for indent in (" ", "  ", "   "):
+            with self.subTest(indent=indent):
+                text = f"{indent}#380's text\n"
+                violations = checker.find_violations(text)
+                self.assertEqual([(1, f"{indent}#380's text")], violations)
+
+    def test_hash_word_missing_space(self) -> None:
+        text = "#hashtag\n"
+        self.assertEqual([(1, "#hashtag")], checker.find_violations(text))
+
+    def test_multiple_violations_are_all_reported(self) -> None:
+        text = "#687\ngood line\n#380's\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(1, "#687"), (3, "#380's")], violations)
+
+
+class FindViolationsPositiveTests(unittest.TestCase):
+    """Lines that must NOT be flagged."""
+
+    def test_valid_atx_heading(self) -> None:
+        self.assertEqual([], checker.find_violations("# Heading\n"))
+
+    def test_valid_atx_subheading(self) -> None:
+        self.assertEqual([], checker.find_violations("## Subheading\n"))
+
+    def test_closed_atx_heading(self) -> None:
+        self.assertEqual([], checker.find_violations("# Heading #\n"))
+
+    def test_backticked_issue_reference_at_line_start(self) -> None:
+        self.assertEqual([], checker.find_violations("`#687` was fixed\n"))
+
+    def test_bare_hash_inside_backtick_fence_is_ignored(self) -> None:
+        text = "```\n#687 example\n```\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_bare_hash_inside_tilde_fence_is_ignored(self) -> None:
+        text = "~~~\n#687 example\n~~~\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_bare_hash_inside_indented_code_block_is_ignored(self) -> None:
+        # Four or more leading spaces is an indented code block, not a
+        # candidate ATX heading, so the column-1..3 pattern does not match.
+        self.assertEqual([], checker.find_violations("    #687 example\n"))
+
+    def test_non_hash_line_is_ignored(self) -> None:
+        self.assertEqual([], checker.find_violations("plain text\n"))
+
+    def test_empty_line_is_ignored(self) -> None:
+        self.assertEqual([], checker.find_violations("\n"))
+
+    def test_hash_followed_by_end_of_line_is_ignored(self) -> None:
+        self.assertEqual([], checker.find_violations("#\n"))
+
+
+class CheckTests(unittest.TestCase):
+    def test_check_reports_violation_and_returns_1(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            md_path = Path(tmp) / "bad.md"
+            md_path.write_text("#687 bad line\n", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()) as captured_err:
+                exit_code = checker.check([str(md_path)])
+            self.assertEqual(1, exit_code)
+            self.assertIn("MD018", captured_err.getvalue())
+            self.assertIn("#687", captured_err.getvalue())
+
+    def test_check_passes_clean_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            md_path = Path(tmp) / "good.md"
+            md_path.write_text("# Heading\n\nSome text.\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                exit_code = checker.check([str(md_path)])
+            self.assertEqual(0, exit_code)
+
+    def test_check_ignores_non_markdown_files(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            exit_code = checker.check(["dummy_file.txt"])
+        self.assertEqual(0, exit_code)
+
+    def test_check_with_no_files_reports_ok(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as captured_out:
+            exit_code = checker.check(["dummy_file.txt"])
+        self.assertEqual(0, exit_code)
+        self.assertIn("No Markdown files to check.", captured_out.getvalue())
+
+    def test_check_reports_unreadable_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_path = Path(tmp) / "missing.md"
+            with contextlib.redirect_stderr(io.StringIO()) as captured_err:
+                exit_code = checker.check([str(missing_path)])
+            self.assertEqual(1, exit_code)
+            self.assertIn("cannot read file", captured_err.getvalue())
+
+
+class MainTests(unittest.TestCase):
+    def test_help_exits_zero(self) -> None:
+        with (
+            self.assertRaises(SystemExit) as raised,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            checker.main(["--help"])
+        self.assertEqual(0, raised.exception.code)
+
+    def test_positional_file_arguments_are_accepted(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            exit_code = checker.main(["dummy_file.txt"])
+        self.assertEqual(0, exit_code)
+
+    def test_unknown_flag_is_rejected(self) -> None:
+        with (
+            self.assertRaises(SystemExit) as raised,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            checker.main(["--bogus-flag"])
+        self.assertEqual(2, raised.exception.code)
+
+
+if __name__ == "__main__":
+    unittest.main()

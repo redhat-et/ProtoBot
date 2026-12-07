@@ -80,7 +80,7 @@ This contract does not:
 - implement the concrete Fullsend/OpenShell adapter, runtime pinning,
   or live Fullsend execution (#172);
 - own corpus fixtures or the Job Site conformance runner (#217,
-  #219); or
+  `#219`); or
 - replace Projection export, PatchBundle v1 validation, or private
   Integration Git writes from #78.
 
