@@ -47,15 +47,30 @@ set -euo pipefail
 if [ -n "${FAKE_GH_LOG:-}" ]; then
   {
     printf '%s\n' "$*"
+    prev=""
     for arg in "$@"; do
-      case "${arg}" in
-        *=@*)
-          file="${arg#*=@}"
-          echo "--- file: ${file} ---"
-          cat "${file}" 2>/dev/null || true
-          echo "--- end file ---"
+      is_field=0
+      case "${prev}" in
+        -F|--field)
+          is_field=1
           ;;
       esac
+      case "${arg}" in
+        -F*|--field=*)
+          is_field=1
+          ;;
+      esac
+      if [ "${is_field}" -eq 1 ]; then
+        case "${arg}" in
+          *=@*)
+            file="${arg#*=@}"
+            echo "--- file: ${file} ---"
+            cat "${file}" 2>/dev/null || true
+            echo "--- end file ---"
+            ;;
+        esac
+      fi
+      prev="${arg}"
     done
   } >> "${FAKE_GH_LOG}"
 fi
@@ -84,6 +99,11 @@ while [ $# -gt 0 ]; do
 done
 path="${1:-}"
 shift || true
+
+if [ -n "${FAKE_GH_ADVERSARIAL_ERR:-}" ]; then
+  printf '%b\n' "${FAKE_GH_ADVERSARIAL_ERR}" >&2
+  exit 1
+fi
 
 case "${path}" in
   repos/*/commits/main)
@@ -1001,6 +1021,42 @@ class CoordinatorPostScriptTests(unittest.TestCase):
         self.assertNotIn(f"PATCH repos/{REPO_SLUG}/issues/42 ", log)
         self.assertNotIn(f"repos/{REPO_SLUG}/issues/42/labels", log)
         self.assertIn("Deferring closure of #42", result.stdout)
+
+    def test_body_payload_contains_file_content_not_literal_path(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "Cover REQ-API-00009",
+                    "requirements": ["REQ-API-00009"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "grounded",
+                }
+            ]
+        )
+        self._write_proposal(proposal)
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertIn("-F body=@", log)
+        self.assertNotIn("-f body=@", log)
+        self.assertIn("REQ-API-00009", log)
+        self.assertIn("protobot-coordinator:state-digest", log)
+
+    def test_log_error_sanitizes_ansi_escapes_and_workflow_commands(self) -> None:
+        adversarial_err = (
+            r"\x1b[31mSimulated Error\x1b[0m\n::error::injected workflow command"
+        )
+        result = self._run(FAKE_GH_ADVERSARIAL_ERR=adversarial_err)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("\x1b", result.stderr)
+        self.assertNotIn("\n::error::", result.stderr)
+        lines = [line.strip() for line in result.stderr.splitlines()]
+        self.assertFalse(any(line.startswith("::error::injected") for line in lines))
+        self.assertIn("Simulated Error", result.stderr)
 
 
 if __name__ == "__main__":

@@ -333,6 +333,26 @@ class CheckPreconditionsTests(unittest.TestCase):
             any("is a pull request, not a managed issue" in e for e in errors)
         )
 
+    def test_relabel_rejects_issue_not_in_snapshot(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "relabel",
+                    "issue": 9999,
+                    "coordination_label": "needs-replan",
+                    "rationale": "r",
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, _snapshot(), STATUS_ISSUE)
+        self.assertTrue(
+            any(
+                "managed_issue_proposals[0].issue: #9999 is not an existing open issue"
+                in e
+                for e in errors
+            )
+        )
+
     def test_supersede_rejects_pull_request(self) -> None:
         proposal = _valid_proposal(
             managed_issue_proposals=[
@@ -477,6 +497,81 @@ class CheckPreconditionsTests(unittest.TestCase):
         errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
         self.assertTrue(
             any("is a pull request, not a managed issue" in e for e in errors)
+        )
+
+    def test_reviewer_routing_link_rejects_target_not_in_snapshot(self) -> None:
+        proposal = _valid_proposal(
+            reviewer_routing=[
+                {
+                    "token": "review-intent-gap",
+                    "pull_request": 1,
+                    "review_comment_url": "https://example/1",
+                    "source_issue_action": "link",
+                    "linked_source_issue": 8888,
+                    "summary": "gap",
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, _snapshot(), STATUS_ISSUE)
+        self.assertTrue(
+            any(
+                "reviewer_routing[0].linked_source_issue: #8888 is not an existing open issue"
+                in e
+                for e in errors
+            )
+        )
+
+    def test_reviewer_routing_bad_plan_rejects_target_not_in_snapshot(self) -> None:
+        proposal = _valid_proposal(
+            reviewer_routing=[
+                {
+                    "token": "review-bad-plan",
+                    "pull_request": 1,
+                    "review_comment_url": "https://example/1",
+                    "managed_issue": 7777,
+                    "replan_summary": "bad plan",
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, _snapshot(), STATUS_ISSUE)
+        self.assertTrue(
+            any(
+                "reviewer_routing[0].managed_issue: #7777 is not an existing open issue"
+                in e
+                for e in errors
+            )
+        )
+
+    def test_reviewer_routing_bad_plan_rejects_pull_request(self) -> None:
+        proposal = _valid_proposal(
+            reviewer_routing=[
+                {
+                    "token": "review-bad-plan",
+                    "pull_request": 1,
+                    "review_comment_url": "https://example/1",
+                    "managed_issue": 42,
+                    "replan_summary": "bad plan",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "pr",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": True,
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any(
+                "reviewer_routing[0].managed_issue: #42 is a pull request, not a managed issue"
+                in e
+                for e in errors
+            )
         )
 
     def test_split_requires_existing_open_issue(self) -> None:
@@ -894,7 +989,18 @@ class BuildPlanTests(unittest.TestCase):
                 }
             ]
         )
-        plan = mutations.build_plan(proposal, _snapshot(), STATUS_ISSUE)
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ]
+        )
+        plan = mutations.build_plan(proposal, snapshot, STATUS_ISSUE)
         self.assertEqual(len(plan["issue_mutations"]), 1)
         op = plan["issue_mutations"][0]
         self.assertEqual(op["op"], "relabel_issue")
@@ -1160,7 +1266,18 @@ class BuildPlanTests(unittest.TestCase):
                 }
             ]
         )
-        plan = mutations.build_plan(proposal, _snapshot(), STATUS_ISSUE)
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 99,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ]
+        )
+        plan = mutations.build_plan(proposal, snapshot, STATUS_ISSUE)
         op = plan["issue_mutations"][0]
         self.assertEqual(op["op"], "add_comment")
         self.assertEqual(op["issue"], 99)
@@ -1180,7 +1297,18 @@ class BuildPlanTests(unittest.TestCase):
                 }
             ]
         )
-        plan = mutations.build_plan(proposal, _snapshot(), STATUS_ISSUE)
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ]
+        )
+        plan = mutations.build_plan(proposal, snapshot, STATUS_ISSUE)
         self.assertEqual(plan["issue_mutations"], [])
 
     def test_build_plan_raises_on_precondition_failure(self) -> None:
@@ -1254,7 +1382,8 @@ class RenderTests(unittest.TestCase):
             MAIN_SHA, "https://example/evidence", ["https://example/review"], "because"
         )
         self.assertIn(MAIN_SHA, comment)
-        self.assertIn("https://example/evidence", comment)
+        self.assertIn("Commit checks: https://example/evidence", comment)
+        self.assertNotIn("Evidence report:", comment)
         self.assertIn("https://example/review", comment)
         self.assertIn("because", comment)
 

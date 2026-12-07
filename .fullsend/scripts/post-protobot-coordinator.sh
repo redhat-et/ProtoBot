@@ -35,7 +35,7 @@
 #      instead of closing on any mismatch (docs/architecture.md,
 #      "Completion and closure": "Recheck HEAD before each issue closure,
 #      not just once per batch"), and posts a closure comment recording the
-#      evaluated commit, the evidence report link, and any reviewer
+#      evaluated commit, the commit checks link, and any reviewer
 #      adequacy links.
 #   6. Posts one status-issue summary comment carrying the
 #      `<!-- protobot-coordinator:state-digest:sha256:<hex> -->` marker the
@@ -144,12 +144,13 @@ if ! [[ "${status_issue_raw}" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
+status_err_file="$(mktemp -p "${work_dir}")"
 set +e
-status_issue_json="$(gh api "repos/${repo}/issues/${status_issue_raw}" 2>&1)"
+status_issue_json="$(gh api "repos/${repo}/issues/${status_issue_raw}" 2>"${status_err_file}")"
 status_api_status=$?
 set -e
 if [ "${status_api_status}" -ne 0 ]; then
-  log_error "FULLSEND_COORDINATOR_STATUS_ISSUE (#${status_issue_raw}) does not resolve in ${repo}: ${status_issue_json}"
+  log_error "FULLSEND_COORDINATOR_STATUS_ISSUE (#${status_issue_raw}) does not resolve in ${repo}: $(cat "${status_err_file}")"
   exit 1
 fi
 if echo "${status_issue_json}" | jq -e 'has("pull_request")' >/dev/null; then
@@ -253,7 +254,7 @@ while IFS= read -r item; do
     title="$(echo "${item}" | jq -r '.title')"
     body_file="$(mktemp -p "${work_dir}")"
     echo "${item}" | jq -r '.body' >"${body_file}"
-    args=(-f "title=${title}" -f "body=@${body_file}")
+    args=(-f "title=${title}" -F "body=@${body_file}")
     while IFS= read -r label; do
       [ -n "${label}" ] || continue
       args+=(-f "labels[]=${label}")
@@ -265,33 +266,19 @@ while IFS= read -r item; do
     issue="$(echo "${item}" | jq -r '.issue')"
     body_file="$(mktemp -p "${work_dir}")"
     echo "${item}" | jq -r '.body' >"${body_file}"
-    gh_issue_api PATCH "repos/${repo}/issues/${issue}" -f "body=@${body_file}" >/dev/null
+    gh_issue_api PATCH "repos/${repo}/issues/${issue}" -F "body=@${body_file}" >/dev/null
     set_coordination_label "${issue}" "$(echo "${item}" | jq -r '.set_coordination_label')"
     log_info "Updated issue #${issue}"
     ;;
   relabel_issue)
     issue="$(echo "${item}" | jq -r '.issue')"
     label="$(echo "${item}" | jq -r '.set_coordination_label')"
-    if [ "${label}" = "superseded" ]; then
-      replacements_ok=1
-      while IFS= read -r replacement; do
-        [ -n "${replacement}" ] || continue
-        if ! gh api "repos/${repo}/issues/${replacement}" >/dev/null 2>&1; then
-          log_error "Replacement issue #${replacement} for #${issue} does not exist; skipping relabel to superseded"
-          replacements_ok=0
-          break
-        fi
-      done < <(echo "${item}" | jq -r '.replacement_issues[]? // empty')
-      if [ "${replacements_ok}" -ne 1 ]; then
-        continue
-      fi
-    fi
     set_coordination_label "${issue}" "${label}"
     comment="$(echo "${item}" | jq -r '.comment // empty')"
     if [ -n "${comment}" ]; then
       comment_file="$(mktemp -p "${work_dir}")"
       echo "${comment}" >"${comment_file}"
-      gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -f "body=@${comment_file}" >/dev/null
+      gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -F "body=@${comment_file}" >/dev/null
     fi
     log_info "Relabeled issue #${issue}"
     ;;
@@ -299,7 +286,7 @@ while IFS= read -r item; do
     issue="$(echo "${item}" | jq -r '.issue')"
     body_file="$(mktemp -p "${work_dir}")"
     echo "${item}" | jq -r '.body' >"${body_file}"
-    gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -f "body=@${body_file}" >/dev/null
+    gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -F "body=@${body_file}" >/dev/null
     log_info "Commented on issue #${issue}"
     ;;
   *)
@@ -322,7 +309,6 @@ api_errors=()
 
 while IFS= read -r candidate; do
   issue="$(echo "${candidate}" | jq -r '.issue')"
-  reason="$(echo "${candidate}" | jq -r '.reason')"
   rationale="$(echo "${candidate}" | jq -r '.rationale')"
 
   # 1. Live main-HEAD recheck before each candidate closure.
@@ -432,7 +418,7 @@ while IFS= read -r candidate; do
     --evidence-link "${evidence_link}" \
     "${reviewer_link_args[@]+"${reviewer_link_args[@]}"}" \
     --rationale "${rationale}" >"${closure_comment_file}"
-  gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -f "body=@${closure_comment_file}" >/dev/null
+  gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -F "body=@${closure_comment_file}" >/dev/null
   set_coordination_label "${issue}" "superseded"
   gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/assignment-active" >/dev/null 2>&1 || true
   gh_issue_api PATCH "repos/${repo}/issues/${issue}" -f state=closed -f state_reason=not_planned >/dev/null
@@ -458,5 +444,5 @@ python3 "${target_repo}/scripts/coordinator_mutations.py" status-comment \
   --applied "${applied_json}" \
   --state-digest "${state_digest}" \
   --api-errors-file "${api_errors_file}" >"${status_comment_file}"
-gh_issue_api POST "repos/${repo}/issues/${status_issue_raw}/comments" -f "body=@${status_comment_file}" >/dev/null
+gh_issue_api POST "repos/${repo}/issues/${status_issue_raw}/comments" -F "body=@${status_comment_file}" >/dev/null
 log_info "Posted coordinator run summary to status issue #${status_issue_raw}"

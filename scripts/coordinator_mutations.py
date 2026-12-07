@@ -228,7 +228,12 @@ def check_preconditions(
             )
             if linked is not None:
                 issue = _issue_by_number(open_issues, linked)
-                if issue is not None and issue.get("pull_request"):
+                if issue is None:
+                    errors.append(
+                        f"reviewer_routing[{index}].linked_source_issue: "
+                        f"#{linked} is not an existing open issue"
+                    )
+                elif issue.get("pull_request"):
                     errors.append(
                         f"reviewer_routing[{index}].linked_source_issue: "
                         f"#{linked} is a pull request, not a managed issue"
@@ -238,7 +243,12 @@ def check_preconditions(
             _reject_status_issue(managed, f"reviewer_routing[{index}].managed_issue")
             if managed is not None:
                 issue = _issue_by_number(open_issues, managed)
-                if issue is not None and issue.get("pull_request"):
+                if issue is None:
+                    errors.append(
+                        f"reviewer_routing[{index}].managed_issue: "
+                        f"#{managed} is not an existing open issue"
+                    )
+                elif issue.get("pull_request"):
                     errors.append(
                         f"reviewer_routing[{index}].managed_issue: "
                         f"#{managed} is a pull request, not a managed issue"
@@ -299,7 +309,7 @@ def check_preconditions(
 
         # Every existing-issue target must actually exist in the staged
         # snapshot and must be a managed issue, not a pull request.
-        if action in ("update", "split", "combine", "supersede"):
+        if action in ("update", "relabel", "split", "combine", "supersede"):
             for number in target_numbers:
                 issue = _issue_by_number(open_issues, number)
                 if issue is None:
@@ -307,13 +317,6 @@ def check_preconditions(
                         f"{where}.issue: #{number} is not an existing open issue"
                     )
                 elif issue.get("pull_request"):
-                    errors.append(
-                        f"{where}.issue: #{number} is a pull request, not a managed issue"
-                    )
-        elif action == "relabel":
-            for number in target_numbers:
-                issue = _issue_by_number(open_issues, number)
-                if issue is not None and issue.get("pull_request"):
                     errors.append(
                         f"{where}.issue: #{number} is a pull request, not a managed issue"
                     )
@@ -643,7 +646,7 @@ def build_closure_comment(
         f"Rationale: {rationale}",
     ]
     if evidence_report_link:
-        lines.append(f"Evidence report: {evidence_report_link}")
+        lines.append(f"Commit checks: {evidence_report_link}")
     if reviewer_links:
         lines.append("Reviewer adequacy: " + ", ".join(reviewer_links))
     return "\n".join(lines)

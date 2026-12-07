@@ -365,11 +365,13 @@ mutations through a GitHub API helper hard-restricted to issue endpoints,
 refusing any pull request write; and, for each closure candidate, re-verifies
 current main HEAD and every replacement issue live immediately before
 closing, deferring instead of closing on any mismatch, and posts a closure
-comment recording the evaluated commit, the evidence report link, and any
+comment recording the evaluated commit, the commit checks link, and any
 reviewer adequacy links. It finishes by posting one status-issue summary
 comment carrying the `<!-- protobot-coordinator:state-digest:sha256:<hex> -->`
 marker the pre-script's early-exit check looks for ("Staged-state digest and
-early exit" above), closing that documented convention's loop. Pure,
+early exit" above), closing that documented convention's loop (a pre-apply
+deferral when main advances or fails verification skips the summary comment
+so stale state is not marked evaluated). Pure,
 network-free validation and planning logic lives in
 `scripts/validate_coordinator_proposal.py` and
 `scripts/coordinator_mutations.py` so it can be unit tested without a GitHub
