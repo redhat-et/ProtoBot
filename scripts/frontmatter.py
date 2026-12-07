@@ -51,10 +51,10 @@ def split_frontmatter(text: str) -> tuple[str, str] | None:
     block.
     """
     lines = text.splitlines(keepends=True)
-    if not lines or not _DELIMITER_LINE.match(lines[0].rstrip("\n")):
+    if not lines or not _DELIMITER_LINE.match(lines[0].rstrip("\r\n")):
         return None
     for index in range(1, len(lines)):
-        if _DELIMITER_LINE.match(lines[index].rstrip("\n")):
+        if _DELIMITER_LINE.match(lines[index].rstrip("\r\n")):
             frontmatter_text = "".join(lines[1:index])
             body_text = "".join(lines[index + 1 :])
             return frontmatter_text, body_text
