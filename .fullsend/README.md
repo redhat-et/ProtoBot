@@ -240,15 +240,15 @@ leaves an implementation detail open, are documented here rather than in
   `fullsend-ai[bot]`, or configured via `FULLSEND_COORDINATOR_BOT_LOGIN`).
   A match defers the run without invoking inference (docs/architecture.md,
   "Repository-owned coordinator and Fullsend integration", item 4 and its
-  Notes). Only a write-privileged stage can post that marker, so this is a
-  proposed convention for the post-script (#369) to adopt; until it does,
-  no prior digest is ever found, and the early exit fails open (never
-  incorrectly skips a run).
+  Notes). Only a write-privileged stage can post that marker; the
+  post-script (`scripts/post-protobot-coordinator.sh`, #369) adopts this
+  convention and writes the marker comment so subsequent runs with identical
+  staged state exit early.
 
 The preflight verifies the configured status issue and stages its number so
 the write-privileged post-script and the coordinator agent can honor the
 exclusion; it does not itself enforce closure or label exclusions
-(#369, #371) -- see the exclusions table below.
+(#370, #371) -- see the exclusions table below.
 
 ### Staged snapshot files
 
@@ -343,6 +343,70 @@ lives in `scripts/verify_source_exclusions.py` so it can be unit tested
 without a GitHub API double, matching the existing split for
 `scripts/verify_harness_digest.py` and `scripts/verify_evidence_artifact.py`.
 
+## Coordinator post-processing
+
+`harness/protobot-coordinator.yaml` sets `post_script` to
+`scripts/post-protobot-coordinator.sh` (issue #369), implementing the trusted
+post-processing from docs/architecture.md "Repository-owned coordinator and
+Fullsend integration" and "Completion and closure". It runs at
+`privilege_levels.post_script: write` and, in order: verifies a
+write-privileged GitHub token and the staged proposal
+(`$FULLSEND_OUTPUT_DIR/agent-result.json`) and snapshot
+(`.fullsend-coordinator-snapshot/`) are present; re-verifies the coordinator
+status issue live, independent of what the pre-script already staged;
+validates the proposal against its strict schema
+(`scripts/validate_coordinator_proposal.py`), applying zero mutations on
+failure; runs the deterministic wrapper
+(`scripts/coordinator_mutations.py`) to check preconditions (status issue
+exclusion, requirement scope overlap, the queued-only rewrite rule) over the
+already-staged snapshot and build an ordered mutation plan, again applying
+zero mutations on any precondition failure; applies the plan's issue
+mutations through a GitHub API helper hard-restricted to issue endpoints,
+refusing any pull request write; and, for each closure candidate, re-verifies
+current main HEAD and every replacement issue live immediately before
+closing, deferring instead of closing on any mismatch, and posts a closure
+comment recording the evaluated commit, the commit checks link, and any
+reviewer adequacy links. It finishes by posting one status-issue summary
+comment carrying the `<!-- protobot-coordinator:state-digest:sha256:<hex> -->`
+marker the pre-script's early-exit check looks for ("Staged-state digest and
+early exit" above), closing that documented convention's loop (a pre-apply
+deferral when main advances or fails verification skips the summary comment
+so stale state is not marked evaluated). Pure,
+network-free validation and planning logic lives in
+`scripts/validate_coordinator_proposal.py` and
+`scripts/coordinator_mutations.py` so it can be unit tested without a GitHub
+API double; `scripts/test_post_protobot_coordinator.py` exercises the wrapper
+itself against a fake `gh` CLI, following the same pattern
+`scripts/test_pre_protobot_coordinator.py` uses for the sibling pre-script.
+
+Two scope decisions this script makes, where the architecture document leaves
+implementation details open, are documented here rather than in
+`docs/architecture.md` because they are process details, not specification:
+
+1. The coordinator agent definition (`agents/protobot-coordinator.md`,
+   "Non-goals") is planning-only and never proposes closing a managed issue
+   for _completion_ -- only `supersede` carries an implied closure, once its
+   replacement issues exist. Full evidence-driven completion closure
+   (docs/architecture.md, "Completion and closure": "A managed issue closes
+   only when every still-active scoped requirement has adequate tests") needs
+   each managed issue's scoped requirement IDs, which live in the issue body;
+   the staged `open-issues.json` snapshot carries only
+   `number, title, state, labels, pull_request`, not the body. This script
+   therefore implements the closure _mechanics_ (HEAD recheck, settled check,
+   evaluated-SHA/evidence/reviewer-link comment) completely and applies them to
+   the one case the current proposal schema and snapshot support end to end:
+   `supersede`. Completion closure activates once a future change supplies
+   per-issue requirement scope in the staged snapshot or proposal (see
+   `scripts/coordinator_mutations.py`'s module docstring for the full
+   rationale). Admission and dispatch (`assignment-active`, `ready-to-code`)
+   remain out of scope for this script; they belong to #370.
+2. For `relabel` proposals, scope fields (`intent`, `requirements`,
+   `dependencies`, `evidence_links`) must be omitted entirely rather than
+   echoed unchanged: the staged snapshot does not carry issue bodies, so the
+   validator cannot verify that echoed fields match the issue's existing
+   scope; requiring omission avoids accepting drifted scope on a label-only
+   action.
+
 ## Version pin
 
 `FULLSEND_PRE_COMMIT_VERSION` in `scripts/lint.py` must equal the
@@ -363,11 +427,12 @@ stop a triage run that already started.
 
 Store the issue number in the repository variable
 `FULLSEND_COORDINATOR_STATUS_ISSUE`. `scripts/pre-protobot-coordinator.sh`
-(see "Coordinator preflight" above) reads it and fails closed when it is
-missing, malformed, or does not resolve to an open issue in this repository;
-no other workflow reads the variable yet. The caller (#371) will also read it
-and pass `status_number` in the dispatch payload. Do not hard-code the number
-in workflows or scripts.
+(see "Coordinator preflight" above) and
+`scripts/post-protobot-coordinator.sh` read and enforce it live against the
+GitHub API, failing closed when it is missing, malformed, or does not resolve
+to an open issue in this repository; no other workflow reads the variable
+yet. The caller (#371) will also read it and pass `status_number` in the
+dispatch payload. Do not hard-code the number in workflows or scripts.
 
 ### Exclusions
 
@@ -376,9 +441,9 @@ in workflows or scripts.
 | Triage | Enforced for automatic paths. `TRIAGE_AUTO_CODE: off` stops promotion for every issue; the skip labels stop triage and keep promotion withheld. `/fs-triage` overrides the skip. | this configuration |
 | Backlog and prioritization | No in-repo guard. Project #35 auto-add cannot exclude a label, so the issue can reappear in the backlog. Treat it as non-delivery. | accepted limitation |
 | `ready-to-code` dispatch | Not enforced. A direct label or `/fs-code` has no guard. | #710 |
-| `assignment-active` | Not enforced. | #369 |
-| Source-issue closure | Not enforced. | #369 and #371 |
-| Managed-implementation-issue closure | Not enforced. | #369 and #371 |
+| `assignment-active` | `scripts/post-protobot-coordinator.sh` never applies it to any issue (dispatch is out of scope here) and refuses every mutation the status issue could be targeted by; the dispatch-time guard against ever labeling the status issue itself remains open. | #370 |
+| Source-issue closure | Not enforced; needs reviewer adequacy verification this script does not implement. | #371 |
+| Managed-implementation-issue closure | Partially enforced: `supersede` closure only, gated on live main-HEAD recheck, replacement-issue existence, and settled state (`scripts/post-protobot-coordinator.sh`, #369). Completion closure needs per-issue requirement scope the staged snapshot does not carry yet. | #371 |
 
 A human `/fs-triage` command overrides the skip labels. Do not run it on #705.
 The override can apply `triaged` or category labels, remove the skip labels, or
@@ -390,4 +455,4 @@ tracks that guard.
 `TRIAGE_SKIP_LABELS` replaces the base value. Re-read the base value when you
 upgrade the Fullsend pin.
 
-The pending exclusions are tracked in #369, #371, and #710.
+The pending exclusions are tracked in #370, #371, and #710.

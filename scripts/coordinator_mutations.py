@@ -1,0 +1,791 @@
+#!/usr/bin/env python3
+"""Deterministic mutation planning for the trusted coordinator post-script.
+
+`.fullsend/scripts/post-protobot-coordinator.sh` (issue #369) validates a
+coordinator agent proposal (`scripts/validate_coordinator_proposal.py`) and
+then must apply only the mutations the proposal actually authorizes,
+restricted to allowed issue mutations and status comments
+(docs/architecture.md, "Trusted state and credential boundary": "the new
+trusted post-script restricts its use to allowed issue mutations and
+status, not PR writes").
+
+This module is the deterministic wrapper docs/architecture.md describes in
+"Planning, issue scope, and queue reconciliation": it "validates
+requirement references, scope overlap, current evidence, queued-only
+rewrites, and dispatch preconditions; it does not claim semantic
+grouping". It never calls the GitHub API itself -- it is pure,
+network-free logic over the already-validated proposal and the
+credential-free snapshot `.fullsend/scripts/pre-protobot-coordinator.sh`
+staged (`.fullsend-coordinator-snapshot/`) -- so it is unit-testable
+without a live repository, following the precedent set by
+`scripts/verify_harness_digest.py` and `scripts/verify_evidence_artifact.py`.
+
+Two kinds of problems are kept distinct:
+
+* ``check_preconditions`` returns *hard* errors. Any one of them means the
+  whole proposal is untrustworthy with respect to the current repository
+  state (it targets the excluded status issue, claims a requirement two
+  managed issues already hold, or rewrites an issue that is not eligible
+  for a queued-only rewrite). The caller must apply zero mutations when
+  this list is non-empty, the same "fail closed" rule schema validation
+  follows.
+* ``build_plan`` assumes preconditions already passed and returns the
+  ordered mutation operations to apply, plus any *closure candidates* that
+  still need a live main-HEAD recheck and a live settled-state check
+  immediately before the post-script closes them (docs/architecture.md,
+  "Completion and closure": "Recheck HEAD before each issue closure, not
+  just once per batch"). A closure candidate that this module's own
+  (staged, possibly stale) view of live runs and open pull requests
+  already shows as unsettled is reported as *deferred* instead, and the
+  caller performs no live recheck for it at all.
+
+Scope decision -- recorded here rather than in docs/architecture.md because
+it is implementation detail, not specification (the same convention
+`.fullsend/README.md` "Coordinator preflight" uses): the coordinator agent
+definition (`.fullsend/agents/protobot-coordinator.md`, "Non-goals") is
+planning-only and never proposes closing a managed issue for *completion*
+-- only `supersede` carries an implied closure, once its replacement issues
+exist. Full evidence-driven completion closure
+(docs/architecture.md, "Completion and closure": "A managed issue closes
+only when every still-active scoped requirement has adequate tests") needs
+each managed issue's scoped requirement IDs, which live in the issue body;
+the staged `open-issues.json` snapshot
+(`.fullsend/scripts/pre-protobot-coordinator.sh`) carries only
+`number, title, state, labels, pull_request`, not the body. This module
+therefore implements the closure *mechanics* (HEAD recheck, settled check,
+evaluated-SHA/evidence/reviewer-link comment) completely and applies them
+to the one case the current proposal schema and snapshot support end to
+end: `supersede`. Completion closure activates once a future change
+supplies per-issue requirement scope in the staged snapshot or proposal.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+# A pull request or workflow run is linked to issue N when its branch
+# follows the `agent/<N>-...` or `issue/<N>-...` convention already used
+# across this repository's own history (see e.g. branches
+# `agent/367-coordinator-preflight-script` and
+# `issue/364-coordinator-status-issue`). The staged snapshot carries no
+# more direct issue<->PR/run linkage field, so this heuristic is the only
+# settled-state signal available without a live API call.
+_LINKED_BRANCH_PATTERN = re.compile(r"^(?:agent|issue)/(\d+)-")
+
+STATUS_DIGEST_MARKER_PREFIX = "<!-- protobot-coordinator:state-digest:"
+
+
+class PlanError(RuntimeError):
+    """Raised when a plan cannot be built because preconditions failed."""
+
+
+def load_snapshot(snapshot_dir: Path) -> dict[str, Any]:
+    """Load the staged snapshot files the pre-script wrote into *snapshot_dir*."""
+
+    def _read_json(name: str, default: Any) -> Any:
+        path = snapshot_dir / name
+        if not path.exists():
+            return default
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    digest_path = snapshot_dir / "state-digest.txt"
+    digest = (
+        digest_path.read_text(encoding="utf-8").strip() if digest_path.exists() else ""
+    )
+
+    return {
+        "snapshot": _read_json("snapshot.json", {}),
+        "open_issues": _read_json("open-issues.json", []),
+        "open_pull_requests": _read_json("open-pull-requests.json", []),
+        "live_runs": _read_json("live-runs.json", []),
+        "evidence_report": _read_json("evidence-report.json", {}),
+        "review_comments": _read_json("review-comments.json", []),
+        "state_digest": digest,
+    }
+
+
+def _issue_by_number(
+    open_issues: list[dict[str, Any]], number: int
+) -> dict[str, Any] | None:
+    for issue in open_issues:
+        if issue.get("number") == number:
+            return issue
+    return None
+
+
+def _branch_linked_issue(branch: str | None) -> int | None:
+    if not branch:
+        return None
+    match = _LINKED_BRANCH_PATTERN.match(branch)
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def check_settled_status(
+    issues: set[int],
+    open_pull_requests: list[dict[str, Any]],
+    live_runs: list[dict[str, Any]],
+) -> str | None:
+    """Return a diagnostic string if any issue in *issues* is unsettled, or None."""
+    for pull_request in open_pull_requests:
+        head = pull_request.get("head")
+        branch = head.get("ref") if isinstance(head, dict) else head
+        linked = _branch_linked_issue(branch)
+        if linked in issues:
+            return f"unsettled: open pull request linked to #{linked} (head: {branch})"
+    for run in live_runs:
+        branch = run.get("head_branch")
+        linked = _branch_linked_issue(branch)
+        if linked in issues:
+            return (
+                f"unsettled: live workflow run linked to #{linked} "
+                f"(head_branch: {branch})"
+            )
+    return None
+
+
+def _is_settled(
+    number: int,
+    open_pull_requests: list[dict[str, Any]],
+    live_runs: list[dict[str, Any]],
+) -> bool:
+    """Return whether no open pull request or live run is linked to *number*."""
+    return check_settled_status({number}, open_pull_requests, live_runs) is None
+
+
+def _requirement_ids_in_proposal(proposal: dict[str, Any]) -> dict[str, list[str]]:
+    """Map each proposed requirement ID to the proposal location(s) claiming it."""
+    claims: dict[str, list[str]] = {}
+    for index, entry in enumerate(proposal.get("managed_issue_proposals", [])):
+        where = f"managed_issue_proposals[{index}] ({entry.get('action')})"
+        if entry.get("action") in ("create", "update"):
+            reqs = list(dict.fromkeys(entry.get("requirements") or []))
+            for req in reqs:
+                claims.setdefault(req, []).append(where)
+        elif entry.get("action") in ("split", "combine"):
+            for r_idx, resulting in enumerate(entry.get("resulting_issues", [])):
+                res_where = f"managed_issue_proposals[{index}].resulting_issues[{r_idx}] ({entry.get('action')})"
+                reqs = list(dict.fromkeys(resulting.get("requirements") or []))
+                for req in reqs:
+                    claims.setdefault(req, []).append(res_where)
+    return claims
+
+
+def check_preconditions(
+    proposal: dict[str, Any], snapshot: dict[str, Any], status_issue_number: int
+) -> list[str]:
+    """Return hard precondition errors; an empty list means the proposal may apply.
+
+    Covers the deterministic wrapper's documented responsibilities over
+    staged data: status-issue exclusion, requirement scope overlap within
+    this one proposal, and the queued-only rewrite precondition (exempting
+    `relabel` to `needs-replan`, per docs/architecture.md "Planning, issue
+    scope, and queue reconciliation").
+    """
+    errors: list[str] = []
+    open_issues = snapshot.get("open_issues", [])
+    open_pull_requests = snapshot.get("open_pull_requests", [])
+    live_runs = snapshot.get("live_runs", [])
+
+    staged_main_sha = snapshot.get("snapshot", {}).get("main_sha")
+    if staged_main_sha and proposal.get("evaluated_main_sha") != staged_main_sha:
+        errors.append(
+            "evaluated_main_sha: proposal evaluated "
+            f"{proposal.get('evaluated_main_sha')!r}, but the staged snapshot was taken at "
+            f"{staged_main_sha!r}"
+        )
+
+    staged_status_issue = snapshot.get("snapshot", {}).get("status_issue_number")
+    if staged_status_issue is not None and staged_status_issue != status_issue_number:
+        errors.append(
+            "status_issue: caller-supplied status issue "
+            f"#{status_issue_number} does not match the staged snapshot's "
+            f"#{staged_status_issue}"
+        )
+
+    def _reject_status_issue(number: Any, where: str) -> None:
+        if number == status_issue_number:
+            errors.append(
+                f"{where}: targets the excluded coordinator status issue "
+                f"#{status_issue_number}"
+            )
+
+    for index, entry in enumerate(proposal.get("reviewer_routing", [])):
+        if (
+            entry.get("token") == "review-intent-gap"
+            and entry.get("source_issue_action") == "link"
+        ):
+            linked = entry.get("linked_source_issue")
+            _reject_status_issue(
+                linked,
+                f"reviewer_routing[{index}].linked_source_issue",
+            )
+            if linked is not None:
+                issue = _issue_by_number(open_issues, linked)
+                if issue is None:
+                    errors.append(
+                        f"reviewer_routing[{index}].linked_source_issue: "
+                        f"#{linked} is not an existing open issue"
+                    )
+                elif issue.get("pull_request"):
+                    errors.append(
+                        f"reviewer_routing[{index}].linked_source_issue: "
+                        f"#{linked} is a pull request, not a managed issue"
+                    )
+        if entry.get("token") == "review-bad-plan":
+            managed = entry.get("managed_issue")
+            _reject_status_issue(managed, f"reviewer_routing[{index}].managed_issue")
+            if managed is not None:
+                issue = _issue_by_number(open_issues, managed)
+                if issue is None:
+                    errors.append(
+                        f"reviewer_routing[{index}].managed_issue: "
+                        f"#{managed} is not an existing open issue"
+                    )
+                elif issue.get("pull_request"):
+                    errors.append(
+                        f"reviewer_routing[{index}].managed_issue: "
+                        f"#{managed} is a pull request, not a managed issue"
+                    )
+
+    for index, entry in enumerate(proposal.get("managed_issue_proposals", [])):
+        where = f"managed_issue_proposals[{index}] ({entry.get('action')})"
+        if entry.get("action") in ("create", "update"):
+            reqs = entry.get("requirements") or []
+            seen_reqs: set[str] = set()
+            for r in reqs:
+                if r in seen_reqs:
+                    errors.append(
+                        f"{where}.requirements: duplicate requirement ID {r!r} within entry"
+                    )
+                seen_reqs.add(r)
+        elif entry.get("action") in ("split", "combine"):
+            for r_idx, resulting in enumerate(entry.get("resulting_issues", [])):
+                res_where = (
+                    f"managed_issue_proposals[{index}].resulting_issues[{r_idx}]"
+                )
+                reqs = resulting.get("requirements") or []
+                seen_reqs = set()
+                for r in reqs:
+                    if r in seen_reqs:
+                        errors.append(
+                            f"{res_where}.requirements: duplicate requirement ID {r!r} within resulting issue"
+                        )
+                    seen_reqs.add(r)
+
+    for requirement_id, locations in _requirement_ids_in_proposal(proposal).items():
+        if len(locations) > 1:
+            errors.append(
+                f"{requirement_id}: claimed by more than one proposal entry: {locations}"
+            )
+
+    for index, entry in enumerate(proposal.get("managed_issue_proposals", [])):
+        action = entry.get("action")
+        where = f"managed_issue_proposals[{index}]"
+
+        target_numbers: list[int] = []
+        if action in ("update", "relabel", "split", "supersede"):
+            target_numbers = [entry["issue"]]
+        elif action == "combine":
+            target_numbers = list(entry.get("source_issues", []))
+
+        for number in target_numbers:
+            _reject_status_issue(number, f"{where}.issue")
+
+        if action == "supersede":
+            for replacement in entry.get("replacement_issues", []):
+                _reject_status_issue(replacement, f"{where}.replacement_issues")
+                rep = _issue_by_number(open_issues, replacement)
+                if rep is not None and rep.get("pull_request"):
+                    errors.append(
+                        f"{where}.replacement_issues: #{replacement} is a pull request, not a managed issue"
+                    )
+
+        # Every existing-issue target must actually exist in the staged
+        # snapshot and must be a managed issue, not a pull request.
+        if action in ("update", "relabel", "split", "combine", "supersede"):
+            for number in target_numbers:
+                issue = _issue_by_number(open_issues, number)
+                if issue is None:
+                    errors.append(
+                        f"{where}.issue: #{number} is not an existing open issue"
+                    )
+                elif issue.get("pull_request"):
+                    errors.append(
+                        f"{where}.issue: #{number} is a pull request, not a managed issue"
+                    )
+
+        # The queued-only *scope rewrite* precondition
+        # (docs/architecture.md, "Planning, issue scope, and queue
+        # reconciliation") applies only to update, split, and combine --
+        # proposals that change a managed issue's requirement scope.
+        # `create` has nothing to rewrite yet, `relabel`-to-`needs-replan`
+        # is explicitly exempt, and `supersede` is a status change with a
+        # conditional closure, not a scope rewrite. Preserve active
+        # assignments: update, split, combine, and supersede all reject
+        # targets carrying 'assignment-active'.
+        if action in ("update", "split", "combine"):
+            for number in target_numbers:
+                issue = _issue_by_number(open_issues, number)
+                if issue is None or issue.get("pull_request"):
+                    continue
+                labels = set(issue.get("labels") or [])
+                if "queued" not in labels:
+                    errors.append(
+                        f"{where}.issue: #{number} does not carry the 'queued' coordination "
+                        "label; only a queued issue may be rewritten"
+                    )
+                if "assignment-active" in labels:
+                    errors.append(
+                        f"{where}.issue: #{number} carries 'assignment-active'; its scope "
+                        "must not be rewritten while an assignment is active"
+                    )
+                if not _is_settled(number, open_pull_requests, live_runs):
+                    errors.append(
+                        f"{where}.issue: #{number} has a live run or open pull request "
+                        "linked to it and is not eligible for a queued-only rewrite"
+                    )
+        elif action == "supersede":
+            for number in target_numbers:
+                issue = _issue_by_number(open_issues, number)
+                if issue is None or issue.get("pull_request"):
+                    continue
+                labels = set(issue.get("labels") or [])
+                if "assignment-active" in labels:
+                    errors.append(
+                        f"{where}.issue: #{number} carries 'assignment-active'; an active "
+                        "assignment cannot be superseded until settled"
+                    )
+
+    return errors
+
+
+def _issue_body(entry: dict[str, Any]) -> str:
+    lines = [f"Intent: {entry['intent']}"]
+    requirements = entry.get("requirements") or []
+    lines.append("Requirements: " + ", ".join(requirements))
+    dependencies = entry.get("dependencies") or []
+    lines.append(
+        "Dependencies: "
+        + (", ".join(f"#{number}" for number in dependencies) or "none")
+    )
+    evidence_links = entry.get("evidence_links") or []
+    lines.append("Evidence links: " + (", ".join(evidence_links) or "none"))
+    lines.append("")
+    lines.append(f"Rationale: {entry['rationale']}")
+    lines.append("")
+    lines.append("_(protobot-coordinator proposal)_")
+    return "\n".join(lines)
+
+
+def _reviewer_links_for_issue(
+    issue_numbers: set[int],
+    reviewer_routing: list[dict[str, Any]],
+    review_comments: list[dict[str, Any]],
+) -> list[str]:
+    """Return reviewer adequacy comment URLs relevant to the given issues."""
+    links: list[str] = []
+    for entry in reviewer_routing:
+        target = entry.get("linked_source_issue") or entry.get("managed_issue")
+        if target in issue_numbers and entry.get("review_comment_url"):
+            links.append(entry["review_comment_url"])
+    for comment in review_comments:
+        url = comment.get("html_url")
+        body = comment.get("body") or ""
+        if not url:
+            continue
+        for num in issue_numbers:
+            if re.search(rf"(?:#|\bissue\s+){num}\b", body, re.IGNORECASE):
+                links.append(url)
+                break
+    return list(dict.fromkeys(links))
+
+
+def build_plan(
+    proposal: dict[str, Any], snapshot: dict[str, Any], status_issue_number: int
+) -> dict[str, Any]:
+    """Build the mutation plan for an already-precondition-checked proposal.
+
+    Raises `PlanError` if `check_preconditions` would report any error --
+    callers should call `check_preconditions` first and treat any result as
+    fail-closed; this is a defensive second check so `build_plan` is never
+    used standalone against an unvalidated proposal.
+    """
+    errors = check_preconditions(proposal, snapshot, status_issue_number)
+    if errors:
+        raise PlanError("; ".join(errors))
+
+    open_pull_requests = snapshot.get("open_pull_requests", [])
+    live_runs = snapshot.get("live_runs", [])
+
+    issue_mutations: list[dict[str, Any]] = []
+    closure_candidates: list[dict[str, Any]] = []
+    deferred: list[dict[str, Any]] = []
+
+    for entry in proposal.get("managed_issue_proposals", []):
+        action = entry["action"]
+        if action == "create":
+            issue_mutations.append(
+                {
+                    "op": "create_issue",
+                    "title": entry["intent"],
+                    "body": _issue_body(entry),
+                    "labels": ["queued"],
+                }
+            )
+        elif action == "update":
+            issue_mutations.append(
+                {
+                    "op": "update_issue",
+                    "issue": entry["issue"],
+                    "body": _issue_body(entry),
+                    "set_coordination_label": "queued",
+                }
+            )
+        elif action == "relabel":
+            issue_mutations.append(
+                {
+                    "op": "relabel_issue",
+                    "issue": entry["issue"],
+                    "set_coordination_label": "needs-replan",
+                    "comment": f"Flagged `needs-replan`: {entry['rationale']}",
+                }
+            )
+        elif action == "split":
+            for resulting in entry["resulting_issues"]:
+                issue_mutations.append(
+                    {
+                        "op": "create_issue",
+                        "title": resulting["intent"],
+                        "body": _issue_body(
+                            resulting | {"rationale": entry["rationale"]}
+                        ),
+                        "labels": ["queued"],
+                    }
+                )
+            issue_mutations.append(
+                {
+                    "op": "add_comment",
+                    "issue": entry["issue"],
+                    "body": (
+                        "Split by the protobot-coordinator into "
+                        f"{len(entry['resulting_issues'])} new issue(s): "
+                        f"{entry['rationale']}"
+                    ),
+                }
+            )
+        elif action == "combine":
+            for resulting in entry["resulting_issues"]:
+                issue_mutations.append(
+                    {
+                        "op": "create_issue",
+                        "title": resulting["intent"],
+                        "body": _issue_body(
+                            resulting | {"rationale": entry["rationale"]}
+                        ),
+                        "labels": ["queued"],
+                    }
+                )
+            for source_issue in entry["source_issues"]:
+                issue_mutations.append(
+                    {
+                        "op": "add_comment",
+                        "issue": source_issue,
+                        "body": (
+                            "Combined by the protobot-coordinator with "
+                            f"{[n for n in entry['source_issues'] if n != source_issue]}: "
+                            f"{entry['rationale']}"
+                        ),
+                    }
+                )
+        else:  # supersede
+            number = entry["issue"]
+            replacement_issues = list(entry.get("replacement_issues", []))
+            target_set = {number, *replacement_issues}
+            reviewer_links = _reviewer_links_for_issue(
+                target_set,
+                proposal.get("reviewer_routing", []),
+                snapshot.get("review_comments", []),
+            )
+            if check_settled_status(target_set, open_pull_requests, live_runs) is None:
+                closure_candidates.append(
+                    {
+                        "issue": number,
+                        "reason": "supersede",
+                        "replacement_issues": replacement_issues,
+                        "rationale": entry["rationale"],
+                        "reviewer_links": reviewer_links,
+                    }
+                )
+            else:
+                deferred.append(
+                    {
+                        "issue": number,
+                        "reason": (
+                            "a live run or open pull request is linked to this issue "
+                            "or its replacement issues; deferring closure until it settles"
+                        ),
+                    }
+                )
+
+    for entry in proposal.get("reviewer_routing", []):
+        if entry.get("token") != "review-intent-gap":
+            continue
+        if entry["source_issue_action"] == "open":
+            issue_mutations.append(
+                {
+                    "op": "create_issue",
+                    "title": entry["summary"][:120],
+                    "body": (
+                        f"Reviewer routing `review-intent-gap` on pull request "
+                        f"#{entry['pull_request']} ({entry['review_comment_url']}):\n\n"
+                        f"{entry['summary']}"
+                    ),
+                    "labels": [],
+                }
+            )
+        else:
+            issue_mutations.append(
+                {
+                    "op": "add_comment",
+                    "issue": entry["linked_source_issue"],
+                    "body": (
+                        "Reviewer routing `review-intent-gap` on pull request "
+                        f"#{entry['pull_request']} ({entry['review_comment_url']}) links here:\n\n"
+                        f"{entry['summary']}"
+                    ),
+                }
+            )
+
+    return {
+        "issue_mutations": issue_mutations,
+        "closure_candidates": closure_candidates,
+        "deferred": deferred,
+    }
+
+
+def build_status_comment(
+    proposal: dict[str, Any],
+    plan: dict[str, Any],
+    applied: list[dict[str, Any]],
+    state_digest: str,
+    api_errors: list[str] | None = None,
+) -> str:
+    """Build the coordinator status-issue summary comment, carrying the digest marker.
+
+    `.fullsend/scripts/pre-protobot-coordinator.sh` and `.fullsend/README.md`
+    ("Staged-state digest and early exit") already document this marker
+    convention and defer indefinitely until a write-privileged stage posts
+    one; this is that stage.
+    """
+    lines = ["## protobot-coordinator run summary", ""]
+    lines.append(f"- Evaluated main commit: `{proposal['evaluated_main_sha']}`")
+    lines.append(f"- Mutations applied: {len(applied)}")
+    lines.append(f"- Mutations deferred: {len(plan.get('deferred', []))}")
+    if api_errors:
+        lines.append(f"- API verification failures: {len(api_errors)}")
+    gap_accounting = proposal.get("gap_accounting", [])
+    if gap_accounting:
+        lines.append("")
+        lines.append("### Gap accounting")
+        for entry in gap_accounting:
+            lines.append(
+                f"- `{entry['requirement_id']}`: {entry['disposition']}"
+                + (
+                    f" (issue #{entry['managed_issue']})"
+                    if entry.get("managed_issue")
+                    else ""
+                )
+            )
+    unresolved_items = proposal.get("unresolved_items", [])
+    if unresolved_items:
+        lines.append("")
+        lines.append("### Unresolved items")
+        for entry in unresolved_items:
+            lines.append(
+                f"- {entry['item_type']} `{entry['reference']}`: {entry['details']}"
+            )
+    if api_errors:
+        lines.append("")
+        lines.append("### API verification failures")
+        for err in api_errors:
+            lines.append(f"- {err}")
+    if proposal.get("partial"):
+        lines.append("")
+        lines.append(f"Planning was partial: {proposal['partial_reason']}")
+    lines.append("")
+    if state_digest:
+        lines.append(f"{STATUS_DIGEST_MARKER_PREFIX}{state_digest} -->")
+    return "\n".join(lines)
+
+
+def build_closure_comment(
+    evaluated_main_sha: str,
+    evidence_report_link: str | None,
+    reviewer_links: list[str],
+    rationale: str,
+) -> str:
+    """Build the closure comment recording the evaluated SHA and supporting links.
+
+    docs/architecture.md, "Completion and closure": "Record the evaluated
+    SHA and supporting evidence and reviewer links in the closure rationale
+    or comment."
+    """
+    lines = [
+        (
+            "Closed by the protobot-coordinator, evaluated at main commit "
+            f"`{evaluated_main_sha}`."
+        ),
+        "",
+        f"Rationale: {rationale}",
+    ]
+    if evidence_report_link:
+        lines.append(f"Commit checks: {evidence_report_link}")
+    if reviewer_links:
+        lines.append("Reviewer adequacy: " + ", ".join(reviewer_links))
+    return "\n".join(lines)
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    try:
+        from validate_coordinator_proposal import validate_proposal
+    except ImportError:  # imported as ``scripts.<module>``
+        from scripts.validate_coordinator_proposal import validate_proposal
+
+    proposal = json.loads(args.proposal.read_text(encoding="utf-8"))
+    schema_errors = validate_proposal(proposal)
+    if schema_errors:
+        for error in schema_errors:
+            print(f"error: {error}", file=sys.stderr)
+        return 1
+
+    snapshot = load_snapshot(args.snapshot_dir)
+
+    precondition_errors = check_preconditions(proposal, snapshot, args.status_issue)
+    if precondition_errors:
+        for error in precondition_errors:
+            print(f"error: {error}", file=sys.stderr)
+        return 1
+
+    plan = build_plan(proposal, snapshot, args.status_issue)
+    plan["evaluated_main_sha"] = proposal["evaluated_main_sha"]
+    plan["state_digest"] = snapshot.get("state_digest", "")
+    print(json.dumps(plan, indent=2))
+    return 0
+
+
+def _cmd_status_comment(args: argparse.Namespace) -> int:
+    proposal = json.loads(args.proposal.read_text(encoding="utf-8"))
+    plan = json.loads(args.plan.read_text(encoding="utf-8"))
+    applied = json.loads(args.applied.read_text(encoding="utf-8"))
+    api_errors: list[str] = []
+    if args.api_errors_file and args.api_errors_file.exists():
+        api_errors = [
+            line.strip()
+            for line in args.api_errors_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    print(
+        build_status_comment(
+            proposal, plan, applied, args.state_digest, api_errors=api_errors
+        )
+    )
+    return 0
+
+
+def _cmd_closure_comment(args: argparse.Namespace) -> int:
+    print(
+        build_closure_comment(
+            args.evaluated_sha,
+            args.evidence_link,
+            args.reviewer_link or [],
+            args.rationale,
+        )
+    )
+    return 0
+
+
+def _cmd_check_settled(args: argparse.Namespace) -> int:
+    issues = {args.issue, *(args.replacement_issue or [])}
+    try:
+        pulls_text = args.pulls_file.read_text(encoding="utf-8").strip()
+        pulls_data = json.loads(pulls_text) if pulls_text else []
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"could not parse pulls JSON from {args.pulls_file}: {exc}\n")
+        return 1
+    try:
+        runs_text = args.runs_file.read_text(encoding="utf-8").strip()
+        runs_data = json.loads(runs_text) if runs_text else []
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"could not parse runs JSON from {args.runs_file}: {exc}\n")
+        return 1
+
+    pulls = pulls_data if isinstance(pulls_data, list) else []
+    if isinstance(runs_data, dict):
+        runs = runs_data.get("workflow_runs", [])
+    elif isinstance(runs_data, list):
+        runs = runs_data
+    else:
+        runs = []
+
+    error = check_settled_status(issues, pulls, runs)
+    if error:
+        sys.stderr.write(f"{error}\n")
+        return 1
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    plan_parser = subparsers.add_parser(
+        "plan", help="validate a proposal and emit its mutation plan as JSON"
+    )
+    plan_parser.add_argument("--proposal", type=Path, required=True)
+    plan_parser.add_argument("--snapshot-dir", type=Path, required=True)
+    plan_parser.add_argument("--status-issue", type=int, required=True)
+    plan_parser.set_defaults(func=_cmd_plan)
+
+    status_parser = subparsers.add_parser(
+        "status-comment", help="render the coordinator status-issue summary comment"
+    )
+    status_parser.add_argument("--proposal", type=Path, required=True)
+    status_parser.add_argument("--plan", type=Path, required=True)
+    status_parser.add_argument("--applied", type=Path, required=True)
+    status_parser.add_argument("--state-digest", default="")
+    status_parser.add_argument("--api-errors-file", type=Path, default=None)
+    status_parser.set_defaults(func=_cmd_status_comment)
+
+    closure_parser = subparsers.add_parser(
+        "closure-comment", help="render an issue closure comment"
+    )
+    closure_parser.add_argument("--evaluated-sha", required=True)
+    closure_parser.add_argument("--evidence-link", default=None)
+    closure_parser.add_argument("--reviewer-link", action="append", default=[])
+    closure_parser.add_argument("--rationale", required=True)
+    closure_parser.set_defaults(func=_cmd_closure_comment)
+
+    settled_parser = subparsers.add_parser(
+        "check-settled", help="verify an issue and its replacements are settled"
+    )
+    settled_parser.add_argument("--issue", type=int, required=True)
+    settled_parser.add_argument(
+        "--replacement-issue", type=int, action="append", default=[]
+    )
+    settled_parser.add_argument("--pulls-file", type=Path, required=True)
+    settled_parser.add_argument("--runs-file", type=Path, required=True)
+    settled_parser.set_defaults(func=_cmd_check_settled)
+
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

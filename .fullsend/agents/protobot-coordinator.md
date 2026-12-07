@@ -125,7 +125,7 @@ issue](../../docs/architecture.md#managed-implementation-issue)).
   active assignment. For `relabel` proposals, `issue`, `coordination_label`
   (`needs-replan` only; `relabel` must never be used to set `superseded`
   or `queued`), and `rationale` are specified; scope fields (`intent`,
-  `requirements`, `dependencies`) must be omitted or echoed unchanged.
+  `requirements`, `dependencies`, `evidence_links`) must be omitted entirely.
   The active assignment remains active until its activity settles;
   substantive scope rewrites remain deferred until the issue is queued.
 - **Dispatch authority**: Dispatch itself — applying `ready-to-code` or
@@ -369,9 +369,9 @@ self-executes. Use this shape:
 - For `relabel`, `issue` is the integer number of the existing managed
   issue to relabel, `coordination_label` must be `needs-replan` only
   (explicitly excluding `queued` and `superseded`), and `rationale` is
-  required; scope fields (`intent`, `requirements`, `dependencies`) must
-  be omitted or echoed unchanged. `relabel` must never be used to set
-  `superseded` (which requires `action: "supersede"` and existing
+  required; scope fields (`intent`, `requirements`, `dependencies`,
+  `evidence_links`) must be omitted entirely. `relabel` must never be used to
+  set `superseded` (which requires `action: "supersede"` and existing
   replacement issues) or `queued`.
 - For `split`, `issue` is the integer number of the existing managed issue
   being split, and `resulting_issues` is an array of two or more newly defined

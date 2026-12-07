@@ -416,6 +416,24 @@ repos:
         language: system
         pass_filenames: false
         files: ^(\.fullsend/scripts/pre-protobot-coordinator\.sh|\.fullsend/harness/protobot-coordinator\.yaml|\.fullsend/config\.yaml|scripts/(verify_harness_digest|verify_evidence_artifact|verify_source_exclusions|host_tool|test_pre_protobot_coordinator)\.py)$
+      - id: test-validate-coordinator-proposal
+        name: test-validate-coordinator-proposal
+        entry: python3 scripts/test_validate_coordinator_proposal.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(validate_coordinator_proposal|test_validate_coordinator_proposal)\.py$
+      - id: test-coordinator-mutations
+        name: test-coordinator-mutations
+        entry: python3 scripts/test_coordinator_mutations.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(coordinator_mutations|validate_coordinator_proposal|test_coordinator_mutations)\.py$
+      - id: test-post-protobot-coordinator
+        name: test-post-protobot-coordinator
+        entry: python3 scripts/test_post_protobot_coordinator.py
+        language: system
+        pass_filenames: false
+        files: ^(\.fullsend/scripts/post-protobot-coordinator\.sh|\.fullsend/harness/protobot-coordinator\.yaml|\.fullsend/config\.yaml|scripts/(validate_coordinator_proposal|coordinator_mutations|host_tool|test_post_protobot_coordinator)\.py)$
       - id: test-ci
         name: test-ci
         entry: python3 scripts/test_ci.py
