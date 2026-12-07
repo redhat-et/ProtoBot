@@ -23,19 +23,43 @@ they are implementation detail, not specification (the same convention
 
 * A managed issue is any open, non-pull-request issue (other than the
   excluded coordinator status issue) carrying one of the coordination
-  labels `queued`, `ready-to-code`, `needs-replan`, or `superseded`. Its
-  requirement and dependency scope is parsed from its body
+  labels `queued`, `ready-to-code`, `needs-replan`, or `superseded`, or
+  carrying `assignment-active` (an issue can end up with only
+  `assignment-active` if the second label write of a dispatch fails, and
+  its requirement IDs must still be claimed and paused in that state).
+  Its requirement and dependency scope is parsed from its body
   (`scripts/parse_managed_issue_scope.py`) using the same
   `Requirements:`/`Dependencies:` convention
-  `scripts/coordinator_mutations.py`'s `_issue_body` renders. An issue whose
-  body does not follow that convention parses to an empty scope rather than
-  failing the run.
+  `scripts/coordinator_mutations.py`'s `_issue_body` renders. Requirement
+  IDs are held to `REQUIREMENT_ID_PATTERN`; an issue whose body has no
+  valid `Requirements:` line (no body, no line, or an ID outside the
+  pattern) is kept in the graph for dependency and cycle detection but is
+  never dispatched and claims nothing, and an active assignment in that
+  state fails closed: ordinary dispatch and repair intake halt until a
+  human repairs its body.
+* Issues named in the run's `--skip-issue` set (targeted by the run's
+  coordinator proposal, read only after it passes schema validation)
+  stay in the dependency graph -- they block their dependents, lie on
+  cycles, and claim their active assignments' requirement IDs. The skip
+  suppresses only mutations aimed at them (cycle relabels, dispatch,
+  fold, repair rewrite or dispatch), with one exception: the red-main
+  pause (`needs-replan`) is still applied to a skipped active assignment
+  holding a failing requirement, because pausing cannot race the
+  proposal's own rewrite.
 * The single serialized red-main repair assignment is identified by a
-  dedicated `repair-assignment` label, applied only by this module. If more
-  than one open issue carries it (which correct operation never produces),
-  the lowest-numbered one is treated as *the* repair issue and the rest are
-  left alone with a note; resolving the conflict is a human or a later run's
+  dedicated `repair-assignment` label *and* the admission marker this
+  module writes into its own repair issues. A `repair-assignment`-labeled
+  issue without the marker is reported as a conflict and never rewritten,
+  dispatched, or folded into. If more than one open issue carries both
+  (which correct operation never produces), the lowest-numbered one is
+  treated as *the* repair issue and the rest are reported as conflicts
+  and left alone; resolving the conflict is a human or a later run's
   job, not an automatic one.
+* A stale `repair-assignment` issue whose repair is no longer needed
+  (main evidence green or unknown) is reported in the run's notes; it is
+  never auto-closed -- retirement is a human decision (close it as
+  superseded by the merged fix, or let the ordinary supersede flow close
+  it).
 * Dispatch applies two labels together (`assignment-active` and the
   coordination label `ready-to-code`, replacing `queued`) as one
   `admit_issue` mutation op; the post-script applies both with the same
@@ -66,26 +90,38 @@ from typing import Any
 
 try:
     from coordinator_mutations import check_settled_status, load_snapshot
-    from parse_managed_issue_scope import parse_scope
+    from parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
 except ImportError:  # imported as ``scripts.<module>``
     from scripts.coordinator_mutations import check_settled_status, load_snapshot
-    from scripts.parse_managed_issue_scope import parse_scope
+    from scripts.parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
 
 COORDINATION_LABELS = frozenset(
     {"queued", "ready-to-code", "needs-replan", "superseded"}
 )
 ASSIGNMENT_ACTIVE_LABEL = "assignment-active"
 REPAIR_LABEL = "repair-assignment"
+REPAIR_ADMISSION_MARKER = "_(protobot-coordinator admission)_"
 
 
 def _managed_issues(
     open_issues: list[dict[str, Any]], status_issue_number: int
 ) -> dict[int, dict[str, Any]]:
-    """Return ``{issue_number: {labels, coordination_label, requirements, dependencies}}``.
+    """Return ``{issue_number: {labels, coordination_label, requirements, dependencies, scope_status, body}}``.
 
-    Only open, non-pull-request issues carrying a recognized coordination
-    label are managed issues; the excluded status issue is never one even if
-    mislabeled.
+    A managed issue is any open, non-pull-request issue (other than the
+    excluded coordinator status issue) carrying a recognized coordination
+    label *or* `assignment-active` -- an issue can end up with only
+    `assignment-active` if the second label write of a dispatch fails, and
+    its requirement IDs must still be claimed and paused in that state.
+    Malformed state (more than one coordination label) still admits the
+    issue to the graph so cycle/overlap detection can see it,
+    deterministically picking one label for reporting purposes.
+
+    ``scope_status`` records how `parse_scope` read the body. An issue
+    whose scope cannot be verified stays in the graph (its dependencies
+    still block dependents and it still lies on cycles) but is never
+    dispatched and its requirements are never claimed; the caller fails
+    closed (see `build_admission_plan`).
     """
     managed: dict[int, dict[str, Any]] = {}
     for issue in open_issues:
@@ -96,18 +132,17 @@ def _managed_issues(
             continue
         labels = set(issue.get("labels") or [])
         coordination_labels = labels & COORDINATION_LABELS
-        if not coordination_labels:
+        if not coordination_labels and ASSIGNMENT_ACTIVE_LABEL not in labels:
             continue
-        # Malformed state (more than one coordination label) still admits
-        # the issue to the graph so cycle/overlap detection can see it,
-        # deterministically picking one label for reporting purposes.
-        coordination_label = min(coordination_labels)
+        coordination_label = min(coordination_labels) if coordination_labels else None
         scope = parse_scope(issue.get("body"))
         managed[number] = {
             "labels": labels,
             "coordination_label": coordination_label,
             "requirements": set(scope["requirements"]),
             "dependencies": list(scope["dependencies"]),
+            "scope_status": scope["status"],
+            "body": issue.get("body") or "",
         }
     return managed
 
@@ -168,13 +203,33 @@ def failing_requirement_ids(evidence_report: dict[str, Any]) -> set[str]:
 
 def _find_repair_issue(
     managed: dict[int, dict[str, Any]],
-) -> tuple[int, dict[str, Any]] | None:
-    candidates = sorted(
-        number for number, info in managed.items() if REPAIR_LABEL in info["labels"]
-    )
+) -> tuple[tuple[int, dict[str, Any]] | None, list[int]]:
+    """Return ``((repair_number, info) | None, conflicts)``.
+
+    A repair issue is identified by the `repair-assignment` label *and*
+    the admission marker this module writes into its own repair issues (`_repair_issue_body`). A `repair-assignment`-labeled issue
+    without the marker is not a repair assignment this module created; it
+    is reported as a conflict and never rewritten, dispatched, or folded
+    into. If more than one open issue carries both (which correct
+    operation never produces), the lowest-numbered one is treated as *the*
+    repair issue and the rest are reported as conflicts; resolving the
+    conflict is a human or a later run's job, not an automatic one.
+    """
+    candidates: list[int] = []
+    conflicts: list[int] = []
+    for number, info in managed.items():
+        if REPAIR_LABEL not in info["labels"]:
+            continue
+        if REPAIR_ADMISSION_MARKER in info["body"]:
+            candidates.append(number)
+        else:
+            conflicts.append(number)
+    conflicts = sorted(conflicts)
     if not candidates:
-        return None
-    return candidates[0], managed[candidates[0]]
+        return None, conflicts
+    repair_number = min(candidates)
+    conflicts.extend(number for number in sorted(candidates) if number != repair_number)
+    return (repair_number, managed[repair_number]), sorted(conflicts)
 
 
 def _repair_issue_body(requirement_ids: set[str]) -> str:
@@ -203,14 +258,27 @@ def build_admission_plan(
 ) -> dict[str, Any]:
     """Build the admission mutation plan from the staged snapshot alone.
 
-    *skip_issues* excludes issue numbers this run's coordinator proposal
-    already targets (any `managed_issue_proposals[].issue`/`source_issues[]`)
-    from this admission pass entirely -- cycle detection, dispatch, and
-    red-main folding alike -- so a same-run race between ordinary admission
-    dispatch and a proposal-driven rewrite, relabel, or supersede of the same
-    issue cannot happen. The post-script passes this set only when the
-    proposal itself parses as JSON; an unparseable or absent proposal leaves
-    it empty, so admission still runs to completion on its own.
+    *skip_issues* names issue numbers this run's coordinator proposal
+    already targets (any `managed_issue_proposals[].issue`/`source_issues[]`).
+    Skipped issues stay in the dependency graph: they still lie on cycles,
+    still block their dependents as unresolved dependencies, and still
+    claim their requirement IDs as active assignments. What the skip
+    suppresses is mutations aimed at the issue (cycle relabels, dispatch,
+    fold, and repair-issue rewrite or dispatch) so a same-run race with a
+    proposal-driven rewrite, relabel, or supersede cannot happen. The one
+    exception is the red-main pause: a skipped active assignment holding a
+    failing requirement is still paused (`needs-replan`), because pausing
+    an assignment cannot race the proposal's own rewrite of it. The
+    post-script passes this set only when the proposal itself passes
+    schema validation; an absent or invalid proposal leaves it empty, so
+    admission still runs to completion on its own.
+
+    Fail closed: an open, non-pull-request issue other than the status
+    issue that carries `assignment-active` but whose scope cannot be
+    verified (no body, no `Requirements:` line, or an ID that does not
+    match `REQUIREMENT_ID_PATTERN`) halts ordinary dispatch entirely and
+    halts red-main repair creation, update, dispatch, and fold; the issue
+    itself is paused (`needs-replan`) so a human can repair its scope.
 
     Returns ``{"evaluated_main_sha", "issue_mutations", "closure_candidates",
     "notes"}``. ``issue_mutations`` reuses `scripts/coordinator_mutations.py`'s
@@ -232,17 +300,31 @@ def build_admission_plan(
     closure_candidates: list[dict[str, Any]] = []
     notes: list[str] = []
 
-    skipped = sorted((skip_issues or set()) & managed.keys())
-    for number in skipped:
-        managed.pop(number, None)
+    skipped = set((skip_issues or set()) & managed.keys())
     if skipped:
         notes.append(
-            f"skipping {skipped}: already targeted by this run's coordinator proposal"
+            f"skipping mutations on {sorted(skipped)}: already targeted by this "
+            "run's coordinator proposal (kept in the dependency graph)"
         )
 
     cyclic = find_dependency_cycles(managed)
     for number in sorted(cyclic):
         info = managed[number]
+        if number in skipped:
+            notes.append(
+                f"#{number}: dependency cycle not relabeled: targeted by this "
+                "run's coordinator proposal; replan or fold it there"
+            )
+            continue
+        if info["scope_status"] != SCOPE_STATUS_OK:
+            # Not relabeled here; an unverifiable-scope active assignment is
+            # paused in the fail-closed block below, and a queued one is
+            # simply never dispatched.
+            notes.append(
+                f"#{number}: dependency cycle not relabeled: its scope could "
+                f"not be verified ({info['scope_status']})"
+            )
+            continue
         if info["coordination_label"] == "needs-replan":
             continue
         mutations.append(
@@ -267,8 +349,45 @@ def build_admission_plan(
     for info in active.values():
         claimed |= info["requirements"]
 
+    unscoped_active = sorted(
+        number
+        for number, info in active.items()
+        if info["scope_status"] != SCOPE_STATUS_OK
+    )
+    if unscoped_active:
+        for number in unscoped_active:
+            status = managed[number]["scope_status"]
+            notes.append(
+                f"failing closed: #{number} carries assignment-active but its "
+                f"scope could not be verified ({status}); a human must repair "
+                "its body before admission proceeds"
+            )
+            info = managed[number]
+            if info["coordination_label"] != "needs-replan":
+                mutations.append(
+                    {
+                        "op": "relabel_issue",
+                        "issue": number,
+                        "set_coordination_label": "needs-replan",
+                        "comment": (
+                            "Paused `needs-replan` by admission: carries "
+                            "`assignment-active` but its scope could not be "
+                            f"verified ({status}); a human must repair its "
+                            "body. `assignment-active` is retained as the "
+                            "scope reservation."
+                        ),
+                    }
+                )
+
     failing_ids = failing_requirement_ids(evidence_report)
-    repair_issue = _find_repair_issue(managed)
+    repair_issue, repair_conflicts = _find_repair_issue(managed)
+    for number in repair_conflicts:
+        notes.append(
+            f"conflict: #{number} carries repair-assignment but lacks the "
+            f"admission marker {REPAIR_ADMISSION_MARKER!r}; leaving it "
+            "untouched and not treating it as a repair issue"
+        )
+    repair_skipped = repair_issue is not None and repair_issue[0] in skipped
 
     if failing_ids:
         notes.append(
@@ -285,6 +404,9 @@ def build_admission_plan(
             settled = (
                 check_settled_status({number}, open_pull_requests, live_runs) is None
             )
+            # A skipped active assignment is paused too (not folded): pausing
+            # cannot race this run's proposal, and the pause-then-fold rule
+            # requires it.
             if info["coordination_label"] != "needs-replan":
                 mutations.append(
                     {
@@ -300,24 +422,43 @@ def build_admission_plan(
                     }
                 )
             if settled:
-                if repair_issue is not None:
-                    repair_number, _ = repair_issue
-                    closure_candidates.append(
-                        {
-                            "issue": number,
-                            "reason": "repair-fold",
-                            "replacement_issues": [repair_number],
-                            "rationale": (
-                                f"Folded into red-main repair issue #{repair_number}: "
-                                f"holds failing requirement(s) {sorted(overlap)} and "
-                                "is settled (no live run or open pull request)."
-                            ),
-                            "reviewer_links": [],
-                        }
-                    )
+                if number in skipped:
                     notes.append(
-                        f"#{number}: settled and folded into repair issue #{repair_number}"
+                        f"#{number}: settled but not folded: targeted by this "
+                        "run's coordinator proposal; fold it there"
                     )
+                elif repair_skipped:
+                    repair_number, _ = repair_issue
+                    notes.append(
+                        f"#{number}: settled but not folded into repair issue "
+                        f"#{repair_number}: it is targeted by this run's "
+                        "coordinator proposal"
+                    )
+                elif repair_issue is not None:
+                    repair_number, _ = repair_issue
+                    if unscoped_active:
+                        notes.append(
+                            f"#{number}: settled but not folded: repair intake "
+                            "is halted until every active assignment's scope is "
+                            "verifiable"
+                        )
+                    else:
+                        closure_candidates.append(
+                            {
+                                "issue": number,
+                                "reason": "repair-fold",
+                                "replacement_issues": [repair_number],
+                                "rationale": (
+                                    f"Folded into red-main repair issue #{repair_number}: "
+                                    f"holds failing requirement(s) {sorted(overlap)} and "
+                                    "is settled (no live run or open pull request)."
+                                ),
+                                "reviewer_links": [],
+                            }
+                        )
+                        notes.append(
+                            f"#{number}: settled and folded into repair issue #{repair_number}"
+                        )
                 else:
                     notes.append(
                         f"#{number}: settled but no repair issue exists yet to fold "
@@ -331,7 +472,13 @@ def build_admission_plan(
                 )
 
         repair_target_ids = failing_ids - unsettled_ids
-        if repair_target_ids:
+        if unscoped_active:
+            notes.append(
+                "repair intake halted: active assignment(s) "
+                f"{unscoped_active} have unverifiable scopes; no repair issue is "
+                "created, updated, or dispatched until a human repairs them"
+            )
+        elif repair_target_ids:
             if repair_issue is None:
                 mutations.append(
                     {
@@ -346,32 +493,40 @@ def build_admission_plan(
                 )
             else:
                 repair_number, repair_info = repair_issue
-                if (
-                    repair_info["coordination_label"] == "queued"
-                    and repair_info["requirements"] != repair_target_ids
-                ):
-                    mutations.append(
-                        {
-                            "op": "update_issue",
-                            "issue": repair_number,
-                            "body": _repair_issue_body(repair_target_ids),
-                            "set_coordination_label": "queued",
-                        }
-                    )
+                if repair_skipped:
                     notes.append(
-                        f"updated repair issue #{repair_number} scope to "
-                        f"{sorted(repair_target_ids)}"
+                        f"repair issue #{repair_number} is targeted by this "
+                        "run's coordinator proposal; not rewriting or "
+                        "dispatching it"
                     )
-                effective_requirements = (
-                    repair_target_ids or repair_info["requirements"]
-                )
-                if (
-                    repair_number not in cyclic
-                    and repair_info["coordination_label"] == "queued"
-                    and effective_requirements
-                ):
-                    mutations.append({"op": "admit_issue", "issue": repair_number})
-                    notes.append(f"dispatched repair issue #{repair_number}")
+                else:
+                    if (
+                        repair_info["coordination_label"] == "queued"
+                        and repair_info["requirements"] != repair_target_ids
+                    ):
+                        mutations.append(
+                            {
+                                "op": "update_issue",
+                                "issue": repair_number,
+                                "body": _repair_issue_body(repair_target_ids),
+                                "set_coordination_label": "queued",
+                            }
+                        )
+                        notes.append(
+                            f"updated repair issue #{repair_number} scope to "
+                            f"{sorted(repair_target_ids)}"
+                        )
+                    effective_requirements = (
+                        repair_target_ids or repair_info["requirements"]
+                    )
+                    if (
+                        repair_number not in cyclic
+                        and repair_info["coordination_label"] == "queued"
+                        and repair_info["scope_status"] == SCOPE_STATUS_OK
+                        and effective_requirements
+                    ):
+                        mutations.append({"op": "admit_issue", "issue": repair_number})
+                        notes.append(f"dispatched repair issue #{repair_number}")
         elif repair_issue is None:
             notes.append(
                 "every currently failing requirement is held by an unsettled "
@@ -384,29 +539,55 @@ def build_admission_plan(
             notes.append(
                 "main evidence is unknown or incomplete; ordinary dispatch proceeds"
             )
-        candidates = sorted(
-            number
-            for number, info in managed.items()
-            if info["coordination_label"] == "queued"
-            and number not in cyclic
-            and REPAIR_LABEL not in info["labels"]
-        )
-        for number in candidates:
-            info = managed[number]
-            unresolved = [d for d in info["dependencies"] if d in managed]
-            if unresolved:
-                notes.append(f"#{number}: dependency-blocked by {unresolved}")
-                continue
-            overlap = info["requirements"] & claimed
-            if overlap:
-                notes.append(
-                    f"#{number}: requirement(s) {sorted(overlap)} already held by "
-                    "an active assignment; not dispatched"
-                )
-                continue
-            mutations.append({"op": "admit_issue", "issue": number})
-            claimed |= info["requirements"]
-            notes.append(f"#{number}: admitted (assignment-active + ready-to-code)")
+        if repair_issue is not None:
+            notes.append(
+                f"repair issue #{repair_issue[0]} is still open although main "
+                "evidence is not red; retire it (close it as superseded by the "
+                "merged fix) or leave it to a human -- admission does not "
+                "auto-close it"
+            )
+        if unscoped_active:
+            notes.append(
+                "ordinary dispatch halted: active assignment(s) "
+                f"{unscoped_active} have unverifiable scopes; a human must "
+                "repair their bodies before admission dispatches anything"
+            )
+        else:
+            candidates = sorted(
+                number
+                for number, info in managed.items()
+                if info["coordination_label"] == "queued"
+                and number not in cyclic
+                and REPAIR_LABEL not in info["labels"]
+            )
+            for number in candidates:
+                info = managed[number]
+                if number in skipped:
+                    notes.append(
+                        f"#{number}: not dispatched: targeted by this run's "
+                        "coordinator proposal"
+                    )
+                    continue
+                if info["scope_status"] != SCOPE_STATUS_OK:
+                    notes.append(
+                        f"#{number}: skipped: no valid scope "
+                        f"({info['scope_status']}); not dispatched"
+                    )
+                    continue
+                unresolved = [d for d in info["dependencies"] if d in managed]
+                if unresolved:
+                    notes.append(f"#{number}: dependency-blocked by {unresolved}")
+                    continue
+                overlap = info["requirements"] & claimed
+                if overlap:
+                    notes.append(
+                        f"#{number}: requirement(s) {sorted(overlap)} already held by "
+                        "an active assignment; not dispatched"
+                    )
+                    continue
+                mutations.append({"op": "admit_issue", "issue": number})
+                claimed |= info["requirements"]
+                notes.append(f"#{number}: admitted (assignment-active + ready-to-code)")
 
     return {
         "evaluated_main_sha": main_sha,

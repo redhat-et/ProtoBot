@@ -12,43 +12,73 @@ coordinator's own proposal.
 This is pure, network-free, stdlib-only text parsing -- the same
 convention `scripts/verify_harness_digest.py` and
 `scripts/verify_evidence_artifact.py` use -- so it is unit-testable in
-isolation. A body that does not follow the `_issue_body` convention (a
-human-authored issue, or one predating this convention) simply yields an
-empty scope; the caller treats that as "no known requirements/dependencies"
-rather than an error, since one malformed or hand-written issue must not
-fail the whole admission pass.
+isolation. The returned dict carries a `status` field so callers can fail
+closed instead of treating an unreadable body as an empty scope:
+
+* ``ok`` -- a `Requirements:` line exists and every ID it names matches
+  `REQUIREMENT_ID_PATTERN`.
+* ``missing_body`` -- the body is absent or empty.
+* ``missing_requirements`` -- no `Requirements:` line, or the line names no
+  requirement IDs at all.
+* ``invalid_requirements`` -- the line names an ID that does not match
+  `REQUIREMENT_ID_PATTERN`; the whole scope is discarded (nothing is
+  claimed), because a partially valid scope cannot be trusted to exclude
+  overlap.
+
+Dependencies are parsed independently of the requirement verdict: a body
+with an unusable `Requirements:` line but a readable `Dependencies:` line
+still yields its dependency list, so an issue whose scope cannot be
+verified can still block its dependents and lie on a dependency cycle.
+
+Requirement IDs are held to the same identifier shape a committed
+requirement record uses (`scripts/validate_coordinator_proposal.py`'s
+`REQUIREMENT_ID_PATTERN`, which mirrors
+`validator/internal/records/records.go`'s requirementIDPattern). An issue
+whose scope cannot be parsed must never be treated as holding *no*
+requirements -- that is how overlapping work was admitted before (issue
+#370 review, B2).
 """
 
 from __future__ import annotations
 
 import re
 
+try:
+    from validate_coordinator_proposal import REQUIREMENT_ID_PATTERN
+except ImportError:  # imported as ``scripts.<module>``
+    from scripts.validate_coordinator_proposal import REQUIREMENT_ID_PATTERN
+
+SCOPE_STATUS_OK = "ok"
+SCOPE_STATUS_MISSING_BODY = "missing_body"
+SCOPE_STATUS_MISSING_REQUIREMENTS = "missing_requirements"
+SCOPE_STATUS_INVALID_REQUIREMENTS = "invalid_requirements"
+
 _REQUIREMENTS_LINE_RE = re.compile(r"^Requirements:[ \t]*(.*)$", re.MULTILINE)
 _DEPENDENCIES_LINE_RE = re.compile(r"^Dependencies:[ \t]*(.*)$", re.MULTILINE)
 _ISSUE_REF_RE = re.compile(r"#(\d+)")
 
 
-def parse_scope(body: str | None) -> dict[str, list]:
-    """Return the ``{"requirements": [...], "dependencies": [...]}`` scope.
+def parse_scope(body: str | None) -> dict:
+    """Return the scoped requirement/dependency parse of *body*.
+
+    Returns ``{"requirements": [...], "dependencies": [...], "status":
+    "..."}``; see the module docstring for the status values.
 
     ``requirements`` is the ordered, de-duplicated list of requirement IDs
-    from the first ``Requirements:`` line. ``dependencies`` is the ordered,
+    from the first `Requirements:` line (empty unless every ID on the line
+    matches `REQUIREMENT_ID_PATTERN`). ``dependencies`` is the ordered,
     de-duplicated list of issue numbers (as ``int``) referenced by ``#N`` on
-    the first ``Dependencies:`` line; a literal ``none`` (case-insensitive,
-    `_issue_body`'s own rendering for an empty list) yields no dependencies.
-    A missing line, an empty body, or ``None`` yields an empty list for that
-    field.
+    the first `Dependencies:` line, parsed regardless of the requirement
+    verdict; a literal ``none`` (case-insensitive, `_issue_body`'s own
+    rendering for an empty list) yields no dependencies. A missing line, an
+    empty body, or ``None`` yields an empty list for that field.
     """
     if not body:
-        return {"requirements": [], "dependencies": []}
-
-    requirements: list[str] = []
-    match = _REQUIREMENTS_LINE_RE.search(body)
-    if match:
-        for item in match.group(1).split(","):
-            item = item.strip()
-            if item and item not in requirements:
-                requirements.append(item)
+        return {
+            "requirements": [],
+            "dependencies": [],
+            "status": SCOPE_STATUS_MISSING_BODY,
+        }
 
     dependencies: list[int] = []
     match = _DEPENDENCIES_LINE_RE.search(body)
@@ -60,4 +90,25 @@ def parse_scope(body: str | None) -> dict[str, list]:
                 if number not in dependencies:
                     dependencies.append(number)
 
-    return {"requirements": requirements, "dependencies": dependencies}
+    requirements: list[str] = []
+    match = _REQUIREMENTS_LINE_RE.search(body)
+    if match:
+        items = [item.strip() for item in match.group(1).split(",")]
+        items = [item for item in items if item]
+        if not items:
+            status = SCOPE_STATUS_MISSING_REQUIREMENTS
+        elif any(not REQUIREMENT_ID_PATTERN.match(item) for item in items):
+            status = SCOPE_STATUS_INVALID_REQUIREMENTS
+        else:
+            for item in items:
+                if item not in requirements:
+                    requirements.append(item)
+            status = SCOPE_STATUS_OK
+    else:
+        status = SCOPE_STATUS_MISSING_REQUIREMENTS
+
+    return {
+        "requirements": requirements,
+        "dependencies": dependencies,
+        "status": status,
+    }

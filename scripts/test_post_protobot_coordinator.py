@@ -255,14 +255,21 @@ def _managed_issue(
     labels: list[str],
     requirements: list[str] | None = None,
     dependencies: list[int] | None = None,
+    admission_marker: bool = False,
 ) -> dict:
-    """Build an `open-issues.json` entry with a body admission can parse."""
+    """Build an `open-issues.json` entry with a body admission can parse.
+
+    `admission_marker` appends the marker admission writes into its own
+    repair issues, as a repair issue admission itself created would carry.
+    """
     deps = ", ".join(f"#{d}" for d in (dependencies or []))
     body = (
         "Intent: x\n"
         f"Requirements: {', '.join(requirements or [])}\n"
         f"Dependencies: {deps or 'none'}\n"
     )
+    if admission_marker:
+        body += "_(protobot-coordinator admission)_\n"
     return {
         "number": number,
         "title": f"issue {number}",
@@ -1124,7 +1131,7 @@ class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
         snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
         self._write_snapshot(
             snapshot_dir,
-            open_issues=[_managed_issue(1, ["queued"], requirements=["REQ-A"])],
+            open_issues=[_managed_issue(1, ["queued"], requirements=["REQ-AAA-00001"])],
         )
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1143,7 +1150,9 @@ class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
         snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
         self._write_snapshot(
             snapshot_dir,
-            open_issues=[_managed_issue(42, ["queued"], requirements=["REQ-A"])],
+            open_issues=[
+                _managed_issue(42, ["queued"], requirements=["REQ-AAA-00001"])
+            ],
         )
         proposal = _valid_proposal(
             managed_issue_proposals=[
@@ -1163,6 +1172,29 @@ class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
         self.assertNotIn("labels[]=assignment-active", log)
         self.assertIn("labels[]=needs-replan", log)
 
+    def test_schema_invalid_proposal_does_not_suppress_admission(self) -> None:
+        """T1: the admission skip list is read only after schema validation.
+
+        A proposal that fails the strict schema but targets #42 must not
+        suppress admission of #42; admission acts on the staged GitHub
+        state alone and the invalid proposal is not trusted for skipping.
+        """
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                _managed_issue(42, ["queued"], requirements=["REQ-AAA-00001"])
+            ],
+        )
+        self._write_proposal({"schema_version": 2})
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        log = self._gh_log_text()
+        self.assertIn(
+            f"POST repos/{REPO_SLUG}/issues/42/labels -f labels[]=assignment-active",
+            log,
+        )
+
     def test_dependency_cycle_is_relabeled_needs_replan_and_not_dispatched(
         self,
     ) -> None:
@@ -1170,8 +1202,12 @@ class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
         self._write_snapshot(
             snapshot_dir,
             open_issues=[
-                _managed_issue(1, ["queued"], requirements=["REQ-A"], dependencies=[2]),
-                _managed_issue(2, ["queued"], requirements=["REQ-B"], dependencies=[1]),
+                _managed_issue(
+                    1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[2]
+                ),
+                _managed_issue(
+                    2, ["queued"], requirements=["REQ-BBB-00001"], dependencies=[1]
+                ),
             ],
         )
         result = self._run()
@@ -1189,15 +1225,15 @@ class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
         snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
         self._write_snapshot(
             snapshot_dir,
-            open_issues=[_managed_issue(1, ["queued"], requirements=["REQ-A"])],
-            evidence_report=_complete_evidence_report({"REQ-B": "failing"}),
+            open_issues=[_managed_issue(1, ["queued"], requirements=["REQ-AAA-00001"])],
+            evidence_report=_complete_evidence_report({"REQ-BBB-00001": "failing"}),
         )
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self._gh_log_text()
         self.assertNotIn("issues/1/labels", log)
         self.assertIn(f"POST repos/{REPO_SLUG}/issues ", log)
-        self.assertIn("REQ-B", log)
+        self.assertIn("REQ-BBB-00001", log)
         self.assertIn("repair-assignment", log)
 
     def test_red_main_pauses_active_assignment_holding_failing_requirement(
@@ -1208,10 +1244,12 @@ class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
             snapshot_dir,
             open_issues=[
                 _managed_issue(
-                    7, ["assignment-active", "ready-to-code"], requirements=["REQ-A"]
+                    7,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
                 )
             ],
-            evidence_report=_complete_evidence_report({"REQ-A": "failing"}),
+            evidence_report=_complete_evidence_report({"REQ-AAA-00001": "failing"}),
         )
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1230,11 +1268,13 @@ class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
                 _managed_issue(
                     7,
                     ["assignment-active", "needs-replan"],
-                    requirements=["REQ-A"],
+                    requirements=["REQ-AAA-00001"],
                 ),
-                _managed_issue(9, ["repair-assignment", "queued"]),
+                _managed_issue(
+                    9, ["repair-assignment", "queued"], admission_marker=True
+                ),
             ],
-            evidence_report=_complete_evidence_report({"REQ-A": "failing"}),
+            evidence_report=_complete_evidence_report({"REQ-AAA-00001": "failing"}),
         )
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)

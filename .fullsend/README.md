@@ -425,9 +425,12 @@ leaves implementation details open, are documented here rather than in
 admission and assignment
 lifetime](../docs/architecture.md#scoped-parallel-admission-and-assignment-lifetime).
 The post-script runs it unconditionally, right after the live status-issue
-check and before proposal schema validation, so it still runs when this
-run's coordinator proposal is empty, invalid, or absent -- admission acts on
-the staged GitHub state alone, never on the proposal. Pure, network-free
+check and the schema-validation pass, so it still runs when this run's
+coordinator proposal is empty or invalid -- admission acts on the staged
+GitHub state alone, never on the proposal's contents. The proposal's skip
+list (issue numbers the proposal targets) is read only after the proposal
+passes schema validation, so a schema-invalid proposal cannot suppress
+admission. Pure, network-free
 planning logic lives in `scripts/coordinator_admission.py` and
 `scripts/parse_managed_issue_scope.py` so it is unit-testable without a
 GitHub API double, the same convention `scripts/coordinator_mutations.py`
@@ -439,16 +442,20 @@ In order, each run:
 
 1. Parses every open, non-pull-request, non-status issue carrying a
    coordination label (`queued`, `ready-to-code`, `needs-replan`,
-   `superseded`) into a managed issue's requirement/dependency scope, from
-   the `body` the pre-script now stages
+   `superseded`) or `assignment-active` into a managed issue's
+   requirement/dependency scope, from the `body` the pre-script now stages
    (`scripts/parse_managed_issue_scope.py`, reading the same
    `Requirements:`/`Dependencies:` convention
-   `scripts/coordinator_mutations.py`'s `_issue_body` renders). A
-   non-conforming body (hand-written, or predating this convention) simply
-   parses to an empty scope.
+   `scripts/coordinator_mutations.py`'s `_issue_body` renders). An issue
+   with no body or no valid `Requirements:` line (requirement IDs are held
+   to `REQUIREMENT_ID_PATTERN`) stays in the dependency graph but is never
+   dispatched and claims nothing; an `assignment-active` issue in that
+   state fails closed -- ordinary dispatch and red-main repair intake halt
+   until a human repairs its body.
 2. Detects dependency cycles among those issues and relabels every cycle
    member `needs-replan` (skipping one already so labeled, to avoid
-   re-commenting every run while the cycle persists).
+   re-commenting every run while the cycle persists, and skipping one the
+   proposal already targets).
 3. If the latest main evidence report is complete and names failing
    requirement IDs, halts ordinary dispatch entirely and maintains one
    `repair-assignment`-labeled managed issue covering them: any existing
@@ -458,12 +465,18 @@ In order, each run:
    folded into the repair issue through the same `supersede` closure
    mechanics `scripts/coordinator_mutations.py` already applies to
    `closure_candidates`. The repair issue's own scope is rewritten only
-   while it is still `queued`, never while it is itself `assignment-active`.
+   while it is still `queued`, never while it is itself `assignment-active`,
+   and only when it carries the admission marker this module writes into its
+   own repair issues (a `repair-assignment`-labeled issue without the
+   marker is reported as a conflict and left untouched). A repair issue the
+   proposal already targets receives no admission mutations at all.
 4. Otherwise (main evidence is green, or unknown/incomplete), admits
    eligible `queued` issues: an issue is skipped if it is cyclic, if a
-   native dependency is still open and managed, or if any of its
+   dependency is still open and managed (including one
+   targeted by this run's proposal), or if any of its
    requirement IDs is already held by an existing `assignment-active`
-   issue (including one admitted earlier in the same pass, in ascending
+   issue, whether or not that issue carries a coordination label
+   (including one admitted earlier in the same pass, in ascending
    issue-number order) -- "at most one active assignment holds any
    requirement ID" from the architecture. An admitted issue receives both
    `assignment-active` and the coordination label `ready-to-code` in one
@@ -472,21 +485,33 @@ In order, each run:
    post-script's issue mutations use.
 
 Issue numbers this run's coordinator proposal already targets
-(`managed_issue_proposals[].issue`/`.source_issues[]`, read directly from the
-proposal file regardless of its schema validity) are excluded from this
-entire admission pass, so a same-run race between ordinary dispatch and a
+(`managed_issue_proposals[].issue`/`.source_issues[]`) are kept in the
+admission dependency graph (they still block dependents, lie on cycles,
+and claim their active assignments' requirement IDs) but receive no
+admission mutations -- cycle relabels, dispatch, fold, or repair-issue
+rewrite or dispatch -- with one exception: the red-main pause
+(`needs-replan`) is still applied to a skipped active assignment holding a
+failing requirement. The skip list is read only after the proposal passes
+schema validation, so a same-run race between ordinary dispatch and a
 proposal-driven rewrite, relabel, or supersede of the same issue cannot
-happen.
+happen, and a schema-invalid proposal cannot suppress admission.
 
 Two scope decisions this module makes, not covered by
 `docs/architecture.md`:
 
 1. The single serialized repair assignment is identified by a dedicated
-   `repair-assignment` label this module alone applies and reads back; it is
-   not a `docs/architecture.md` coordination label. If more than one open
-   issue carries it (which correct operation never produces), the
-   lowest-numbered one is treated as *the* repair issue and the conflict is
-   left for a human or a later run, not resolved automatically.
+   `repair-assignment` label *and* an admission marker this module writes
+   into its own repair issues; it is not a `docs/architecture.md`
+   coordination label. A `repair-assignment`-labeled issue without the
+   marker is reported as a conflict and never rewritten, dispatched, or
+   folded into. If more than one open issue carries both (which correct
+   operation never produces), the lowest-numbered one is treated as *the*
+   repair issue and the rest are left for a human or a later run, not
+   resolved automatically. A stale repair issue the run notices once main
+   evidence is green or unknown is reported in the run's notes and is
+   never auto-closed; retirement is a human decision (close it as
+   superseded by the merged fix, or let the ordinary supersede flow close
+   it).
 2. While a repair issue is `assignment-active`, newly-failing requirement
    IDs that appear are not folded into its live scope -- the same
    queued-only rewrite rule applies here as everywhere else. They remain

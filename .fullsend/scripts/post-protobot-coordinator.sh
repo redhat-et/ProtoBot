@@ -12,7 +12,16 @@
 #      (`FULLSEND_COORDINATOR_STATUS_ISSUE`) directly, live, independent of
 #      what the pre-script already staged (2026-12-03 comment on #367;
 #      .fullsend/README.md "Coordinator status issue").
-#   2. Runs the deterministic admission wrapper
+#   2. Validates the coordinator agent's proposal
+#      ($FULLSEND_OUTPUT_DIR/agent-result.json) against its strict schema
+#      (scripts/validate_coordinator_proposal.py). A schema failure applies
+#      zero *proposal-driven* mutations (docs/architecture.md,
+#      "Repository-owned coordinator and Fullsend integration", item 5);
+#      admission mutations from step 3 are unaffected. This runs before
+#      admission so admission's proposal-derived skip list is read only
+#      from an already-validated proposal; admission itself still runs
+#      when validation fails.
+#   3. Runs the deterministic admission wrapper
 #      (scripts/coordinator_admission.py, issue #370) over the staged
 #      snapshot alone -- independent of whether this run's coordinator
 #      proposal is present, valid, or empty (.fullsend/README.md
@@ -20,12 +29,6 @@
 #      detection, requirement-overlap-gated dispatch (`assignment-active` +
 #      `ready-to-code`), and the red-main serialized repair assignment
 #      lifecycle.
-#   3. Validates the coordinator agent's proposal
-#      ($FULLSEND_OUTPUT_DIR/agent-result.json) against its strict schema
-#      (scripts/validate_coordinator_proposal.py). A schema failure applies
-#      zero *proposal-driven* mutations (docs/architecture.md,
-#      "Repository-owned coordinator and Fullsend integration", item 5);
-#      admission mutations from step 2 are unaffected.
 #   4. Runs the deterministic wrapper (scripts/coordinator_mutations.py)
 #      over the validated proposal and the staged snapshot
 #      (.fullsend-coordinator-snapshot/) to check preconditions -- status
@@ -222,7 +225,7 @@ applied_file="${work_dir}/applied.ndjson"
 : >"${applied_file}"
 
 # Applies one `issue_mutations[]` entry, shared by the admission plan
-# (step 2) and the proposal-driven plan (step 4) so both use the same
+# (step 3) and the proposal-driven plan (step 4) so both use the same
 # restricted write path.
 apply_issue_mutation_item() {
   local item="$1" op
@@ -287,7 +290,7 @@ apply_issue_mutation_item() {
 }
 
 # Applies one `closure_candidates[]` entry against *evaluated_main_sha*,
-# shared by the admission plan's red-main `repair-fold` candidates (step 2)
+# shared by the admission plan's red-main `repair-fold` candidates (step 3)
 # and the proposal-driven plan's `supersede` candidates (step 4). Appends to
 # the global `api_errors` array on any live-verification failure.
 apply_closure_candidate() {
@@ -424,25 +427,40 @@ apply_closure_candidate() {
 
 api_errors=()
 
-# --- 2. Admission: dependency cycles, dispatch, and red-main repair --------
+# --- 2. Schema validation: fail closed with zero proposal-driven mutations --
+# Runs before admission so the admission skip list below is read from an
+# already-validated proposal. Admission itself still runs when validation
+# fails (it acts on the staged GitHub state alone); the run exits 1 after
+# admission completes, with zero proposal-driven mutations.
+set +e
+validation_output="$(python3 "${target_repo}/scripts/validate_coordinator_proposal.py" "${proposal_path}" 2>&1)"
+validation_status=$?
+set -e
+
+# --- 3. Admission: dependency cycles, dispatch, and red-main repair --------
 # Independent of the coordinator proposal (scripts/coordinator_admission.py's
 # module docstring): acts on the staged GitHub state alone, so it still runs
-# when the proposal is empty or fails schema validation below.
-# Issue numbers this run's coordinator proposal already targets (whatever
-# its schema validity) are excluded from this admission pass entirely, so a
-# same-run race between ordinary admission dispatch and a proposal-driven
-# rewrite, relabel, or supersede of the same issue cannot happen
-# (scripts/coordinator_admission.py's `build_admission_plan` docstring). An
-# unparseable or absent proposal simply yields no skipped issues.
+# when the proposal is empty or fails schema validation above.
+# Issue numbers this run's coordinator proposal already targets are excluded
+# from this admission pass entirely, so a same-run race between ordinary
+# admission dispatch and a proposal-driven rewrite, relabel, or supersede of
+# the same issue cannot happen (scripts/coordinator_admission.py's
+# `build_admission_plan` docstring). The skip list is read only when the
+# proposal passed schema validation above; a schema-invalid or unparseable
+# proposal simply yields no skipped issues, so it cannot suppress admission.
 admission_skip_args=()
-while IFS= read -r touched; do
-  [ -n "${touched}" ] || continue
-  admission_skip_args+=(--skip-issue "${touched}")
-done < <(jq -r '
-    [.managed_issue_proposals[]? | (.issue, .source_issues[]?)]
-    | map(select(. != null))
-    | unique[]
-  ' "${proposal_path}" 2>/dev/null || true)
+if [ "${validation_status}" -eq 0 ]; then
+  while IFS= read -r touched; do
+    [ -n "${touched}" ] || continue
+    admission_skip_args+=(--skip-issue "${touched}")
+  done < <(jq -r '
+      [.managed_issue_proposals[]? | (.issue, .source_issues[]?)]
+      | map(select(. != null))
+      | unique[]
+    ' "${proposal_path}" 2>/dev/null || true)
+else
+  log_info "Proposal failed schema validation; admission runs without a skip list"
+fi
 
 admission_plan_file="${work_dir}/admission-plan.json"
 admission_err_file="${work_dir}/admission-plan.err"
@@ -489,11 +507,8 @@ while IFS= read -r note; do
   log_info "Admission: ${note}"
 done < <(jq -r '.notes[]? // empty' "${admission_plan_file}")
 
-# --- 3. Schema validation: fail closed with zero proposal-driven mutations --
-set +e
-validation_output="$(python3 "${target_repo}/scripts/validate_coordinator_proposal.py" "${proposal_path}" 2>&1)"
-validation_status=$?
-set -e
+# A schema-invalid proposal yields zero proposal-driven mutations; exit
+# only after admission has run to completion above.
 if [ "${validation_status}" -ne 0 ]; then
   log_error "Coordinator proposal failed schema validation; applying zero proposal-driven mutations: ${validation_output}"
   exit 1
