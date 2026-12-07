@@ -309,6 +309,31 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(markdown_fence|test_markdown_fence)\.py$
+      - id: test-frontmatter
+        name: test-frontmatter
+        entry: python3 scripts/test_frontmatter.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(frontmatter|test_frontmatter)\.py$
+      - id: skill-frontmatter
+        name: skill-frontmatter
+        description: Verify .agents/skills/*/SKILL.md frontmatter (AGENTS.md skill rule 3)
+        entry: python scripts/check_skill_frontmatter.py
+        language: python
+        # Parses SKILL.md YAML frontmatter.
+        additional_dependencies:
+          - pyyaml==6.0.4
+        pass_filenames: false
+        files: ^(\.agents/skills/[^/]+/SKILL\.md|scripts/(check_skill_frontmatter|frontmatter)\.py)$
+      - id: test-skill-frontmatter
+        name: test-skill-frontmatter
+        entry: python -B scripts/test_check_skill_frontmatter.py
+        language: python
+        # The tests import PyYAML through the checker.
+        additional_dependencies:
+          - pyyaml==6.0.4
+        pass_filenames: false
+        files: ^scripts/(check_skill_frontmatter|test_check_skill_frontmatter|frontmatter)\.py$
       - id: validator-fixtures
         name: validator-fixtures
         entry: python3 scripts/check_validator_fixtures.py
