@@ -357,8 +357,11 @@ Fullsend integration" and "Completion and closure". It runs at
 write-privileged GitHub token and the staged proposal
 (`$FULLSEND_OUTPUT_DIR/agent-result.json`) and snapshot
 (`.fullsend-coordinator-snapshot/`) are present; re-verifies the coordinator
-status issue live, independent of what the pre-script already staged;
-validates the proposal against its strict schema
+status issue live, independent of what the pre-script already staged; runs
+the proposal-independent admission wrapper
+(`scripts/coordinator_admission.py`, "Coordinator admission and red-main
+repair" below) over the staged snapshot alone; validates the proposal
+against its strict schema
 (`scripts/validate_coordinator_proposal.py`), applying zero mutations on
 failure; runs the deterministic wrapper
 (`scripts/coordinator_mutations.py`) to check preconditions (status issue
@@ -383,8 +386,8 @@ API double; `scripts/test_post_protobot_coordinator.py` exercises the wrapper
 itself against a fake `gh` CLI, following the same pattern
 `scripts/test_pre_protobot_coordinator.py` uses for the sibling pre-script.
 
-Two scope decisions this script makes, where the architecture document leaves
-implementation details open, are documented here rather than in
+Three scope decisions this script makes, where the architecture document
+leaves implementation details open, are documented here rather than in
 `docs/architecture.md` because they are process details, not specification:
 
 1. The coordinator agent definition (`agents/protobot-coordinator.md`,
@@ -393,23 +396,103 @@ implementation details open, are documented here rather than in
    replacement issues exist. Full evidence-driven completion closure
    (docs/architecture.md, "Completion and closure": "A managed issue closes
    only when every still-active scoped requirement has adequate tests") needs
-   each managed issue's scoped requirement IDs, which live in the issue body;
-   the staged `open-issues.json` snapshot carries only
-   `number, title, state, labels, pull_request`, not the body. This script
-   therefore implements the closure _mechanics_ (HEAD recheck, settled check,
+   each managed issue's scoped requirement IDs, which live in the issue body.
+   The staged `open-issues.json` snapshot now carries each issue's `body`
+   (issue #370, for the admission wrapper below), but this proposal-driven
+   closure path still has no per-issue requirement scope in the *proposal*
+   itself for `update`/`create` actions. This script therefore implements the
+   closure _mechanics_ (HEAD recheck, settled check,
    evaluated-SHA/evidence/reviewer-link comment) completely and applies them to
    the one case the current proposal schema and snapshot support end to end:
-   `supersede`. Completion closure activates once a future change supplies
-   per-issue requirement scope in the staged snapshot or proposal (see
-   `scripts/coordinator_mutations.py`'s module docstring for the full
-   rationale). Admission and dispatch (`assignment-active`, `ready-to-code`)
-   remain out of scope for this script; they belong to #370.
-2. For `relabel` proposals, scope fields (`intent`, `requirements`,
+   `supersede`. Full evidence-driven completion closure for `update`/`create`
+   issues activates once a future change supplies per-issue requirement scope
+   in the proposal itself (see `scripts/coordinator_mutations.py`'s module
+   docstring for the full rationale); that remains #371.
+2. Admission and dispatch (`assignment-active`, `ready-to-code`) are
+   implemented by a separate, proposal-independent wrapper,
+   `scripts/coordinator_admission.py` (issue #370), described in
+   "Coordinator admission and red-main repair" below.
+3. For `relabel` proposals, scope fields (`intent`, `requirements`,
    `dependencies`, `evidence_links`) must be omitted entirely rather than
-   echoed unchanged: the staged snapshot does not carry issue bodies, so the
-   validator cannot verify that echoed fields match the issue's existing
-   scope; requiring omission avoids accepting drifted scope on a label-only
-   action.
+   echoed unchanged: `scripts/validate_coordinator_proposal.py` validates
+   proposal shape only and never reads the staged snapshot, so nothing
+   cross-checks an echoed field against the issue's existing body; requiring
+   omission avoids accepting drifted scope on a label-only action.
+
+## Coordinator admission and red-main repair
+
+`scripts/coordinator_admission.py` (issue #370) implements [Scoped parallel
+admission and assignment
+lifetime](../docs/architecture.md#scoped-parallel-admission-and-assignment-lifetime).
+The post-script runs it unconditionally, right after the live status-issue
+check and before proposal schema validation, so it still runs when this
+run's coordinator proposal is empty, invalid, or absent -- admission acts on
+the staged GitHub state alone, never on the proposal. Pure, network-free
+planning logic lives in `scripts/coordinator_admission.py` and
+`scripts/parse_managed_issue_scope.py` so it is unit-testable without a
+GitHub API double, the same convention `scripts/coordinator_mutations.py`
+uses; `scripts/test_post_protobot_coordinator.py`'s
+`CoordinatorAdmissionIntegrationTests` exercise it through the real
+post-script against the fake `gh` CLI.
+
+In order, each run:
+
+1. Parses every open, non-pull-request, non-status issue carrying a
+   coordination label (`queued`, `ready-to-code`, `needs-replan`,
+   `superseded`) into a managed issue's requirement/dependency scope, from
+   the `body` the pre-script now stages
+   (`scripts/parse_managed_issue_scope.py`, reading the same
+   `Requirements:`/`Dependencies:` convention
+   `scripts/coordinator_mutations.py`'s `_issue_body` renders). A
+   non-conforming body (hand-written, or predating this convention) simply
+   parses to an empty scope.
+2. Detects dependency cycles among those issues and relabels every cycle
+   member `needs-replan` (skipping one already so labeled, to avoid
+   re-commenting every run while the cycle persists).
+3. If the latest main evidence report is complete and names failing
+   requirement IDs, halts ordinary dispatch entirely and maintains one
+   `repair-assignment`-labeled managed issue covering them: any existing
+   `assignment-active` issue holding a now-failing requirement is paused
+   `needs-replan` (keeping `assignment-active` as the scope reservation),
+   and, once it is settled (no open pull request or live run linked to it),
+   folded into the repair issue through the same `supersede` closure
+   mechanics `scripts/coordinator_mutations.py` already applies to
+   `closure_candidates`. The repair issue's own scope is rewritten only
+   while it is still `queued`, never while it is itself `assignment-active`.
+4. Otherwise (main evidence is green, or unknown/incomplete), admits
+   eligible `queued` issues: an issue is skipped if it is cyclic, if a
+   native dependency is still open and managed, or if any of its
+   requirement IDs is already held by an existing `assignment-active`
+   issue (including one admitted earlier in the same pass, in ascending
+   issue-number order) -- "at most one active assignment holds any
+   requirement ID" from the architecture. An admitted issue receives both
+   `assignment-active` and the coordination label `ready-to-code` in one
+   `admit_issue` mutation, applied through the same restricted
+   `gh_issue_api`/`set_coordination_label` helpers the rest of the
+   post-script's issue mutations use.
+
+Issue numbers this run's coordinator proposal already targets
+(`managed_issue_proposals[].issue`/`.source_issues[]`, read directly from the
+proposal file regardless of its schema validity) are excluded from this
+entire admission pass, so a same-run race between ordinary dispatch and a
+proposal-driven rewrite, relabel, or supersede of the same issue cannot
+happen.
+
+Two scope decisions this module makes, not covered by
+`docs/architecture.md`:
+
+1. The single serialized repair assignment is identified by a dedicated
+   `repair-assignment` label this module alone applies and reads back; it is
+   not a `docs/architecture.md` coordination label. If more than one open
+   issue carries it (which correct operation never produces), the
+   lowest-numbered one is treated as *the* repair issue and the conflict is
+   left for a human or a later run, not resolved automatically.
+2. While a repair issue is `assignment-active`, newly-failing requirement
+   IDs that appear are not folded into its live scope -- the same
+   queued-only rewrite rule applies here as everywhere else. They remain
+   uncovered by any assignment until the active repair settles; ordinary
+   dispatch stays halted in the meantime because main is still red, so this
+   never admits conflicting work.
 
 ## Version pin
 
@@ -447,7 +530,7 @@ in workflows or scripts.
 | Triage | Enforced. `TRIAGE_AUTO_CODE: off` stops promotion for every issue; the skip labels stop automatic triage. The triage harness guard also skips a human `/fs-triage`. | this configuration |
 | Backlog and prioritization | No in-repo guard. Project #35 auto-add cannot exclude a label, so the issue can reappear in the backlog. Treat it as non-delivery. | accepted limitation |
 | `ready-to-code` dispatch | Enforced. The code harness guard skips the issue for a direct label or `/fs-code`. | this configuration |
-| `assignment-active` | `scripts/post-protobot-coordinator.sh` never applies it to any issue (dispatch is out of scope here) and refuses every mutation the status issue could be targeted by; the dispatch-time guard against ever labeling the status issue itself remains open. | #370 |
+| `assignment-active` | Enforced by `scripts/coordinator_admission.py` ("Coordinator admission and red-main repair" above): applied only by admission's `admit_issue` mutation, gated on dependency-cycle and requirement-overlap checks; the excluded coordinator status issue is never a candidate. | this configuration |
 | Source-issue closure | Not enforced; needs reviewer adequacy verification this script does not implement. | #371 |
 | Managed-implementation-issue closure | Partially enforced: `supersede` closure only, gated on live main-HEAD recheck, replacement-issue existence, and settled state (`scripts/post-protobot-coordinator.sh`, #369). Completion closure needs per-issue requirement scope the staged snapshot does not carry yet. | #371 |
 
@@ -493,4 +576,4 @@ skipped runs for `/fs-triage`, `ready-to-code`, and `/fs-code`.
 `TRIAGE_SKIP_LABELS` replaces the base value. Re-read the base value when you
 upgrade the Fullsend pin.
 
-The pending exclusions are tracked in #370 and #371.
+The remaining pending exclusions are tracked in #371 and #710.

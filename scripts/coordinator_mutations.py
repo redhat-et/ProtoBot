@@ -48,15 +48,18 @@ planning-only and never proposes closing a managed issue for *completion*
 exist. Full evidence-driven completion closure
 (docs/architecture.md, "Completion and closure": "A managed issue closes
 only when every still-active scoped requirement has adequate tests") needs
-each managed issue's scoped requirement IDs, which live in the issue body;
-the staged `open-issues.json` snapshot
-(`.fullsend/scripts/pre-protobot-coordinator.sh`) carries only
-`number, title, state, labels, pull_request`, not the body. This module
+each managed issue's scoped requirement IDs, which live in the issue body.
+The staged `open-issues.json` snapshot
+(`.fullsend/scripts/pre-protobot-coordinator.sh`) now carries each issue's
+`body` (issue #370, for `scripts/coordinator_admission.py`), but this
+proposal-driven path has no per-issue requirement scope in the *proposal*
+itself for `update`/`create` actions. This module
 therefore implements the closure *mechanics* (HEAD recheck, settled check,
 evaluated-SHA/evidence/reviewer-link comment) completely and applies them
 to the one case the current proposal schema and snapshot support end to
-end: `supersede`. Completion closure activates once a future change
-supplies per-issue requirement scope in the staged snapshot or proposal.
+end: `supersede`. Full evidence-driven completion closure for
+`update`/`create` issues activates once a future change supplies per-issue
+requirement scope in the proposal itself; that remains #371.
 """
 
 from __future__ import annotations

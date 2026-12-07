@@ -347,7 +347,13 @@ echo "Stripped persisted Git credentials from the staged checkout"
 # Staged snapshot files in .fullsend-coordinator-snapshot/:
 #   - snapshot.json: metadata ({main_sha, status_issue_number, generated_at})
 #   - evidence-report.json: verified evidence report from CI
-#   - open-issues.json: open issues ([{number, title, state, labels, pull_request}])
+#   - open-issues.json: open issues ([{number, title, state, labels, pull_request, body}])
+#     `body` is staged so the deterministic admission wrapper
+#     (scripts/coordinator_admission.py, issue #370) can parse each managed
+#     issue's `Requirements:`/`Dependencies:` lines
+#     (scripts/parse_managed_issue_scope.py) without a live API call. Full
+#     evidence-driven completion closure beyond admission's own use remains
+#     out of scope here (#371).
 #   - open-pull-requests.json: open PRs ([{number, title, state, head, base, draft}])
 #   - live-runs.json: in-progress/queued workflow runs ([{id, name, head_branch, head_sha, status, conclusion, workflow_id, created_at, updated_at, html_url}])
 #   - review-comments.json: pull request review comments with author identity ([{id, pull_request_number, pull_request_url, path, line, author, user, author_association, body, created_at, updated_at, html_url}])
@@ -367,7 +373,7 @@ if [ "${issues_status}" -ne 0 ]; then
   exit 1
 fi
 echo "${open_issues_stream}" | jq -s --arg status_issue "${status_issue_raw}" \
-  '[.[] | select((.number | tostring) != $status_issue) | {number, title, state, labels: [.labels[].name], pull_request: has("pull_request")}]' \
+  '[.[] | select((.number | tostring) != $status_issue) | {number, title, state, labels: [.labels[].name], pull_request: has("pull_request"), body: (.body // "")}]' \
   >"${snapshot_dir}/open-issues.json"
 
 set +e
