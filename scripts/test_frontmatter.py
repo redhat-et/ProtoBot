@@ -54,6 +54,29 @@ class SplitFrontmatterTests(unittest.TestCase):
         self.assertEqual("name: x\n", result[0])
         self.assertEqual("body\n---\nmore body\n", result[1])
 
+    def test_crlf_frontmatter_extraction(self) -> None:
+        text = (
+            "---\r\nname: test\r\ndescription: demo\r\n---\r\n# Body\r\n\r\nContent\r\n"
+        )
+        result = frontmatter.split_frontmatter(text)
+        self.assertIsNotNone(result)
+        self.assertEqual("name: test\r\ndescription: demo\r\n", result[0])
+        self.assertEqual("# Body\r\n\r\nContent\r\n", result[1])
+
+    def test_mixed_line_endings_extraction(self) -> None:
+        text = "---\r\nname: test\r\n---\n# Body\nContent\n"
+        result = frontmatter.split_frontmatter(text)
+        self.assertIsNotNone(result)
+        self.assertEqual("name: test\r\n", result[0])
+        self.assertEqual("# Body\nContent\n", result[1])
+
+    def test_crlf_with_trailing_spaces_on_delimiter(self) -> None:
+        text = "---  \r\nname: test\r\n---\t\r\nbody\r\n"
+        result = frontmatter.split_frontmatter(text)
+        self.assertIsNotNone(result)
+        self.assertEqual("name: test\r\n", result[0])
+        self.assertEqual("body\r\n", result[1])
+
 
 if __name__ == "__main__":
     unittest.main()
