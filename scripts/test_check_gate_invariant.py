@@ -170,7 +170,7 @@ NON_CONSTANT_CASE_SENSITIVE_SCRIPT_SOURCE = (
     "from pathlib import Path\n"
     "def scan(ignore_case: bool) -> list[Path]:\n"
     "    scripts_dir = Path(__file__).resolve().parent\n"
-    '    return sorted(scripts_dir.glob("*.py", case_sensitive=ignore_case))\n'
+    '    return sorted(scripts_dir.glob("*.PY", case_sensitive=ignore_case))\n'
 )
 
 
@@ -1353,20 +1353,33 @@ class CheckConfigTests(unittest.TestCase):
         self.assertEqual(1, len(diagnostics))
         self.assertIn("scripts/helper.py", diagnostics[0])
 
-    def test_glob_method_non_constant_case_sensitive_is_ignored(self) -> None:
-        """Ignore a Path.glob call whose case_sensitive value isn't a constant.
+    def test_glob_method_non_constant_case_sensitive_falls_back_to_case_sensitive(
+        self,
+    ) -> None:
+        """Treat a Path.glob call with a non-constant case_sensitive as case-sensitive.
 
         A non-constant ``case_sensitive`` value cannot be evaluated
-        statically, so the scan is unrecognized syntax, not guessed at,
-        the same as a computed pattern.
+        statically. Discarding the whole scan previously left Rule 2's
+        required-trigger set missing the files this scan selects, a
+        false-positive source maintainer review on issue #792 flagged;
+        the scan now falls back to evaluating the pattern
+        case-sensitively instead, the same as an omitted keyword.
+        Scanning an uppercase pattern (``*.PY``) flags an uppercase-named
+        file without matching a lowercase-named file, verifying the fallback
+        defaults to case-sensitive rather than case-insensitive resolution.
         """
         self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
         self.write_script(
             "scripts/test_scanner.py", NON_CONSTANT_CASE_SENSITIVE_SCRIPT_SOURCE
         )
         self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
+        self.write_script("scripts/matched.PY", STDLIB_SCRIPT_SOURCE)
 
-        self.assertEqual([], self.run_checker().diagnostics)
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/matched.PY", diagnostics[0])
+        self.assertNotIn("scripts/helper.py", diagnostics[0])
 
     def test_case_insensitive_glob_fallback_matches_pre_3_12(self) -> None:
         """The pre-3.12 fallback resolves the same files as native matching.
@@ -1411,26 +1424,96 @@ class CheckConfigTests(unittest.TestCase):
         self.assertIn("scripts/nested/Helper.py", diagnostics[0])
 
     def test_case_insensitive_glob_fallback_handles_symlink_cycle(self) -> None:
-        """The pre-3.12 fallback terminates on symlink cycles during ** expansion."""
+        """The pre-3.12 fallback terminates on symlink cycles during ** expansion.
+
+        ``nested/loop`` points back to ``nested`` itself (a
+        self-referencing loop). Because directory symlinks encountered
+        during ``**`` expansion are not recursed into (mirroring
+        ``Path.glob``'s default ``recurse_symlinks=False``, issue #792),
+        traversal terminates without cycling or duplicating results.
+        """
         nested = self.root / "scripts" / "nested"
         nested.mkdir(parents=True, exist_ok=True)
+        helper = nested / "Helper.py"
+        helper.write_text(STDLIB_SCRIPT_SOURCE, encoding="utf-8")
         try:
-            (nested / "loop").symlink_to(self.root / "scripts")
+            (nested / "loop").symlink_to(nested)
         except (OSError, NotImplementedError):
             self.skipTest("Symlinks not supported on this platform")
+
+        matches = checker._case_insensitive_glob(self.root / "scripts", "**/*.PY")
+
+        self.assertEqual([helper], matches)
 
         self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
         self.write_script(
             "scripts/test_scanner.py",
             CASE_INSENSITIVE_RGLOB_MIXED_CASE_SCANNING_SCRIPT_SOURCE,
         )
-        self.write_script("scripts/nested/Helper.py", STDLIB_SCRIPT_SOURCE)
 
         with unittest.mock.patch.object(checker.sys, "version_info", (3, 11, 0)):
             diagnostics = self.run_checker().diagnostics
 
         self.assertEqual(1, len(diagnostics))
         self.assertIn("scripts/nested/Helper.py", diagnostics[0])
+        self.assertNotIn("loop", diagnostics[0])
+
+    def test_case_insensitive_glob_fallback_skips_symlinked_directories(
+        self,
+    ) -> None:
+        """The pre-3.12 fallback does not recurse into a symlinked directory.
+
+        ``Path.glob``'s default ``recurse_symlinks=False`` does not
+        descend into a directory symlink during ``**`` expansion;
+        ``_case_insensitive_glob`` previously diverged by following
+        ``current.iterdir()`` into any directory, symlinked or not
+        (issue #792). ``outside/sub/Deep.py`` sits one level below
+        the symlink target so that reverting the skip yields
+        ``link_dir/sub/Deep.py`` in the matches, unlike
+        ``Path.glob``.
+        """
+        nested = self.root / "scripts" / "nested"
+        nested.mkdir(parents=True, exist_ok=True)
+        helper = nested / "Helper.py"
+        helper.write_text(STDLIB_SCRIPT_SOURCE, encoding="utf-8")
+        outside = self.root / "outside"
+        (outside / "sub").mkdir(parents=True)
+        (outside / "sub" / "Deep.py").write_text(STDLIB_SCRIPT_SOURCE, encoding="utf-8")
+        try:
+            (nested / "link_dir").symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks not supported on this platform")
+
+        matches = checker._case_insensitive_glob(self.root / "scripts", "**/*.PY")
+
+        self.assertEqual([helper], matches)
+
+    def test_case_insensitive_glob_fallback_traverses_literal_symlink_segment(
+        self,
+    ) -> None:
+        """The pre-3.12 fallback traverses a literal symlink directory segment.
+
+        ``Path.glob``'s default ``recurse_symlinks=False`` applies only
+        to ``**`` recursion; a symlinked directory named literally in
+        the pattern (such as ``link_dir/*.PY``) is traversed by
+        ``Path.glob``, finding files inside the target directory
+        (issue #792).
+        """
+        nested = self.root / "scripts" / "nested"
+        nested.mkdir(parents=True, exist_ok=True)
+        outside = self.root / "outside"
+        outside.mkdir()
+        inside = outside / "Inside.py"
+        inside.write_text(STDLIB_SCRIPT_SOURCE, encoding="utf-8")
+        link_dir = nested / "link_dir"
+        try:
+            link_dir.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks not supported on this platform")
+
+        matches = checker._case_insensitive_glob(nested, "link_dir/*.PY")
+
+        self.assertEqual([link_dir / "Inside.py"], matches)
 
     def test_trigger_precision_rejects_unimported_unrelated_script(self) -> None:
         """Reject a files: trigger naming a script the entry never imports."""
@@ -1552,6 +1635,31 @@ class CheckConfigTests(unittest.TestCase):
         self.write_config(gate_config(scanner_hook(r"^scripts/[^/]+\.py$")))
         self.write_script("scripts/test_scanner.py", SCANNING_SCRIPT_SOURCE)
         self.write_script("scripts/unimported_helper.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_trigger_precision_accepts_case_insensitive_scan_match(self) -> None:
+        """Propagate a scan's case_sensitive value into Rule 2's required set.
+
+        ADR-0005 Rule 2 (issue #731) accepts a files: trigger naming
+        every script a directory scan requires (Rule 1,
+        ``_scripts_scan_patterns``). A case-insensitive scan
+        (``Path.glob("*.PY", case_sensitive=False)``) matches
+        ``scripts/helper.py`` even though the pattern's extension is
+        uppercase; if ``_required_trigger_scripts`` dropped
+        ``case_sensitive`` when calling ``_glob_scan_files``, the scan
+        would be re-evaluated case-sensitively, leave
+        ``scripts/helper.py`` out of the required set, and falsely
+        flag the files: trigger naming it as unrelated (issue #792).
+        """
+        self.write_config(
+            gate_config(widget_test_hook(r"^scripts/(test_widget|helper)\.py$"))
+        )
+        self.write_script(
+            "scripts/test_widget.py",
+            CASE_INSENSITIVE_MIXED_CASE_SCANNING_SCRIPT_SOURCE,
+        )
+        self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
 
         self.assertEqual([], self.run_checker().diagnostics)
 
