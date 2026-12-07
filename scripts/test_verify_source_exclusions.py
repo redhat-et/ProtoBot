@@ -144,6 +144,9 @@ class ParseSourceIssueTests(unittest.TestCase):
         body_closing_first = "Closes #99\n\nRelated to #5\n"
         self.assertEqual(checker.parse_source_issue(body_closing_first), 99)
 
+    def test_multiple_closing_references_first_match_wins(self) -> None:
+        self.assertEqual(checker.parse_source_issue("Closes #10\nCloses #20"), 10)
+
     def test_no_reference_returns_none(self) -> None:
         self.assertIsNone(checker.parse_source_issue("No issue reference here."))
         self.assertIsNone(checker.parse_source_issue(None))
@@ -301,6 +304,79 @@ class VerifyCandidateTests(unittest.TestCase):
         candidate = _verified_candidate(
             ask_id="ASK-4",
             comment_body="ASK-3 looks good. Unrelated note: ASK-4 is out of scope.",
+        )
+        ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+        self.assertTrue(ok, reason)
+
+    def test_rejects_a_comment_that_matches_ask_id_only_as_substring_prefix(
+        self,
+    ) -> None:
+        candidate = _verified_candidate(
+            ask_id="ASK-3",
+            comment_body="Confirmed: ASK-30 is excluded from this pull request.",
+        )
+        ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+        self.assertFalse(ok)
+        self.assertIn("does not name the exact ask", reason)
+
+    def test_rejects_a_comment_with_longer_overlapping_ask_id_suffix(self) -> None:
+        candidate = _verified_candidate(
+            ask_id="ASK-3",
+            comment_body="Confirmed: ASK-300 is excluded from this pull request.",
+        )
+        ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+        self.assertFalse(ok)
+        self.assertIn("does not name the exact ask", reason)
+
+    def test_rejects_a_comment_with_alphanumeric_or_hyphen_overlap(self) -> None:
+        for other_ask in ("TASK-3", "ASK-3-extra", "ASK-3_other"):
+            with self.subTest(other_ask=other_ask):
+                candidate = _verified_candidate(
+                    ask_id="ASK-3",
+                    comment_body=f"Confirmed: {other_ask} is excluded.",
+                )
+                ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+                self.assertFalse(ok)
+                self.assertIn("does not name the exact ask", reason)
+
+    def test_accepts_ask_id_with_various_boundary_punctuation(self) -> None:
+        for body in (
+            "(ASK-3) is excluded from this pull request.",
+            "Exclusion note: ASK-3: excluded.",
+            "Regarding [ASK-3], out of scope.",
+        ):
+            with self.subTest(body=body):
+                candidate = _verified_candidate(ask_id="ASK-3", comment_body=body)
+                ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+                self.assertTrue(ok, reason)
+
+    def test_rejects_exclusion_statement_with_negation(self) -> None:
+        negated_comments = (
+            "ASK-3 is not excluded; it is required and will be implemented",
+            "ASK-3 isn't excluded from this pull request.",
+            "ASK-3 will not be excluded.",
+            "ASK-3 won't be excluded.",
+            "ASK-3 is never excluded.",
+            "ASK-3: not excluded.",
+            "ASK-3 is not out of scope.",
+            "ASK-3 isn't out of scope.",
+            "ASK-3 never out of scope.",
+            "ASK-3 exclusion is not approved.",
+            "ASK-3: exclusion rejected.",
+            "ASK-3 exclusion: denied.",
+            "ASK-3 exclusion: no.",
+        )
+        for comment in negated_comments:
+            with self.subTest(comment=comment):
+                candidate = _verified_candidate(ask_id="ASK-3", comment_body=comment)
+                ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
+                self.assertFalse(ok)
+                self.assertIn("does not state the exclusion", reason)
+
+    def test_accepts_positive_exclusion_with_unrelated_negation(self) -> None:
+        candidate = _verified_candidate(
+            ask_id="ASK-3",
+            comment_body="ASK-3 is excluded because it does not affect v1.",
         )
         ok, reason = checker.verify_candidate(candidate, OWNER, REPO)
         self.assertTrue(ok, reason)

@@ -74,6 +74,19 @@ _EXCLUSION_KEYWORDS = (
     "no requirement",
 )
 
+_NEGATION_BEFORE_RE = re.compile(
+    r"\b(?:not|never|no|neither|nor|wont|cannot|can't|\w+n't)\s+(?:\w+\s+){0,3}(?:exclud\w*|out of scope)\b",
+    re.IGNORECASE,
+)
+_NEGATION_AFTER_RE = re.compile(
+    r"\b(?:exclud\w*|out of scope)(?:\s+\w+){0,2}\s+(?:not\s+(?:approved|accepted|allowed|permitted|granted)|rejected|denied|unapproved|disallowed|refused)\b",
+    re.IGNORECASE,
+)
+_NEGATION_COLON_RE = re.compile(
+    r"\b(?:exclud\w*|out of scope)\s*:\s*(?:no|denied|rejected|false)\b",
+    re.IGNORECASE,
+)
+
 _HUMAN_AUTHOR_TYPE = "User"
 _SUFFICIENT_PERMISSIONS = frozenset({"admin", "maintain", "write"})
 
@@ -94,6 +107,23 @@ _LINK_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (_ISSUE_COMMENT_URL_RE, "issue_comment"),
     (_REVIEW_URL_RE, "review"),
 )
+
+
+def _matches_ask_id(ask_id: str, text: str) -> bool:
+    """Return True if *ask_id* appears as an exact token in *text*."""
+    return bool(re.search(rf"(?<![\w-]){re.escape(ask_id)}(?![\w-])", text))
+
+
+def _has_positive_exclusion(sentence: str) -> bool:
+    """Return True if *sentence* contains an un-negated exclusion statement."""
+    lowered = sentence.lower()
+    if not any(keyword in lowered for keyword in _EXCLUSION_KEYWORDS):
+        return False
+    return not (
+        _NEGATION_BEFORE_RE.search(sentence)
+        or _NEGATION_AFTER_RE.search(sentence)
+        or _NEGATION_COLON_RE.search(sentence)
+    )
 
 
 def classify_link(url: str | None) -> dict[str, Any] | None:
@@ -136,7 +166,9 @@ def parse_source_issue(pr_body: str | None) -> int | None:
     """Return the primary closing/related source issue number in *pr_body*.
 
     Prefers closing issue references (Closes, Fixes, Resolves) over weaker
-    'Related to' references when multiple are present.
+    'Related to' references when multiple are present. If multiple references
+    of the same precedence appear, the first match is used under the convention
+    of a single primary source issue per specification pull request.
     """
     text = pr_body or ""
     match = _CLOSING_ISSUE_RE.search(text)
@@ -274,13 +306,12 @@ def verify_candidate(
                 False,
                 "fetched review pull_request_url does not match the claiming pull request",
             )
-    if candidate["ask_id"] not in comment_body:
+    ask_id = candidate["ask_id"]
+    if not _matches_ask_id(ask_id, comment_body):
         return False, "linked review or comment does not name the exact ask"
     sentences = re.split(r"(?:\r?\n)+|(?<=[.!?;])\s+", comment_body)
-    ask_id = candidate["ask_id"]
     has_exclusion_statement = any(
-        ask_id in sentence
-        and any(keyword in sentence.lower() for keyword in _EXCLUSION_KEYWORDS)
+        _matches_ask_id(ask_id, sentence) and _has_positive_exclusion(sentence)
         for sentence in sentences
     )
     if not has_exclusion_statement:

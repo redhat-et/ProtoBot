@@ -250,7 +250,10 @@ issue-comment (`#issuecomment-<id>`, pointing to the claiming pull request via
 either `/pull/<pr-number>#issuecomment-<id>` or `/issues/<pr-number>#issuecomment-<id>`),
 or review (`#pullrequestreview-<id>`) permalink. The pull request's own
 `Closes`/`Fixes`/`Resolves`/`Related to #<N>` reference supplies the source
-issue recorded alongside each of that pull request's exclusion claims.
+issue recorded alongside each of that pull request's exclusion claims. When
+multiple references appear, closing keywords take precedence over `Related to`,
+and the first matching reference is used under the convention of a single
+primary source issue per specification pull request.
 
 **Discovery scope.** The preflight parses every open pull request's body for
 exclusion-linked checklist items, not only pull requests it can independently
@@ -276,8 +279,8 @@ GitHub API, then rejects the claim unless all of the following hold:
 - The linked review or comment's text contains the exact ask ID.
 - The linked review or comment's text states an exclusion (contains a word
   from a small fixed vocabulary: "exclud", "out of scope", "won't
-  implement", "not required", "no requirement") in the statement
-  concerning the cited ask ID.
+  implement", "wont implement", "not required", "no requirement") in the
+  statement concerning the cited ask ID.
 
 A claim that fails any check is not staged in `source-exclusions.json` and
 is logged as a warning; it does not fail the preflight, since one malformed
