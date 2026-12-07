@@ -11,6 +11,15 @@ is the authorized accepted-to-superseded status-line transition (see
 dated ``Superseded by ADR-NNNN`` status line plus an appended dated
 amendment block.
 
+The check also validates structural parity between an ADR's declared
+accepted-risk count (a preamble sentence such as "accepted the two
+recorded risks") and the number of top-level bullet items under its
+``### Accepted risks`` heading (``_check_accepted_risk_count_parity``).
+This runs on current working tree content for every enumerated ADR,
+including new ADRs with no baseline, so an unauthorized or unverified
+risk cannot be added to ``Accepted risks`` without also raising the
+preamble count, which requires maintainer sign-off (see AGENTS.md).
+
 The check fails closed: a baseline with an ambiguous (non-canonical)
 status header fails the run, a path that traverses a symbolic link is
 rejected, and a failing git enumeration command is an error instead of
@@ -135,6 +144,40 @@ _AMENDMENT_MARKER = re.compile(
 _HEADER_LINE_LIMIT = 30
 _MAX_REPORTED_LINES = 10
 
+# Preamble declaration of an accepted-risk count, e.g. "accepted the two
+# recorded risks" or "accepted the 2 recorded risk". Matched anywhere in
+# the document (not header-limited) since the declaration sentence is
+# free-form prose, not a status field.
+_RISK_COUNT_PREAMBLE = re.compile(
+    r"accepted the (\w+) recorded risks?",
+    re.IGNORECASE,
+)
+_CARDINAL_WORDS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+}
+_ACCEPTED_RISKS_HEADING = re.compile(r"^#{1,6}[ \t]+Accepted risks[ \t]*$")
+_HEADING_LINE = re.compile(r"^#{1,6}[ \t]+")
+_TOP_LEVEL_RISK_BULLET = re.compile(r"^- \*\*")
+
 # A reported mutation: baseline line number, HEAD line range start and
 # end (1-based; equal for a single line), and the baseline line text.
 _Mutation = tuple[int | None, int | None, int | None, str]
@@ -207,6 +250,69 @@ def is_protected(text: str) -> bool:
     return any(
         not fenced[idx] and _is_status_line(line) for idx, line in enumerate(lines)
     )
+
+
+def _word_to_int(word: str) -> int | None:
+    """Return the integer value of *word* as a cardinal word or digit string."""
+    if word.isdigit():
+        return int(word)
+    return _CARDINAL_WORDS.get(word.lower())
+
+
+def _count_accepted_risk_bullets(text: str) -> int:
+    """Return the count of top-level bullet items under ``### Accepted risks``.
+
+    Counts lines matching ``^- \\*\\*`` between the ``Accepted risks``
+    heading (any level, e.g. ``###``) and the next heading line of any
+    level, so prose such as the ``Residual uncertainty`` paragraph does
+    not end the section early but a following ``### Adoption gates``
+    heading does.
+    """
+    count = 0
+    in_section = False
+    for line in text.splitlines():
+        if _ACCEPTED_RISKS_HEADING.match(line):
+            in_section = True
+            continue
+        if not in_section:
+            continue
+        if _HEADING_LINE.match(line):
+            break
+        if _TOP_LEVEL_RISK_BULLET.match(line):
+            count += 1
+    return count
+
+
+def _check_accepted_risk_count_parity(adr_path: str, content: str) -> list[str]:
+    """Return diagnostics when a declared accepted-risk count mismatches the bullets.
+
+    When *content* contains a preamble declaration matching ``accepted
+    the N recorded risk(s)`` (a cardinal word such as "two" or a digit
+    such as "2"), the top-level bullet items under ``### Accepted
+    risks`` must number exactly N. A mismatch fails closed: an
+    unauthorized or unverified risk added to the section without a
+    matching maintainer-authorized preamble count is a governance
+    violation, not a cosmetic inconsistency (see AGENTS.md's ADR risk
+    acceptance rule). ADRs with no such preamble declaration, or an
+    unparseable count word, are not checked (empty result). *adr_path*
+    is used only to label the returned diagnostic.
+    """
+    match = _RISK_COUNT_PREAMBLE.search(content)
+    if match is None:
+        return []
+    declared = _word_to_int(match.group(1))
+    if declared is None:
+        return []
+    bullet_count = _count_accepted_risk_bullets(content)
+    if bullet_count == declared:
+        return []
+    return [
+        (
+            f"{adr_path}: preamble declares {declared} accepted risks but "
+            f"### Accepted risks lists {bullet_count} items; unverified "
+            "state must be segregated under Residual uncertainty."
+        )
+    ]
 
 
 def _ambiguous_status_lines(lines: list[str]) -> list[str]:
@@ -1247,6 +1353,26 @@ def check(
             )
             failed = True
             continue
+
+        # Structural risk-count parity runs on current working tree content
+        # for every enumerated ADR, including new ADRs with no baseline
+        # (hist_text below is None for those), so a new ADR addition is
+        # validated prior to merge rather than skipped for lack of history.
+        try:
+            current_stat = os.lstat(path)
+        except OSError:
+            current_stat = None
+        if current_stat is not None and stat.S_ISREG(current_stat.st_mode):
+            try:
+                current_text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                current_text = None
+            if current_text is not None:
+                for message in _check_accepted_risk_count_parity(
+                    rel_posix, current_text
+                ):
+                    print(message, file=sys.stderr)
+                    failed = True
 
         hist_text, git_error = get_historical_text(
             repo_root,

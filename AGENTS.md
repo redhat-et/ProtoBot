@@ -36,9 +36,9 @@
 
 2. **New Go modules receive shared checks.** When
    introducing a new Go module, implement code, local tests, and
-   module configs (`go.mod`, `.golangci.yml`); discovery adds it to
-   shared Go module checks. Keep function cyclomatic complexity at
-   or below 10 (`gocyclo`). Do not create or modify
+   module configs (`go.mod`, `.golangci.yml`); discovery adds it
+   to shared checks. Keep cyclomatic complexity at or below 10
+   (`gocyclo`). Do not create or modify
    [`.github/workflows/ci-workflow.yaml`][ci-workflow] — reserved
    for manual human pull requests.
 
@@ -52,14 +52,14 @@
 
 ## Context budget and prompt efficiency
 
-The `context-budget` rule's `agents-md` warn limit in `.skillsaw.yaml`
-triggers the finding;
+The `agents-md` warn limit in `.skillsaw.yaml` triggers the
+`context-budget` finding;
 [scripts/check_baseline_ratchet.py](scripts/check_baseline_ratchet.py)
 rejects `.skillsaw-baseline.json` ceiling increases.
 
-1. **Respect the prompt context budget.** Never raise or delete an
-   existing file's `.skillsaw-baseline.json` ceiling row. After a genuine
-   prose shrink, lower the `agents-md` warn limit and run `skillsaw baseline`.
+1. **Respect the prompt context budget.** Never raise or delete a
+   `.skillsaw-baseline.json` ceiling row; after a genuine shrink, lower
+   the `agents-md` warn limit and run `skillsaw baseline`.
 2. **Consolidate or extract when adding prose.** Offset new rules by
    consolidating prose or moving detail into an on-demand `.agents/skills/`
    skill.
@@ -75,9 +75,9 @@ rejects `.skillsaw-baseline.json` ceiling increases.
 A governed scope's list or collection defines the sibling set.
 A **module README** is a directory's top-level `README.md` with `go.mod`.
 
-When creating or modifying a numbered rule in `AGENTS.md`, `docs/`
-specification document, skill file under `.agents/skills/`, module
-README, or future governed-scope entry, these rules apply.
+When creating or modifying a numbered `AGENTS.md` rule, `docs/`
+specification document, `.agents/skills/` file, module README, or
+future governed-scope entry, these rules apply.
 Review agents enforce them reflexively on `AGENTS.md` PRs creating,
 modifying, or consolidating entries.
 
@@ -105,12 +105,6 @@ modifying, or consolidating entries.
    An undeclared alias or omitted term is a defect. Review agents must
    check this restatement; findings must include intra-entry
    terminology drift, not only sibling-entry terminology matching.
-
-### Examples of sibling entries
-
-Siblings: rules in `AGENTS.md`; governed `docs/` files;
-`.agents/skills/` files; module READMEs and `docs/` specification
-documents describing the module.
 
 ## Specification document hierarchy
 
@@ -171,8 +165,8 @@ For `docs/` documents:
    `docs/architecture/overview.md` and `docs/architecture.md`:
    deployment topology (single-player, multi-player, web),
    security posture (credential isolation, sandbox
-   constraints), and persistent state (all stores in the
-   Architecture) where relevant.
+   constraints), and persistent state (all Architecture stores)
+   where relevant.
 
 3. **Review agents must check cross-document coverage.** When
    reviewing a specification-document PR, verify the document
@@ -206,6 +200,11 @@ For `docs/` documents:
    verify no in-place rewrite or replacement, deletion, or rename, and
    amendments and transitions match it.
 
+6. **Accepted risks require authorization; verification tables state
+   executed methods only.** Flag an unauthorized risk or unverified
+   live-validation claim as a blocking governance violation; see
+   [adr-risk-governance skill](.agents/skills/adr-risk-governance/SKILL.md).
+
 ## Agent skills
 
 ### Rules for creating or modifying skill files
@@ -214,8 +213,8 @@ For `.agents/skills/` skill files:
 
 1. **Follow sibling formatting and structural conventions; keep
    behavioral fields independent.** Match sibling skills'
-   backtick-quoting of refs (e.g., `` `upstream/main` ``), command
-   syntax, and structure; inconsistent sibling formatting is a defect.
+   backtick-quoting of refs, command syntax, and structure;
+   inconsistent sibling formatting is a defect.
    Behavioral fields must follow the skill's requirements, not copied
    configuration.
 

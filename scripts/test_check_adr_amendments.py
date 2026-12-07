@@ -1052,6 +1052,76 @@ class PathFilterTests(unittest.TestCase):
         self.assertFalse(checker.is_adr_markdown(Path("docs") / "architecture.md"))
 
 
+class AcceptedRiskCountParityTests(unittest.TestCase):
+    _MATCHING = """# ADR-0099: Example
+
+> Status: **Accepted** — December 2026
+
+Accepted on 2026-12-04. The maintainer accepted the two recorded risks.
+
+### Accepted risks
+
+- **Risk one.** text
+- **Risk two.** text
+
+**Residual uncertainty.** Unverified state goes here, not in the list above.
+
+### Adoption gates
+
+1. thing
+"""
+
+    def test_matching_count_and_bullets_passes(self) -> None:
+        """A preamble count that equals the bullet count reports no finding."""
+        self.assertEqual(
+            [],
+            checker._check_accepted_risk_count_parity("x.md", self._MATCHING),
+        )
+
+    def test_digit_preamble_matches_word_count(self) -> None:
+        """A digit preamble ("2") is normalized the same as a cardinal word."""
+        content = self._MATCHING.replace(
+            "the two recorded risks", "the 2 recorded risks"
+        )
+        self.assertEqual([], checker._check_accepted_risk_count_parity("x.md", content))
+
+    def test_count_mismatch_fails_with_diagnostic(self) -> None:
+        """An extra bullet beyond the declared count fails with a named mismatch."""
+        content = self._MATCHING.replace(
+            "- **Risk two.** text",
+            "- **Risk two.** text\n- **Risk three.** text",
+        )
+        messages = checker._check_accepted_risk_count_parity("x.md", content)
+        self.assertEqual(1, len(messages))
+        self.assertIn(
+            "x.md: preamble declares 2 accepted risks but "
+            "### Accepted risks lists 3 items; unverified "
+            "state must be segregated under Residual uncertainty.",
+            messages,
+        )
+
+    def test_fewer_bullets_than_declared_fails(self) -> None:
+        """A missing bullet below the declared count also fails closed."""
+        content = self._MATCHING.replace("- **Risk two.** text\n", "")
+        messages = checker._check_accepted_risk_count_parity("x.md", content)
+        self.assertEqual(1, len(messages))
+        self.assertIn("declares 2 accepted risks but", messages[0])
+        self.assertIn("lists 1 items", messages[0])
+
+    def test_adr_without_risk_declaration_passes(self) -> None:
+        """ADRs without an accepted-risk count preamble report no finding."""
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", _ACCEPTED_ADR)
+        )
+        self.assertEqual(
+            [], checker._check_accepted_risk_count_parity("x.md", _PROPOSED_ADR)
+        )
+
+    def test_residual_uncertainty_prose_is_not_counted_as_a_bullet(self) -> None:
+        """The Residual uncertainty paragraph does not add to the bullet count."""
+        self.assertEqual(2, checker._count_accepted_risk_bullets(self._MATCHING))
+
+
 class CiIsEnabledTests(unittest.TestCase):
     def test_true_is_case_and_whitespace_insensitive(self) -> None:
         """CI is enabled by 'true' regardless of case or surrounding whitespace."""
@@ -1176,6 +1246,54 @@ class GitRepoCheckTests(unittest.TestCase):
         path = self.root / rel
         path.write_text(_ACCEPTED_ADR, encoding="utf-8")
         rc, output = self._check(rel)
+        self.assertEqual(0, rc)
+        self.assertEqual("", output)
+
+    def test_new_adr_with_risk_count_mismatch_fails(self) -> None:
+        """A brand-new, uncommitted ADR is still checked for risk count parity."""
+        rel = "docs/decisions/0011-new-risk.md"
+        path = self.root / rel
+        path.write_text(
+            "# ADR-0011: New\n\n"
+            "> Status: **Accepted** \u2014 December 2026\n\n"
+            "Accepted on 2026-12-05. The maintainer accepted the two "
+            "recorded risks.\n\n"
+            "### Accepted risks\n\n"
+            "- **Risk one.** text\n"
+            "- **Risk two.** text\n"
+            "- **Risk three.** text\n",
+            encoding="utf-8",
+        )
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc, _output = self._check(rel)
+        self.assertEqual(1, rc)
+        self.assertIn(
+            "preamble declares 2 accepted risks but ### Accepted risks lists 3 items",
+            stderr.getvalue(),
+        )
+
+    def test_new_adr_with_matching_risk_count_passes(self) -> None:
+        """A new ADR whose preamble count matches its bullets passes."""
+        rel = "docs/decisions/0012-new-risk-ok.md"
+        path = self.root / rel
+        path.write_text(
+            "# ADR-0012: New\n\n"
+            "> Status: **Accepted** \u2014 December 2026\n\n"
+            "Accepted on 2026-12-05. The maintainer accepted the two "
+            "recorded risks.\n\n"
+            "### Accepted risks\n\n"
+            "- **Risk one.** text\n"
+            "- **Risk two.** text\n",
+            encoding="utf-8",
+        )
+        rc, output = self._check(rel)
+        self.assertEqual(0, rc)
+        self.assertEqual("", output)
+
+    def test_accepted_adr_without_risk_preamble_is_unaffected(self) -> None:
+        """An accepted ADR with no accepted-risk count preamble still passes."""
+        rc, output = self._check(self.adr_rel.as_posix())
         self.assertEqual(0, rc)
         self.assertEqual("", output)
 
