@@ -788,18 +788,7 @@ class CompareBaselineSuppressionsTests(unittest.TestCase):
             root = Path(tmp_dir)
             warnings: list[str] = []
 
-            env = {
-                k: v
-                for k, v in os.environ.items()
-                if k
-                not in {
-                    "CI",
-                    "GITHUB_ACTIONS",
-                    "GITHUB_BASE_REF",
-                    "GITHUB_REPOSITORY",
-                }
-            }
-            with patch.dict(os.environ, env, clear=True):
+            with ci.isolated_env():
                 diagnostics = checker.compare_baseline_suppressions(
                     _baseline(_non_ceiling()),
                     _baseline(),
