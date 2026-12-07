@@ -168,8 +168,9 @@ names because the router runs no git probe. Repeat runs with the same
 
 When a pull request becomes `MERGEABLE` and holds no merge commit, the router
 removes `merge-conflict` and keeps `needs-human`. On a `pull_request`
-`closed` event, the router removes `merge-conflict` from that pull request and
-skips the open pull request scan.
+`closed` event, the router removes `merge-conflict` from that pull request
+when it is an `agent/*` pull request in this repository, and skips the open
+pull request scan.
 
 The workflow skips fork pull requests for `pull_request` events when
 `head.repo.id` differs from `github.repository_id`, and uses `pull_request`

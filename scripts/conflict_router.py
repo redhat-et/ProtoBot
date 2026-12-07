@@ -37,7 +37,9 @@ the base SHA is always included.
 
 On ``EVENT_NAME=pull_request`` and ``EVENT_ACTION=closed`` the script only
 removes a stale ``merge-conflict`` label from the closed pull request. It
-does not scan open pull requests.
+applies the same scope as the scan: the head branch must start with
+``agent/`` and the head repository must be this repository. It does not
+scan open pull requests.
 
 Environment inputs:
 
@@ -448,7 +450,26 @@ def _handle_closed_pull_request(repo: str, summary: _Summary, number_raw: str) -
         raise GhError("EVENT_PR is not a plain pull request number")
     number = int(number_raw)
     summary.checked += 1
-    detail = _gh_json(["pr", "view", str(number), "--repo", repo, "--json", "labels"])
+    detail = _gh_json(
+        [
+            "pr",
+            "view",
+            str(number),
+            "--repo",
+            repo,
+            "--json",
+            "labels,headRefName,isCrossRepository",
+        ]
+    )
+    if not isinstance(detail, dict):
+        raise GhError("pull request view is not a JSON object")
+    head_ref = detail.get("headRefName")
+    if not isinstance(head_ref, str) or not head_ref.startswith("agent/"):
+        # Not an agent branch. Take no action.
+        return
+    if detail.get("isCrossRepository") is not False:
+        # Fork pull request. Take no action.
+        return
     labels = _label_names(detail)
     if MERGE_CONFLICT_LABEL in labels:
         _remove_label(repo, number, MERGE_CONFLICT_LABEL)

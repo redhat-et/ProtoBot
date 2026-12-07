@@ -234,11 +234,15 @@ class ConflictRouterTests(unittest.TestCase):
         base_ref: str = "main",
         labels: tuple[str, ...] = (),
         state: str = "OPEN",
+        head_ref: str = "agent/7-fix",
+        is_cross_repository: bool = False,
     ) -> None:
         self._write_json(
             f"view_{number}.json",
             {
                 "state": state,
+                "headRefName": head_ref,
+                "isCrossRepository": is_cross_repository,
                 "mergeable": mergeable,
                 "headRefOid": head_sha,
                 "baseRefOid": base_sha,
@@ -423,6 +427,26 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertNotIn("merge-conflict", self._labels(7))
         self.assertIn("needs-human", self._labels(7))
 
+    def test_closed_human_pull_request_keeps_label(self) -> None:
+        """A closed human pull request keeps its `merge-conflict` label."""
+        self._open_prs([self._pr_summary(7, "docs/typo-fix")])
+        self._detail(
+            7,
+            mergeable="MERGEABLE",
+            labels=("merge-conflict",),
+            head_ref="docs/typo-fix",
+            is_cross_repository=False,
+        )
+        self._seed_labels(7, ("merge-conflict",))
+
+        result = self._run(
+            EVENT_NAME="pull_request", EVENT_ACTION="closed", EVENT_PR="7"
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--remove-label", self._log())
+        self.assertEqual(self._labels(7), ["merge-conflict"])
+
     def test_gh_failure_exits_non_zero(self) -> None:
         """A `gh` failure makes the run exit with a non-zero status."""
         self._open_prs([self._pr_summary(7, "agent/7-fix")])
@@ -563,8 +587,8 @@ class ConflictRouterTests(unittest.TestCase):
             self._log(),
         )
 
-    def test_closed_event_calls_pr_view_with_labels_only(self) -> None:
-        """The closed handler fetches only the `labels` field."""
+    def test_closed_event_calls_pr_view_with_cleanup_fields(self) -> None:
+        """The closed handler fetches the fields it needs for the scope check."""
         self._open_prs([self._pr_summary(7, "agent/7-fix")])
         self._detail(7, mergeable="MERGEABLE", labels=("merge-conflict",))
         self._seed_labels(7, ("merge-conflict",))
@@ -574,7 +598,10 @@ class ConflictRouterTests(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("pr view 7 --repo o/r --json labels", self._log())
+        self.assertIn(
+            "pr view 7 --repo o/r --json labels,headRefName,isCrossRepository",
+            self._log(),
+        )
 
     def test_null_mergeable_takes_no_action_and_keeps_label(self) -> None:
         """`mergeable: null` leaves an existing label in place, posts nothing."""
