@@ -1650,7 +1650,14 @@ and `policy`:
 
 ```yaml
 policy: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/policies/base.yaml#sha256=3ed634401d87a1327fffe5e266272d930321484ce8a91dfa5fe447d4f2e00470"
+image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:bbad1fb38a2345a232bf49b6edb24ac63c4210780ea63ea89f820ba328e0dea4
 ```
+
+`scripts/check_harness_integrity.py --online` compares the standalone harness
+`image:` digest and `policy:` pin with the pinned `fullsend-ai/agents`
+release, and reports a stale digest, a stale policy hash, or a policy tag that
+differs from the other harness files' `base:` pins. The upgrade skill's pin
+updater rewrites both pins.
 
 The `harness/`, `agents/`, and `scripts/` values in this appendix are
 relative to `.fullsend/`, so they resolve under `.fullsend/**` (Process

@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import importlib
 import io
+import re
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,69 @@ finally:
 _TEST_HARNESS_URL = (
     "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/harness/review.yaml"
 )
+
+_BASE_HARNESS_STALE = (
+    'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+    f'v0.9.0/harness/review.yaml#sha256={"a" * 64}"\n'
+)
+_WORKFLOW_STALE = (
+    "uses: fullsend-ai/fullsend/.github/workflows/reusable-ci.yml@"
+    f"{'b' * 40} # v0.9.0\n"
+)
+_BASE_HARNESS_BODY = b"updated harness content\n"
+_UPSTREAM_IMAGE_DIGEST = "e" * 64
+_UPSTREAM_HARNESS_BODY = (
+    b"role: retro\n"
+    b"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:"
+    + _UPSTREAM_IMAGE_DIGEST.encode("ascii")
+    + b"\n"
+)
+_POLICY_BODY = b"upstream policy content\n"
+_POLICY_SHA256 = hashlib.sha256(_POLICY_BODY).hexdigest()
+
+
+def _standalone_harness(
+    *, image_digest: str, version: str, policy_sha: str, quote: str = '"'
+) -> str:
+    return (
+        "role: retro\n"
+        f"policy: {quote}https://raw.githubusercontent.com/fullsend-ai/agents/"
+        f"{version}/policies/base.yaml#sha256={policy_sha}{quote}\n"
+        f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{image_digest}\n"
+    )
+
+
+def _stale_standalone_harness(quote: str = '"') -> str:
+    return _standalone_harness(
+        image_digest="d" * 64, version="v0.58.0", policy_sha="f" * 64, quote=quote
+    )
+
+
+def _fake_fetch(
+    upstream_harness: bytes = _UPSTREAM_HARNESS_BODY,
+    policy_body: bytes = _POLICY_BODY,
+):
+    def fake_fetch(url: str, timeout: float) -> bytes:
+        if url.endswith("/harness/review.yaml"):
+            return _BASE_HARNESS_BODY
+        if url.endswith("/harness/retro.yaml"):
+            return upstream_harness
+        if url.endswith("/policies/base.yaml"):
+            return policy_body
+        raise AssertionError(f"unexpected fetch URL: {url}")
+
+    return fake_fetch
+
+
+def _new_image_pin() -> str:
+    return f"ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{_UPSTREAM_IMAGE_DIGEST}"
+
+
+def _new_policy_url() -> str:
+    return (
+        "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
+        f"policies/base.yaml#sha256={_POLICY_SHA256}"
+    )
 
 
 class _FakeResponse(io.BytesIO):
@@ -64,6 +128,13 @@ class FullsendPinUpdaterTests(unittest.TestCase):
         self.workflow = self.root / ".github" / "workflows" / "review.yml"
         self.harness.parent.mkdir(parents=True)
         self.workflow.parent.mkdir(parents=True)
+
+    def _write_pin_fixture(self, standalone_body: str) -> Path:
+        self.harness.write_text(_BASE_HARNESS_STALE, encoding="utf-8")
+        self.workflow.write_text(_WORKFLOW_STALE, encoding="utf-8")
+        standalone = self.root / ".fullsend" / "harness" / "protobot-coordinator.yaml"
+        standalone.write_text(standalone_body, encoding="utf-8")
+        return standalone
 
     def test_dry_run_and_check_report_transformed_pins_without_writing(self) -> None:
         harness_original = (
@@ -160,6 +231,492 @@ class FullsendPinUpdaterTests(unittest.TestCase):
             f"@{workflow_sha} # v1.2.3",
             self.workflow.read_text(encoding="utf-8"),
         )
+
+    def test_dry_run_reports_standalone_image_and_policy_pins(self) -> None:
+        standalone = _stale_standalone_harness()
+        standalone_path = self._write_pin_fixture(standalone)
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            result = updater.main(["--version", "v1.2.3", "--root", str(self.root)])
+
+        self.assertEqual(0, result)
+        printed = output.getvalue()
+        self.assertIn(_new_image_pin(), printed)
+        self.assertIn(_new_policy_url(), printed)
+        self.assertEqual(standalone, standalone_path.read_text(encoding="utf-8"))
+
+    def test_check_reports_stale_standalone_pins(self) -> None:
+        standalone = _stale_standalone_harness()
+        standalone_path = self._write_pin_fixture(standalone)
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            result = updater.main(
+                ["--version", "v1.2.3", "--root", str(self.root), "--check"]
+            )
+
+        self.assertEqual(1, result)
+        self.assertIn("Fullsend pins are stale.", error.getvalue())
+        self.assertEqual(standalone, standalone_path.read_text(encoding="utf-8"))
+
+    def test_write_applies_standalone_image_and_policy_pins(self) -> None:
+        standalone_path = self._write_pin_fixture(_stale_standalone_harness())
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
+            )
+
+        self.assertEqual(0, result)
+        written = standalone_path.read_text(encoding="utf-8")
+        self.assertIn(f"image: {_new_image_pin()}\n", written)
+        policy_line = next(
+            line for line in written.splitlines() if line.startswith("policy: ")
+        )
+        self.assertEqual(f'policy: "{_new_policy_url()}"', policy_line)
+        fragment = re.search(r"#sha256=([0-9a-f]{64})\"$", policy_line)
+        self.assertIsNotNone(fragment)
+        self.assertEqual(_POLICY_SHA256, fragment.group(1) if fragment else None)
+
+    def test_standalone_pins_already_current_reports_all_match(self) -> None:
+        current = _standalone_harness(
+            image_digest=_UPSTREAM_IMAGE_DIGEST,
+            version="v1.2.3",
+            policy_sha=_POLICY_SHA256,
+        )
+        self._write_pin_fixture(current)
+        current_base_digest = hashlib.sha256(_BASE_HARNESS_BODY).hexdigest()
+        self.harness.write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v1.2.3/harness/review.yaml#sha256={current_base_digest}"\n',
+            encoding="utf-8",
+        )
+        self.workflow.write_text(
+            "uses: fullsend-ai/fullsend/.github/workflows/reusable-ci.yml@"
+            f"{'c' * 40} # v1.2.3\n",
+            encoding="utf-8",
+        )
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            result = updater.main(["--version", "v1.2.3", "--root", str(self.root)])
+
+        self.assertEqual(0, result)
+        self.assertIn(
+            "All discovered Fullsend pins already match the target release.",
+            output.getvalue(),
+        )
+
+    def test_standalone_policy_pin_preserves_single_quotes(self) -> None:
+        standalone_path = self._write_pin_fixture(_stale_standalone_harness(quote="'"))
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
+            )
+
+        self.assertEqual(0, result)
+        policy_line = next(
+            line
+            for line in standalone_path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("policy: ")
+        )
+        self.assertEqual(f"policy: '{_new_policy_url()}'", policy_line)
+
+    def test_double_quoted_image_pin_is_rewritten_and_keeps_double_quotes(
+        self,
+    ) -> None:
+        stale_digest = "d" * 64
+        standalone_path = self._write_pin_fixture(
+            _stale_standalone_harness().replace(
+                f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{stale_digest}",
+                f'image: "ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{stale_digest}"',
+            )
+        )
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
+            )
+
+        self.assertEqual(0, result)
+        image_line = next(
+            line
+            for line in standalone_path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("image: ")
+        )
+        self.assertEqual(f'image: "{_new_image_pin()}"', image_line)
+
+    def test_single_quoted_image_pin_is_rewritten_and_keeps_single_quotes(
+        self,
+    ) -> None:
+        stale_digest = "d" * 64
+        standalone_path = self._write_pin_fixture(
+            _stale_standalone_harness().replace(
+                f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{stale_digest}",
+                f"image: 'ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{stale_digest}'",
+            )
+        )
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
+            )
+
+        self.assertEqual(0, result)
+        image_line = next(
+            line
+            for line in standalone_path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("image: ")
+        )
+        self.assertEqual(f"image: '{_new_image_pin()}'", image_line)
+
+    def test_trailing_comment_on_image_and_policy_survives_rewrite(self) -> None:
+        stale_policy = (
+            'policy: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v0.58.0/policies/base.yaml#sha256={"f" * 64}"'
+        )
+        stale_image = f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{'d' * 64}"
+        standalone_path = self._write_pin_fixture(
+            "role: retro\n"
+            f"{stale_policy} # upstream policy pin\n"
+            f"{stale_image} # upstream image pin\n"
+        )
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
+            )
+
+        self.assertEqual(0, result)
+        written = standalone_path.read_text(encoding="utf-8")
+        self.assertIn(f'policy: "{_new_policy_url()}" # upstream policy pin\n', written)
+        self.assertIn(f"image: {_new_image_pin()} # upstream image pin\n", written)
+
+    def test_crlf_file_is_rewritten_and_keeps_crlf(self) -> None:
+        standalone_path = self._write_pin_fixture(_stale_standalone_harness())
+        standalone_path.write_bytes(
+            standalone_path.read_bytes().replace(b"\n", b"\r\n")
+        )
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
+            )
+
+        self.assertEqual(0, result)
+        written = standalone_path.read_bytes()
+        self.assertEqual(written.count(b"\n"), written.count(b"\r\n"))
+        self.assertIn(f"image: {_new_image_pin()}\r\n".encode(), written)
+        self.assertIn(f'policy: "{_new_policy_url()}"\r\n'.encode(), written)
+
+    def test_bom_file_with_stale_image_pin_is_rewritten(self) -> None:
+        bom_body = (
+            "\ufeff"
+            f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{'d' * 64}\n"
+            "role: retro\n"
+            f'policy: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v0.58.0/policies/base.yaml#sha256={"f" * 64}"\n'
+        )
+        standalone_path = self._write_pin_fixture(bom_body)
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
+            )
+
+        self.assertEqual(0, result)
+        written_bytes = standalone_path.read_bytes()
+        # Strict decode: the rewrite must stay valid UTF-8.
+        written = written_bytes.decode("utf-8")
+        self.assertIn(f"image: {_new_image_pin()}\n", written)
+        self.assertIn(f'policy: "{_new_policy_url()}"\n', written)
+        self.assertNotIn("d" * 64, written)
+
+    def test_unparseable_image_line_raises_update_error(self) -> None:
+        self._write_pin_fixture(
+            _stale_standalone_harness().replace(
+                f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{'d' * 64}",
+                "image: not-a-pin",
+            )
+        )
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            result = updater.main(["--version", "v1.2.3", "--root", str(self.root)])
+
+        self.assertEqual(2, result)
+        self.assertTrue(error.getvalue().startswith("ERROR:"))
+        self.assertIn("image", error.getvalue())
+
+    def test_unparseable_policy_line_raises_update_error(self) -> None:
+        self._write_pin_fixture(
+            _stale_standalone_harness().replace(
+                'policy: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+                f'v0.58.0/policies/base.yaml#sha256={"f" * 64}"',
+                "policy: not-a-pin",
+            )
+        )
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            result = updater.main(["--version", "v1.2.3", "--root", str(self.root)])
+
+        self.assertEqual(2, result)
+        self.assertTrue(error.getvalue().startswith("ERROR:"))
+        self.assertIn("policy", error.getvalue())
+
+    def test_standalone_harness_missing_role_returns_error(self) -> None:
+        self._write_pin_fixture(
+            _stale_standalone_harness().replace("role: retro\n", "")
+        )
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            result = updater.main(["--version", "v1.2.3", "--root", str(self.root)])
+
+        self.assertEqual(2, result)
+        self.assertTrue(error.getvalue().startswith("ERROR:"))
+        self.assertIn("role", error.getvalue())
+
+    def test_dotdot_role_is_rejected(self) -> None:
+        for role in ("..", "."):
+            with self.subTest(role=role):
+                standalone_body = _stale_standalone_harness().replace(
+                    "role: retro\n", f"role: {role}\n"
+                )
+                standalone = self._write_pin_fixture(standalone_body)
+                harness_before = self.harness.read_text(encoding="utf-8")
+                workflow_before = self.workflow.read_text(encoding="utf-8")
+                standalone_before = standalone.read_text(encoding="utf-8")
+
+                with (
+                    patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+                    patch.object(
+                        updater, "resolve_workflow_sha", return_value="c" * 40
+                    ),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()) as error,
+                ):
+                    result = updater.main(
+                        [
+                            "--version",
+                            "v1.2.3",
+                            "--root",
+                            str(self.root),
+                            "--write",
+                            "--skip-lock-refresh",
+                        ]
+                    )
+
+                self.assertEqual(2, result)
+                self.assertTrue(error.getvalue().startswith("ERROR:"))
+                self.assertIn("single path segment", error.getvalue())
+                self.assertEqual(
+                    harness_before, self.harness.read_text(encoding="utf-8")
+                )
+                self.assertEqual(
+                    workflow_before, self.workflow.read_text(encoding="utf-8")
+                )
+                self.assertEqual(
+                    standalone_before, standalone.read_text(encoding="utf-8")
+                )
+
+    def test_upstream_harness_without_image_returns_error(self) -> None:
+        self._write_pin_fixture(_stale_standalone_harness())
+
+        with (
+            patch.object(
+                updater,
+                "fetch_bytes",
+                side_effect=_fake_fetch(upstream_harness=b"role: retro\n"),
+            ),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            result = updater.main(["--version", "v1.2.3", "--root", str(self.root)])
+
+        self.assertEqual(2, result)
+        self.assertTrue(error.getvalue().startswith("ERROR:"))
+        self.assertIn("harness/retro.yaml", error.getvalue())
+
+    def test_base_harness_file_is_not_double_rewritten(self) -> None:
+        combined = (
+            _BASE_HARNESS_STALE
+            + "role: retro\n"
+            + _stale_standalone_harness().replace("role: retro\n", "")
+        )
+        self.harness.write_text(combined, encoding="utf-8")
+        self.workflow.write_text(_WORKFLOW_STALE, encoding="utf-8")
+
+        plan = updater.update_standalone_harness_file(self.harness, "v1.2.3", {}, 5.0)
+
+        self.assertIsNone(plan)
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
+            )
+
+        self.assertEqual(0, result)
+        written = self.harness.read_text(encoding="utf-8")
+        self.assertIn(
+            f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{'d' * 64}", written
+        )
+        self.assertIn(f"policies/base.yaml#sha256={'f' * 64}", written)
+        self.assertIn("v1.2.3/harness/review.yaml", written)
+
+    def test_standalone_harness_with_nested_base_pin_is_not_base_owned(self) -> None:
+        nested_base = (
+            "env:\n"
+            "  default:\n"
+            '    base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v9.9.9/harness/retro.yaml#sha256={"a" * 64}"\n'
+        )
+        standalone_path = self._write_pin_fixture(
+            nested_base + _stale_standalone_harness()
+        )
+
+        with patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()):
+            plan = updater.update_standalone_harness_file(
+                standalone_path, "v1.2.3", {}, 5.0
+            )
+
+        self.assertIsNotNone(plan)
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=_fake_fetch()),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                [
+                    "--version",
+                    "v1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
+            )
+
+        self.assertEqual(0, result)
+        written = standalone_path.read_text(encoding="utf-8")
+        self.assertIn(f"image: {_new_image_pin()}\n", written)
+        self.assertIn(f'policy: "{_new_policy_url()}"', written)
+        # The nested base line survives; its pin may be refreshed by
+        # update_harness_file, but it must not block the standalone edits.
+        self.assertIn("harness/retro.yaml", written)
 
     def test_workflow_update_preserves_quoted_scalars_and_comment_formatting(
         self,

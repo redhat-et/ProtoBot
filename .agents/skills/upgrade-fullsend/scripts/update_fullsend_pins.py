@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update Fullsend harness hashes and reusable workflow commit pins."""
+"""Update Fullsend harness hashes, standalone harness image and policy pins, and reusable workflow commit pins."""
 
 from __future__ import annotations
 
@@ -40,6 +40,26 @@ WORKFLOW_PIN_PATTERN = re.compile(
     r"(?P=quote)"
     r"(?:(?P<sep>[ \t]+#[ \t]*)(?P<tag>v[^\s]+))?"
 )
+STANDALONE_IMAGE_PATTERN = re.compile(
+    r"(?m)^image:[ \t]*(?P<quote>[\"']?)"
+    r"(?P<image>ghcr\.io/fullsend-ai/fullsend-sandbox@sha256:[0-9A-Fa-f]{64})"
+    r"(?P=quote)(?=[ \t]*(?:#.*)?\r?$)"
+)
+STANDALONE_POLICY_PATTERN = re.compile(
+    r"(?m)^policy:[ \t]*(?P<quote>[\"']?)"
+    r"(?P<url>https://raw\.githubusercontent\.com/fullsend-ai/agents/"
+    r"v[^/\s\"']+/policies/base\.yaml#sha256=[0-9A-Fa-f]{64})"
+    r"(?P=quote)(?=[ \t]*(?:#.*)?\r?$)"
+)
+TOP_LEVEL_BASE_PATTERN = re.compile(r"(?m)^base:")
+TOP_LEVEL_IMAGE_PATTERN = re.compile(r"(?m)^image:")
+TOP_LEVEL_POLICY_PATTERN = re.compile(r"(?m)^policy:")
+STANDALONE_ROLE_PATTERN = re.compile(
+    r"(?m)^role:[ \t]*[\"']?(?P<role>[A-Za-z0-9_.-]+)[\"']?"
+    r"(?=[ \t]*(?:#.*)?\r?$)"
+)
+# Mirrors scripts/check_harness_integrity.py `_SAFE_PATH_SEGMENT`.
+_SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 
 NETWORK_READ_DEADLINE_SECONDS = 30
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -277,7 +297,10 @@ def discover_targets(
 def read_utf8(path: Path) -> tuple[bytes, str]:
     original = path.read_bytes()
     try:
-        return original, original.decode("utf-8")
+        # Decode with utf-8-sig so a leading BOM does not hide the first
+        # line from the anchored (?m)^ patterns. This matches the checker,
+        # which also decodes with utf-8-sig. A rewrite drops the BOM.
+        return original, original.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise UpdateError(f"target is not valid UTF-8: {path}") from exc
 
@@ -318,6 +341,197 @@ def update_harness_file(
     if not replacements:
         return None
     return FilePlan(path, original, updated_text.encode("utf-8"), tuple(replacements))
+
+
+def _standalone_pin_matches(
+    path: Path, text: str
+) -> tuple[re.Match[str] | None, re.Match[str] | None]:
+    """Match the standalone image and policy pins in one harness file.
+
+    Raise UpdateError when a top-level `image:` or `policy:` line exists but
+    no pattern parses it, so a stale pin is never silently skipped.
+    """
+    image_match = STANDALONE_IMAGE_PATTERN.search(text)
+    if image_match is None and TOP_LEVEL_IMAGE_PATTERN.search(text):
+        raise UpdateError(
+            f"{path}: could not parse top-level `image:` pin; "
+            "expected `ghcr.io/fullsend-ai/fullsend-sandbox"
+            "@sha256:<64 hex>`, optionally quoted"
+        )
+    policy_match = STANDALONE_POLICY_PATTERN.search(text)
+    if policy_match is None and TOP_LEVEL_POLICY_PATTERN.search(text):
+        raise UpdateError(
+            f"{path}: could not parse top-level `policy:` pin; "
+            "expected https://raw.githubusercontent.com/fullsend-ai/agents/"
+            "vX.Y.Z/policies/base.yaml#sha256=<64 hex>, optionally quoted"
+        )
+    return image_match, policy_match
+
+
+def _standalone_role(path: Path, text: str) -> str:
+    """Return the top-level role, raising UpdateError when it is missing."""
+    role_match = STANDALONE_ROLE_PATTERN.search(text)
+    if role_match is None:
+        raise UpdateError(
+            f"{path}: missing or invalid top-level `role:`; "
+            "expected a role such as `retro` to locate harness/<role>.yaml"
+        )
+    role = role_match.group("role")
+    if role in {"", ".", ".."} or _SAFE_PATH_SEGMENT.fullmatch(role) is None:
+        raise UpdateError(
+            f"{path}: invalid top-level `role:`; role must be a single path segment"
+        )
+    return role
+
+
+def _fetch_upstream_image(upstream_url: str, path: Path, timeout: float) -> str:
+    """Fetch the upstream harness and return its top-level `image:` pin."""
+    body = fetch_bytes(upstream_url, timeout)
+    try:
+        upstream_text = body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise UpdateError(
+            f"upstream harness {upstream_url} (referenced by {path}) is not valid UTF-8"
+        ) from exc
+    upstream_image = STANDALONE_IMAGE_PATTERN.search(upstream_text)
+    if upstream_image is None:
+        raise UpdateError(
+            f"upstream harness {upstream_url} (referenced by {path}) "
+            "has no top-level `image:` fullsend-sandbox pin"
+        )
+    return upstream_image.group("image")
+
+
+def _standalone_image_edit(
+    path: Path,
+    version: str,
+    image_match: re.Match[str],
+    role: str,
+    cache: dict[str, str],
+    timeout: float,
+) -> tuple[int, int, str, str] | None:
+    """Plan the `image:` rewrite against the upstream harness at `version`."""
+    upstream_url = f"{AGENTS_RAW_BASE}/{version}/harness/{role}.yaml"
+    if upstream_url not in cache:
+        cache[upstream_url] = _fetch_upstream_image(upstream_url, path, timeout)
+    new_image = cache[upstream_url]
+    old_image = image_match.group("image")
+    if old_image == new_image:
+        return None
+    start, end = image_match.span("image")
+    return (start, end, old_image, new_image)
+
+
+def _standalone_policy_edit(
+    version: str,
+    policy_match: re.Match[str],
+    cache: dict[str, str],
+    timeout: float,
+) -> tuple[int, int, str, str] | None:
+    """Plan the `policy:` rewrite against the upstream policy at `version`."""
+    policy_url = f"{AGENTS_RAW_BASE}/{version}/policies/base.yaml"
+    if policy_url not in cache:
+        cache[policy_url] = hashlib.sha256(fetch_bytes(policy_url, timeout)).hexdigest()
+    new_url = f"{policy_url}#sha256={cache[policy_url]}"
+    old_url = policy_match.group("url")
+    if old_url == new_url:
+        return None
+    start, end = policy_match.span("url")
+    return (start, end, old_url, new_url)
+
+
+def _apply_pin_edits(
+    path: Path,
+    original: bytes,
+    text: str,
+    edits: list[tuple[int, int, str, str]],
+) -> FilePlan:
+    """Apply (start, end, old, new) edits right-to-left into a FilePlan."""
+    updated_text = text
+    replacements: list[Replacement] = []
+    for start, end, old, new in sorted(edits, key=lambda edit: edit[0], reverse=True):
+        updated_text = updated_text[:start] + new + updated_text[end:]
+        replacements.append(Replacement(path, old, new))
+    return FilePlan(path, original, updated_text.encode("utf-8"), tuple(replacements))
+
+
+def _standalone_harness_plan(
+    path: Path,
+    original: bytes,
+    text: str,
+    version: str,
+    cache: dict[str, str],
+    timeout: float,
+) -> FilePlan | None:
+    """Plan the standalone image and policy edits against ``text``.
+
+    ``text`` is usually the file's current content; ``main`` passes the
+    ``update_harness_file`` output instead, so a standalone harness whose
+    nested ``base:`` pin is refreshed in the same run gets one merged plan.
+    """
+    if TOP_LEVEL_BASE_PATTERN.search(text):
+        # A top-level `base:` pin means `update_harness_file` owns this file.
+        # HARNESS_PIN_PATTERN allows leading whitespace, so a nested `base:`
+        # must not mark a standalone harness as base-owned.
+        return None
+
+    image_match, policy_match = _standalone_pin_matches(path, text)
+    if image_match is None and policy_match is None:
+        return None
+    role = _standalone_role(path, text)
+
+    edits: list[tuple[int, int, str, str]] = []
+    if image_match is not None:
+        edit = _standalone_image_edit(path, version, image_match, role, cache, timeout)
+        if edit is not None:
+            edits.append(edit)
+    if policy_match is not None:
+        edit = _standalone_policy_edit(version, policy_match, cache, timeout)
+        if edit is not None:
+            edits.append(edit)
+    if not edits:
+        return None
+
+    return _apply_pin_edits(path, original, text, edits)
+
+
+def update_standalone_harness_file(
+    path: Path,
+    version: str,
+    cache: dict[str, str],
+    timeout: float,
+) -> FilePlan | None:
+    """Plan the standalone image and policy edits for one harness file."""
+    original, text = read_utf8(path)
+    return _standalone_harness_plan(path, original, text, version, cache, timeout)
+
+
+def _plan_harness_file(
+    path: Path,
+    version: str,
+    digest_cache: dict[str, str],
+    timeout: float,
+) -> FilePlan | None:
+    """Plan one file's harness and standalone edits as a single plan."""
+    plan = update_harness_file(path, version, digest_cache, timeout)
+    if plan is None:
+        return update_standalone_harness_file(path, version, digest_cache, timeout)
+    merged = _standalone_harness_plan(
+        path,
+        plan.original,
+        plan.updated.decode("utf-8"),
+        version,
+        digest_cache,
+        timeout,
+    )
+    if merged is None:
+        return plan
+    return FilePlan(
+        path,
+        plan.original,
+        merged.updated,
+        plan.replacements + merged.replacements,
+    )
 
 
 def update_workflow_file(
@@ -435,7 +649,7 @@ def refresh_lock(root: Path, fullsend_bin: str, timeout: float) -> str | None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Update Fullsend harness hashes and reusable workflow commit pins."
+        description="Update Fullsend harness hashes, standalone harness image and policy pins, and reusable workflow commit pins."
     )
     parser.add_argument(
         "--version",
@@ -521,7 +735,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         for path in harness_files:
             _, text = read_utf8(path)
             harness_match_count += len(list(HARNESS_PIN_PATTERN.finditer(text)))
-            plan = update_harness_file(path, version, digest_cache, args.timeout)
+            harness_match_count += len(STANDALONE_IMAGE_PATTERN.findall(text))
+            harness_match_count += len(STANDALONE_POLICY_PATTERN.findall(text))
+            plan = _plan_harness_file(path, version, digest_cache, args.timeout)
             if plan is not None:
                 plans.append(plan)
 

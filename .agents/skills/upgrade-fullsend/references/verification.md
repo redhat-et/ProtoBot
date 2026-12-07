@@ -150,6 +150,12 @@ limitation; never report it as passed. Record each command's actual result.
 If any check fails or cannot run, report the failure or blocker; do not claim
 the upgrade is verified.
 
+`python3 scripts/check_harness_integrity.py --online` (and `--online-if-ci` in
+CI) also compares each standalone harness `image:` digest and `policy:` pin
+against the pinned `fullsend-ai/agents` release, and reports a policy tag
+that differs from the other harness files' `base:` pins. An offline run does
+not perform this check.
+
 Every harness-integrity mode, including `--online` and the pre-commit hook
 path, needs PyYAML. Run it through the repository's gate environment when the
 local interpreter does not provide PyYAML.

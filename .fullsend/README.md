@@ -171,12 +171,19 @@ When Fullsend is upgraded, refresh `.fullsend/lock.yaml` with
 every `--write` unless `--skip-lock-refresh` is passed). The initial committed
 lock is hand-assembled; after the first tool refresh, do not hand-edit it.
 Then run `python3 scripts/check_harness_integrity.py --online` to verify the
-refreshed lock and inherited scripts.
+refreshed lock, inherited scripts, and standalone harness pins.
 
-Standalone harnesses (such as `protobot-coordinator.yaml`) omit `base:` and
-define their own `pre_script`, `post_script`, and runner configuration
+A standalone harness (such as `protobot-coordinator.yaml`) omits `base:` and
+defines its own `pre_script`, `post_script`, and runner configuration
 (`policy`, `image`, `providers`, `privilege_levels`) directly, distinct
-from the overlay inheritance model described above.
+from the overlay inheritance model. On `--write`, the upgrade skill's pin
+updater rewrites the standalone harness `image:` digest and `policy:` pin from
+`harness/<role>.yaml` and `policies/base.yaml`. Offline, the integrity check
+(`scripts/check_harness_integrity.py`) makes no network call and does not
+check these pins. With `--online`, or `--online-if-ci` when `CI=true`, the
+online integrity check compares them with the pinned `fullsend-ai/agents`
+release and reports a stale digest, a stale policy hash, or a policy tag that
+differs from the other harness files' `base:` pins.
 
 ## Coordinator preflight
 
@@ -215,9 +222,9 @@ leaves an implementation detail open, are documented here rather than in
   `harness_digest: "sha256:<hex>"` field; until one opts in, the check is
   a documented no-op (`NO_AGENT` / `NO_PIN`) -- the same "nothing pinned to
   verify" treatment `scripts/check_harness_integrity.py` gives an approved
-  standalone harness that omits `base`. Once a pin is set, every harness
-  file (the harness YAML, the agent definition, and the pre/post scripts)
-  must exist and match it, or the run fails closed. See
+  standalone harness that omits `base:` in offline mode. Once a pin is set,
+  every harness file (the harness YAML, the agent definition, and the
+  pre/post scripts) must exist and match it, or the run fails closed. See
   `scripts/verify_harness_digest.py` for the digest format.
 - **Triggering-event allowlisting** (docs/architecture.md lines ~938-939) is
   explicitly out of scope: the native caller that would carry the original

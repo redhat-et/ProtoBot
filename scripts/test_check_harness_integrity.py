@@ -3082,5 +3082,442 @@ class BranchSyncPinTests(unittest.TestCase):
         fetch.assert_not_called()
 
 
+class StandaloneSandboxPinTests(unittest.TestCase):
+    """The standalone harness sandbox pins agree with the pinned release."""
+
+    POLICY_BYTES = b"policy: base\n"
+    POLICY_URL = (
+        "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/policies/base.yaml"
+    )
+    POLICY_SHA256 = hashlib.sha256(POLICY_BYTES).hexdigest()
+    UPSTREAM_URL = (
+        "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/harness/retro.yaml"
+    )
+    IMAGE_DIGEST = "a" * 64
+    UPSTREAM_IMAGE = (
+        b"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:" + b"a" * 64 + b"\n"
+    )
+
+    def setUp(self) -> None:
+        """Create a repository root with a standalone harness."""
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.harness_dir = self.root / ".fullsend" / "harness"
+        self.harness_dir.mkdir(parents=True)
+        self._write_standalone()
+
+    def _standalone_content(
+        self,
+        *,
+        role: str | None = "retro",
+        policy: str | None = None,
+    ) -> str:
+        """Build the standalone harness body from the pinned parts."""
+        if policy is None:
+            policy = f'"{self.POLICY_URL}#sha256={self.POLICY_SHA256}"'
+        lines = []
+        if role is not None:
+            lines.append(f"role: {role}")
+        lines.append(f"policy: {policy}")
+        lines.append(
+            f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{self.IMAGE_DIGEST}"
+        )
+        return "\n".join(lines) + "\n"
+
+    def _write_standalone(self, content: str | None = None) -> Path:
+        """Write protobot-coordinator.yaml and return its path."""
+        path = self.harness_dir / "protobot-coordinator.yaml"
+        path.write_text(
+            content if content is not None else self._standalone_content(),
+            encoding="utf-8",
+        )
+        return path
+
+    def _fake_fetch(
+        self,
+        upstream: bytes = UPSTREAM_IMAGE,
+        policy_bytes: bytes = POLICY_BYTES,
+    ):
+        """Return a _fetch_pinned_content fake keyed on the pinned URLs."""
+
+        def fetch(url: str, display_path: str, **_kwargs: object):
+            if url == self.POLICY_URL:
+                return policy_bytes, []
+            if url == self.UPSTREAM_URL:
+                return upstream, []
+            raise AssertionError(f"unexpected fetch URL: {url}")
+
+        return fetch
+
+    def test_fresh_pins_produce_no_diagnostics(self) -> None:
+        """Fresh pins agree with the pinned upstream release."""
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fake_fetch()
+        ):
+            self.assertEqual(
+                checker.check_standalone_sandbox_pin(self.root, online=True), []
+            )
+
+    def test_stale_image_digest_is_reported(self) -> None:
+        """A stale image digest names the pinned and upstream references."""
+        upstream_image = (
+            b"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:" + b"c" * 64 + b"\n"
+        )
+        pinned_reference = (
+            f"ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{self.IMAGE_DIGEST}"
+        )
+        upstream_reference = f"ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{'c' * 64}"
+        with patch.object(
+            checker,
+            "_fetch_pinned_content",
+            side_effect=self._fake_fetch(upstream=upstream_image),
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(len(diagnostics), 1)
+        self.assertIn(
+            "sandbox image digest does not match fullsend-ai/agents v1.2.3 "
+            "harness/retro.yaml",
+            diagnostics[0],
+        )
+        self.assertIn(f"pinned {pinned_reference}", diagnostics[0])
+        self.assertIn(f"expected {upstream_reference}", diagnostics[0])
+
+    def test_stale_policy_hash_is_reported(self) -> None:
+        """A stale policy fragment disagrees with the upstream policy bytes."""
+        self._write_standalone(
+            self._standalone_content(policy=f'"{self.POLICY_URL}#sha256={"0" * 64}"')
+        )
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fake_fetch()
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(len(diagnostics), 1)
+        self.assertIn("policy SHA-256 mismatch for pinned policy URL", diagnostics[0])
+        self.assertIn(f"expected {'0' * 64}", diagnostics[0])
+        self.assertIn(f"got {self.POLICY_SHA256}", diagnostics[0])
+
+    def test_offline_run_never_fetches(self) -> None:
+        """The offline gate must not touch the network."""
+        with (
+            patch.object(checker, "_fetch_pinned_content") as fetch,
+            patch.object(checker.urllib.request, "build_opener") as build_opener,
+        ):
+            self.assertEqual(checker.check_standalone_sandbox_pin(self.root), [])
+        fetch.assert_not_called()
+        build_opener.assert_not_called()
+
+    def test_missing_standalone_harness_is_not_checked(self) -> None:
+        """A repository without a standalone harness has nothing to check."""
+        (self.harness_dir / "protobot-coordinator.yaml").unlink()
+        with patch.object(checker, "_fetch_pinned_content") as fetch:
+            self.assertEqual(
+                checker.check_standalone_sandbox_pin(self.root, online=True), []
+            )
+        fetch.assert_not_called()
+
+    def test_base_backed_coordinator_is_not_checked_as_standalone(self) -> None:
+        """A name-gated harness with a top-level base: pin is base-backed."""
+        base_pin = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/"
+            f"harness/review.yaml#sha256={'b' * 64}"
+        )
+        self._write_standalone(f'base: "{base_pin}"\n')
+        with patch.object(checker, "_fetch_pinned_content") as fetch:
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual([], diagnostics)
+        fetch.assert_not_called()
+
+    def test_missing_role_is_reported(self) -> None:
+        """A standalone harness without a role cannot pin its release."""
+        self._write_standalone(self._standalone_content(role=None))
+        with patch.object(checker, "_fetch_pinned_content") as fetch:
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertIn("missing top-level role entry", diagnostics[0])
+        fetch.assert_not_called()
+
+    def test_missing_image_is_reported(self) -> None:
+        """A standalone harness without an image cannot pin its sandbox."""
+        self._write_standalone(
+            f'role: retro\npolicy: "{self.POLICY_URL}#sha256={self.POLICY_SHA256}"\n'
+        )
+        with patch.object(checker, "_fetch_pinned_content") as fetch:
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertIn("missing top-level image entry", diagnostics[0])
+        fetch.assert_not_called()
+
+    def test_malformed_policy_is_reported(self) -> None:
+        """A policy URL outside the pinned release shape is a diagnostic."""
+        self._write_standalone(
+            self._standalone_content(
+                policy=f'"https://example.com/policies/base.yaml#sha256={"0" * 64}"'
+            )
+        )
+        with patch.object(checker, "_fetch_pinned_content") as fetch:
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertIn("malformed top-level policy entry", diagnostics[0])
+        fetch.assert_not_called()
+
+    def test_upstream_harness_without_image_is_reported(self) -> None:
+        """An upstream harness without an image cannot anchor the pin."""
+        with patch.object(
+            checker,
+            "_fetch_pinned_content",
+            side_effect=self._fake_fetch(upstream=b"agent: agents/retro.md\n"),
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(len(diagnostics), 1)
+        self.assertIn("has no top-level image digest", diagnostics[0])
+
+    def test_upstream_harness_invalid_yaml_is_reported(self) -> None:
+        """A non-YAML upstream harness surfaces the parser message."""
+        with patch.object(
+            checker,
+            "_fetch_pinned_content",
+            side_effect=self._fake_fetch(upstream=b"image: [unclosed\n"),
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(len(diagnostics), 1)
+        self.assertIn("is not valid YAML (", diagnostics[0])
+        self.assertTrue(diagnostics[0].rstrip().endswith(")"))
+
+    def test_fetch_failure_is_reported_not_raised(self) -> None:
+        """A failed upstream download surfaces its diagnostic, not an error."""
+
+        def fetch(url: str, display_path: str, **_kwargs: object):
+            if url == self.POLICY_URL:
+                return self.POLICY_BYTES, []
+            return None, ["fetch failed"]
+
+        with patch.object(checker, "_fetch_pinned_content", side_effect=fetch):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(diagnostics, ["fetch failed"])
+
+    def test_same_digest_other_repository_is_reported(self) -> None:
+        """A different repository with the same digest is not accepted."""
+        self._write_standalone(
+            f'role: retro\npolicy: "{self.POLICY_URL}#sha256={self.POLICY_SHA256}"\n'
+            f"image: ghcr.io/other/other-sandbox@sha256:{self.IMAGE_DIGEST}\n"
+        )
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fake_fetch()
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(len(diagnostics), 1)
+        self.assertIn("sandbox image digest does not match", diagnostics[0])
+        self.assertIn(
+            f"pinned ghcr.io/other/other-sandbox@sha256:{self.IMAGE_DIGEST}",
+            diagnostics[0],
+        )
+        self.assertIn(
+            "expected ghcr.io/fullsend-ai/fullsend-sandbox@sha256:" + self.IMAGE_DIGEST,
+            diagnostics[0],
+        )
+
+    def test_empty_repository_image_reference_is_reported(self) -> None:
+        """An image reference with no repository part is malformed."""
+        self._write_standalone(
+            f'role: retro\npolicy: "{self.POLICY_URL}#sha256={self.POLICY_SHA256}"\n'
+            f"image: @sha256:{self.IMAGE_DIGEST}\n"
+        )
+        with patch.object(checker, "_fetch_pinned_content") as fetch:
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertTrue(
+            any("malformed top-level image entry" in d for d in diagnostics),
+            f"Expected malformed image diagnostic, got: {diagnostics}",
+        )
+        fetch.assert_not_called()
+
+    def test_dotdot_role_is_rejected(self) -> None:
+        """A role of `..` cannot name a safe upstream harness path."""
+        self._write_standalone(self._standalone_content(role=".."))
+        with patch.object(checker, "_fetch_pinned_content") as fetch:
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertTrue(
+            any("malformed top-level role entry" in d for d in diagnostics),
+            f"Expected malformed role diagnostic, got: {diagnostics}",
+        )
+        fetch.assert_not_called()
+
+    def test_policy_tag_mismatch_with_harness_base_tag_is_reported(self) -> None:
+        """A partial upgrade leaves the standalone policy tag behind."""
+        (self.harness_dir / "code.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v2.0.0/harness/code.yaml#sha256={"a" * 64}"\n',
+            encoding="utf-8",
+        )
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fake_fetch()
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(
+            [
+                "policy tag v1.2.3 does not match harness base tag v2.0.0",
+            ],
+            [d.split(": ", maxsplit=1)[1] for d in diagnostics],
+        )
+
+    def test_policy_tag_matching_harness_base_tag_is_accepted(self) -> None:
+        """The standalone policy tag may match the harness base tag."""
+        (self.harness_dir / "code.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v1.2.3/harness/code.yaml#sha256={"a" * 64}"\n',
+            encoding="utf-8",
+        )
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fake_fetch()
+        ):
+            self.assertEqual(
+                checker.check_standalone_sandbox_pin(self.root, online=True), []
+            )
+
+    def test_mixed_base_tags_emit_one_diagnostic(self) -> None:
+        """Non-standalone harnesses on different tags are reported once."""
+        (self.harness_dir / "code.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v1.2.3/harness/code.yaml#sha256={"a" * 64}"\n',
+            encoding="utf-8",
+        )
+        (self.harness_dir / "fix.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v2.0.0/harness/fix.yaml#sha256={"b" * 64}"\n',
+            encoding="utf-8",
+        )
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fake_fetch()
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(
+            [".fullsend/harness: harness base tags disagree (v1.2.3, v2.0.0)"],
+            diagnostics,
+        )
+
+    def test_single_base_tag_from_multiple_files_still_compares(self) -> None:
+        """One shared base tag across files keeps the policy tag comparison."""
+        (self.harness_dir / "code.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v2.0.0/harness/code.yaml#sha256={"a" * 64}"\n',
+            encoding="utf-8",
+        )
+        (self.harness_dir / "fix.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v2.0.0/harness/fix.yaml#sha256={"b" * 64}"\n',
+            encoding="utf-8",
+        )
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fake_fetch()
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(
+            [
+                "policy tag v1.2.3 does not match harness base tag v2.0.0",
+            ],
+            [d.split(": ", maxsplit=1)[1] for d in diagnostics],
+        )
+
+    def test_no_base_tags_stay_silent(self) -> None:
+        """No non-standalone harnesses means no tag comparison diagnostic."""
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fake_fetch()
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual([], diagnostics)
+
+    def test_base_harness_with_image_is_not_checked(self) -> None:
+        """A base harness with an image line is outside this check."""
+        (self.harness_dir / "protobot-coordinator.yaml").unlink()
+        (self.harness_dir / "code.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v1.2.3/harness/code.yaml#sha256={"a" * 64}"\n'
+            f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{self.IMAGE_DIGEST}\n",
+            encoding="utf-8",
+        )
+        with patch.object(checker, "_fetch_pinned_content") as fetch:
+            self.assertEqual(
+                checker.check_standalone_sandbox_pin(self.root, online=True), []
+            )
+        fetch.assert_not_called()
+
+
+class StandaloneSandboxPinMainTests(unittest.TestCase):
+    """The online main() gate fails when a standalone pin is stale."""
+
+    POLICY_BYTES = b"policy: base\n"
+    POLICY_URL = (
+        "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/policies/base.yaml"
+    )
+    POLICY_SHA256 = hashlib.sha256(POLICY_BYTES).hexdigest()
+    UPSTREAM_URL = (
+        "https://raw.githubusercontent.com/fullsend-ai/agents/v1.2.3/harness/retro.yaml"
+    )
+    UPSTREAM_IMAGE = (
+        b"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:" + b"a" * 64 + b"\n"
+    )
+    FRESH_IMAGE_DIGEST = "a" * 64
+    STALE_IMAGE_DIGEST = "d" * 64
+
+    def setUp(self) -> None:
+        """Create a temporary repository root with one standalone harness."""
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.harness_dir = self.root / ".fullsend" / "harness"
+        self.harness_dir.mkdir(parents=True)
+
+    def _write_standalone(self, image_digest: str) -> Path:
+        """Write protobot-coordinator.yaml with the given image digest."""
+        path = self.harness_dir / "protobot-coordinator.yaml"
+        path.write_text(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n"
+            f'policy: "{self.POLICY_URL}#sha256={self.POLICY_SHA256}"\n'
+            f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{image_digest}\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def _fake_fetch(
+        self, url: str, display_path: str, **_kwargs: object
+    ) -> tuple[bytes, list[str]]:
+        """Return fresh upstream bytes for the pinned URLs."""
+        if url == self.POLICY_URL:
+            return self.POLICY_BYTES, []
+        if url == self.UPSTREAM_URL:
+            return self.UPSTREAM_IMAGE, []
+        raise AssertionError(f"unexpected fetch URL: {url}")
+
+    def _run_main_online(self) -> tuple[int, str, str]:
+        """Run main(['--online']) against the temporary root."""
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            patch.object(
+                checker, "_fetch_pinned_content", side_effect=self._fake_fetch
+            ),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            result = checker.main(["--online"])
+        return result, output.getvalue(), error.getvalue()
+
+    def test_main_online_reports_stale_standalone_pin(self) -> None:
+        """A stale standalone pin makes main exit 1 with an ERROR diagnostic."""
+        self._write_standalone(self.STALE_IMAGE_DIGEST)
+        result, _output, error = self._run_main_online()
+        self.assertEqual(1, result, f"expected exit 1, stderr: {error}")
+        self.assertIn("ERROR:", error)
+        self.assertIn("sandbox image digest does not match", error)
+
+    def test_main_online_fresh_pin_exits_zero(self) -> None:
+        """A fresh standalone pin makes main exit 0."""
+        self._write_standalone(self.FRESH_IMAGE_DIGEST)
+        result, output, error = self._run_main_online()
+        self.assertEqual(0, result, f"expected exit 0, stderr: {error}")
+        self.assertIn("Validated 1 harness file(s)", output)
+
+
 if __name__ == "__main__":
     unittest.main()
