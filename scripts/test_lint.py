@@ -2195,8 +2195,14 @@ _BARE_SUBPROCESS_SCAN_EXCLUDED_MODULES = frozenset(
     {"host_tool.py", "test_host_tool.py"}
 )
 
+# Built via runtime concatenation (not adjacent string literals, which
+# the parser folds into one ast.Constant) so neither half parses as
+# valid Python on its own: self-scanning this file never finds a
+# single string constant whose content is the complete fixture
+# source, so the scanners below need no test_lint.py-specific
+# exemption for it.
 _POSITIVE_HOST_UTILITY_FIXTURE_SOURCE = (
-    "import subprocess\nsubprocess.Popen(['sleep', '30'])\n"
+    "import subprocess\nsubprocess.Popen(['sleep', '30']" + ")\n"
 )
 
 
@@ -2281,64 +2287,42 @@ def _bare_argv_program_violations(
     return violations
 
 
-def _bare_shell_interpreter_violations(path: Path) -> list[str]:
-    """Return one description per bare-shell-interpreter subprocess call in *path*.
+def _try_parse_python_body(body: str) -> ast.AST | None:
+    """Parse *body* as a standalone Python module, retrying dedented.
 
-    A call such as ``subprocess.run(["bash", "-c", script])`` fails
-    under the gate rehearsal's minimal PATH when bash is not on PATH,
-    even though the host has one at a fixed location (issue #672).
-    Only a string literal naming one of ``_BARE_SHELL_INTERPRETERS`` as
-    the first argv element is flagged; a resolved variable (for
-    example the return value of
-    ``scripts.host_tool.require_host_binary``) or ``sys.executable``
-    is not a string literal and is never flagged.
+    Returns ``None`` when *body* does not parse either as given or
+    after ``textwrap.dedent``, so a candidate nested body that is not
+    actually Python source (or that is dynamically constructed at run
+    time) is silently skipped rather than raising.
     """
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    except SyntaxError:
-        return []
-    return _bare_argv_program_violations(
-        tree,
-        path,
-        _BARE_SHELL_INTERPRETERS,
-        "subprocess call invokes bare {program!r} without resolving its "
-        "path via scripts.host_tool.require_host_binary",
-    )
+    for candidate in (body, textwrap.dedent(body)):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return ast.parse(candidate)
+        except (SyntaxError, ValueError):
+            continue
+    return None
 
 
-def _bare_host_utility_violations(path: Path) -> list[str]:
-    """Return one description per bare-host-utility subprocess call in *path*.
+def _nested_body_violations(
+    tree: ast.AST,
+    path: Path,
+    programs: frozenset[str],
+    message_template: str,
+) -> list[str]:
+    """Scan *tree* for static string/f-string bodies invoking a bare *programs* call.
 
-    A call such as ``subprocess.Popen(["sleep", "30"])`` fails under
-    the gate rehearsal's minimal PATH, which holds none of
-    ``_BARE_HOST_UTILITIES`` (issue #711). The scan inspects both
-    direct subprocess call sites and static string and f-string bodies
-    (such as generated test wrapper scripts, catching the issue #701
-    failure mode). Only a string literal naming one of
-    ``_BARE_HOST_UTILITIES`` as the first argv element is flagged;
-    a resolved variable (for example the return value of
-    ``scripts.host_tool.require_host_binary``) or ``sys.executable``
-    is not a string literal and is never flagged.
-
-    The second pass inspects static string and f-string bodies by
-    substituting placeholder identifiers for formatted expressions;
-    a wrapper body constructed dynamically at run time can still
-    escape the scan.
+    Inspects static string and f-string bodies (such as generated test
+    wrapper scripts) by substituting placeholder identifiers for
+    formatted expressions, then parsing each candidate body as its own
+    Python source and re-running the direct-call scan over it. This
+    catches the issue #701 failure mode: a wrapper script's source
+    embedded as a string literal rather than invoked directly. A
+    wrapper body constructed dynamically at run time can still escape
+    the scan.
     """
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    except SyntaxError:
-        return []
-
-    host_utility_msg = (
-        "subprocess call invokes bare utility {program!r} which is absent "
-        "from minimal PATH; use sys.executable or "
-        "scripts.host_tool.require_host_binary instead"
-    )
-
-    violations = _bare_argv_program_violations(
-        tree, path, _BARE_HOST_UTILITIES, host_utility_msg
-    )
+    violations: list[str] = []
 
     child_string_ids: set[int] = set()
     for node in ast.walk(tree):
@@ -2366,34 +2350,84 @@ def _bare_host_utility_violations(path: Path) -> list[str]:
         if body is None:
             continue
 
-        if (
-            path.name == "test_lint.py"
-            and body.strip() == _POSITIVE_HOST_UTILITY_FIXTURE_SOURCE.strip()
-        ):
+        nested_tree = _try_parse_python_body(body)
+        if nested_tree is None:
             continue
-
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                nested_tree = ast.parse(body)
-        except (SyntaxError, ValueError):
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    nested_tree = ast.parse(textwrap.dedent(body))
-            except (SyntaxError, ValueError):
-                continue
 
         violations.extend(
             _bare_argv_program_violations(
-                nested_tree,
-                path,
-                _BARE_HOST_UTILITIES,
-                host_utility_msg,
-                lineno=node.lineno,
+                nested_tree, path, programs, message_template, lineno=node.lineno
             )
         )
 
+    return violations
+
+
+def _bare_shell_interpreter_violations(path: Path) -> list[str]:
+    """Return one description per bare-shell-interpreter subprocess call in *path*.
+
+    A call such as ``subprocess.run(["bash", "-c", script])`` fails
+    under the gate rehearsal's minimal PATH when bash is not on PATH,
+    even though the host has one at a fixed location (issue #672).
+    The scan inspects both direct subprocess call sites and static
+    string and f-string bodies (such as generated test wrapper
+    scripts), mirroring ``_bare_host_utility_violations``'s coverage of
+    the issue #701 failure mode. Only a string literal naming one of
+    ``_BARE_SHELL_INTERPRETERS`` as the first argv element is flagged;
+    a resolved variable (for example the return value of
+    ``scripts.host_tool.require_host_binary``) or ``sys.executable``
+    is not a string literal and is never flagged.
+    """
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except SyntaxError:
+        return []
+
+    message_template = (
+        "subprocess call invokes bare {program!r} without resolving its "
+        "path via scripts.host_tool.require_host_binary"
+    )
+
+    violations = _bare_argv_program_violations(
+        tree, path, _BARE_SHELL_INTERPRETERS, message_template
+    )
+    violations.extend(
+        _nested_body_violations(tree, path, _BARE_SHELL_INTERPRETERS, message_template)
+    )
+    return violations
+
+
+def _bare_host_utility_violations(path: Path) -> list[str]:
+    """Return one description per bare-host-utility subprocess call in *path*.
+
+    A call such as ``subprocess.Popen(["sleep", "30"])`` fails under
+    the gate rehearsal's minimal PATH, which holds none of
+    ``_BARE_HOST_UTILITIES`` (issue #711). The scan inspects both
+    direct subprocess call sites and static string and f-string bodies
+    (such as generated test wrapper scripts, catching the issue #701
+    failure mode). Only a string literal naming one of
+    ``_BARE_HOST_UTILITIES`` as the first argv element is flagged;
+    a resolved variable (for example the return value of
+    ``scripts.host_tool.require_host_binary``) or ``sys.executable``
+    is not a string literal and is never flagged.
+    """
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except SyntaxError:
+        return []
+
+    host_utility_msg = (
+        "subprocess call invokes bare utility {program!r} which is absent "
+        "from minimal PATH; use sys.executable or "
+        "scripts.host_tool.require_host_binary instead"
+    )
+
+    violations = _bare_argv_program_violations(
+        tree, path, _BARE_HOST_UTILITIES, host_utility_msg
+    )
+    violations.extend(
+        _nested_body_violations(tree, path, _BARE_HOST_UTILITIES, host_utility_msg)
+    )
     return violations
 
 
@@ -2416,7 +2450,9 @@ class BareSubprocessInvocationTests(unittest.TestCase):
     ``subprocess.Popen(['sleep', '30'])``, which passed local
     validation but failed gate rehearsal in CI because ``sleep`` is
     absent from the minimal PATH (issue #711). A body built at run time
-    can still escape the scan.
+    can still escape the scan. Both scanners share this nested
+    string/f-string body pass (``_nested_body_violations``), so a bare
+    shell interpreter embedded in a wrapper body is caught the same way.
     """
 
     def _scanned_scripts(self) -> list[Path]:
@@ -2446,8 +2482,15 @@ class BareSubprocessInvocationTests(unittest.TestCase):
         # subprocess.run(["bash", ...]) in a fixture file must be
         # flagged, proving the detector catches the exact pattern this
         # consolidation removed from the real gate tests.
+        #
+        # Built via runtime concatenation, like
+        # _POSITIVE_HOST_UTILITY_FIXTURE_SOURCE above, so this literal
+        # is not itself a single ast.Constant containing a complete
+        # bare-bash call: _bare_shell_interpreter_violations now also
+        # scans nested string bodies, and this source file is one of
+        # the scripts that scan covers.
         fixture_source = (
-            "import subprocess\nsubprocess.run(['bash', '-c', 'echo hi'])\n"
+            "import subprocess\nsubprocess.run(['bash', '-c', 'echo hi']" + ")\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "fixture_with_bare_bash.py"
@@ -2457,7 +2500,12 @@ class BareSubprocessInvocationTests(unittest.TestCase):
         self.assertIn("bash", violations[0])
 
     def test_scan_detects_aliased_module_subprocess_call(self) -> None:
-        fixture_source = "import subprocess as sp\nsp.run(['bash', '-c', 'echo hi'])\n"
+        # See the comment above: split via "+" so this fixture is not
+        # a single self-contained bare-bash call for the nested-body
+        # scan to flag when it scans this file.
+        fixture_source = (
+            "import subprocess as sp\nsp.run(['bash', '-c', 'echo hi']" + ")\n"
+        )
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "fixture_with_aliased_module.py"
             fixture.write_text(fixture_source, encoding="utf-8")
@@ -2466,7 +2514,10 @@ class BareSubprocessInvocationTests(unittest.TestCase):
         self.assertIn("bash", violations[0])
 
     def test_scan_detects_direct_import_subprocess_call(self) -> None:
-        fixture_source = "from subprocess import run\nrun(['bash', '-c', 'echo hi'])\n"
+        # See the comment on test_scan_detects_an_intentional_bare_bash_fixture.
+        fixture_source = (
+            "from subprocess import run\nrun(['bash', '-c', 'echo hi']" + ")\n"
+        )
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "fixture_with_direct_import.py"
             fixture.write_text(fixture_source, encoding="utf-8")
@@ -2475,11 +2526,27 @@ class BareSubprocessInvocationTests(unittest.TestCase):
         self.assertIn("bash", violations[0])
 
     def test_scan_detects_aliased_direct_import_subprocess_call(self) -> None:
+        # See the comment on test_scan_detects_an_intentional_bare_bash_fixture.
         fixture_source = (
-            "from subprocess import run as sp_run\nsp_run(['bash', '-c', 'echo hi'])\n"
+            "from subprocess import run as sp_run\nsp_run(['bash', '-c', 'echo hi']"
+            + ")\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "fixture_with_aliased_direct_import.py"
+            fixture.write_text(fixture_source, encoding="utf-8")
+            violations = _bare_shell_interpreter_violations(fixture)
+        self.assertEqual(1, len(violations))
+        self.assertIn("bash", violations[0])
+
+    def test_scan_detects_bare_shell_interpreter_in_fake_wrapper_body(self) -> None:
+        # Regression test for this issue: _bare_shell_interpreter_violations
+        # previously only scanned direct subprocess call sites, unlike
+        # _bare_host_utility_violations's second pass over string/f-string
+        # wrapper bodies (#701 / #711). A fake wrapper script whose source
+        # is embedded as a string argument must now also be caught.
+        fixture_source = "_fake_wrapper(root, \"import subprocess\\nsubprocess.Popen(['bash', '-c', 'true'])\\n\")\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fixture_with_bash_wrapper.py"
             fixture.write_text(fixture_source, encoding="utf-8")
             violations = _bare_shell_interpreter_violations(fixture)
         self.assertEqual(1, len(violations))
@@ -2595,6 +2662,13 @@ class BareSubprocessInvocationTests(unittest.TestCase):
                     fixture.write_text(fixture_source, encoding="utf-8")
                     violations = _bare_host_utility_violations(fixture)
                 self.assertEqual([], violations)
+
+    def test_try_parse_python_body(self) -> None:
+        # _try_parse_python_body backs both scanners' nested-body pass;
+        # exercise it directly rather than only indirectly through them.
+        self.assertIsNotNone(_try_parse_python_body("x = 1"))
+        self.assertIsNotNone(_try_parse_python_body("    x = 1\n"))
+        self.assertIsNone(_try_parse_python_body("def syntax error"))
 
 
 if __name__ == "__main__":
