@@ -923,7 +923,21 @@ ADR-0006 amendment records that disposition.
    pull request linked to a live assignment closes unmerged, and when an
    issue or pull request relevant to live assignments changes state. Manual
    `workflow_dispatch` on main remains the fallback for ambiguous dispatch
-   and anything the event set does not cover. Install the caller on main
+   and anything the event set does not cover. The caller has no pull request
+   event trigger: an unmerged pull request close arrives as the completion
+   of the `fullsend` shim run that handles it (directly for a same-repository
+   pull request, through the `fullsend-fork-pr` hand-off for a fork pull
+   request), so the caller cannot tell whether that pull request is linked
+   to a live assignment, and the coordinator decides that from trusted
+   state. The caller screens on run metadata only and reads no checkout,
+   artifact, or log from the triggering run. Its `prepare` job authorizes
+   the triggering actor (write permission or higher through the collaborator
+   permission API, or a trusted Fullsend bot) and fails closed; a pull
+   request author without write access who closes their own pull request
+   starts no coordinator work, and the next authorized event or a manual
+   dispatch recovers the assignment. Rollout is gated by the repository variable
+   `PROTOBOT_COORDINATOR_ENABLED`: nothing runs unless it is `true`.
+   Install the caller on main
    through a human-authenticated PR: existing minted credentials cannot
    write workflows.
 2. Workflow-level fixed repository concurrency with `cancel-in-progress: false`
@@ -938,11 +952,12 @@ ADR-0006 amendment records that disposition.
    Exact inputs and credential boundaries are in [Appendix C: Coordinator
    execution contract](#appendix-c-coordinator-execution-contract).
 4. Trusted preflight verifies the caller and scripts SHA, checkout, and latest
-   main agree, then verifies the triggering event is an allowed one. Whatever
-   the trigger, it identifies the latest completed main evidence run and
-   verifies that run's workflow, repository, branch, and run SHA. It downloads
-   the report by artifact ID from that verified run, checking report SHA and
-   completeness. Preflight defers
+   main agree. The caller, not preflight, authorizes the trigger: the matrix
+   carries only the status issue, so preflight cannot see the original event.
+   Whatever the trigger, preflight identifies the latest completed main
+   evidence run and verifies that run's workflow, repository, branch, and
+   run SHA. It downloads the report by artifact ID from that verified run,
+   checking report SHA and completeness. Preflight defers
    without inference when nothing material changed since the last processed
    run. It detects this by comparing a digest of the staged state against the
    digest recorded by the last run that mutated coordination state. Artifacts
@@ -993,7 +1008,7 @@ References: [Actions concurrency][actions-concurrency],
 [actions-concurrency]: https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency
 [workflow-trigger-docs]: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run
 [token-events]: https://docs.github.com/en/actions/concepts/security/github_token
-[fullsend-runner]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/.github/workflows/reusable-dispatch.yml#L1673-L1878
+[fullsend-runner]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/.github/workflows/reusable-dispatch.yml#L3160-L3432
 [retro-mint-evidence]: https://github.com/redhat-et/ProtoBot/actions/runs/41005357719
 [auto-close-setting]: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/managing-auto-closing-issues
 [squash-settings]: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/configuring-commit-squashing-for-pull-requests
@@ -1542,7 +1557,9 @@ from the V2 MVP. Issue #346 records them for post-MVP consideration.
    invoked by the trigger events, or become a plain scheduled job whose
    deterministic logic decides when to invoke the agent? A plain job cannot
    perform semantic grouping; the agent requires inference for it. Whether a
-   time-based poll earns its inference cost is unresolved.
+   time-based poll earns its inference cost is unresolved. The event-driven
+   caller with a manual `workflow_dispatch` fallback is implemented
+   (issue #371); a time-based poll is not.
 
 ### Appendix A: Path taxonomy
 
@@ -1601,7 +1618,7 @@ Feature: Health endpoint returns ok
 #### Caller and fixed matrix
 
 Call `fullsend-ai/fullsend/.github/workflows/reusable-dispatch.yml` at
-`3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74` (v0.45.0), using its supported
+`c34159a7bda2872758778b456b6fb9b9e211bd62` (v0.58.0), using its supported
 custom-poller `matrix` input, not the standard shim's event normalization. The
 caller constructs exactly one entry; recovery cannot supply arbitrary matrix
 entries or roles.
@@ -1612,24 +1629,28 @@ entries or roles.
 | `role` | `retro` |
 | `source_repo` | `redhat-et/ProtoBot` here; the current repository in an instantiated template |
 | `event_type` | `workflow_dispatch` |
-| `event_payload` | Serialized JSON string containing `issue.number` and `issue.html_url` for the configured coordinator status issue |
+| `event_payload` | Structured JSON object containing `issue.number` and `issue.html_url` for the configured coordinator status issue |
 | `status_repo` | Current repository, matching the coordinator status issue |
 | `status_number` | Configured coordinator status issue number, rendered as a string for the execution reference |
 
 Store the status issue number in repository process configuration
 or a repository variable, not mint settings. Validate that the
-issue belongs to the current repository. Normal Fullsend status
+issue belongs to the current repository. The harness maps the runner's
+`ISSUE_NUMBER` to `FULLSEND_COORDINATOR_STATUS_ISSUE` under `env.runner`
+for the scripts. Normal Fullsend status
 and run links use this same issue, subject to existing repository
 `status_notifications` settings. It is ordinary coordination context,
 not delivery work, behavior or evidence authority, or a ledger;
 its exclusions are defined in [Repository-owned coordinator and
 Fullsend integration](#repository-owned-coordinator-and-fullsend-integration).
 
-Pass the same `mint_url`, `gcp_region`, `install_mode`, and existing GCP
-variables and secrets as the installed shim. Retain its reusable-job permission
-envelope, including `id-token: write`; these GitHub workflow permissions do not
-add mint App permissions. No native job mints or receives App tokens, and no
-token returns to the caller through outputs or artifacts.
+Pass the same `mint_url`, `gcp_region`, and existing GCP variables and
+secrets as the installed shim, plus `matrix` and no `event_action`; omit
+`install_mode`, which the [pinned workflow ignores][install-mode]. Retain its
+reusable-job permission envelope, including `id-token: write`; these GitHub
+workflow permissions do not add mint App permissions. No native job mints or
+receives App tokens, and no token returns to the caller through outputs or
+artifacts.
 
 #### Shared agent and standalone harness
 
@@ -1786,9 +1807,10 @@ changing hosted mint configuration, roles, permissions, or hosts. The
 scoped-WIF mechanism selected in [ADR-0006][adr-0006] governs inference
 configuration.
 
-[harness-enumeration]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/internal/harnessdispatch/enumerate.go#L76-L94
-[phase-privileges]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/internal/harness/privilege.go#L9-L51
-[retro-role]: https://github.com/fullsend-ai/fullsend/blob/3454a2e4ee2b667e2ed71fa9d384edc6de3d4f74/internal/mintcore/github.go#L79-L112
+[harness-enumeration]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/harnessdispatch/enumerate.go#L70-L91
+[phase-privileges]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/harness/privilege.go#L9-L51
+[retro-role]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/mintcore/github.go#L80-L113
+[install-mode]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/.github/workflows/reusable-dispatch.yml#L40-L41
 [mint-trust]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/mintcore/claims.go#L86-L154
 [branch-protection-settings]: architecture/git-integration.md#branch-protection-settings
 [adr-0006]: decisions/0006-coordinator-inference-credential-boundary.md

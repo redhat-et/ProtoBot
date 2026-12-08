@@ -77,10 +77,13 @@ exceeds the skill's declared term count. A skill's table should therefore
 declare exactly one term per numbered rule: that keeps the comparison
 tight enough that removing any single term drops the count below the rule
 count and trips the check, rather than hiding behind slack headroom from
-extra terms. A numbered, bold-led list under an unrelated heading (for
-example ``board-tidy``'s "## Step 1: ..." sections) is not counted,
-because only the heading text signals a governance-rule list, not the
-list's own numbered/bold formatting.
+extra terms. A numbered list under an unrelated heading (for example
+``board-tidy``'s "## Step 1: ..." sections) is not counted, because only
+the heading text signals a governance-rule list, not the list's own
+numbered formatting -- which this check counts whether or not each item
+uses a bold lead (issue #906): a prior version of this pattern required a
+bold lead, so ``eliciting-requirements``'s 8 plain-text numbered
+operating rules counted as zero and evaded coverage entirely.
 
 Frontmatter delimiter extraction is shared with ``scripts/frontmatter.py``
 so a future checker for ``.fullsend/agents/*.md`` frontmatter (issue #748)
@@ -134,10 +137,21 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
     ),
     "board-tidy": ("project board", "ready", "stale"),
     "drafting-specifications": ("review checkpoints", "ears candidates"),
+    # One term per Operating Rule in .agents/skills/eliciting-requirements/
+    # SKILL.md (issue #906), reusing each rule's own wording: intended
+    # behavior (rule 1), kinds of information (rule 2), system boundary
+    # (rule 3), ears requirements/shall (rule 4), focused questions
+    # (rule 5), verification contracts/readiness gate (rule 6), supporting
+    # suggestions (rule 7), host metadata (rule 8).
     "eliciting-requirements": (
+        "intended behavior",
+        "kinds of information",
+        "system boundary",
         "ears requirements",
+        "focused questions",
         "verification contracts",
-        "consistency findings",
+        "supporting suggestions",
+        "host metadata",
     ),
     "issue-audit": ("implementation gaps", "milestone gap analysis"),
     "issue-sync": ("missing issues", "blocking relationships", "tracking-issue"),
@@ -190,12 +204,14 @@ def _term_pattern(term: str) -> re.Pattern[str]:
 # heading's text.
 _HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.*)$", re.MULTILINE)
 
-# A numbered rule list item's lead-in, matching the bold-lead format this
-# repository's numbered rules use, e.g. "1. **Account for all
-# components...**". This formatting is not unique to rule lists (numbered
-# steps use it too), so it is only counted within a section introduced by
-# a heading whose text matches _RULES_HEADING_WORD below.
-_NUMBERED_RULE_ITEM_PATTERN = re.compile(r"^\d+\.\s+\*\*", re.MULTILINE)
+# A numbered rule list item's lead-in. Matches both this repository's
+# bold-lead convention, e.g. "1. **Account for all components...**", and a
+# plain numbered item with no bold lead, e.g. "1. Preserve the user's
+# intended behavior." (``eliciting-requirements``'s Operating Rules).
+# Numbered lists are not unique to rule lists (numbered steps use them
+# too), so this is only counted within a section introduced by a heading
+# whose text matches _RULES_HEADING_WORD below.
+_NUMBERED_RULE_ITEM_PATTERN = re.compile(r"^\d+\.\s+(?:\*\*)?", re.MULTILINE)
 
 # The word a heading's text must contain (case-insensitively, as a whole
 # word) to introduce a governance-rule section, e.g. "## Rules for
@@ -212,14 +228,13 @@ def count_numbered_rule_items(body_text: str) -> int:
     numbered list of rules, e.g. "## Rules for creating or modifying
     specification documents". Within each such heading's section (up to
     the next heading at the same or a shallower level, or end of text),
-    counts numbered list items in the bold-lead format those rules use
-    (see ``_NUMBERED_RULE_ITEM_PATTERN``). A heading containing
-    "rule"/"rules" with no numbered items below it (for example a
-    bullet-only "Rules for the content" section) contributes zero. A
-    numbered, bold-led list under an unrelated heading (for example
-    ``board-tidy``'s "## Step 1: ..." sections) is not counted, because
-    only the heading text signals a governance-rule list, not the list's
-    own formatting.
+    counts numbered list items whether or not they use a bold lead (see
+    ``_NUMBERED_RULE_ITEM_PATTERN``). A heading containing "rule"/"rules"
+    with no numbered items below it (for example a bullet-only "Rules for
+    the content" section) contributes zero. A numbered list under an
+    unrelated heading (for example ``board-tidy``'s "## Step 1: ..."
+    sections) is not counted, because only the heading text signals a
+    governance-rule list, not the list's own numbered formatting.
     """
     headings = list(_HEADING_PATTERN.finditer(body_text))
     total = 0

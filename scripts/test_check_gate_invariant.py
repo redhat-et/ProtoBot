@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import fnmatch
 import re
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
+from typing import Any
 
 try:
     from identify import identify
@@ -1852,6 +1854,291 @@ class CheckConfigTests(unittest.TestCase):
         self.assertEqual(0, report.hooks_checked)
 
 
+class GateInvariantMutationTests(unittest.TestCase):
+    """Verify unit tests fail when hardened gate-invariant protections are mutated.
+
+    PR #820 (issue #792) hardened ``_case_insensitive_glob``,
+    ``_glob_method_pattern_argument``, and ``_required_trigger_scripts``
+    against case-sensitivity and symlink-traversal defects. During that
+    PR's review, five of those protections were each reverted by hand to
+    confirm the existing unit tests would actually catch the regression;
+    all five mutation probes had to be run manually and the outcomes
+    recorded in the PR description (issue #844). These tests automate
+    that mutation probe: each patches ``check_gate_invariant`` with a
+    reverted implementation and asserts the named existing
+    ``CheckConfigTests`` method(s) fail under it, so a future change that
+    silently defeats one of these protections is caught here instead of
+    requiring another manual review pass.
+    """
+
+    def assert_test_fails_under_mutation(
+        self,
+        test_method_names: str | tuple[str, ...],
+        target_attr: str,
+        mutated_impl: Any,
+    ) -> None:
+        """Assert each named ``CheckConfigTests`` method fails under *mutated_impl*.
+
+        *target_attr* is replaced on the ``check_gate_invariant`` module
+        for the duration of each run, which also redirects any
+        unqualified call to it from elsewhere in the module -- the same
+        way ``CheckConfigTests.run_checker`` reaches it.
+        """
+        names = (
+            (test_method_names,)
+            if isinstance(test_method_names, str)
+            else test_method_names
+        )
+        for name in names:
+            with self.subTest(test=name):
+                test_case = CheckConfigTests(name)
+                with unittest.mock.patch.object(checker, target_attr, mutated_impl):
+                    result = unittest.TestResult()
+                    test_case.run(result)
+                    self.assertTrue(
+                        len(result.failures) + len(result.errors) > 0,
+                        f"{name} unexpectedly passed when {target_attr} was mutated",
+                    )
+
+    def test_case_insensitive_glob_symlink_skip_mutation_fails(self) -> None:
+        """Reverting the ``**`` symlink skip must fail the symlink-skip tests.
+
+        Finding F1 (issue #844): reverting
+        ``entry.is_dir() and not entry.is_symlink()`` to ``entry.is_dir()``
+        during ``**`` expansion let traversal recurse into symlinked
+        directories again, including a self-referencing symlink cycle.
+        """
+
+        def mutated_glob(base: Path, pattern: str) -> list[Path]:
+            candidates = [base]
+            for segment in pattern.split("/"):
+                if segment == "**":
+                    expanded: list[Path] = []
+                    stack = list(candidates)
+                    while stack:
+                        current = stack.pop()
+                        expanded.append(current)
+                        if current.is_dir():
+                            try:
+                                for entry in current.iterdir():
+                                    if entry.is_dir():  # mutation: symlink skip dropped
+                                        stack.append(entry)
+                            except OSError:
+                                continue
+                    candidates = expanded
+                    continue
+                regex = re.compile(fnmatch.translate(segment), re.IGNORECASE)
+                next_candidates: list[Path] = []
+                for candidate in candidates:
+                    if not candidate.is_dir():
+                        continue
+                    try:
+                        entries = list(candidate.iterdir())
+                    except OSError:
+                        continue
+                    next_candidates.extend(
+                        entry for entry in entries if regex.match(entry.name)
+                    )
+                candidates = next_candidates
+            return candidates
+
+        self.assert_test_fails_under_mutation(
+            (
+                "test_case_insensitive_glob_fallback_skips_symlinked_directories",
+                "test_case_insensitive_glob_fallback_handles_symlink_cycle",
+            ),
+            "_case_insensitive_glob",
+            mutated_glob,
+        )
+
+    def test_case_insensitive_glob_literal_symlink_skip_mutation_fails(self) -> None:
+        """Skipping literal symlink candidates must fail the literal-segment test.
+
+        Finding (issue #844, item 2): ``Path.glob``'s
+        ``recurse_symlinks=False`` default applies only to ``**``
+        expansion, not a symlinked directory named literally in the
+        pattern. Adding a symlink skip to literal-segment matching too
+        stops traversal from ever descending into ``link_dir`` for a
+        pattern like ``link_dir/*.PY``.
+        """
+
+        def mutated_glob(base: Path, pattern: str) -> list[Path]:
+            candidates = [base]
+            for segment in pattern.split("/"):
+                if segment == "**":
+                    expanded: list[Path] = []
+                    stack = list(candidates)
+                    while stack:
+                        current = stack.pop()
+                        expanded.append(current)
+                        if current.is_dir():
+                            try:
+                                for entry in current.iterdir():
+                                    if entry.is_dir() and not entry.is_symlink():
+                                        stack.append(entry)
+                            except OSError:
+                                continue
+                    candidates = expanded
+                    continue
+                regex = re.compile(fnmatch.translate(segment), re.IGNORECASE)
+                next_candidates: list[Path] = []
+                for candidate in candidates:
+                    if not candidate.is_dir():
+                        continue
+                    try:
+                        entries = list(candidate.iterdir())
+                    except OSError:
+                        continue
+                    next_candidates.extend(
+                        entry
+                        for entry in entries
+                        if regex.match(entry.name)
+                        # mutation: literal segments now also skip symlinks
+                        and not entry.is_symlink()
+                    )
+                candidates = next_candidates
+            return candidates
+
+        self.assert_test_fails_under_mutation(
+            "test_case_insensitive_glob_fallback_traverses_literal_symlink_segment",
+            "_case_insensitive_glob",
+            mutated_glob,
+        )
+
+    def test_trigger_precision_case_sensitive_drop_mutation_fails(self) -> None:
+        """Dropping case_sensitive from Rule 2's required set must fail the scan-match test.
+
+        Finding (issue #844, item 3): if ``_required_trigger_scripts``
+        passed a constant ``True`` instead of propagating a scan's own
+        ``case_sensitive`` value to ``_glob_scan_files``, a
+        case-insensitive scan's matches would be re-evaluated
+        case-sensitively and dropped from Rule 2's required set.
+        """
+
+        def mutated_required_trigger_scripts(
+            script: str,
+            tree: ast.Module,
+            repo_root: Path,
+        ) -> set[str]:
+            dependencies = checker._scan_entry_imports(script, tree, repo_root).visited
+            required = set(dependencies)
+            for helper, consumers in checker.HELPER_CONSUMERS.items():
+                cluster = {helper, *consumers}
+                if dependencies & cluster:
+                    required |= cluster
+            for (
+                directory,
+                glob_pattern,
+                _case_sensitive,
+            ) in checker._scripts_scan_patterns(tree, script):
+                # mutation: case_sensitive dropped in favor of a constant
+                required |= checker._glob_scan_files(
+                    repo_root, directory, glob_pattern, True
+                )
+            required |= checker._module_covers(tree)
+            for member in list(required):
+                if not checker._is_test_script(member):
+                    required.add(checker._companion_test_script(member))
+            return required
+
+        self.assert_test_fails_under_mutation(
+            "test_trigger_precision_accepts_case_insensitive_scan_match",
+            "_required_trigger_scripts",
+            mutated_required_trigger_scripts,
+        )
+
+    def test_glob_method_non_constant_discard_mutation_fails(self) -> None:
+        """Discarding a non-constant case_sensitive scan must fail the fallback test.
+
+        Finding (issue #844, item 4): returning ``None`` for a
+        non-constant ``case_sensitive`` keyword discards the whole scan
+        instead of falling back to case-sensitive matching, which drops
+        the uppercase-named file match the fallback test asserts on.
+        """
+
+        def mutated_pattern_argument(
+            node: ast.Call,
+        ) -> tuple[ast.expr, bool] | None:
+            if len(node.args) > 1:
+                return None
+            pattern_keywords = [
+                keyword.value for keyword in node.keywords if keyword.arg == "pattern"
+            ]
+            if node.args:
+                if pattern_keywords:
+                    return None
+                pattern_node = node.args[0]
+            else:
+                if len(pattern_keywords) != 1:
+                    return None
+                pattern_node = pattern_keywords[0]
+            case_sensitive = True
+            for keyword in node.keywords:
+                if keyword.arg == "pattern":
+                    continue
+                if keyword.arg not in checker.GLOB_METHOD_SUPPORTED_KEYWORDS:
+                    return None
+                if not (
+                    isinstance(keyword.value, ast.Constant)
+                    and isinstance(keyword.value.value, bool)
+                ):
+                    # mutation: restored discard of the whole scan
+                    return None
+                case_sensitive = keyword.value.value
+            return pattern_node, case_sensitive
+
+        self.assert_test_fails_under_mutation(
+            "test_glob_method_non_constant_case_sensitive_falls_back_to_case_sensitive",
+            "_glob_method_pattern_argument",
+            mutated_pattern_argument,
+        )
+
+    def test_glob_method_fallback_sensitivity_flip_mutation_fails(self) -> None:
+        """Flipping the fallback default to case-insensitive must fail the fallback test.
+
+        Finding (issue #844, item 5): initializing ``case_sensitive``
+        to ``False`` instead of ``True`` makes an omitted or
+        non-constant keyword under-approximate as a case-insensitive
+        scan -- the opposite of ``Path.glob``'s own default.
+        """
+
+        def mutated_pattern_argument(
+            node: ast.Call,
+        ) -> tuple[ast.expr, bool] | None:
+            if len(node.args) > 1:
+                return None
+            pattern_keywords = [
+                keyword.value for keyword in node.keywords if keyword.arg == "pattern"
+            ]
+            if node.args:
+                if pattern_keywords:
+                    return None
+                pattern_node = node.args[0]
+            else:
+                if len(pattern_keywords) != 1:
+                    return None
+                pattern_node = pattern_keywords[0]
+            case_sensitive = False  # mutation: fallback flipped to case-insensitive
+            for keyword in node.keywords:
+                if keyword.arg == "pattern":
+                    continue
+                if keyword.arg not in checker.GLOB_METHOD_SUPPORTED_KEYWORDS:
+                    return None
+                if not (
+                    isinstance(keyword.value, ast.Constant)
+                    and isinstance(keyword.value.value, bool)
+                ):
+                    continue
+                case_sensitive = keyword.value.value
+            return pattern_node, case_sensitive
+
+        self.assert_test_fails_under_mutation(
+            "test_glob_method_non_constant_case_sensitive_falls_back_to_case_sensitive",
+            "_glob_method_pattern_argument",
+            mutated_pattern_argument,
+        )
+
+
 class CheckCliTests(unittest.TestCase):
     """Tests for the command-line entry point."""
 
@@ -1957,6 +2244,98 @@ class RepositoryConfigTests(unittest.TestCase):
 
         self.assertIn(("scripts", "*.py", True), scans)
 
+    def _assert_harness_integrity_hook_fires(
+        self,
+        hook: dict,
+        data: dict,
+        rel_path: Path,
+        target_path: str,
+        target_tags: set[str],
+    ) -> None:
+        """Assert pre-commit's matching rules fire *hook* on *target_path*.
+
+        A hook only fires on a path when it matches ``files:``, does
+        NOT match ``exclude:`` (hook-level or top-level), and, if
+        ``types:``/``types_or:``/``exclude_types:`` is set (hook-level
+        or top-level), the path's identify tags satisfy it.
+        pre-commit's ``types:`` filter uses AND semantics (every
+        listed tag must match the path), ``types_or:`` uses OR
+        semantics (at least one tag must match), and
+        ``exclude_types:`` disables the hook if any listed tag matches
+        the path.
+
+        ``exclude``/``top_level_exclude`` must be checked for ``is not
+        None`` rather than truthiness: pre-commit and ``re.search``
+        treat an explicit empty string as matching every path, but
+        Python's ``"" or ""`` truthiness treats it the same as an
+        absent key, silently skipping the assertion (issue #896,
+        maintainer observation N1 on PR #874). Omitting
+        ``exclude_types`` left a parallel silent gap: a future edit
+        adding ``exclude_types: [go]`` would disable the hook for
+        ``taxonomy.go`` with nothing here to catch it (issue #896,
+        maintainer observation T1 on PR #874).
+        """
+        files_regex = hook.get("files", "")
+        self.assertTrue(
+            isinstance(files_regex, str) and re.search(files_regex, target_path),
+            f"harness-integrity 'files' regex {files_regex!r} in "
+            f"{rel_path} does not match {target_path}",
+        )
+
+        hook_exclude = hook.get("exclude")
+        if hook_exclude is not None:
+            self.assertFalse(
+                re.search(hook_exclude, target_path),
+                f"harness-integrity 'exclude' regex {hook_exclude!r} in "
+                f"{rel_path} matches {target_path}, which would "
+                "disable the hook for it",
+            )
+
+        top_level_exclude = data.get("exclude")
+        if top_level_exclude is not None:
+            self.assertFalse(
+                re.search(top_level_exclude, target_path),
+                f"top-level 'exclude' regex {top_level_exclude!r} in "
+                f"{rel_path} matches {target_path}, which would "
+                "disable the hook for it",
+            )
+
+        types = hook.get("types") or []
+        if types:
+            self.assertTrue(
+                set(types) <= target_tags,
+                f"harness-integrity 'types' filter {types!r} in "
+                f"{rel_path} requires tags not satisfied by "
+                f"{target_path} (path tags: {sorted(target_tags)})",
+            )
+
+        types_or = hook.get("types_or") or []
+        if types_or:
+            self.assertTrue(
+                bool(set(types_or) & target_tags),
+                f"harness-integrity 'types_or' filter {types_or!r} in "
+                f"{rel_path} shares no tag with {target_path} "
+                f"(path tags: {sorted(target_tags)})",
+            )
+
+        exclude_types = hook.get("exclude_types") or []
+        if exclude_types:
+            self.assertTrue(
+                set(exclude_types).isdisjoint(target_tags),
+                f"harness-integrity 'exclude_types' filter {exclude_types!r} in "
+                f"{rel_path} excludes tags possessed by {target_path} "
+                f"(path tags: {sorted(target_tags)})",
+            )
+
+        top_level_exclude_types = data.get("exclude_types") or []
+        if top_level_exclude_types:
+            self.assertTrue(
+                set(top_level_exclude_types).isdisjoint(target_tags),
+                f"top-level 'exclude_types' filter {top_level_exclude_types!r} "
+                f"in {rel_path} excludes tags possessed by {target_path} "
+                f"(path tags: {sorted(target_tags)})",
+            )
+
     def test_harness_integrity_hook_triggers_on_taxonomy(self) -> None:
         """The harness-integrity hook must fire on taxonomy.go edits.
 
@@ -1969,16 +2348,13 @@ class RepositoryConfigTests(unittest.TestCase):
         configuration fails here instead of silently passing parity
         and gate-invariant checks.
 
-        A hook only fires on a path when it matches ``files:``, does
-        NOT match ``exclude:`` (hook-level or top-level), and, if
-        ``types:``/``types_or:`` is set, the path's identify tags
-        satisfy it. Checking ``files:`` alone leaves a silent failure
-        mode: a future edit adding ``exclude: taxonomy``,
-        ``types: [python]``, or ``types: [go, symlink]`` to this hook
-        would disable it for ``taxonomy.go`` while this test kept
-        passing (issue #825). pre-commit's ``types:`` filter uses AND
-        semantics (every listed tag must match the path), while
-        ``types_or:`` uses OR semantics (at least one tag must match).
+        Checking ``files:`` alone leaves a silent failure mode: a
+        future edit adding ``exclude: taxonomy``, ``types: [python]``,
+        ``types: [go, symlink]``, or ``exclude_types: [go]`` to this
+        hook would disable it for ``taxonomy.go`` while this test kept
+        passing (issues #825, #896). See
+        ``_assert_harness_integrity_hook_fires`` for the full matching
+        semantics this guards.
         """
         target_path = "validator/internal/taxonomy/taxonomy.go"
         target_full_path = checker.REPO_ROOT / target_path
@@ -2011,48 +2387,83 @@ class RepositoryConfigTests(unittest.TestCase):
             )
             hook = hooks[0]
 
-            files_regex = hook.get("files", "")
-            self.assertTrue(
-                isinstance(files_regex, str) and re.search(files_regex, target_path),
-                f"harness-integrity 'files' regex {files_regex!r} in "
-                f"{rel_path} does not match {target_path}",
+            self._assert_harness_integrity_hook_fires(
+                hook, data, rel_path, target_path, target_tags
             )
 
-            hook_exclude = hook.get("exclude") or ""
-            if hook_exclude:
-                self.assertFalse(
-                    re.search(hook_exclude, target_path),
-                    f"harness-integrity 'exclude' regex {hook_exclude!r} in "
-                    f"{rel_path} matches {target_path}, which would "
-                    "disable the hook for it",
-                )
+    def test_harness_integrity_hook_trigger_guard_rejects_empty_exclude(self) -> None:
+        """The trigger guard must reject an explicit ``exclude: ""``.
 
-            top_level_exclude = data.get("exclude") or ""
-            if top_level_exclude:
-                self.assertFalse(
-                    re.search(top_level_exclude, target_path),
-                    f"top-level 'exclude' regex {top_level_exclude!r} in "
-                    f"{rel_path} matches {target_path}, which would "
-                    "disable the hook for it",
-                )
+        Python's ``"" or ""`` truthiness treats an explicit empty
+        exclude the same as an absent one, but pre-commit and
+        ``re.search`` treat an empty pattern as matching every path.
+        A hook-level or top-level ``exclude: ""`` must fail the
+        trigger guard, not pass it silently (issue #896, maintainer
+        observation N1 on PR #874).
+        """
+        target_path = "validator/internal/taxonomy/taxonomy.go"
+        target_tags = {"file", "non-executable", "text", "go"}
+        rel_path = Path(checker.DEFAULT_CONFIG_NAME)
+        base_hook = {"files": r"taxonomy\.go$"}
 
-            types = hook.get("types") or []
-            if types:
-                self.assertTrue(
-                    set(types) <= target_tags,
-                    f"harness-integrity 'types' filter {types!r} in "
-                    f"{rel_path} requires tags not satisfied by "
-                    f"{target_path} (path tags: {sorted(target_tags)})",
-                )
+        with self.assertRaises(AssertionError):
+            self._assert_harness_integrity_hook_fires(
+                {**base_hook, "exclude": ""}, {}, rel_path, target_path, target_tags
+            )
 
-            types_or = hook.get("types_or") or []
-            if types_or:
-                self.assertTrue(
-                    bool(set(types_or) & target_tags),
-                    f"harness-integrity 'types_or' filter {types_or!r} in "
-                    f"{rel_path} shares no tag with {target_path} "
-                    f"(path tags: {sorted(target_tags)})",
-                )
+        with self.assertRaises(AssertionError):
+            self._assert_harness_integrity_hook_fires(
+                base_hook, {"exclude": ""}, rel_path, target_path, target_tags
+            )
+
+        # A merely-absent exclude must not raise.
+        self._assert_harness_integrity_hook_fires(
+            base_hook, {}, rel_path, target_path, target_tags
+        )
+
+    def test_harness_integrity_hook_trigger_guard_rejects_overlapping_exclude_types(
+        self,
+    ) -> None:
+        """The trigger guard must reject an overlapping ``exclude_types``.
+
+        Issue #825 added ``types``/``types_or`` coverage but omitted
+        ``exclude_types``, a pre-commit filter that disables a hook
+        for any path whose identify tags intersect the listed types.
+        A hook-level or top-level ``exclude_types`` entry overlapping
+        the target path's tags (e.g. ``go``) must fail the trigger
+        guard (issue #896, maintainer observation T1 on PR #874).
+        """
+        target_path = "validator/internal/taxonomy/taxonomy.go"
+        target_tags = {"file", "non-executable", "text", "go"}
+        rel_path = Path(checker.DEFAULT_CONFIG_NAME)
+        base_hook = {"files": r"taxonomy\.go$"}
+
+        with self.assertRaises(AssertionError):
+            self._assert_harness_integrity_hook_fires(
+                {**base_hook, "exclude_types": ["go"]},
+                {},
+                rel_path,
+                target_path,
+                target_tags,
+            )
+
+        with self.assertRaises(AssertionError):
+            self._assert_harness_integrity_hook_fires(
+                base_hook,
+                {"exclude_types": ["go"]},
+                rel_path,
+                target_path,
+                target_tags,
+            )
+
+        # A disjoint exclude_types filter must not disable the hook.
+        self._assert_harness_integrity_hook_fires(
+            {**base_hook, "exclude_types": ["python"]},
+            {},
+            rel_path,
+            target_path,
+            target_tags,
+        )
 
     def test_helper_consumers_match_adr_0005_amendments(self) -> None:
         """Every ``HELPER_CONSUMERS`` entry must be documented in ADR-0005.
@@ -2149,6 +2560,98 @@ class RepositoryConfigTests(unittest.TestCase):
             "Documented harness-integrity regex in SKILL.md does not match "
             ".pre-commit-config.yaml",
         )
+
+    def test_check_gate_invariant_ci_hook_triggers_on_protected_paths_skill(
+        self,
+    ) -> None:
+        """The CI test-check-gate-invariant hook must trigger on SKILL.md.
+
+        ``test_protected_paths_skill_regex_matches_harness_integrity_hook``
+        guards drift between the harness-integrity regex documented in
+        ``.agents/skills/protected-paths/SKILL.md`` and the regex configured
+        in ``.pre-commit-config.yaml``, but that guard only runs if pre-commit
+        actually invokes it. Issue #892 found that the
+        ``test-check-gate-invariant`` hook in ``.github/pre-commit-ci.yaml``
+        omitted SKILL.md from its ``files:`` trigger, so a PR editing only
+        SKILL.md skipped the hook ("no files to check") and the invariant
+        test never ran in CI. This asserts the trigger covers SKILL.md
+        directly, so a future edit that drops it fails here.
+
+        Following the ``test_harness_integrity_hook_triggers_on_taxonomy``
+        pattern (issue #825), checking ``files:`` alone leaves a silent
+        failure mode: we also verify that hook-level and top-level
+        ``exclude:`` and any ``types:``/``types_or:`` filters do not
+        exclude the target path.
+        """
+        ci_config_path = checker.REPO_ROOT / ".github" / "pre-commit-ci.yaml"
+        data, error = checker._load_config(ci_config_path)
+        self.assertIsNone(error, f"Failed to load {ci_config_path}: {error}")
+        self.assertIsNotNone(data)
+        assert data is not None
+
+        target_path = ".agents/skills/protected-paths/SKILL.md"
+        target_full_path = checker.REPO_ROOT / target_path
+        target_tags: set[str] = {"file", "non-executable", "text", "markdown"}
+        if identify is not None and target_full_path.exists():
+            target_tags = identify.tags_from_path(str(target_full_path))
+
+        hooks = [
+            hook
+            for repo in data.get("repos", [])
+            if isinstance(repo, dict)
+            for hook in repo.get("hooks", [])
+            if isinstance(hook, dict) and hook.get("id") == "test-check-gate-invariant"
+        ]
+        self.assertEqual(
+            1,
+            len(hooks),
+            "Expected exactly one test-check-gate-invariant hook in "
+            ".github/pre-commit-ci.yaml",
+        )
+        hook = hooks[0]
+
+        files_regex = hook.get("files", "")
+        self.assertTrue(
+            isinstance(files_regex, str) and re.search(files_regex, target_path),
+            f"test-check-gate-invariant 'files' regex {files_regex!r} does "
+            f"not match {target_path}",
+        )
+
+        hook_exclude = hook.get("exclude") or ""
+        if hook_exclude:
+            self.assertFalse(
+                re.search(hook_exclude, target_path),
+                f"test-check-gate-invariant 'exclude' regex {hook_exclude!r} in "
+                f"{ci_config_path} matches {target_path}, which would "
+                "disable the hook for it",
+            )
+
+        top_level_exclude = data.get("exclude") or ""
+        if top_level_exclude:
+            self.assertFalse(
+                re.search(top_level_exclude, target_path),
+                f"top-level 'exclude' regex {top_level_exclude!r} in "
+                f"{ci_config_path} matches {target_path}, which would "
+                "disable the hook for it",
+            )
+
+        types = hook.get("types") or []
+        if types:
+            self.assertTrue(
+                set(types) <= target_tags,
+                f"test-check-gate-invariant 'types' filter {types!r} in "
+                f"{ci_config_path} requires tags not satisfied by "
+                f"{target_path} (path tags: {sorted(target_tags)})",
+            )
+
+        types_or = hook.get("types_or") or []
+        if types_or:
+            self.assertTrue(
+                bool(set(types_or) & target_tags),
+                f"test-check-gate-invariant 'types_or' filter {types_or!r} in "
+                f"{ci_config_path} shares no tag with {target_path} "
+                f"(path tags: {sorted(target_tags)})",
+            )
 
 
 if __name__ == "__main__":

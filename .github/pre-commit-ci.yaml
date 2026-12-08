@@ -144,7 +144,7 @@ repos:
         entry: python3 scripts/test_check_gate_invariant.py
         language: system
         pass_filenames: false
-        files: ^(scripts/(check_gate_invariant|test_check_gate_invariant)\.py|\.pre-commit-config\.yaml)$
+        files: ^(scripts/(check_gate_invariant|test_check_gate_invariant)\.py|\.pre-commit-config\.yaml|\.agents/skills/protected-paths/SKILL\.md)$
       - id: test-ci-tasks
         name: test-ci-tasks
         entry: python3 ci/test_run.py

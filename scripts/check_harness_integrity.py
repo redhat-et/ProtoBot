@@ -42,7 +42,11 @@ This module also validates that every local ``agent:``, ``pre_script:``,
 file that exists under ``.fullsend/`` (issue #721): Fullsend's harness
 loader resolves these the same way at run time, so a typo here would
 otherwise pass every offline gate check and fail only when ``fullsend
-lint``/``fullsend run`` later runs ``ValidateFilesExist``.
+lint``/``fullsend run`` later runs ``ValidateFilesExist``. A duplicate
+top-level declaration of one of these fields is diagnosed instead of
+silently keeping the first value, and a reference is rejected before its
+filesystem existence is probed if it is an absolute path or escapes
+``.fullsend/`` via ``../`` traversal (issue #851).
 
 This module also validates every ``.fullsend/agents/*.md`` repository-owned
 agent definition (issue #748): each file must begin with YAML frontmatter
@@ -71,6 +75,7 @@ base-declared validation-loop, overlay, and forge script pin.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import http.client
 import json
@@ -205,14 +210,17 @@ _YAML_FALSY_SCALARS = frozenset({"false", "null", "~", "none", "no", "off"})
 # instead of silently bypassing tool restrictions.
 _VALID_RUNTIME_PRIVILEGE_LEVELS = frozenset({"read", "write"})
 _AGENT_FIELD_LINE = re.compile(r"^agent:[ \t]*(?P<rest>.*)$")
+# Quoted-scalar line patterns shared by every top-level scalar-field parser
+# (`_parse_top_level_scalar_fields`). A quote match stops at the first
+# unescaped matching quote, so a literal `#` inside the quotes is part of
+# `val` instead of being mistaken for a comment marker (issue #851).
+_DOUBLE_QUOTED_SCALAR_LINE = re.compile(r'^"(?P<val>(?:[^"\\]|\\.)*)"(?P<trailing>.*)$')
+_SINGLE_QUOTED_SCALAR_LINE = re.compile(r"^'(?P<val>(?:[^']|'')*)'(?P<trailing>.*)$")
 # Top-level scalar fields that may name a file relative to `.fullsend/`
 # instead of composing it from a pinned base (issue #721). `policy:` only
 # counts here when its value is not a `http://`/`https://` URL -- a remote
 # pinned policy is verified elsewhere (e.g. check_standalone_sandbox_pin).
 _LOCAL_FILE_REFERENCE_FIELDS = ("agent", "pre_script", "post_script", "policy")
-_LOCAL_FILE_REFERENCE_FIELD_LINE = re.compile(
-    r"^(?P<key>agent|pre_script|post_script|policy):[ \t]*(?P<rest>.*)$"
-)
 _AGENT_FRONTMATTER_REQUIRED_KEYS = ("name", "description", "tools")
 # Mutation tools that a `privilege_levels.runtime: read` agent must never
 # declare (issue #748, revising the originally proposed blanket rule after
@@ -1635,26 +1643,116 @@ def check_standalone_privilege_levels(
     return []
 
 
-def _parse_agent_field(content: str) -> str | None:
-    """Return a harness file's top-level ``agent:`` scalar value, or None.
+class _TopLevelScalarFieldsParseResult(NamedTuple):
+    """Result of parsing top-level scalar fields from harness YAML content."""
 
-    Only a column-0 ``agent:`` key counts: an indented key under a nested
-    mapping is not a top-level declaration.
+    fields: dict[str, str]
+    diagnostics: list[str]
+
+
+@functools.cache
+def _top_level_scalar_key_pattern(field_names: tuple[str, ...]) -> re.Pattern[str]:
+    """Compile a column-0 key-line pattern for the given field names.
+
+    Matches a bare key, a ``"double-quoted"`` key, or a ``'single-quoted'``
+    key, each optionally followed by whitespace before the colon (e.g.
+    ``key : value``), so quoted and spaced top-level keys are recognized
+    the same way bare ones are (issue #851, observation N2).
     """
+    alternation = "|".join(re.escape(name) for name in field_names)
+    return re.compile(
+        rf'^(?:"(?P<dkey>{alternation})"|\'(?P<skey>{alternation})\'|'
+        rf"(?P<key>{alternation}))[ \t]*:[ \t]*(?P<rest>.*)$"
+    )
+
+
+def _parse_top_level_scalar_value(rest: str) -> str | None:
+    """Parse one top-level scalar field's raw value text (after the colon).
+
+    A ``"double"`` or ``'single'`` quoted scalar is matched in full before
+    any trailing ``#`` comment is stripped, so a literal ``#`` inside the
+    quotes is preserved instead of truncating the value early (issue #851,
+    observation N3). A quoted scalar followed by trailing text that is not
+    a ``#`` comment is malformed and discarded. An unquoted value is still
+    truncated at its first ``#``. Returns None for an empty, comment-only,
+    or malformed scalar.
+    """
+    rest = rest.strip()
+    if not rest:
+        return None
+    if rest.startswith('"'):
+        match = _DOUBLE_QUOTED_SCALAR_LINE.match(rest)
+        if match is None:
+            return None
+        trailing = match.group("trailing").strip()
+        if trailing and not trailing.startswith("#"):
+            return None
+        return match.group("val") or None
+    if rest.startswith("'"):
+        match = _SINGLE_QUOTED_SCALAR_LINE.match(rest)
+        if match is None:
+            return None
+        trailing = match.group("trailing").strip()
+        if trailing and not trailing.startswith("#"):
+            return None
+        return match.group("val").replace("''", "'") or None
+    rest = rest.split("#", 1)[0].strip()
+    return rest or None
+
+
+def _parse_top_level_scalar_fields(
+    content: str, field_names: tuple[str, ...]
+) -> _TopLevelScalarFieldsParseResult:
+    """Parse first-seen top-level scalar fields, flagging duplicates.
+
+    Only a column-0 key counts: an indented key under a nested mapping is
+    not a top-level declaration. A key may be bare, ``"double-quoted"``, or
+    ``'single-quoted'``, with optional whitespace before the colon. Each
+    key declared more than once at the top level -- regardless of whether
+    either declaration has a value -- is omitted from ``fields`` and
+    reported as a ``"duplicate top-level {key} entries"`` diagnostic,
+    mirroring ``_parse_privilege_levels`` (issue #851, observation N1):
+    silently keeping the first value hid an invalid duplicate declaration
+    instead of diagnosing it.
+    """
+    pattern = _top_level_scalar_key_pattern(field_names)
+    fields: dict[str, str] = {}
+    seen: set[str] = set()
+    duplicate_keys: list[str] = []
     for line in content.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or stripped == "---":
             continue
-        match = _AGENT_FIELD_LINE.match(line)
+        match = pattern.match(line)
         if match is None:
             continue
-        rest = match.group("rest").split("#", 1)[0].strip()
-        if not rest:
-            return None
-        if rest[0] in "\"'":
-            rest = rest.strip(rest[0])
-        return rest or None
-    return None
+        key = match.group("key") or match.group("dkey") or match.group("skey")
+        if key in seen:
+            if key not in duplicate_keys:
+                duplicate_keys.append(key)
+            fields.pop(key, None)
+            continue
+        seen.add(key)
+        value = _parse_top_level_scalar_value(match.group("rest"))
+        if value is not None:
+            fields[key] = value
+    diagnostics = [f"duplicate top-level {key} entries" for key in duplicate_keys]
+    return _TopLevelScalarFieldsParseResult(fields, diagnostics)
+
+
+def _parse_agent_field(content: str) -> str | None:
+    """Return a harness file's top-level ``agent:`` scalar value, or None.
+
+    Only a column-0 ``agent:`` key counts: an indented key under a nested
+    mapping is not a top-level declaration. Built on
+    ``_parse_top_level_scalar_fields`` (issue #851, observation N2), which
+    this shares with ``check_harness_local_file_references`` instead of
+    duplicating the parsing loop. A duplicate top-level ``agent:``
+    declaration is dropped the same way a single empty one is; callers that
+    need the duplicate diagnostic call ``_parse_top_level_scalar_fields``
+    directly.
+    """
+    return _parse_top_level_scalar_fields(content, ("agent",)).fields.get("agent")
 
 
 def parse_agent_frontmatter(content: str) -> tuple[dict | None, list[str]]:
@@ -2142,35 +2240,6 @@ def check_harness_lock_online(
     return diagnostics
 
 
-def _parse_local_file_reference_fields(content: str) -> dict[str, str]:
-    """Return each top-level local-reference field's first scalar value.
-
-    Only a column-0 key counts, mirroring ``_parse_agent_field``: an
-    indented key under a nested mapping is not a top-level declaration. A
-    field whose value is empty, comment-only, or a duplicate of an
-    earlier top-level declaration of the same key is omitted.
-    """
-    found: dict[str, str] = {}
-    for line in content.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or stripped == "---":
-            continue
-        match = _LOCAL_FILE_REFERENCE_FIELD_LINE.match(line)
-        if match is None:
-            continue
-        key = match.group("key")
-        if key in found:
-            continue
-        rest = match.group("rest").split("#", 1)[0].strip()
-        if not rest:
-            continue
-        if rest[0] in "\"'":
-            rest = rest.strip(rest[0])
-        if rest:
-            found[key] = rest
-    return found
-
-
 def check_harness_local_file_references(
     path: Path,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
@@ -2188,7 +2257,14 @@ def check_harness_local_file_references(
     elsewhere, e.g. ``check_standalone_sandbox_pin``), not a local path, and
     is skipped. A field that is absent is not reported here -- other checks
     (e.g. ``check_standalone_privilege_levels``) enforce which fields a
-    given harness shape requires.
+    given harness shape requires. A duplicate top-level declaration of one
+    of these fields is diagnosed via ``_parse_top_level_scalar_fields``
+    instead of silently keeping the first value (issue #851, observation
+    N1). A non-URL value that is an absolute path, or that resolves outside
+    ``harness_root.parent`` (e.g. via ``../`` traversal), is rejected before
+    its filesystem existence is probed, so this check cannot be used to probe
+    for the presence of arbitrary files outside ``.fullsend/`` (issue #851,
+    observation N3).
     """
     display_path = _display_path(path)
     try:
@@ -2196,15 +2272,33 @@ def check_harness_local_file_references(
     except (OSError, UnicodeError) as error:
         return [f"{display_path}: cannot read harness YAML ({type(error).__name__})"]
 
-    diagnostics: list[str] = []
-    fields = _parse_local_file_reference_fields(content)
+    parsed = _parse_top_level_scalar_fields(content, _LOCAL_FILE_REFERENCE_FIELDS)
+    diagnostics = [f"{display_path}: {diag}" for diag in parsed.diagnostics]
+    harness_parent = harness_root.parent
+    display_parent = _display_path(harness_parent)
     for key in _LOCAL_FILE_REFERENCE_FIELDS:
-        value = fields.get(key)
+        value = parsed.fields.get(key)
         if value is None:
             continue
         if key == "policy" and value.startswith(("http://", "https://")):
             continue
-        target = harness_root.parent / value
+        if Path(value).is_absolute():
+            diagnostics.append(
+                f"{display_path}: {key} references a path outside "
+                f"{display_parent}: {value}"
+            )
+            continue
+        target = harness_parent / value
+        try:
+            is_contained = target.resolve().is_relative_to(harness_parent.resolve())
+        except (OSError, ValueError):
+            is_contained = False
+        if not is_contained:
+            diagnostics.append(
+                f"{display_path}: {key} references a path outside "
+                f"{display_parent}: {value}"
+            )
+            continue
         if not target.is_file():
             diagnostics.append(
                 f"{display_path}: {key} references a file that does not "

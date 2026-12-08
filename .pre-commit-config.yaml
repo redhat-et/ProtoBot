@@ -465,6 +465,15 @@ repos:
         language: system
         pass_filenames: false
         files: ^(\.fullsend/scripts/pre-coordinator-guard\.sh|\.fullsend/harness/(triage|code)\.yaml|scripts/(host_tool|test_pre_coordinator_guard)\.py)$
+      - id: test-coordinator-caller-workflow
+        name: test-coordinator-caller-workflow
+        entry: python scripts/test_coordinator_caller_workflow.py
+        language: python
+        # The test parses the workflow files with PyYAML.
+        additional_dependencies:
+          - pyyaml==6.0.4
+        pass_filenames: false
+        files: ^(\.github/workflows/(protobot-coordinator|fullsend|ci-workflow)\.yaml|\.fullsend/harness/protobot-coordinator\.yaml|scripts/(host_tool|test_coordinator_caller_workflow)\.py)$
       - id: test-ci
         name: test-ci
         entry: python3 scripts/test_ci.py
@@ -520,8 +529,8 @@ repos:
         # non-compliant parity fixture corpus, so the offline gate does
         # not fail on files CI never lints.
         exclude: ^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/|tests/fixtures/markdownlint_parity/)
-      - id: test-check-markdown-line-length
-        name: test-check-markdown-line-length
+      - id: test-markdown-line-length
+        name: test-markdown-line-length
         entry: python3 scripts/test_check_markdown_line_length.py
         language: system
         pass_filenames: false

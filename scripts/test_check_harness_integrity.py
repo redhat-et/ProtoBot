@@ -1316,6 +1316,103 @@ class LocalFileReferenceIntegrityTests(unittest.TestCase):
             f"Expected missing pre_script diagnostic, got: {diagnostics}",
         )
 
+    def test_quoted_reference_with_hash_preserves_full_value(self) -> None:
+        """A quoted value's literal ``#`` is not mistaken for a comment.
+
+        Splitting on ``#`` before stripping quotes truncated a quoted
+        reference at the first literal ``#`` (issue #851, observation N3).
+        The missing-file diagnostic must name the full, untruncated value.
+        """
+        path = self.write_harness('agent: "agents/test#agent.md" # trailing comment\n')
+
+        diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("agents/test#agent.md", diagnostics[0])
+
+    def test_absolute_reference_path_is_rejected(self) -> None:
+        """An absolute local reference is rejected without a filesystem probe.
+
+        Joining an absolute value directly let a harness probe for the
+        existence of an arbitrary file outside ``.fullsend/`` (issue #851,
+        observation N3).
+        """
+        path = self.write_harness("agent: /etc/passwd\n")
+
+        diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("agent", diagnostics[0])
+        self.assertIn("outside", diagnostics[0])
+        self.assertIn("/etc/passwd", diagnostics[0])
+
+    def test_path_traversal_outside_harness_root_parent_is_rejected(self) -> None:
+        """A ``../`` reference that escapes ``.fullsend/`` is rejected.
+
+        A relative value is still joined to ``harness_root.parent``, so a
+        containment check is required in addition to the absolute-path
+        rejection (issue #851, observation N3).
+        """
+        path = self.write_harness("pre_script: ../../etc/shadow\n")
+
+        diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("pre_script", diagnostics[0])
+        self.assertIn("outside", diagnostics[0])
+
+    def test_duplicate_top_level_agent_entries_are_rejected(self) -> None:
+        """A duplicate top-level ``agent:`` key is diagnosed, not silently kept.
+
+        Previously the second declaration was silently ignored and the
+        first value kept (issue #851, observation N1).
+        """
+        path = self.write_harness("agent: agents/first.md\nagent: agents/second.md\n")
+
+        diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("duplicate top-level agent entries", diagnostics[0])
+
+    def test_quoted_keys_and_spaced_colon_are_parsed(self) -> None:
+        """Quoted keys and whitespace before the colon are matched.
+
+        The bare-key-only parser missed ``"agent":``, ``'policy':``, and
+        ``key : value`` (issue #851, observation N2).
+        """
+        self.write_local_file("agents/valid.md")
+        self.write_local_file("scripts/valid.sh")
+        path = self.write_harness(
+            "\"agent\" : agents/valid.md\n'pre_script': scripts/valid.sh\n"
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_harness_local_file_references(
+                path, harness_root=self.harness_dir
+            ),
+        )
+
+    def test_quoted_key_missing_reference_is_rejected(self) -> None:
+        """A quoted key naming a missing file is still checked for existence."""
+        path = self.write_harness("'policy': policies/missing.yaml\n")
+
+        diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("policy", diagnostics[0])
+        self.assertIn("policies/missing.yaml", diagnostics[0])
+
 
 class AgentFrontmatterIntegrityTests(unittest.TestCase):
     """Tests for .fullsend/agents/*.md frontmatter validation (issue #748)."""

@@ -1,0 +1,221 @@
+---
+# yamllint disable rule:line-length
+# Native caller for the repository-owned ProtoBot coordinator.
+#
+# Implements the "Repository-owned coordinator and Fullsend integration"
+# section and Appendix C (Coordinator execution contract) of
+# docs/architecture/ProtoBotV2.md (issue #371).
+#
+# Flow: trigger -> prepare (validate the coordinator status issue, build
+# one fixed matrix entry) -> reusable-dispatch.yml (custom-poller `matrix`
+# input; Fullsend mints the retro token, then runs the pre-script, the
+# read-only agent, and the post-script).
+#
+# Rules this file keeps:
+#   - No native job mints or receives an App token, and no token reaches
+#     job outputs. Fullsend mints inside the reusable workflow.
+#   - The matrix has exactly one entry (agent protobot-coordinator, role
+#     retro). `workflow_dispatch` has no inputs, so a manual run cannot
+#     supply matrix entries or roles.
+#   - One fixed repository concurrency group with cancel-in-progress
+#     disabled covers the whole called workflow (preflight, agent, post).
+#     The reusable workflow's own harness group has a different name.
+#     Evidence and coder workflows stay outside this group.
+#   - Rollout switch: nothing runs unless the repository variable
+#     PROTOBOT_COORDINATOR_ENABLED is "true", so enabling the coordinator
+#     is a deliberate step taken for the smoke test.
+#
+# Triggers carry no pull_request or pull_request_target event. An unmerged
+# pull request close arrives as the completion of the `fullsend` shim run
+# that handles `pull_request: closed`: a same-repository close reaches the
+# shim directly (run event `pull_request`), a fork close through the
+# `fullsend-fork-pr` hand-off (run event `workflow_run`). The trigger cannot
+# tell whether the pull request is linked to a live assignment; the
+# coordinator decides that from trusted state after it starts. The caller
+# screens on run metadata only and reads no checkout, artifact, or log from
+# a triggering run.
+#
+# Trigger authorization is owned here, in the `prepare` job: the triggering
+# actor must hold admin, maintain, or write permission (collaborator
+# permission API, as in fullsend.yaml) or be a trusted Fullsend bot, and the
+# check fails closed. The preflight cannot see the original event (the
+# matrix carries only the status issue), so it does not check the trigger.
+# A pull request author without write access who closes their own pull
+# request therefore starts no coordinator work; the next authorized event or
+# a manual dispatch recovers the assignment. The manual /fs-triage and
+# /fs-code guard is #710.
+name: ProtoBot Coordinator
+
+on:  # yamllint disable-line rule:truthy
+  workflow_run:
+    workflows: ["CI Workflow", "fullsend"]
+    types: [completed]
+  issues:
+    types: [closed, reopened, labeled, unlabeled]
+  workflow_dispatch:
+
+permissions: {}
+
+# The eligibility expression below is repeated verbatim in the `prepare` job
+# condition; scripts/test_coordinator_caller_workflow.py keeps them equal.
+concurrency:
+  group: >-
+    ${{ (vars.PROTOBOT_COORDINATOR_ENABLED == 'true' && (
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      || (github.event_name == 'workflow_run'
+        && github.event.workflow_run.head_repository.id == github.repository_id
+        && github.event.workflow_run.conclusion != 'skipped'
+        && ((github.event.workflow_run.name == 'CI Workflow'
+            && github.event.workflow_run.event == 'push'
+            && github.event.workflow_run.head_branch == 'main')
+          || (github.event.workflow_run.name == 'fullsend'
+            && contains(fromJSON('["issues","issue_comment","pull_request","workflow_run"]'), github.event.workflow_run.event))))
+      || (github.event_name == 'issues'
+        && format('{0}', github.event.issue.number) != vars.FULLSEND_COORDINATOR_STATUS_ISSUE
+        && (github.event.action == 'closed'
+          || github.event.action == 'reopened'
+          || contains(fromJSON('["assignment-active","ready-to-code","needs-replan"]'), github.event.label.name))))
+    && 'protobot-coordinator') || format('protobot-coordinator-ignored-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare coordinator matrix
+    if: >-
+      ${{ vars.PROTOBOT_COORDINATOR_ENABLED == 'true' && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        || (github.event_name == 'workflow_run'
+          && github.event.workflow_run.head_repository.id == github.repository_id
+          && github.event.workflow_run.conclusion != 'skipped'
+          && ((github.event.workflow_run.name == 'CI Workflow'
+              && github.event.workflow_run.event == 'push'
+              && github.event.workflow_run.head_branch == 'main')
+            || (github.event.workflow_run.name == 'fullsend'
+              && contains(fromJSON('["issues","issue_comment","pull_request","workflow_run"]'), github.event.workflow_run.event))))
+        || (github.event_name == 'issues'
+          && format('{0}', github.event.issue.number) != vars.FULLSEND_COORDINATOR_STATUS_ISSUE
+          && (github.event.action == 'closed'
+            || github.event.action == 'reopened'
+            || contains(fromJSON('["assignment-active","ready-to-code","needs-replan"]'), github.event.label.name))))
+      }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Authorize the triggering actor
+        id: authorize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.event.workflow_run.triggering_actor.login || github.event.sender.login || github.actor }}
+        run: |
+          set -euo pipefail
+          authorized=false
+          case "${ACTOR}" in
+            "fullsend-ai-retro[bot]"|"fullsend-ai-coder[bot]"|"fullsend-ai[bot]")
+              authorized=true ;;
+            ""|*[!A-Za-z0-9._-]*)
+              echo "::warning::Triggering actor login is empty or malformed" ;;
+            *)
+              # $p is a jq variable; the single quotes are intentional.
+              # shellcheck disable=SC2016
+              if role="$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" \
+                --jq '.user.permissions as $p
+                  | if (.role_name | type) != "string" or .role_name == "" then "none"
+                    elif (.role_name | IN("admin", "maintain", "write", "triage", "read")) then .role_name
+                    elif ($p | type) == "object" then
+                      if $p.admin == true then "admin"
+                      elif $p.maintain == true then "maintain"
+                      elif $p.push == true then "write"
+                      else "none" end
+                    else "none" end')"; then
+                case "${role}" in
+                  admin|maintain|write) authorized=true ;;
+                esac
+              else
+                echo "::warning::Permission lookup failed for ${ACTOR}; failing closed"
+              fi ;;
+          esac
+          if [[ "${authorized}" != "true" ]]; then
+            echo "::notice::Triggering actor ${ACTOR} is not authorized to start the coordinator"
+          fi
+          echo "authorized=${authorized}" >> "${GITHUB_OUTPUT}"
+
+      - name: Validate status issue and build the fixed matrix
+        id: matrix
+        if: steps.authorize.outputs.authorized == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS_ISSUE: ${{ vars.FULLSEND_COORDINATOR_STATUS_ISSUE }}
+          REPO: ${{ github.repository }}
+          API_URL: ${{ github.api_url }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${STATUS_ISSUE}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::FULLSEND_COORDINATOR_STATUS_ISSUE must be a plain positive integer"
+            exit 1
+          fi
+          issue_json="$(gh api "repos/${REPO}/issues/${STATUS_ISSUE}")"
+          if jq -e 'has("pull_request")' <<<"${issue_json}" >/dev/null; then
+            echo "::error::Coordinator status issue #${STATUS_ISSUE} is a pull request"
+            exit 1
+          fi
+          if [[ "$(jq -r '.state' <<<"${issue_json}")" != "open" ]]; then
+            echo "::error::Coordinator status issue #${STATUS_ISSUE} is not open"
+            exit 1
+          fi
+          if [[ "$(jq -r '.repository_url' <<<"${issue_json}")" != "${API_URL}/repos/${REPO}" ]]; then
+            echo "::error::Coordinator status issue #${STATUS_ISSUE} does not belong to ${REPO}"
+            exit 1
+          fi
+          html_url="$(jq -r '.html_url // empty' <<<"${issue_json}")"
+          if [[ "${html_url}" != */issues/"${STATUS_ISSUE}" ]]; then
+            echo "::error::Coordinator status issue #${STATUS_ISSUE} has no matching html_url"
+            exit 1
+          fi
+          matrix="$(jq -nc \
+            --arg repo "${REPO}" \
+            --arg number "${STATUS_ISSUE}" \
+            --arg url "${html_url}" \
+            '{include: [{
+              agent: "protobot-coordinator",
+              role: "retro",
+              source_repo: $repo,
+              event_type: "workflow_dispatch",
+              event_payload: {issue: {number: ($number | tonumber), html_url: $url}},
+              status_repo: $repo,
+              status_number: $number
+            }]}')"
+          echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+
+  coordinator:
+    name: Coordinator
+    needs: prepare
+    if: needs.prepare.outputs.matrix != ''
+    # Fullsend validates the called jobs' permissions against this job even
+    # when it skips them, so this keeps the installed shim's envelope.
+    # id-token is for Fullsend's own mint; no native job holds an App token.
+    permissions:
+      actions: write
+      id-token: write
+      contents: write
+      issues: write
+      packages: read
+      pull-requests: write
+    uses: fullsend-ai/fullsend/.github/workflows/reusable-dispatch.yml@c34159a7bda2872758778b456b6fb9b9e211bd62  # v0.58.0
+    with:
+      mint_url: ${{ vars.FULLSEND_MINT_URL }}
+      gcp_region: ${{ vars.FULLSEND_GCP_REGION }}
+      runner_image: ubuntu-24.04
+      matrix: ${{ needs.prepare.outputs.matrix }}
+    secrets:
+      FULLSEND_GCP_WIF_PROVIDER: ${{ secrets.FULLSEND_GCP_WIF_PROVIDER }}
+      FULLSEND_GCP_PROJECT_ID: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
+      FULLSEND_OPENAI_API_KEY: ${{ secrets.FULLSEND_OPENAI_API_KEY }}
+      FULLSEND_INFERENCE_GATEWAY_API_KEY: ${{ secrets.FULLSEND_INFERENCE_GATEWAY_API_KEY }}
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_TRACES_HEADERS }}
+      OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
+      FULLSEND_GITHUB_RUNNER_SECRETS: ${{ secrets.FULLSEND_GITHUB_RUNNER_SECRETS }}

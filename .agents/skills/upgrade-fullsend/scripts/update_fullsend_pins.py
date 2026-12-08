@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update Fullsend harness hashes, standalone harness image and policy pins, and reusable workflow commit pins."""
+"""Update Fullsend harness hashes, standalone harness image and policy pins, reusable workflow commit pins, and doc commit references."""
 
 from __future__ import annotations
 
@@ -60,6 +60,21 @@ STANDALONE_ROLE_PATTERN = re.compile(
 )
 # Mirrors scripts/check_harness_integrity.py `_SAFE_PATH_SEGMENT`.
 _SAFE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+DOC_BLOB_SHA_PATTERN = re.compile(
+    r"(?P<prefix>https://github\.com/fullsend-ai/fullsend/blob/)"
+    r"(?P<sha>[0-9A-Fa-f]{40})"
+    r"(?P<suffix>/\.github/workflows/)"
+)
+DOC_INLINE_SHA_PATTERN = re.compile(
+    r"`(?P<sha>[0-9A-Fa-f]{40})`"
+    r"(?P<between>[ \t]*\([ \t]*)"
+    r"(?P<tag>v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"
+    r"(?P<after>[ \t]*\))"
+)
+DOC_INLINE_CONTEXT_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_.-])fullsend-ai/fullsend(?![A-Za-z0-9_.-])"
+)
+PARAGRAPH_BOUNDARY_PATTERN = re.compile(r"\r?\n[ \t]*\r?\n")
 
 NETWORK_READ_DEADLINE_SECONDS = 30
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -268,14 +283,33 @@ def discover_targets(
     root: Path, explicit: Sequence[str] | None, kind: str
 ) -> list[Path]:
     if explicit:
-        return sorted({resolve_target(root, value) for value in explicit})
+        targets = sorted({resolve_target(root, value) for value in explicit})
+        if kind == "doc":
+            decisions_directory = (root / "docs" / "decisions").resolve()
+            for target in targets:
+                if target.resolve().is_relative_to(decisions_directory):
+                    raise UpdateError(
+                        f"cannot rewrite architecture decision records under docs/decisions/: {target}"
+                    )
+        return targets
 
     if kind == "harness":
         directory = root / ".fullsend" / "harness"
+        patterns: tuple[str, ...] = ("*.yaml", "*.yml")
+        recursive = False
+    elif kind == "doc":
+        directory = root / "docs"
+        patterns = ("*.md",)
+        recursive = True
     else:
         directory = root / ".github" / "workflows"
-    patterns = ("*.yaml", "*.yml")
+        patterns = ("*.yaml", "*.yml")
+        recursive = False
     if not directory.is_dir():
+        if kind == "doc":
+            # Documentation references are optional: most repositories have
+            # no docs/ tree that mentions Fullsend commit pins.
+            return []
         raise UpdateError(f"could not find Fullsend {kind} directory: {directory}")
     resolved_directory = directory.resolve()
     try:
@@ -284,12 +318,17 @@ def discover_targets(
         raise UpdateError(
             f"target directory escapes repository root: {directory}"
         ) from exc
+    glob = resolved_directory.rglob if recursive else resolved_directory.glob
+    decisions_directory = (resolved_directory / "decisions").resolve()
     return sorted(
         {
             resolve_target(root, str(path))
             for pattern in patterns
-            for path in resolved_directory.glob(pattern)
+            for path in glob(pattern)
             if path.is_file()
+            and not (
+                kind == "doc" and path.resolve().is_relative_to(decisions_directory)
+            )
         }
     )
 
@@ -572,6 +611,213 @@ def update_workflow_file(
     return FilePlan(path, original, updated_text.encode("utf-8"), tuple(replacements))
 
 
+def _discover_known_shas(path: Path, text: str, root: Path | None = None) -> set[str]:
+    """Discover known Fullsend workflow commit SHAs from doc blob URLs and repo workflows."""
+    shas: set[str] = set()
+    for match in DOC_BLOB_SHA_PATTERN.finditer(text):
+        shas.add(match.group("sha").lower())
+    try:
+        current = path.parent.resolve()
+        resolved_root = root.resolve() if root is not None else None
+        depth = 0
+        while True:
+            if resolved_root is not None and not current.is_relative_to(resolved_root):
+                break
+            workflows_dir = current / ".github" / "workflows"
+            if workflows_dir.is_dir():
+                for wf in workflows_dir.glob("*.y*ml"):
+                    try:
+                        _, wf_text = read_utf8(wf)
+                        for match in WORKFLOW_PIN_PATTERN.finditer(wf_text):
+                            shas.add(match.group("sha").lower())
+                    except (OSError, UpdateError) as exc:
+                        print(
+                            f"WARNING: unable to read workflow {wf} during known-SHA discovery: {exc}",
+                            file=sys.stderr,
+                        )
+                break
+            if resolved_root is not None:
+                if current == resolved_root:
+                    break
+            else:
+                depth += 1
+                if depth >= 5:
+                    break
+            if current.parent == current:
+                break
+            current = current.parent
+    except OSError as exc:
+        print(
+            f"WARNING: directory traversal error during known-SHA discovery from {path}: {exc}",
+            file=sys.stderr,
+        )
+    return shas
+
+
+def _has_fullsend_context(
+    text: str,
+    match_start: int,
+    known_shas: set[str] | None = None,
+) -> bool:
+    """Return True if match_start is preceded by Fullsend context in the same paragraph.
+
+    Disambiguates candidate pins in the contextual window by:
+    - Requiring preceding Fullsend context with no intervening sentence boundaries.
+    - If multiple candidate pins exist in the window, resolving by known Fullsend
+      workflow commit lineage, closer context mentions, or explicit unrelated-tool markers.
+    """
+    prev_blank = -1
+    for m in PARAGRAPH_BOUNDARY_PATTERN.finditer(text[:match_start]):
+        prev_blank = m.end()
+    window_start = 0 if prev_blank == -1 else prev_blank
+
+    next_blank = PARAGRAPH_BOUNDARY_PATTERN.search(text[match_start:])
+    window_end = len(text) if next_blank is None else match_start + next_blank.start()
+
+    window_before_match = text[window_start:match_start]
+    context_matches = list(DOC_INLINE_CONTEXT_PATTERN.finditer(window_before_match))
+    if not context_matches:
+        return False
+
+    last_context = context_matches[-1]
+    between = window_before_match[last_context.end() :]
+    if bool(re.search(r"(?<!\be\.g)(?<!\bi\.e)(?:[.!?]\s|[.!?]$)", between)):
+        return False
+
+    window_text = text[window_start:window_end]
+    pins_in_window = list(DOC_INLINE_SHA_PATTERN.finditer(window_text))
+    if len(pins_in_window) <= 1:
+        return True
+
+    # Multiple candidate pins exist in the contextual window. Disambiguate.
+    cand_offset = match_start - window_start
+    cand_pin = next((p for p in pins_in_window if p.start() == cand_offset), None)
+    cand_sha = cand_pin.group("sha").lower() if cand_pin else None
+
+    # 1. Closer context check: if another Fullsend context mention appears after
+    # this candidate and is closer to a subsequent candidate pin, this candidate
+    # is not the target of the earlier context.
+    for other_pin in pins_in_window:
+        if other_pin.start() <= cand_offset:
+            continue
+        between_cand_and_other = window_text[cand_offset : other_pin.start()]
+        other_contexts = list(
+            DOC_INLINE_CONTEXT_PATTERN.finditer(between_cand_and_other)
+        )
+        if other_contexts:
+            closer_context = other_contexts[-1]
+            dist_to_other = other_pin.start() - (cand_offset + closer_context.end())
+            dist_to_cand = cand_offset - last_context.end()
+            between_other = window_text[
+                cand_offset + closer_context.end() : other_pin.start()
+            ]
+            if (
+                not bool(
+                    re.search(
+                        r"(?<!\be\.g)(?<!\bi\.e)(?:[.!?]\s|[.!?]$)", between_other
+                    )
+                )
+                and dist_to_other <= dist_to_cand
+            ):
+                return False
+
+    # 2. Known SHA lineage check: if known Fullsend SHAs are available,
+    # prefer candidates matching known SHAs.
+    if known_shas and cand_sha:
+        other_shas = {p.group("sha").lower() for p in pins_in_window if p != cand_pin}
+        cand_in_known = cand_sha in known_shas
+        any_other_in_known = any(s in known_shas for s in other_shas)
+        if cand_in_known and not any_other_in_known:
+            return True
+        if not cand_in_known and any_other_in_known:
+            return False
+
+    # 3. Content heuristics: inspect immediate preceding text for unrelated vs Fullsend markers.
+    unrelated_pattern = re.compile(
+        r"\b(unrelated(?:[- ]tool)?|other[- ]tool|third[- ]party|external[- ]tool)\b",
+        re.IGNORECASE,
+    )
+    if cand_pin:
+        cand_prefix = window_text[max(0, cand_pin.start() - 60) : cand_pin.start()]
+        if unrelated_pattern.search(cand_prefix):
+            return False
+
+        other_prefixes = [
+            window_text[max(0, p.start() - 60) : p.start()]
+            for p in pins_in_window
+            if p != cand_pin
+        ]
+        if all(unrelated_pattern.search(pref) for pref in other_prefixes):
+            return True
+
+    # 4. If multiple candidates remain ambiguous after all disambiguation steps,
+    # skip to avoid silent corruption.
+    return False
+
+
+def update_doc_file(
+    path: Path,
+    version: str,
+    workflow_sha: str,
+    known_shas: Sequence[str] | set[str] | None = None,
+    root: Path | None = None,
+) -> FilePlan | None:
+    """Resync Fullsend reusable-workflow commit/tag references in a doc.
+
+    Matches two forms: ``fullsend-ai/fullsend`` workflow-file blob permalinks
+    (under ``/.github/workflows/``), whose commit SHA segment is replaced in
+    isolation, and inline code-span commit SHAs immediately followed by a
+    parenthesized release tag (for example ``<sha> (vX.Y.Z)``) when preceded
+    by a Fullsend reference in the same paragraph, whose SHA and tag are both
+    replaced together. Permalinks to source code files (e.g. under ``/internal/``)
+    are left untouched. A doc with no matching references is left untouched;
+    docs are optional.
+    """
+    original, text = read_utf8(path)
+    updated_text = text
+    replacements: list[Replacement] = []
+
+    for match in reversed(list(DOC_BLOB_SHA_PATTERN.finditer(updated_text))):
+        if match.group("sha").lower() == workflow_sha.lower():
+            continue
+        old = match.group(0)
+        new = f"{match.group('prefix')}{workflow_sha}{match.group('suffix')}"
+        start, end = match.span()
+        updated_text = updated_text[:start] + new + updated_text[end:]
+        replacements.append(Replacement(path, old, new))
+
+    discovered_shas = _discover_known_shas(path, text, root=root)
+    effective_known_shas = (
+        {s.lower() for s in known_shas} | discovered_shas
+        if known_shas is not None
+        else discovered_shas
+    )
+
+    inline_matches = list(DOC_INLINE_SHA_PATTERN.finditer(updated_text))
+    valid_matches: list[re.Match[str]] = []
+    for match in inline_matches:
+        if _has_fullsend_context(
+            updated_text, match.start(), known_shas=effective_known_shas
+        ):
+            valid_matches.append(match)
+
+    for match in reversed(valid_matches):
+        if (
+            match.group("sha").lower() == workflow_sha.lower()
+            and match.group("tag") == version
+        ):
+            continue
+        old = match.group(0)
+        new = f"`{workflow_sha}`{match.group('between')}{version}{match.group('after')}"
+        start, end = match.span()
+        updated_text = updated_text[:start] + new + updated_text[end:]
+        replacements.append(Replacement(path, old, new))
+
+    if not replacements:
+        return None
+    return FilePlan(path, original, updated_text.encode("utf-8"), tuple(replacements))
+
+
 def atomic_write(path: Path, content: bytes) -> None:
     mode = stat.S_IMODE(path.stat().st_mode)
     file_descriptor, temporary_name = tempfile.mkstemp(
@@ -649,7 +895,7 @@ def refresh_lock(root: Path, fullsend_bin: str, timeout: float) -> str | None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Update Fullsend harness hashes, standalone harness image and policy pins, and reusable workflow commit pins."
+        description="Update Fullsend harness hashes, standalone harness image and policy pins, reusable workflow commit pins, and doc commit references."
     )
     parser.add_argument(
         "--version",
@@ -683,6 +929,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="PATH",
         help="explicit workflow file; may be repeated",
+    )
+    parser.add_argument(
+        "--doc-file",
+        action="append",
+        metavar="PATH",
+        help=(
+            "explicit Markdown doc file to resync Fullsend commit/tag "
+            "references in; may be repeated. Defaults to every *.md file "
+            "under docs/, when present"
+        ),
     )
     parser.add_argument(
         "--timeout",
@@ -741,9 +997,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             if plan is not None:
                 plans.append(plan)
 
+        known_workflow_shas: set[str] = set()
         for path in workflow_files:
             _, text = read_utf8(path)
-            workflow_match_count += len(list(WORKFLOW_PIN_PATTERN.finditer(text)))
+            matches = list(WORKFLOW_PIN_PATTERN.finditer(text))
+            workflow_match_count += len(matches)
+            for match in matches:
+                known_workflow_shas.add(match.group("sha").lower())
 
         if harness_match_count == 0:
             raise UpdateError(
@@ -757,6 +1017,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         workflow_sha = resolve_workflow_sha(version, args.timeout)
         for path in workflow_files:
             plan = update_workflow_file(path, version, workflow_sha)
+            if plan is not None:
+                plans.append(plan)
+
+        doc_files = discover_targets(root, args.doc_file, "doc")
+        for path in doc_files:
+            plan = update_doc_file(
+                path,
+                version,
+                workflow_sha,
+                known_shas=known_workflow_shas,
+                root=root,
+            )
             if plan is not None:
                 plans.append(plan)
     except (OSError, UpdateError) as exc:
