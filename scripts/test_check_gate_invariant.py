@@ -1895,8 +1895,15 @@ class GateInvariantMutationTests(unittest.TestCase):
                 with unittest.mock.patch.object(checker, target_attr, mutated_impl):
                     result = unittest.TestResult()
                     test_case.run(result)
+                    if result.skipped:
+                        self.skipTest(f"{name} skipped: {result.skipped[0][1]}")
+                    if result.errors:
+                        self.fail(
+                            f"{name} encountered an unexpected runtime error when "
+                            f"{target_attr} was mutated: {result.errors[0][1]}"
+                        )
                     self.assertTrue(
-                        len(result.failures) + len(result.errors) > 0,
+                        len(result.failures) > 0,
                         f"{name} unexpectedly passed when {target_attr} was mutated",
                     )
 
