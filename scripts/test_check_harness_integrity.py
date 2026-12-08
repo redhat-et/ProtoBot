@@ -2167,13 +2167,15 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
         not silently skipped, and they do not trip the invalid-runtime
         diagnostic since they normalize to a permitted value.
         """
-        for runtime_value in ("Read", " read ", "READ"):
+        for idx, runtime_value in enumerate(("Read", " read ", "READ")):
             with self.subTest(runtime_value=runtime_value):
                 safe = runtime_value.strip().lower()
-                path = self.harness_dir / f"cased-{safe}-{len(runtime_value)}.yaml"
+                path = (
+                    self.harness_dir / f"cased-{idx}-{safe}-{len(runtime_value)}.yaml"
+                )
                 path.write_text(
                     "role: retro\n"
-                    f"agent: agents/cased-{safe}-{len(runtime_value)}-agent.md\n"
+                    f"agent: agents/cased-{idx}-{safe}-{len(runtime_value)}-agent.md\n"
                     "privilege_levels:\n"
                     "  pre_script: read\n"
                     f"  runtime: {runtime_value!r}\n"
@@ -2182,7 +2184,7 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
                 )
                 agent_path = self.write_agent(
                     "---\nname: x\ndescription: y\ntools: Read, Bash\n---\nbody\n",
-                    filename=f"cased-{safe}-{len(runtime_value)}-agent.md",
+                    filename=f"cased-{idx}-{safe}-{len(runtime_value)}-agent.md",
                 )
 
                 diagnostics = checker.check_agent_frontmatter(
