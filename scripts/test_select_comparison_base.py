@@ -599,6 +599,33 @@ class SelectTests(unittest.TestCase):
                 self.repo,
             )
 
+    def test_merge_commit_head_with_absent_base_sha_fails_closed(self) -> None:
+        repo = self.repo
+        fork = self.previous
+        _git(repo, "checkout", "-q", "-b", "feature-spec", fork)
+        (repo / "spec-req.yaml").write_text("spec\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "specification change")
+        _git(repo, "checkout", "-q", "main")
+        _git(
+            repo, "commit", "-q", "--allow-empty", "-m", "implementation change on main"
+        )
+        # A synthetic pull request merge commit: first parent is the
+        # base branch tip, second parent is the pull request head.
+        _git(repo, "merge", "-q", "--no-edit", "feature-spec")
+        missing = "b" * 40
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "PULL_REQUEST_BASE_SHA": missing,
+                    "DEFAULT_BRANCH": "main",
+                },
+                repo,
+            )
+        self.assertIn("PULL_REQUEST_BASE_SHA", str(raised.exception))
+        self.assertIn("not present in this checkout", str(raised.exception))
+
     def test_option_like_base_is_rejected(self) -> None:
         with self.assertRaises(selector.SelectionError):
             selector.select(

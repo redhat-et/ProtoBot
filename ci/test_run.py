@@ -116,6 +116,24 @@ class ComparisonBaseTests(unittest.TestCase):
         self.assertEqual("first-parent", base)
         self.assertFalse(is_head)
 
+    def test_explicit_split_gate_base_wins_over_pull_request_isolation(self) -> None:
+        with (
+            patch.object(
+                task_runner, "_pull_request_first_parent", return_value="first-parent"
+            ) as first_parent,
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+        ):
+            base, is_head = task_runner.comparison_base(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    task_runner.SPLIT_GATE_BASE_ENV: "explicit-base",
+                    task_runner.GITHUB_BASE_ENV: "workflow-base",
+                }
+            )
+        self.assertEqual("explicit-base", base)
+        self.assertFalse(is_head)
+        first_parent.assert_not_called()
+
     def test_pull_request_non_merge_head_keeps_the_base(self) -> None:
         with (
             patch.object(task_runner, "_pull_request_first_parent", return_value=None),

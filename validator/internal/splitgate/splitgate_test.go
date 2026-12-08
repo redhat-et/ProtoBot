@@ -355,6 +355,37 @@ func TestChangedPathsIsolatesPRDiffWhenBehindMain(t *testing.T) {
 	}
 }
 
+func TestChangedPathsIsolationFailsClosedWhenBaseIsNotAncestorOfFirstParent(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+
+	git(t, root, "checkout", "-b", "feature")
+	writeFile(t, root, "src/feature.go", "package src\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "feature commit")
+	featureTip := gitcmdResolve(t, root, "HEAD")
+
+	git(t, root, "checkout", "main")
+	writeFile(t, root, "docs/notes.md", "notes\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "main commit")
+
+	git(t, root, "merge", "--no-edit", "feature")
+
+	// featureTip is not an ancestor of the merge commit's first parent
+	// (the main tip), so the merge-commit shape cannot verify that the
+	// first parent is the comparison base; fail closed.
+	_, err := ChangedPaths(root, featureTip, Options{IsPullRequest: true})
+	if err == nil {
+		t.Fatal("ChangedPaths with IsPullRequest: expected fail-closed error, got nil")
+	}
+	if !strings.Contains(err.Error(), "not descendant of comparison base") {
+		t.Fatalf("ChangedPaths error = %v, want %q", err, "not descendant of comparison base")
+	}
+}
+
 func TestChangedPathsIsolationIgnoredForNonMergeHEAD(t *testing.T) {
 	root := gitRepo(t)
 	writeFile(t, root, "README.md", "hello\n")

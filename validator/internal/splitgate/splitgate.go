@@ -53,10 +53,11 @@ type Options struct {
 	// IsPullRequest tells ChangedPaths that HEAD may be a synthetic
 	// pull request merge commit, whose first parent is the base branch
 	// tip and whose second parent is the pull request head. When HEAD is
-	// such a merge commit, ChangedPaths diffs HEAD^1 against HEAD, which
-	// isolates the pull request changes and excludes changes that landed
-	// on the base branch after the pull request forked. A non-merge HEAD
-	// keeps the merge-base comparison.
+	// such a merge commit and the comparison base is an ancestor of its
+	// first parent, ChangedPaths diffs HEAD^1 against HEAD, which
+	// isolates the pull request changes and excludes changes that
+	// landed on the base branch after the pull request forked. A
+	// non-merge HEAD keeps the merge-base comparison.
 	IsPullRequest bool
 }
 
@@ -108,7 +109,8 @@ func Decide(paths []string) Decision {
 // merge-base diff": comparing against base's branch tip directly would
 // also report paths that changed upstream of the fork point, which is not
 // the diff the split gate evaluates. When Options.IsPullRequest is true
-// and HEAD is a merge commit (HEAD^2 resolves), ChangedPaths instead diffs
+// and HEAD is a merge commit (its second parent resolves) whose first
+// parent descends from the comparison base, ChangedPaths instead diffs
 // HEAD^1 against HEAD, which isolates the pull request changes from a
 // synthetic pull request merge commit and excludes changes that landed on
 // the base branch after the pull request forked. ChangedPaths compares
@@ -126,8 +128,9 @@ func Decide(paths []string) Decision {
 // ChangedPaths returns an error, and never falls back to a default base,
 // when base is blank, when base or HEAD does not resolve to a commit in
 // dir, when HEAD is a merge commit selected for pull request isolation
-// but its first parent cannot be resolved, or when the merge base cannot
-// be computed (for example, unrelated histories or a shallow clone).
+// but its first parent cannot be resolved or is not a descendant of the
+// comparison base, or when the merge base cannot be computed (for
+// example, unrelated histories or a shallow clone).
 func ChangedPaths(dir, base string, opts Options) ([]string, error) {
 	if strings.TrimSpace(base) == "" {
 		return nil, fmt.Errorf("splitgate: base revision is required")
@@ -161,16 +164,24 @@ func ChangedPaths(dir, base string, opts Options) ([]string, error) {
 }
 
 // resolveDiffBase returns the commit to diff headCommit against. With
-// opts.IsPullRequest and a merge-commit HEAD it returns HEAD^1 and true;
+// opts.IsPullRequest and a merge-commit HEAD it returns HEAD^1 and true,
+// provided baseCommit is an ancestor of (or equal to) that first parent;
 // otherwise it computes the merge base of baseCommit and headCommit and
 // returns false.
 func resolveDiffBase(dir, base, baseCommit, headCommit string, opts Options) (string, bool, error) {
 	if opts.IsPullRequest {
-		firstParent, isMerge, err := pullRequestFirstParent(dir)
+		firstParent, isMerge, err := pullRequestFirstParent(dir, headCommit)
 		if err != nil {
 			return "", false, err
 		}
 		if isMerge {
+			// Do not trust the merge-commit shape alone: the first
+			// parent is the comparison base only when the base is an
+			// ancestor of it (or equal). Otherwise fail closed
+			// instead of diffing against an unverified commit.
+			if _, err := gitcmd.Output(dir, "merge-base", "--is-ancestor", baseCommit, firstParent); err != nil {
+				return "", false, fmt.Errorf("splitgate: first parent %s is not descendant of comparison base %s: %w", firstParent, base, err)
+			}
 			return firstParent, true, nil
 		}
 	}
@@ -181,20 +192,23 @@ func resolveDiffBase(dir, base, baseCommit, headCommit string, opts Options) (st
 	return strings.TrimSpace(string(mergeBaseOut)), false, nil
 }
 
-// pullRequestFirstParent reports whether HEAD is a merge commit, and when
-// it is, returns its first parent. A synthetic pull request merge commit
+// pullRequestFirstParent reports whether headCommit is a merge commit,
+// and when it is, returns its first parent. Both parents are resolved
+// from headCommit, not from whatever HEAD happens to name at call time,
+// so a HEAD that moves between capture and resolution cannot yield
+// parents from different commits. A synthetic pull request merge commit
 // has the base branch tip as its first parent, so diffing that parent
-// against HEAD reports only the pull request changes. Any failure to
-// resolve HEAD^2 means a non-merge HEAD; the caller falls back to the
-// merge-base comparison. A merge commit whose first parent cannot be
-// resolved is an error.
-func pullRequestFirstParent(dir string) (string, bool, error) {
-	if _, err := gitcmd.ResolveCommit(dir, "HEAD^2"); err != nil {
+// against headCommit reports only the pull request changes. Any failure
+// to resolve the second parent means a non-merge commit; the caller
+// falls back to the merge-base comparison. A merge commit whose first
+// parent cannot be resolved is an error.
+func pullRequestFirstParent(dir, headCommit string) (string, bool, error) {
+	if _, err := gitcmd.ResolveCommit(dir, headCommit+"^2"); err != nil {
 		return "", false, nil
 	}
-	firstParent, err := gitcmd.ResolveCommit(dir, "HEAD^1")
+	firstParent, err := gitcmd.ResolveCommit(dir, headCommit+"^1")
 	if err != nil {
-		return "", true, fmt.Errorf("splitgate: cannot resolve target checkout HEAD first parent: %w", err)
+		return "", true, fmt.Errorf("splitgate: cannot resolve first parent of %s: %w", headCommit, err)
 	}
 	return firstParent, true, nil
 }

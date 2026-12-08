@@ -49,9 +49,9 @@ closed and names ``GITHUB_EVENT_NAME``. A missing required base is an error.
 A selected base that equals ``HEAD`` fails closed for every event, never a
 silent self-comparison.
 
-Commit SHA inputs are validated against the object-ID format before they reach
-git, and error text is escaped before it is emitted as a GitHub Actions
-annotation.
+Commit SHA inputs are validated against the object-ID format and checked
+for presence in the checkout before they reach git, and error text is
+escaped before it is emitted as a GitHub Actions annotation.
 
 Inputs come from the environment:
 
@@ -322,6 +322,10 @@ def select(environ: dict[str, str], repo: Path) -> Selection:
     if event == "pull_request":
         base = _require_event_base(environ, "PULL_REQUEST_BASE_SHA", event)
         base = _require_sha("PULL_REQUEST_BASE_SHA", base)
+        if not _resolves(repo, base):
+            raise SelectionError(
+                f"PULL_REQUEST_BASE_SHA {base} is not present in this checkout"
+            )
         if _is_merge_commit(repo):
             # A synthetic pull request merge commit has the base branch
             # tip as its first parent. Selecting it makes the downstream

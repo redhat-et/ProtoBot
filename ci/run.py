@@ -84,7 +84,9 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
     For a ``pull_request`` event whose ``HEAD`` is a merge commit (a
     synthetic pull request merge commit checked out by CI), the base is
     replaced with ``HEAD^1``, the base branch tip, so the diff covers the
-    pull request changes alone.
+    pull request changes alone. The explicit ``PROTOBOT_SPLIT_GATE_BASE``
+    override is not replaced this way: pull request isolation applies
+    only to the workflow-provided base.
 
     ``is_head`` is returned alongside *base* so ``split_gate_command``
     reuses it instead of re-deriving the same equality with its own
@@ -92,10 +94,12 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
     """
     env = os.environ if environ is None else environ
     base = ""
+    base_is_explicit = False
     for name in (SPLIT_GATE_BASE_ENV, GITHUB_BASE_ENV):
         value = env.get(name, "").strip()
         if value:
             base = value
+            base_is_explicit = name == SPLIT_GATE_BASE_ENV
             break
     is_head: bool | None = None
     if not base and not ci_is_enabled(env):
@@ -109,7 +113,10 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
         )
     if is_head is None:
         is_head = git_base.is_self_comparison(REPO_ROOT, base)
-    if env.get("GITHUB_EVENT_NAME", "").strip() == "pull_request":
+    if (
+        not base_is_explicit
+        and env.get("GITHUB_EVENT_NAME", "").strip() == "pull_request"
+    ):
         first_parent = _pull_request_first_parent(REPO_ROOT)
         if first_parent is not None:
             base = first_parent
