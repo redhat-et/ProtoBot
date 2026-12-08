@@ -80,12 +80,100 @@ class FindViolationsPositiveTests(unittest.TestCase):
     def test_long_table_row_is_ignored(self) -> None:
         row = "| " + ("cell " * 20) + "|"
         self.assertGreater(len(row), 80)
-        self.assertEqual([], checker.find_violations(f"{row}\n"))
+        text = "| h1 | h2 |\n| --- | --- |\n" + row + "\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_long_table_header_and_delimiter_are_ignored(self) -> None:
+        header = "| " + ("a" * 90) + " | b |"
+        self.assertGreater(len(header), 80)
+        text = header + "\n| --- | --- |\n| a | b |\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_lone_table_row_over_limit_is_flagged(self) -> None:
+        # No header or delimiter row: markdownlint reports MD013 for this
+        # line, so this check must flag it too.
+        row = "| " + ("cell " * 20) + "|"
+        self.assertGreater(len(row), 80)
+        self.assertEqual([(1, row)], checker.find_violations(f"{row}\n"))
+
+    def test_lone_delimiter_row_over_limit_is_flagged(self) -> None:
+        row = "| " + ("-" * 9) + " | " + "-" * 9 + " | " + "-" * 70 + " |"
+        self.assertGreater(len(row), 80)
+        self.assertEqual([(1, row)], checker.find_violations(f"{row}\n"))
+
+    def test_table_header_delimiter_cell_mismatch_flags_body(self) -> None:
+        # The header and delimiter disagree on cell count, so no table is
+        # recognized and the body line is prose.
+        row = "| " + ("cell " * 20) + "|"
+        text = "| h1 | h2 | h3 |\n| --- | --- |\n" + row + "\n"
+        self.assertEqual([(3, row)], checker.find_violations(text))
+
+    def test_table_body_ends_at_atx_heading(self) -> None:
+        prose = "a" * 41 + " " + "b" * 41
+        text = "| h |\n| --- |\n| a |\n## " + "t" * 90 + "\n" + prose + "\n"
+        self.assertEqual([(5, prose)], checker.find_violations(text))
+
+    def test_table_body_ends_at_list_marker(self) -> None:
+        prose = "a" * 41 + " " + "b" * 41
+        text = "| h |\n| --- |\n| a |\n- item\n" + prose + "\n"
+        self.assertEqual([(5, prose)], checker.find_violations(text))
 
     def test_long_link_reference_definition_is_ignored(self) -> None:
         line = "[some-label]: https://example.com/" + ("a" * 60)
         self.assertGreater(len(line), 80)
         self.assertEqual([], checker.find_violations(f"{line}\n"))
+
+    def test_long_link_reference_definition_with_title_is_ignored(self) -> None:
+        line = '[some-label]: https://example.com/x "' + ("t" * 70) + '"'
+        self.assertGreater(len(line), 80)
+        self.assertEqual([], checker.find_violations(f"{line}\n"))
+
+    def test_reference_definition_with_non_url_destination_is_ignored(self) -> None:
+        line = "[some-label]: /" + ("a" * 90)
+        self.assertGreater(len(line), 80)
+        self.assertEqual([], checker.find_violations(f"{line}\n"))
+
+    def test_line_opening_like_a_reference_definition_is_flagged(self) -> None:
+        # Not a valid reference definition: the trailing words are not a
+        # destination or a title. markdownlint reports MD013 for this.
+        line = (
+            "[label]: this is not a url but the line definitely goes on "
+            "and on and on past eighty characters"
+        )
+        self.assertGreater(len(line), 80)
+        self.assertEqual([(1, line)], checker.find_violations(f"{line}\n"))
+
+    def test_indented_code_block_line_over_limit_is_ignored(self) -> None:
+        line = "    " + "code " * 30
+        self.assertGreater(len(line), 80)
+        text = "Intro paragraph.\n\n" + line + "\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_indented_line_after_paragraph_is_flagged(self) -> None:
+        # Indented code cannot interrupt a paragraph, so this is a
+        # paragraph continuation line and MD013 applies.
+        line = "    " + "code " * 30
+        self.assertGreater(len(line), 80)
+        text = "Some paragraph text that stays under eighty chars.\n" + line + "\n"
+        self.assertEqual([(2, line)], checker.find_violations(text))
+
+    def test_indented_line_after_blank_following_list_is_ignored(self) -> None:
+        line = "    " + "code " * 30
+        self.assertGreater(len(line), 80)
+        text = "- item\n\n" + line + "\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_heading_with_unbreakable_token_over_limit_is_ignored(self) -> None:
+        # A heading whose text is a single token cannot be wrapped;
+        # markdownlint's stern mode allows it.
+        line = "## " + "a" * 90
+        self.assertGreater(len(line), 80)
+        self.assertEqual([], checker.find_violations(f"{line}\n"))
+
+    def test_heading_with_words_over_limit_is_flagged(self) -> None:
+        line = "## " + "word " * 30
+        self.assertGreater(len(line), 80)
+        self.assertEqual([(1, line)], checker.find_violations(f"{line}\n"))
 
     def test_long_sole_inline_link_line_is_ignored(self) -> None:
         line = "[" + ("word " * 10) + "](https://example.com/" + ("a" * 40) + ")"
@@ -128,8 +216,13 @@ class FindViolationsPositiveTests(unittest.TestCase):
     def test_mixed_content_flags_only_prose(self) -> None:
         prose = "a" * 41 + " " + "b" * 41
         table_row = "| " + ("cell " * 20) + "|"
-        text = f"```\n{_LONG_LINE} fenced\n```\n{table_row}\n{prose}\nshort\n"
-        self.assertEqual([(5, prose)], checker.find_violations(text))
+        # The blank line after the table closes it; without it, GFM
+        # consumes the prose line as a single-cell table body row.
+        text = (
+            f"```\n{_LONG_LINE} fenced\n```\n"
+            f"| h1 | h2 |\n| --- | --- |\n{table_row}\n\n{prose}\nshort\n"
+        )
+        self.assertEqual([(8, prose)], checker.find_violations(text))
 
 
 class CheckTests(unittest.TestCase):
@@ -260,55 +353,6 @@ class CheckTests(unittest.TestCase):
                 os.chdir(orig_cwd)
             self.assertEqual(1, exit_code)
             self.assertIn("docs/sub/bad.md:1:", captured_err.getvalue())
-
-    def test_relative_posix_path_resolves_relative_to_repo_root_from_subdirectory(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_repo = Path(tmp)
-            subdir = tmp_repo / "subdir"
-            subdir.mkdir()
-            orig_cwd = Path.cwd()
-            try:
-                os.chdir(subdir)
-                with mock.patch.object(checker, "REPO_ROOT", tmp_repo):
-                    self.assertEqual(
-                        "subdir/file.md",
-                        checker._relative_posix_path("file.md"),
-                    )
-            finally:
-                os.chdir(orig_cwd)
-
-    def test_find_repo_markdown_files_handles_symlink_cycle(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_repo = Path(tmp)
-            nested = tmp_repo / "nested"
-            nested.mkdir()
-            (nested / "doc.md").write_text("# Heading\n", encoding="utf-8")
-            try:
-                (nested / "loop").symlink_to(nested)
-            except (OSError, NotImplementedError):
-                self.skipTest("Symlinks not supported on this platform")
-            files = checker._find_repo_markdown_files(tmp_repo)
-            self.assertEqual([nested / "doc.md"], files)
-
-    def test_find_repo_markdown_files_skips_symlinked_directories(self) -> None:
-        with (
-            tempfile.TemporaryDirectory() as tmp1,
-            tempfile.TemporaryDirectory() as tmp2,
-        ):
-            tmp_repo = Path(tmp1)
-            outside = Path(tmp2)
-            (outside / "external.md").write_text("# External\n", encoding="utf-8")
-            nested = tmp_repo / "nested"
-            nested.mkdir()
-            (nested / "local.md").write_text("# Local\n", encoding="utf-8")
-            try:
-                (nested / "link_dir").symlink_to(outside, target_is_directory=True)
-            except (OSError, NotImplementedError):
-                self.skipTest("Symlinks not supported on this platform")
-            files = checker._find_repo_markdown_files(tmp_repo)
-            self.assertEqual([nested / "local.md"], files)
 
 
 class MainTests(unittest.TestCase):

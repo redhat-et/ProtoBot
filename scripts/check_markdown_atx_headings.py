@@ -43,6 +43,14 @@ beyond this check's scope; wrap such lines in backticks or reword them.
 This check does not implement the rest of CommonMark's ATX heading
 grammar or markdownlint's other rules -- it only targets the MD018
 pattern that has caused repeated CI failures for coding agents.
+
+The repository-wide scan helpers (``find_repo_markdown_files`` and
+``relative_posix_path``) live in ``scripts/markdown_scan.py``, shared
+with ``scripts/check_markdown_line_length.py``. They are imported inside
+function bodies rather than at module scope, mirroring the deferred
+``markdown_fence`` import in ``find_violations``;
+``scripts/check_gate_invariant.py``'s ``HELPER_CONSUMERS`` declares this
+module a consumer of the shared helpers.
 """
 
 from __future__ import annotations
@@ -104,62 +112,27 @@ def find_violations(text: str) -> list[tuple[int, str]]:
     return violations
 
 
-def _relative_posix_path(path_str: str) -> str:
-    """Return *path_str* as a posix path relative to ``REPO_ROOT`` if possible.
-
-    Resolves both absolute and relative inputs against the current working
-    directory and derives the path relative to ``REPO_ROOT``. If the path is
-    outside ``REPO_ROOT`` (or fails to resolve), the posix representation of
-    *path_str* is returned.
-    """
-    path = Path(path_str)
-    try:
-        return path.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
-    except (ValueError, OSError, RuntimeError):
-        return path.as_posix()
-
-
-def _find_repo_markdown_files(root: Path) -> list[Path]:
-    """Return sorted ``*.md`` files under *root*.
-
-    Traverses directories starting from *root*. Directory symlinks are not
-    recursed into, matching the guard in
-    ``scripts/check_gate_invariant.py``'s ``_case_insensitive_glob``
-    (``if entry.is_dir() and not entry.is_symlink(): stack.append(entry)``,
-    issue #792). Because a symlinked directory is never pushed onto the
-    stack, a visited-directory-identity check is unnecessary here.
-    """
-    md_files: list[Path] = []
-    stack: list[Path] = [root]
-    while stack:
-        current = stack.pop()
-        try:
-            for entry in current.iterdir():
-                try:
-                    if entry.is_dir() and not entry.is_symlink():
-                        stack.append(entry)
-                    elif entry.is_file() and entry.name.endswith(".md"):
-                        md_files.append(entry)
-                except OSError:
-                    continue
-        except OSError:
-            continue
-    return sorted(md_files)
-
-
 def check(files: list[str] | None) -> int:
     """Return 0 when none of *files* contain an MD018-triggering line.
 
     With no *files*, every ``.md`` file in the repository (excluding
     paths matched by ``_DEFAULT_EXCLUDE``) is checked.
     """
+    try:
+        from markdown_scan import find_repo_markdown_files, relative_posix_path
+    except ImportError:  # imported as ``scripts.<module>``
+        from scripts.markdown_scan import (
+            find_repo_markdown_files,
+            relative_posix_path,
+        )
+
     if files:
         targets = [Path(entry) for entry in files if entry.endswith(".md")]
     else:
         targets = [
             path
-            for path in _find_repo_markdown_files(REPO_ROOT)
-            if not _DEFAULT_EXCLUDE.search(_relative_posix_path(str(path)))
+            for path in find_repo_markdown_files(REPO_ROOT)
+            if not _DEFAULT_EXCLUDE.search(relative_posix_path(str(path), REPO_ROOT))
         ]
 
     if not targets:
@@ -168,7 +141,7 @@ def check(files: list[str] | None) -> int:
 
     had_violation = False
     for path in targets:
-        rel_path = _relative_posix_path(str(path))
+        rel_path = relative_posix_path(str(path), REPO_ROOT)
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:

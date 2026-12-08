@@ -332,7 +332,7 @@ repos:
         entry: python3 scripts/test_check_markdown_atx_headings.py
         language: system
         pass_filenames: false
-        files: ^scripts/(check_markdown_atx_headings|test_check_markdown_atx_headings|markdown_fence)\.py$
+        files: ^scripts/(check_markdown_atx_headings|test_check_markdown_atx_headings|markdown_fence|markdown_scan)\.py$
       - id: test-frontmatter
         name: test-frontmatter
         entry: python3 scripts/test_frontmatter.py
@@ -523,4 +523,10 @@ repos:
         entry: python3 scripts/test_check_markdown_line_length.py
         language: system
         pass_filenames: false
-        files: ^scripts/(check_markdown_line_length|test_check_markdown_line_length|markdown_fence|frontmatter)\.py$
+        files: ^scripts/(check_markdown_line_length|test_check_markdown_line_length|markdown_fence|frontmatter|markdown_scan)\.py$
+      - id: test-markdown-scan
+        name: test-markdown-scan
+        entry: python3 scripts/test_markdown_scan.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(markdown_scan|test_markdown_scan)\.py$

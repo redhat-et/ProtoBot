@@ -3,61 +3,88 @@
 
 Used as the ``check-markdown-line-length`` local pre-commit hook.
 ``.github/markdownlint-cli2.yaml`` configures markdownlint's
-``MD013/line-length`` rule with ``code_blocks: false`` and
-``tables: false`` (the repository's default 80-character limit still
-applies to prose). Under ADR-0005
-(``docs/decisions/0005-commit-hook-framework.md``), ``markdownlint-cli2``
-itself lives in ``.github/pre-commit-ci.yaml`` (not the offline gate,
-``.pre-commit-config.yaml``) because it needs Node.js and a remote git
-clone that cannot run in a network-isolated sandbox. That left the
-offline gate with no Markdown line-length validation, so a sandboxed
-coding agent hard-wrapping prose to 80 characters had no deterministic
-way to catch a line landing at 81 characters before pushing:
-``pre-commit run --files`` passed cleanly (the hook that would have
-caught it is CI-only) and ``scripts/lint.py --files`` failed on the same
-hook's network clone instead of reporting the real defect. This
-recurred on PR #790 (``.fullsend/README.md`` lines 220 and 250, five
-consecutive CI failures over two hours; see issue #819). This check
-closes that gap with a standard-library-only, offline equivalent for
-exactly this failure mode.
+``MD013/line-length`` rule with ``code_blocks: false``, ``tables: false``,
+and ``stern: true``; it does not set ``line_length``, so markdownlint's
+default of 80 columns applies. This check mirrors those settings:
 
-Fenced code blocks (both ```` ``` ```` and ``~~~``) are masked via
-``scripts/markdown_fence.py``'s ``fenced_code_mask``, shared with
-``scripts/check_adr_amendments.py``,
-``scripts/check_validator_spec_parity.py``, and
-``scripts/check_markdown_atx_headings.py``, matching
-``code_blocks: false``. A YAML frontmatter block at the top of a file
-(``scripts/frontmatter.py``'s ``split_frontmatter``, shared with
-``scripts/check_skill_frontmatter.py``) is excluded entirely, matching
-markdownlint's default frontmatter handling (it is YAML, not Markdown
-prose) -- without this, a long ``description:`` frontmatter value such
-as ``.opencode/agents/drafting-table.md``'s would be a false positive.
-A table row (a line matching ``^ *\\|.*\\| *$``) is excluded, matching
-``tables: false``.
+- The 80-column limit is fixed. This check hard-codes markdownlint's
+  default rather than reading ``.github/markdownlint-cli2.yaml``; if the
+  configuration ever sets ``MD013``'s ``line_length``, this check will not
+  follow it.
+- With ``stern: true``, markdownlint reports a long line that contains
+  spaces (it could be rewrapped) and allows a long line only when the
+  line contains no spaces at all. This check mirrors that with the
+  unbreakable-token exception: a line whose content (once any leading
+  list, blockquote, or ATX heading marker is stripped) has no internal
+  whitespace is not reported.
+- ``code_blocks: false`` excludes fenced code blocks (via
+  ``scripts/markdown_fence.py``'s ``fenced_code_mask``, shared with
+  ``scripts/check_adr_amendments.py``,
+  ``scripts/check_validator_spec_parity.py``, and
+  ``scripts/check_markdown_atx_headings.py``) and indented code blocks
+  (four leading spaces or a tab) that do not interrupt a paragraph.
+- ``tables: false`` excludes the rows of a GFM pipe table: a header
+  row, a delimiter row with the same number of cells, and the body
+  rows that follow until a blank line or the start of another
+  block-level element. A lone ``| ... |`` line that is not part of a
+  real table is not exempt.
+- A leading YAML frontmatter block (``scripts/frontmatter.py``'s
+  ``split_frontmatter``) is excluded entirely, matching
+  markdownlint's default frontmatter handling (it is YAML, not Markdown
+  prose) -- without this, a long ``description:`` frontmatter value such
+  as ``.opencode/agents/drafting-table.md``'s would be a false positive.
+- markdownlint's MD013 always exempts a line consisting solely of a
+  CommonMark link reference definition (``[label]: destination`` with an
+  optional title and nothing else) and a stand-alone line consisting
+  solely of a Markdown link or autolink, because neither can be split
+  across lines. This check mirrors that: see
+  ``_LINK_REFERENCE_DEFINITION`` and ``_SOLE_LINK_LINE`` below. The
+  link reference definition must be a complete single-line definition:
+  an opening bracket pair, a colon, a destination (angle-bracketed or
+  non-whitespace), an optional title, and nothing else. A line such as
+  ``[label]: this is not a url ...`` is not a reference definition and
+  is reported.
 
-Beyond code blocks, tables, and frontmatter, markdownlint's MD013 does
-not flag a line consisting solely of a CommonMark link reference
-definition (``[label]: destination``) or a line consisting solely of a
-Markdown link or autolink, because neither can be split across lines.
-This check mirrors that: see ``_LINK_REFERENCE_DEFINITION`` and
-``_SOLE_LINK_LINE`` below. It also mirrors markdownlint's long-standing
-exception for a line that, once any leading indentation, list marker,
-or blockquote marker is stripped, contains no internal whitespace (for
-example a bare long URL): such a line cannot be wrapped at any column,
-so flagging it would demand an impossible fix. Running this check with
-no exclusions against every tracked Markdown file in this repository
-(outside ``_DEFAULT_EXCLUDE``) surfaced exactly this set of patterns
-(79 link reference definitions, 52 sole-link lines, 20 unbreakable
-single-token lines, and 1 frontmatter value) as the only lines over 80
-characters that are not already inside a fence or table; none of them
-are flagged by markdownlint in CI today, confirming the exclusions
-match markdownlint's actual behavior rather than widening this check's
-tolerance beyond it.
+Known differences from markdownlint (documented limits, not an attempt
+to reproduce the full rule):
+
+- ``strict: true`` is not supported: markdownlint would then flag long
+  unbreakable lines too; this check never does.
+- Link reference definitions are validated only as a single line, and
+  without escape handling. A multi-line reference definition over 80
+  characters is reported here although markdownlint exempts it.
+- Indented code blocks are detected approximately: an indented line is
+  not code when it directly follows a paragraph line (paragraph lines
+  are tracked approximately; lazy continuation inside container blocks,
+  setext headings, and HTML blocks may differ from micromark).
+- Table detection supports GFM pipe tables with optional leading and
+  trailing pipes. Escaped pipes in the header or delimiter row are not
+  handled. The table ends at a blank line or at an ATX heading, fenced
+  code block, thematic break, list marker, or blockquote marker; HTML
+  blocks, math blocks, and container blocks are not modeled.
+- HTML blocks and math blocks are not masked by markdownlint's MD013
+  either (verified against markdownlint-cli2), so this check flags
+  over-length lines in them as well.
 
 This check does not implement the rest of markdownlint's MD013 options
-(``heading_line_length``, ``strict``, ``stern``) or any other rule --
-it only targets the line-length failure mode that has caused repeated
-CI failures for coding agents.
+(``heading_line_length``, ``code_block_line_length``, ``headings``) or
+any other rule. It exists so a sandboxed coding agent hard-wrapping
+prose to 80 characters has a deterministic offline check before pushing:
+``markdownlint-cli2`` itself lives in ``.github/pre-commit-ci.yaml``
+(not the offline gate, ``.pre-commit-config.yaml``) because it needs
+Node.js and a remote git clone that cannot run in a network-isolated
+sandbox. This recurred on PR #790 (``.fullsend/README.md`` lines 220 and
+250, five consecutive CI failures over two hours; see issue #819).
+
+Under ADR-0005 (``docs/decisions/0005-commit-hook-framework.md``), the
+check imports ``scripts/markdown_scan.py``'s ``find_repo_markdown_files``
+and ``relative_posix_path``, ``scripts/markdown_fence.py``'s
+``fenced_code_mask``, and ``scripts/frontmatter.py``'s
+``split_frontmatter`` inside function bodies rather than at module scope,
+mirroring ``scripts/check_markdown_atx_headings.py``'s
+``find_violations``; ``scripts/check_gate_invariant.py``'s
+``HELPER_CONSUMERS`` declares this module a consumer of both shared
+helpers.
 """
 
 from __future__ import annotations
@@ -69,28 +96,47 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# markdownlint's default MD013 line-length limit, also configured (by
-# omission -- it is the default) in .github/markdownlint-cli2.yaml.
+# markdownlint's default MD013 line-length limit (its ``line_length``
+# parameter), also the effective limit of .github/markdownlint-cli2.yaml,
+# which does not override the default.
 _LINE_LENGTH_LIMIT = 80
 
-# A table row: optional leading spaces, a '|', arbitrary content, a
-# closing '|', optional trailing spaces. Matches the GFM table style
-# used throughout this repository's docs (every row opens and closes
-# with '|'), mirroring markdownlint's 'tables: false' exclusion.
-_TABLE_ROW = re.compile(r"^ *\|.*\| *$")
+# An escaped pipe does not act as a cell separator in a GFM table row.
+_TABLE_PIPE_ESCAPE = re.compile(r"(?<!\\)\|")
 
-# A CommonMark link reference definition: up to three leading spaces
-# (CommonMark's allowance), a bracketed label, ':', then the start of a
-# destination. The rest of the line (destination and optional title) is
-# not re-validated here -- only that the line opens like a reference
-# definition, which is enough to match markdownlint's exception for it.
-_LINK_REFERENCE_DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]:\s*\S")
+# One cell of a table delimiter row: hyphens with optional leading and
+# trailing alignment colons.
+_TABLE_DELIMITER_CELL = re.compile(r"^:?-{1,}:?$")
+
+# A line that cannot be part of a table body: it starts another
+# block-level element and therefore closes the table.
+_ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+_THEMATIC_BREAK = re.compile(
+    r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$"
+)
+_LIST_MARKER = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]")
+_BLOCKQUOTE_MARKER = re.compile(r"^ {0,3}>")
+
+# A line indented by four spaces or a tab: an indented code block line.
+_INDENTED_CODE_LINE = re.compile(r"^(?: {4}|\t)")
+
+# A CommonMark link reference definition on a single line: up to three
+# leading spaces, a bracketed label, ':', a destination (angle-bracketed
+# or a run of non-whitespace, non-bracket characters), an optional title,
+# and nothing else. A line such as ``[label]: this is not a url ...``
+# fails to match because the trailing words are not a title.
+_LINK_REFERENCE_DEFINITION = re.compile(
+    r"^ {0,3}\[[^\[\]\n]+\]:[ \t]*"
+    r"(?:<[^\n<>]*>|[^\s\[\]()\\]+)"
+    r"(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\)))?"
+    r"[ \t]*$"
+)
 
 # A line consisting solely of a Markdown link/image (inline syntax) or
 # an autolink, optionally prefixed by a single list marker or
 # blockquote marker and its following whitespace. Matches markdownlint's
-# exception for a line that is only a link: wrapping it would break the
-# URL.
+# exception for a stand-alone line that is only a link: wrapping it would
+# break the URL.
 _SOLE_LINK_LINE = re.compile(
     r"^\s*(?:[-*+]\s+|\d+[.)]\s+|>\s*)?"
     r"(?:!?\[[^\]]*\]\([^)]*\)|<\S+>)\s*$"
@@ -100,6 +146,10 @@ _SOLE_LINK_LINE = re.compile(
 # (repeated, for a nested list item), stripped before testing whether
 # the remaining content has any internal whitespace.
 _LEADING_MARKERS = re.compile(r"^(?:[-*+]\s+|\d+[.)]\s+|>\s*)*")
+
+# A leading ATX heading marker, stripped before the unbreakable-token
+# test: ``## <90-char-token>`` cannot be wrapped either.
+_ATX_HEADING_MARKER = re.compile(r"^ {0,3}#{1,6}[ \t]+")
 
 # Paths excluded from repository-wide Markdown scans, matching the
 # ``exclude:`` pattern registered in ``.pre-commit-config.yaml`` and the
@@ -112,24 +162,143 @@ _DEFAULT_EXCLUDE = re.compile(
 def _is_unbreakable_token(line: str) -> bool:
     """Return True when *line*, stripped of markup, has no internal whitespace.
 
-    Mirrors markdownlint's MD013 exception for a long line that cannot
-    be wrapped at any column, such as a bare long URL or anchor
-    reference, after stripping a leading list, numbered-list, or
-    blockquote marker that would not itself be part of the unbreakable
-    token.
+    Mirrors markdownlint's MD013 stern-mode exception for a long line
+    that cannot be wrapped at any column, such as a bare long URL or
+    anchor reference, after stripping a leading list, numbered-list,
+    blockquote, or ATX heading marker that would not itself be part of
+    the unbreakable token.
     """
     stripped = line.strip()
     core = _LEADING_MARKERS.sub("", stripped)
+    core = _ATX_HEADING_MARKER.sub("", core)
     return " " not in core and "\t" not in core
+
+
+def _split_table_row(line: str) -> list[str] | None:
+    """Split a GFM pipe-table row into stripped cell contents.
+
+    Handles optional leading and trailing pipes and backslash-escaped
+    pipes (``\\|`` does not act as a separator). Returns ``None`` for a
+    blank line. The returned cells carry no surrounding whitespace.
+    """
+    match = re.match(r"^ {0,3}(.*)$", line)
+    if match is None:  # unreachable: the pattern matches everything
+        return None
+    row = match.group(1).rstrip()
+    if not row:
+        return None
+    if row.endswith("|") and not row.endswith("\\|"):
+        row = row[:-1]
+    row = row.removeprefix("|")
+    return [cell.strip() for cell in _TABLE_PIPE_ESCAPE.split(row)]
+
+
+def _is_block_start(line: str) -> bool:
+    """Return True when *line* starts another block-level element."""
+    return bool(
+        _ATX_HEADING.match(line)
+        or _THEMATIC_BREAK.match(line)
+        or _LIST_MARKER.match(line)
+        or _BLOCKQUOTE_MARKER.match(line)
+    )
+
+
+def _table_line_mask(lines: list[str], fenced: list[bool]) -> list[bool]:
+    """Return a per-line mask that is True for lines of GFM pipe tables.
+
+    A table starts at a header row immediately followed by a delimiter
+    row (hyphen cells with optional alignment colons, at least one pipe,
+    and the same cell count as the header). Its body runs until a blank
+    line or the start of another block-level element.
+    """
+    mask = [False] * len(lines)
+    index = 0
+    total = len(lines)
+    while index < total:
+        if fenced[index] or not lines[index].strip():
+            index += 1
+            continue
+        if index + 1 < total and not fenced[index + 1]:
+            header = _split_table_row(lines[index])
+            delimiter = _split_table_row(lines[index + 1])
+            delimiter_is_delimiter = (
+                delimiter is not None
+                and _TABLE_PIPE_ESCAPE.search(lines[index + 1]) is not None
+                and all(_TABLE_DELIMITER_CELL.match(cell) for cell in delimiter)
+            )
+            if (
+                header is not None
+                and delimiter_is_delimiter
+                and len(header) == len(delimiter)
+            ):
+                mask[index] = True
+                mask[index + 1] = True
+                body = index + 2
+                while (
+                    body < total
+                    and lines[body].strip()
+                    and not fenced[body]
+                    and not _is_block_start(lines[body])
+                ):
+                    mask[body] = True
+                    body += 1
+                index = body
+                continue
+        index += 1
+    return mask
+
+
+def _is_paragraph_line(line: str) -> bool:
+    """Return True when *line* is a paragraph-content line.
+
+    A paragraph line prevents an indented line that follows it from
+    opening an indented code block (CommonMark: indented code cannot
+    interrupt a paragraph). ATX headings and thematic breaks are not
+    paragraph lines; every other non-blank line is treated as one.
+    """
+    return not (_ATX_HEADING.match(line) or _THEMATIC_BREAK.match(line))
+
+
+def _indented_code_mask(
+    lines: list[str], fenced: list[bool], table_lines: list[bool]
+) -> list[bool]:
+    """Return a per-line mask that is True for indented code block lines.
+
+    An indented line (four leading spaces or a tab) opens an indented
+    code block only when the preceding line does not continue a
+    paragraph (CommonMark's "no interrupting a paragraph" rule); an
+    indented code block then runs until a line that is not indented.
+    Table lines and fenced lines are not paragraph lines.
+    """
+    mask = [False] * len(lines)
+    prev_paragraph = False
+    for index, line in enumerate(lines):
+        if fenced[index] or table_lines[index]:
+            mask[index] = False
+            prev_paragraph = False
+            continue
+        if not line.strip():
+            # A blank line inside an indented code block is part of the
+            # block; it is never over the limit, so masking it is not
+            # required either way.
+            mask[index] = False
+            prev_paragraph = False
+            continue
+        if _INDENTED_CODE_LINE.match(line) and not prev_paragraph:
+            mask[index] = True
+        else:
+            mask[index] = False
+        prev_paragraph = _is_paragraph_line(line)
+    return mask
 
 
 def find_violations(text: str) -> list[tuple[int, str]]:
     """Return ``(line_number, line_text)`` for each MD013-triggering line.
 
     A YAML frontmatter block at the top of *text* is excluded entirely.
-    Lines inside a fenced code block, table rows, link reference
-    definitions, sole-link lines, and unbreakable single-token lines are
-    also excluded.
+    Lines inside a fenced code block, indented code block, GFM pipe
+    table, link reference definition, sole-link line, and unbreakable
+    single-token line are also excluded.
 
     The ``markdown_fence`` and ``frontmatter`` imports are deferred to
     this function body (rather than module scope) so
@@ -138,7 +307,8 @@ def find_violations(text: str) -> list[tuple[int, str]]:
     module's import chain, does not need to resolve them when this
     module is loaded as ``scripts.<name>`` by a sibling test file
     (mirrors ``scripts/check_markdown_atx_headings.py``'s
-    ``find_violations``).
+    ``find_violations``). The ``check`` body defers its
+    ``markdown_scan`` import for the same reason.
     """
     try:
         from markdown_fence import fenced_code_mask
@@ -156,13 +326,17 @@ def find_violations(text: str) -> list[tuple[int, str]]:
 
     lines = body.splitlines()
     fenced = fenced_code_mask(lines)
+    table_lines = _table_line_mask(lines, fenced)
+    indented = _indented_code_mask(lines, fenced, table_lines)
     violations: list[tuple[int, str]] = []
     for index, line in enumerate(lines):
         if len(line.rstrip("\r\n")) <= _LINE_LENGTH_LIMIT:
             continue
         if fenced[index]:
             continue
-        if _TABLE_ROW.match(line):
+        if table_lines[index]:
+            continue
+        if indented[index]:
             continue
         if _LINK_REFERENCE_DEFINITION.match(line):
             continue
@@ -174,70 +348,27 @@ def find_violations(text: str) -> list[tuple[int, str]]:
     return violations
 
 
-def _relative_posix_path(path_str: str) -> str:
-    """Return *path_str* as a posix path relative to ``REPO_ROOT`` if possible.
-
-    Resolves both absolute and relative inputs against the current working
-    directory and derives the path relative to ``REPO_ROOT``. If the path is
-    outside ``REPO_ROOT`` (or fails to resolve), the posix representation of
-    *path_str* is returned.
-    """
-    path = Path(path_str)
-    try:
-        return path.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
-    except (ValueError, OSError, RuntimeError):
-        return path.as_posix()
-
-
-def _find_repo_markdown_files(root: Path) -> list[Path]:
-    """Return sorted ``*.md`` files under *root*, guarding against symlink cycles.
-
-    Traverses directories starting from *root*. Directory symlinks are not
-    recursed into, and visited directory identities (via ``resolve()``) are
-    tracked to guard against symlink loops, mirroring the guard in
-    ``scripts/check_gate_invariant.py`` and
-    ``scripts/check_markdown_atx_headings.py``.
-    """
-    md_files: list[Path] = []
-    seen_dirs: set[Path] = set()
-    stack: list[Path] = [root]
-    while stack:
-        current = stack.pop()
-        try:
-            identity = current.resolve() if current.is_dir() else current
-        except (OSError, RuntimeError):
-            identity = current
-        if identity in seen_dirs:
-            continue
-        seen_dirs.add(identity)
-        try:
-            for entry in current.iterdir():
-                try:
-                    if entry.is_dir():
-                        if not entry.is_symlink():
-                            stack.append(entry)
-                    elif entry.is_file() and entry.name.endswith(".md"):
-                        md_files.append(entry)
-                except OSError:
-                    continue
-        except OSError:
-            continue
-    return sorted(md_files)
-
-
 def check(files: list[str] | None) -> int:
     """Return 0 when none of *files* contain an MD013-triggering line.
 
     With no *files*, every ``.md`` file in the repository (excluding
     paths matched by ``_DEFAULT_EXCLUDE``) is checked.
     """
+    try:
+        from markdown_scan import find_repo_markdown_files, relative_posix_path
+    except ImportError:  # imported as ``scripts.<module>``
+        from scripts.markdown_scan import (
+            find_repo_markdown_files,
+            relative_posix_path,
+        )
+
     if files:
         targets = [Path(entry) for entry in files if entry.endswith(".md")]
     else:
         targets = [
             path
-            for path in _find_repo_markdown_files(REPO_ROOT)
-            if not _DEFAULT_EXCLUDE.search(_relative_posix_path(str(path)))
+            for path in find_repo_markdown_files(REPO_ROOT)
+            if not _DEFAULT_EXCLUDE.search(relative_posix_path(str(path), REPO_ROOT))
         ]
 
     if not targets:
@@ -246,7 +377,7 @@ def check(files: list[str] | None) -> int:
 
     had_violation = False
     for path in targets:
-        rel_path = _relative_posix_path(str(path))
+        rel_path = relative_posix_path(str(path), REPO_ROOT)
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
