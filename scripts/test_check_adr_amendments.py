@@ -318,7 +318,7 @@ class HistoricalMutationTests(unittest.TestCase):
         old = ["This is an architectural decision description."]
         new = ["This is an architectural policy description."]
         mutations = checker.historical_mutations(old, new)
-        self.assertTrue(len(mutations) > 0)
+        self.assertTrue(mutations)
 
     def test_token_identical_rewrap_inside_fenced_code_block_fails(self) -> None:
         """A token-identical rewrap inside a fenced code block still fails.
@@ -339,7 +339,7 @@ class HistoricalMutationTests(unittest.TestCase):
             "```",
         ]
         mutations = checker.historical_mutations(old, new)
-        self.assertTrue(len(mutations) > 0)
+        self.assertTrue(mutations)
 
     def test_token_identical_rewrap_of_status_line_fails(self) -> None:
         """A token-identical rewrap of a status field still fails.
@@ -359,7 +359,7 @@ class HistoricalMutationTests(unittest.TestCase):
             "continued here",
         ]
         mutations = checker.historical_mutations(old, new)
-        self.assertTrue(len(mutations) > 0)
+        self.assertTrue(mutations)
 
     def test_token_identical_rewrap_of_amendment_marker_fails(self) -> None:
         """A token-identical rewrap of a dated amendment marker still fails.
@@ -376,7 +376,97 @@ class HistoricalMutationTests(unittest.TestCase):
             "words here",
         ]
         mutations = checker.historical_mutations(old, new)
-        self.assertTrue(len(mutations) > 0)
+        self.assertTrue(mutations)
+
+    def test_token_identical_rewrap_merging_paragraphs_fails(self) -> None:
+        """Merging paragraphs across a blank line still reports a mutation.
+
+        Removing a blank-line paragraph break changes document
+        structure, so merging two paragraphs into a single line even
+        with identical word tokens is not a permitted rewrap.
+        """
+        old = [
+            "First paragraph text here.",
+            "",
+            "Second paragraph text here.",
+        ]
+        new = [
+            "First paragraph text here. Second paragraph text here.",
+        ]
+        mutations = checker.historical_mutations(old, new)
+        self.assertTrue(mutations)
+
+    def test_token_identical_rewrap_merging_list_items_fails(self) -> None:
+        """Merging distinct list items into a single line still reports a mutation.
+
+        Merging multiple list items into one line removes list
+        structure and top-level bullets, so merging bullet items even
+        with identical word tokens is not a permitted rewrap.
+        """
+        old = [
+            "- First list item.",
+            "- Second list item.",
+        ]
+        new = [
+            "- First list item. - Second list item.",
+        ]
+        mutations = checker.historical_mutations(old, new)
+        self.assertTrue(mutations)
+
+    def test_token_identical_rewrap_merging_accepted_risk_bullets_fails(self) -> None:
+        """Merging accepted risk bullets into one line still reports a mutation.
+
+        Top-level accepted risk bullets require structural parity with
+        the declared preamble count; collapsing multiple bullet lines
+        into one line even with identical tokens fails closed.
+        """
+        old = [
+            "- **Risk A**: First recorded risk description.",
+            "- **Risk B**: Second recorded risk description.",
+        ]
+        new = [
+            (
+                "- **Risk A**: First recorded risk description. "
+                "- **Risk B**: Second recorded risk description."
+            ),
+        ]
+        mutations = checker.historical_mutations(old, new)
+        self.assertTrue(mutations)
+
+    def test_token_identical_rewrap_merging_heading_with_body_fails(self) -> None:
+        """Merging a heading with following body text still reports a mutation.
+
+        ATX headings cannot span multiple lines, and merging a heading
+        line with body text alters the document's section structure,
+        so it is not a permitted rewrap.
+        """
+        old = [
+            "## Context",
+            "This is the context description.",
+        ]
+        new = [
+            "## Context This is the context description.",
+        ]
+        mutations = checker.historical_mutations(old, new)
+        self.assertTrue(mutations)
+
+    def test_token_identical_rewrap_of_single_list_item_is_permitted(self) -> None:
+        """Rewrapping prose within a single list item is permitted.
+
+        When a long list item's continuation line is rewrapped without
+        altering any word, code identifier, or bullet structure, the
+        rewrap is permitted.
+        """
+        old = [
+            "- This is a single list item description that spans across multiple",
+            "  lines and needs reformatting to satisfy line length constraints.",
+        ]
+        new = [
+            "- This is a single list item description that spans",
+            "  across multiple lines and needs reformatting to",
+            "  satisfy line length constraints.",
+        ]
+        self.assertEqual([], checker.historical_mutations(old, new))
 
     def test_inline_pre_code_span_does_not_mask_subsequent_lines(self) -> None:
         """An inline code span containing `<pre>` does not mask later lines."""

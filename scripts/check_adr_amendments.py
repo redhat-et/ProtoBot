@@ -210,7 +210,10 @@ _RESIDUAL_UNCERTAINTY_HEADING = re.compile(
     re.IGNORECASE,
 )
 _HEADING_LINE = re.compile(r"^#{1,6}[ \t]+")
+_ATX_HEADING = re.compile(r"^[ \t]*#{1,6}(?:[ \t]+|$)")
 _TOP_LEVEL_RISK_BULLET = re.compile(r"^- \*\*")
+_LIST_ITEM_LINE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]+|$)")
+_BLOCKQUOTE_LINE = re.compile(r"^[ \t]*>")
 
 # A reported mutation: baseline line number, HEAD line range start and
 # end (1-based; equal for a single line), and the baseline line text.
@@ -627,13 +630,19 @@ def _is_token_identical_rewrap(
     2. No line in either range is a status field or dated amendment
        marker (``_is_status_or_amendment_line``); both must stay
        strictly validated against in-place modification.
-    3. The whitespace-split tokens of the baseline range, joined, equal
+    3. Markdown block structure is strictly preserved: neither range
+       contains blank lines (paragraph breaks) or ATX headings, neither
+       range contains more than one list item or blockquote start, and
+       the list item and blockquote start status matches between
+       baseline and HEAD line ranges.
+    4. The whitespace-split tokens of the baseline range, joined, equal
        the whitespace-split tokens of the HEAD range, joined -- the
        same words, code identifiers, and punctuation, in the same
        order, only rewrapped across different line breaks.
 
-    Any token addition, deletion, or modification fails this check and
-    falls through to the normal replace-mutation report.
+    Any structural merge, block boundary crossing, token addition,
+    deletion, or modification fails this check and falls through to the
+    normal replace-mutation report.
     """
     if any(old_fenced[idx] for idx in range(i1, i2)):
         return False
@@ -643,10 +652,44 @@ def _is_token_identical_rewrap(
         return False
     if any(_is_status_or_amendment_line(new_lines[idx]) for idx in range(j1, j2)):
         return False
-    return _is_whitespace_only_rewrap(
-        "\n".join(old_lines[i1:i2]),
-        "\n".join(new_lines[j1:j2]),
-    )
+    if any(not old_lines[idx].strip() for idx in range(i1, i2)):
+        return False
+    if any(not new_lines[idx].strip() for idx in range(j1, j2)):
+        return False
+    if any(_ATX_HEADING.match(old_lines[idx]) for idx in range(i1, i2)):
+        return False
+    if any(_ATX_HEADING.match(new_lines[idx]) for idx in range(j1, j2)):
+        return False
+
+    old_list_starts = [
+        idx for idx in range(i1, i2) if _LIST_ITEM_LINE.match(old_lines[idx])
+    ]
+    new_list_starts = [
+        idx for idx in range(j1, j2) if _LIST_ITEM_LINE.match(new_lines[idx])
+    ]
+    if len(old_list_starts) != len(new_list_starts):
+        return False
+    if any(idx > i1 for idx in old_list_starts):
+        return False
+    if any(idx > j1 for idx in new_list_starts):
+        return False
+
+    old_bq_starts = [
+        idx for idx in range(i1, i2) if _BLOCKQUOTE_LINE.match(old_lines[idx])
+    ]
+    new_bq_starts = [
+        idx for idx in range(j1, j2) if _BLOCKQUOTE_LINE.match(new_lines[idx])
+    ]
+    if len(old_bq_starts) != len(new_bq_starts):
+        return False
+    if any(idx > i1 for idx in old_bq_starts):
+        return False
+    if any(idx > j1 for idx in new_bq_starts):
+        return False
+
+    old_tokens = " ".join(old_lines[i1:i2]).split()
+    new_tokens = " ".join(new_lines[j1:j2]).split()
+    return bool(old_tokens) and old_tokens == new_tokens
 
 
 def _replace_or_delete_mutations(
