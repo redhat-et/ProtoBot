@@ -4,8 +4,10 @@ description: >
   Exact format for the authorized accepted-to-superseded status
   transition and ordinary amendments on architecture decision records
   under `docs/decisions/`. Use when superseding an accepted ADR,
-  amending an accepted ADR, or when the `adr-amendments` hook
-  rejects a status change or unmarked insertion. States the
+  amending an accepted ADR, citing a supersession clause's subsection
+  and items, superseding stale verification table evidence, or
+  reviewing a supersession clause. Also use when the `adr-amendments`
+  hook rejects a status change or unmarked insertion. States the
   affected-files convention for documentation-only amendments.
 ---
 
@@ -77,6 +79,34 @@ an earlier amendment must be explicitly attributed to that amendment
 by number (for example, "The #NNN amendment's affected files also
 include ...").
 
+## Supersession clauses in amendments
+
+When an amendment's prose states that it supersedes earlier statements
+elsewhere in the ADR, cite the exact verbatim heading of the specific
+subsection containing those statements and the numbered items within
+it (for example, "Mint trust and caller authorization, items 1 and
+2"), not a parent or general section heading (for example, "Decision
+items 1 and 2"). A citation naming a heading that does not contain the
+statements being superseded is a defect even when the status-line
+transition and amendment-marker format above are otherwise correct.
+
+When an amendment records that an item previously marked unverified,
+pending, or "not yet merged" in a verification table (see
+[adr-risk-governance](../adr-risk-governance/SKILL.md) for the
+table's format) has closed, merged, or been abandoned, the amendment
+must explicitly supersede that row's Evidence column text and cite the
+resolving PRs or commits, not only update claims elsewhere in the ADR
+or the row's Status column. Leaving the Evidence column's stale
+"not yet merged" or "pending" text unsuperseded contradicts the
+amendment's own disposition.
+
+`docs/decisions/0006-coordinator-inference-credential-boundary.md`'s
+`#735` amendment demonstrates both requirements: it cites "Mint trust
+and caller authorization, items 1 and 2" rather than the parent
+"Decision" heading, and it supersedes the Verification results table's
+"not yet merged" Evidence cell by citing PR #708 and PR #729's merge
+commits (`3d654a2` and `f84b782`, 2026-12-04).
+
 ## Worked example
 
 `docs/decisions/0003-ears-manager-storage-layout.md` demonstrates this
@@ -104,6 +134,24 @@ architecture documents under `docs/architecture/`.
 
 Under the affected-files convention, this amendment states that it
 changes only this record.
+
+## Reviewing supersession clauses
+
+When reviewing an amendment that claims to supersede earlier
+statements, verify both directions, not just the amendment-marker
+format above:
+
+- Open the cited heading in the baseline ADR and confirm the
+  superseded statements actually appear there. A citation naming the
+  correct subsection title but the wrong statements, or a parent
+  heading standing in for the specific subsection, is a defect.
+- When the amendment notes that an item closed, merged, or abandoned,
+  find that item's row in every verification table in the ADR and confirm
+  the amendment explicitly supersedes the row's Evidence column if it
+  previously asserted the item was unverified, pending, or "not yet merged".
+  A row left asserting "not yet merged" or "pending" after the amendment
+  records the opposite disposition is a defect, even when the amendment's
+  own prose is internally consistent.
 
 ## What stays unauthorized
 

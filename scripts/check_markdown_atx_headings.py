@@ -2,10 +2,11 @@
 """Fail if a Markdown line starts with an unescaped bare ``#`` (MD018).
 
 Used as the ``check-markdown-atx-headings`` local pre-commit hook.
-CommonMark and markdownlint's ``MD018/no-missing-space-atx`` rule treat a
-run of 1-6 ``#`` at column 1 (allowing up to three leading spaces)
-immediately followed by a non-space, non-``#`` character as an invalid
-ATX heading.
+CommonMark treats a run of 1-6 ``#`` at the start of a line (allowing up
+to three leading spaces) immediately followed by a non-space, non-``#``
+character as an invalid ATX heading. markdownlint's
+``MD018/no-missing-space-atx`` rule catches the same failure mode, but
+its regex anchors at column 0.
 Hard-wrapping prose to a line-length limit frequently lands a bare issue
 or PR reference such as ``#687`` at the start of a wrapped line, which
 trips this rule.
@@ -39,6 +40,17 @@ those blocks: a line such as ``#687`` inside an HTML block (``<div>`` …
 ``</div>``) or a ``$$`` math block is flagged here while markdownlint
 stays silent. Masking them would require an HTML/math block parser well
 beyond this check's scope; wrap such lines in backticks or reword them.
+
+Known differences from markdownlint beyond the HTML/math blocks:
+markdownlint's MD018 anchors at column 0 and exempts lines ending with
+a ``#`` run (``#123 #``), while this check allows up to three leading
+spaces and has no trailing-``#`` exemption. Separately, markdownlint's
+unanchored ``^#+[^# \t]`` match flags headings of seven or more ``#``
+characters; this check caps the run at six (see ``_BARE_HASH_LINE``).
+The shapes where this check and markdownlint agree are pinned by the
+fixture corpus in ``tests/fixtures/markdownlint_parity/`` and
+``scripts/test_markdown_gate_parity.py`` (issue #884); the corpus
+deliberately excludes the divergent shapes above.
 
 This check does not implement the rest of CommonMark's ATX heading
 grammar or markdownlint's other rules -- it only targets the MD018
@@ -74,10 +86,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 _BARE_HASH_LINE = re.compile(r"^ {0,3}#{1,6}[^ \t\n\r#]")
 
 # Paths excluded from repository-wide Markdown scans, matching the
-# ``exclude:`` pattern registered in ``.pre-commit-config.yaml`` and the
-# ignores in ``.github/markdownlint-cli2.yaml``.
+# ``exclude:`` pattern registered in ``.pre-commit-config.yaml``. The
+# parity fixture corpus under ``tests/fixtures/markdownlint_parity/`` is
+# intentionally non-compliant and is excluded here as well.
+# ``.github/markdownlint-cli2.yaml`` does not ignore it; the parity
+# oracle (``scripts/test_markdown_gate_parity.py``) must lint it.
 _DEFAULT_EXCLUDE = re.compile(
-    r"^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/)"
+    r"^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/|tests/fixtures/markdownlint_parity/)"
 )
 
 

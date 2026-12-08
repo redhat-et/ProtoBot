@@ -1700,3 +1700,34 @@ Affected files are `scripts/check_gate_invariant.py`,
 `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
 describes the gate invariant's hook triggers. Therefore, no
 architecture document changes accompany this amendment.
+
+## Amendment (December 2026, #873)
+
+**[Amended December 2026, #873]**
+
+Issue #873 and PR #882 moved `scripts/check_gate_invariant.py`'s
+`import yaml` out of module scope and into `_load_config`'s function
+body, eliminating the module-scope import that the #854 amendment
+above cited when it added `scripts/check_gate_invariant.py: {"yaml"}`
+to `ALLOWED_DEFERRED_IMPORTS`. That allowlist entry now names a
+genuinely deferred import -- one `_load_config` performs only when
+gate configuration is actively parsed -- rather than the unconditional
+module-scope import the #854 amendment described. Deferring the
+import this way also means `scripts/check_gate_invariant.py` no
+longer raises `ModuleNotFoundError` at import time in an environment
+that lacks PyYAML, since the import does not execute until a caller
+invokes `_load_config`.
+
+`scripts/rehearse_gate.py`'s `check_gate_invariant_preflight` wraps
+the call to `check_gate_invariant_main` inside the same `try` block as
+the import of `check_gate_invariant` itself, not only the import
+statement, so it still catches the `ImportError` a missing PyYAML now
+raises from inside `_load_config` -- instead of at module import
+time -- and returns exit code 2, the same configuration-error code the
+rest of that module uses for a missing prerequisite.
+
+Affected files are `scripts/check_gate_invariant.py` (already amended
+by PR #882) and this record. No document under `docs/architecture/`,
+`docs/architecture.md`, or `docs/vision.md` describes the gate
+invariant's deferred-import mechanics. Therefore, no architecture
+document changes accompany this amendment.

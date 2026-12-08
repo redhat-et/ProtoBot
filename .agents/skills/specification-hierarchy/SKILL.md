@@ -105,7 +105,9 @@ For `docs/` documents:
    the [supersession
    skill](../adr-supersession/SKILL.md). Review agents must
    verify no in-place rewrite or replacement, deletion, or rename, and
-   amendments and transitions match it.
+   amendments and transitions match it, including an amendment's
+   supersession-clause subsection citations and verification table
+   evidence supersession per the supersession skill.
 
 6. **Accepted risks require authorization; verification tables state
    executed methods only.** Flag an unauthorized risk or unverified

@@ -69,6 +69,12 @@ to reproduce the full rule):
   either (verified against markdownlint-cli2), so this check flags
   over-length lines in them as well.
 
+The fixture corpus in ``tests/fixtures/markdownlint_parity/`` and
+``scripts/test_markdown_gate_parity.py`` (issue #884) pin the shapes
+where this check and markdownlint agree, checked against a live
+markdownlint-cli2 in CI; the corpus deliberately excludes the
+container-block continuation case above.
+
 This check does not implement the rest of markdownlint's MD013 options
 (``heading_line_length``, ``code_block_line_length``, ``headings``) or
 any other rule. It exists so a sandboxed coding agent hard-wrapping
@@ -155,10 +161,13 @@ _SOLE_LINK_LINE = re.compile(
 _NOT_WRAPPABLE = re.compile(r"^(?:[#>\s]*\s)?\S*$")
 
 # Paths excluded from repository-wide Markdown scans, matching the
-# ``exclude:`` pattern registered in ``.pre-commit-config.yaml`` and the
-# ignores in ``.github/markdownlint-cli2.yaml``.
+# ``exclude:`` pattern registered in ``.pre-commit-config.yaml``. The
+# parity fixture corpus under ``tests/fixtures/markdownlint_parity/`` is
+# intentionally non-compliant and is excluded here as well.
+# ``.github/markdownlint-cli2.yaml`` does not ignore it; the parity
+# oracle (``scripts/test_markdown_gate_parity.py``) must lint it.
 _DEFAULT_EXCLUDE = re.compile(
-    r"^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/)"
+    r"^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/|tests/fixtures/markdownlint_parity/)"
 )
 
 

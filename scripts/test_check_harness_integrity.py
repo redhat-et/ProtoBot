@@ -1989,6 +1989,184 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
                     f"Expected the gate to fail closed for {name}",
                 )
 
+    def test_privilege_levels_additional_falsy_scalars_fail_closed(self) -> None:
+        """The YAML falsy literals 'no' and 'off' also fail closed (issue #876)."""
+        for name, runtime_literal in (("no-literal", "no"), ("off-literal", "off")):
+            with self.subTest(style=name):
+                path = self.harness_dir / f"falsy-{name}.yaml"
+                path.write_text(
+                    "role: retro\n"
+                    f"agent: agents/falsy-{name}-agent.md\n"
+                    "privilege_levels:\n"
+                    "  pre_script: read\n"
+                    f"  runtime: {runtime_literal}\n"
+                    "  post_script: write\n",
+                    encoding="utf-8",
+                )
+                agent_path = self.write_agent(
+                    "---\nname: x\ndescription: y\ntools: Read, Bash\n---\nbody\n",
+                    filename=f"falsy-{name}-agent.md",
+                )
+
+                diagnostics = checker.check_agent_frontmatter(
+                    agent_path, harness_root=self.harness_dir
+                )
+                self.assertTrue(
+                    any(
+                        "privilege_levels.runtime cannot be determined" in d
+                        for d in diagnostics
+                    ),
+                    f"Expected runtime cannot be determined diagnostic for "
+                    f"{runtime_literal!r}, got: {diagnostics}",
+                )
+
+    def test_privilege_levels_unrecognized_runtime_rejected(self) -> None:
+        """Unrecognized privilege_levels.runtime scalars fail closed (issue #876).
+
+        A runtime value that is truthy, not a YAML falsy/boolean/null
+        literal, and not 'read' or 'write' (case-insensitively) must emit
+        an explicit invalid-runtime diagnostic rather than silently
+        bypassing tool restrictions for an agent declaring mutation tools.
+        """
+        for runtime_value in ("disabled", "invalid", "raed"):
+            with self.subTest(runtime_value=runtime_value):
+                path = self.harness_dir / f"unrecognized-{runtime_value}.yaml"
+                path.write_text(
+                    "role: retro\n"
+                    f"agent: agents/unrecognized-{runtime_value}-agent.md\n"
+                    "privilege_levels:\n"
+                    "  pre_script: read\n"
+                    f"  runtime: {runtime_value}\n"
+                    "  post_script: write\n",
+                    encoding="utf-8",
+                )
+                agent_path = self.write_agent(
+                    "---\nname: x\ndescription: y\ntools: Read, Bash\n---\nbody\n",
+                    filename=f"unrecognized-{runtime_value}-agent.md",
+                )
+
+                diagnostics = checker.check_agent_frontmatter(
+                    agent_path, harness_root=self.harness_dir
+                )
+                expected = (
+                    f"invalid privilege_levels.runtime '{runtime_value}' "
+                    "(expected 'read' or 'write')"
+                )
+                self.assertTrue(
+                    any(expected in d for d in diagnostics),
+                    f"Expected {expected!r} diagnostic for {runtime_value!r}, "
+                    f"got: {diagnostics}",
+                )
+                self.assertTrue(
+                    diagnostics,
+                    f"Expected the gate to fail closed for {runtime_value!r}",
+                )
+
+    def test_privilege_levels_runtime_case_insensitive_normalization(self) -> None:
+        """A recognized runtime value normalizes case-insensitively (issue #876).
+
+        'Read' (and padded/upper-cased variants) resolve to the 'read'
+        runtime and still enforce mutation-tool restrictions -- they are
+        not silently skipped, and they do not trip the invalid-runtime
+        diagnostic since they normalize to a permitted value.
+        """
+        for runtime_value in ("Read", " read ", "READ"):
+            with self.subTest(runtime_value=runtime_value):
+                safe = runtime_value.strip().lower()
+                path = self.harness_dir / f"cased-{safe}-{len(runtime_value)}.yaml"
+                path.write_text(
+                    "role: retro\n"
+                    f"agent: agents/cased-{safe}-{len(runtime_value)}-agent.md\n"
+                    "privilege_levels:\n"
+                    "  pre_script: read\n"
+                    f"  runtime: {runtime_value!r}\n"
+                    "  post_script: write\n",
+                    encoding="utf-8",
+                )
+                agent_path = self.write_agent(
+                    "---\nname: x\ndescription: y\ntools: Read, Bash\n---\nbody\n",
+                    filename=f"cased-{safe}-{len(runtime_value)}-agent.md",
+                )
+
+                diagnostics = checker.check_agent_frontmatter(
+                    agent_path, harness_root=self.harness_dir
+                )
+                self.assertTrue(
+                    any(
+                        "not permitted under privilege_levels.runtime: read" in d
+                        for d in diagnostics
+                    ),
+                    f"Expected a mutation-tool diagnostic for {runtime_value!r}, "
+                    f"got: {diagnostics}",
+                )
+                self.assertFalse(
+                    any("invalid privilege_levels.runtime" in d for d in diagnostics),
+                    f"Did not expect an invalid-runtime diagnostic for "
+                    f"{runtime_value!r}, got: {diagnostics}",
+                )
+
+        # 'WRITE' normalizes to the 'write' runtime, which does not
+        # restrict tools, so an agent with Bash still passes cleanly.
+        path = self.harness_dir / "cased-write.yaml"
+        path.write_text(
+            "role: retro\n"
+            "agent: agents/cased-write-agent.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: WRITE\n"
+            "  post_script: write\n",
+            encoding="utf-8",
+        )
+        agent_path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Bash\n---\nbody\n",
+            filename="cased-write-agent.md",
+        )
+        self.assertEqual(
+            [],
+            checker.check_agent_frontmatter(agent_path, harness_root=self.harness_dir),
+        )
+
+    def test_cli_main_rejects_invalid_runtime_scalar(self) -> None:
+        """main() fails closed on an unrecognized privilege_levels.runtime.
+
+        Validation criterion 2 of issue #876.
+        """
+        base = (
+            "https://raw.githubusercontent.com/fullsend-ai/agents/v1.0.0/"
+            "harness/code.yaml#sha256=" + "a" * 64
+        )
+        harness_path = self.harness_dir / "custom-agent.yaml"
+        harness_path.write_text(
+            f'base: "{base}"\n'
+            "pre_script: scripts/pre.sh\n"
+            "post_script: scripts/post.sh\n"
+            "agent: agents/custom-agent.md\n"
+            "privilege_levels: {runtime: invalid}\n",
+            encoding="utf-8",
+        )
+        scripts_dir = self.root / ".fullsend" / "scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        (scripts_dir / "pre.sh").write_text("", encoding="utf-8")
+        (scripts_dir / "post.sh").write_text("", encoding="utf-8")
+        self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Bash\n---\nbody\n",
+            filename="custom-agent.md",
+        )
+        _write_empty_lock(self.root, harness_path)
+
+        stderr = io.StringIO()
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = checker.main([])
+
+        self.assertEqual(1, result)
+        self.assertIn(
+            "invalid privilege_levels.runtime 'invalid' (expected 'read' or 'write')",
+            stderr.getvalue(),
+        )
+
     def test_pre_commit_hook_trigger_matches_agent_paths(self) -> None:
         """The harness-integrity hook's files: pattern covers .fullsend/agents/*.md.
 
@@ -2035,12 +2213,30 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
 
     def test_get_harness_integrity_pattern_extracts_expected_regex(self) -> None:
         """_get_harness_integrity_pattern extracts valid patterns from both gate configs."""
+        sample_agent_path = ".fullsend/agents/protobot-coordinator.md"
+        sample_unrelated_path = "docs/overview.md"
+
         for config_name in (".pre-commit-config.yaml", ".github/pre-commit-ci.yaml"):
             with self.subTest(config=config_name):
                 pattern = self._get_harness_integrity_pattern(config_name)
                 self.assertIsInstance(pattern, str)
                 self.assertTrue(len(pattern) > 0)
-                self.assertIn("agents", pattern)
+
+                try:
+                    compiled = re.compile(pattern)
+                except re.error as err:
+                    self.fail(f"Invalid regex {pattern!r} in {config_name}: {err}")
+
+                self.assertIsNotNone(
+                    compiled.match(sample_agent_path),
+                    f"Expected {sample_agent_path!r} to match files: "
+                    f"{pattern!r} in {config_name}",
+                )
+                self.assertIsNone(
+                    compiled.match(sample_unrelated_path),
+                    f"Expected {sample_unrelated_path!r} not to match files: "
+                    f"{pattern!r} in {config_name}",
+                )
 
 
 class HarnessLockCoverageTests(unittest.TestCase):

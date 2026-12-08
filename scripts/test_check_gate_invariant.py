@@ -2054,6 +2054,42 @@ class RepositoryConfigTests(unittest.TestCase):
                     f"(path tags: {sorted(target_tags)})",
                 )
 
+    def test_helper_consumers_match_adr_0005_amendments(self) -> None:
+        """Every ``HELPER_CONSUMERS`` entry must be documented in ADR-0005.
+
+        The comment preceding ``HELPER_CONSUMERS`` in
+        ``check_gate_invariant.py`` and ADR-0005 Rule 2 both say the
+        allowlist stays small and that a new entry needs an ADR-0005
+        amendment. Nothing previously enforced that: PR #818 added a
+        ``HELPER_CONSUMERS`` entry without an amendment, and review
+        agents missed the gap (issue #838). This test turns that
+        governance requirement into a deterministic, offline check so a
+        future ``HELPER_CONSUMERS`` addition without a matching
+        ADR-0005 amendment fails here instead of only on human review.
+        """
+        adr_path = (
+            checker.REPO_ROOT / "docs" / "decisions" / "0005-commit-hook-framework.md"
+        )
+        adr_text = adr_path.read_text(encoding="utf-8")
+
+        for helper, consumers in checker.HELPER_CONSUMERS.items():
+            helper_name = Path(helper).name
+            self.assertTrue(
+                helper in adr_text or helper_name in adr_text,
+                f'HELPER_CONSUMERS helper "{helper}" is not documented in '
+                "docs/decisions/0005-commit-hook-framework.md; append an "
+                "amendment block per ADR-0005 Rule 2.",
+            )
+            for consumer in sorted(consumers):
+                consumer_name = Path(consumer).name
+                self.assertTrue(
+                    consumer in adr_text or consumer_name in adr_text,
+                    f'HELPER_CONSUMERS consumer "{consumer}" for helper '
+                    f'"{helper}" is not documented in '
+                    "docs/decisions/0005-commit-hook-framework.md; append an "
+                    "amendment block per ADR-0005 Rule 2.",
+                )
+
     def test_protected_paths_skill_regex_matches_harness_integrity_hook(self) -> None:
         """The harness-integrity regex documented in protected-paths SKILL.md
         must match .pre-commit-config.yaml.
