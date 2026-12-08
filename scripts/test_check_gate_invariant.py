@@ -57,12 +57,6 @@ TOOLS_COMPANION_HOOK = (
     "        entry: python3 scripts/tools/test_check_widget.py\n"
     "        language: system\n"
 )
-WIDGET_PYTHON_COMPANION_HOOK = (
-    "      - id: test-check-widget\n"
-    "        entry: python scripts/test_check_widget.py\n"
-    "        language: python\n"
-    '        additional_dependencies: ["pyyaml==6.0.4"]\n'
-)
 REMOTE_REPO_CONFIG = (
     "repos:\n"
     "  - repo: https://github.com/pre-commit/pre-commit-hooks\n"
@@ -1223,17 +1217,6 @@ class CheckConfigTests(unittest.TestCase):
         self.assertEqual(1, len(diagnostics))
         self.assertIn("check-widget", diagnostics[0])
         self.assertIn("scripts/test_check_widget.py", diagnostics[0])
-
-    def test_python_companion_test_hook_passes(self) -> None:
-        """Accept a pinned language: python hook as the companion test hook."""
-        self.write_config(
-            gate_config(WIDGET_CHECKER_HOOK, WIDGET_PYTHON_COMPANION_HOOK)
-        )
-        self.write_widget_scripts(STDLIB_SCRIPT_SOURCE)
-
-        report = self.run_checker()
-
-        self.assertEqual([], report.diagnostics)
 
     def test_hook_files_pattern_must_cover_globbed_scripts(self) -> None:
         """Reject a files regex that misses a script the entry globs."""

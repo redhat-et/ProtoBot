@@ -1079,17 +1079,17 @@ def _companion_test_script(script: str) -> str:
 
 def _check_companions(
     checkers: list[tuple[str, str]],
-    hook_scripts: set[str],
+    entry_scripts: set[str],
     display: str,
 ) -> list[str]:
     """Require a companion test hook for every gate checker script."""
     diagnostics: list[str] = []
     for subject, script in checkers:
         test_script = _companion_test_script(script)
-        if test_script not in hook_scripts:
+        if test_script not in entry_scripts:
             message = (
                 f'gate checker "{script}" has no companion test hook; add a '
-                f'hook running "{test_script}" so its negative '
+                f'system hook running "{test_script}" so its negative '
                 "fixtures run in the rehearsal (ADR-0005)"
             )
             diagnostics.append(_violation(display, subject, message))
@@ -1100,9 +1100,9 @@ def _hook_entry_script(hook: object) -> str | None:
     """Return the ``scripts/`` path a hook's entry runs, or None.
 
     Unlike ``_system_script``, this accepts a ``language: python`` hook
-    that runs the script with ``python``, because the file-trigger and
-    companion invariants apply to every hook whose entry runs a
-    repository script.
+    that runs the script with ``python``, because the file-trigger
+    invariant applies to every hook whose entry runs a repository
+    script.
     """
     if not isinstance(hook, dict):
         return None
@@ -1812,7 +1812,7 @@ def check_config(config_path: Path, repo_root: Path = REPO_ROOT) -> GateReport:
         diagnostics.extend(entry_diagnostics)
         local_hooks.extend(hooks)
 
-    hook_scripts: set[str] = set()
+    entry_scripts: set[str] = set()
     checkers: list[tuple[str, str]] = []
     hooks_checked = 0
     for hook, repo_value in local_hooks:
@@ -1826,12 +1826,11 @@ def check_config(config_path: Path, repo_root: Path = REPO_ROOT) -> GateReport:
             _check_trigger_precision(hook, data, subject, display, repo_root)
         )
         script = _system_script(hook)
-        if script is not None and _is_checker_script(script):
-            checkers.append((subject, script))
-        hook_script = _hook_entry_script(hook)
-        if hook_script is not None:
-            hook_scripts.add(hook_script)
-    diagnostics.extend(_check_companions(checkers, hook_scripts, display))
+        if script is not None:
+            entry_scripts.add(script)
+            if _is_checker_script(script):
+                checkers.append((subject, script))
+    diagnostics.extend(_check_companions(checkers, entry_scripts, display))
     if hooks_checked == 0:
         diagnostics.append(
             f"ERROR: {display}: gate configuration must define at least "

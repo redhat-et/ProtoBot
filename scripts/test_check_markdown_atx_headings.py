@@ -6,12 +6,11 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-
-import yaml
 
 if __package__:
     from scripts import check_markdown_atx_headings as checker
@@ -232,20 +231,19 @@ class CheckTests(unittest.TestCase):
         same regex. This test keeps them from drifting apart.
         """
         config_path = checker.REPO_ROOT / ".pre-commit-config.yaml"
-        with config_path.open("r", encoding="utf-8") as stream:
-            config = yaml.safe_load(stream)
-
-        hook_exclude = None
-        for repo in config.get("repos", []):
-            for hook in repo.get("hooks", []):
-                if hook.get("id") == "check-markdown-atx-headings":
-                    hook_exclude = hook.get("exclude")
-                    break
-
+        self.assertTrue(config_path.is_file(), f"{config_path} does not exist")
+        text = config_path.read_text(encoding="utf-8")
+        match = re.search(
+            r"- id:\s*check-markdown-atx-headings\s*\n(?:[ \t]+[^\n]+\n)*?[ \t]+exclude:\s*(.+)$",
+            text,
+            re.MULTILINE,
+        )
         self.assertIsNotNone(
-            hook_exclude,
+            match,
             "Hook check-markdown-atx-headings not found in pre-commit config",
         )
+        assert match is not None
+        hook_exclude = match.group(1).strip().strip("'\"")
         self.assertEqual(checker._DEFAULT_EXCLUDE.pattern, hook_exclude)
 
     def test_check_with_mixed_violating_and_clean_files(self) -> None:
