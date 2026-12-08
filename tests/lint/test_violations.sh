@@ -207,7 +207,10 @@ echo "── Configuration parity ───────────────�
 # The real wrapper, real configurations, and real `pre-commit`: no
 # stub on PATH. PRE_COMMIT_HOME is a dedicated empty directory, so the
 # case exercises a cold cache; `pre-commit validate-config` needs no
-# hook cache.
+# hook cache. This success path also imports PyYAML
+# (``_load_config``) once both configurations validate, so it needs
+# PyYAML on PATH; the gate hook `test-lint-wrapper` supplies it via
+# `additional_dependencies: [pyyaml==6.0.4]`.
 mkdir -p "${PARITY_CACHE}"
 parity_rc=0
 parity_output="$(PRE_COMMIT_HOME="${PARITY_CACHE}" env -u CI "${PYTHON}" "${LINT}" --check-parity 2>&1)" || parity_rc=$?
@@ -217,6 +220,46 @@ else
     fail_test "check-parity" "expected exit 0 with PARITY CHECK PASSED (exit ${parity_rc})"
     echo "${parity_output}" | tail -10 | sed 's/^/    /'
 fi
+
+# A shared hook's execution-filter attribute (always_run) diverges
+# between a gate and CI configuration: --check-parity must fail and
+# name the mismatched hook and field (#849). This runs scripts/lint.py
+# against a dedicated scratch pair of minimal configurations, not the
+# real repository configurations, because CONFIG_PATH/CI_CONFIG_PATH
+# are computed from scripts/lint.py's own path
+# (REPO_ROOT = Path(__file__).resolve().parent.parent), so a copy of
+# the wrapper picks up whatever configurations sit beside it.
+MISMATCH_ROOT="${WORKDIR}/parity-mismatch"
+mkdir -p "${MISMATCH_ROOT}/scripts" "${MISMATCH_ROOT}/.github"
+cp "${LINT}" "${MISMATCH_ROOT}/scripts/lint.py"
+cat > "${MISMATCH_ROOT}/.pre-commit-config.yaml" <<'YAML'
+repos:
+  - repo: local
+    hooks:
+      - id: shared-hook
+        name: shared-hook
+        entry: "true"
+        language: system
+        always_run: true
+YAML
+cat > "${MISMATCH_ROOT}/.github/pre-commit-ci.yaml" <<'YAML'
+repos:
+  - repo: local
+    hooks:
+      - id: shared-hook
+        name: shared-hook
+        entry: "true"
+        language: system
+YAML
+mismatch_rc=0
+mismatch_output="$(PRE_COMMIT_HOME="${PARITY_CACHE}" env -u CI "${PYTHON}" "${MISMATCH_ROOT}/scripts/lint.py" --check-parity 2>&1)" || mismatch_rc=$?
+if [[ "${mismatch_rc}" -ne 0 ]] && echo "${mismatch_output}" | grep -qF "PARITY CHECK FAILED: hook 'shared-hook' always_run mismatch"; then
+    pass_test "--check-parity fails and names the hook/field when always_run diverges"
+else
+    fail_test "check-parity-mismatch" "expected non-zero exit with PARITY CHECK FAILED naming always_run (exit ${mismatch_rc})"
+    echo "${mismatch_output}" | tail -10 | sed 's/^/    /'
+fi
+rm -rf "${MISMATCH_ROOT}"
 
 # ── CLI argument mapping ─────────────────────────────────────────
 
