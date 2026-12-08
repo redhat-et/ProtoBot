@@ -25,9 +25,9 @@ each skill directory name to the substrings its description must contain,
 checked case-insensitively against the rendered (whitespace-normalized)
 ``description`` string. Every skill directory under ``.agents/skills/``
 must have an entry, even an empty one (``()``) for a skill whose body has
-no operations beyond prose (for example ``adr-supersession``); a skill
-discovered with no entry fails the check, so a maintainer must decide on
-its required terms instead of silently defaulting to a pass.
+no operations beyond prose; a skill discovered with no entry fails the
+check, so a maintainer must decide on its required terms instead of
+silently defaulting to a pass.
 
 Maintaining the table:
 
@@ -125,7 +125,13 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "residual uncertainty",
         "executed-methods-only",
     ),
-    "adr-supersession": ("superseding", "amending"),
+    "adr-supersession": (
+        "superseding",
+        "amending",
+        "subsection",
+        "verification table evidence",
+        "reviewing a supersession clause",
+    ),
     "board-tidy": ("project board", "ready", "stale"),
     "drafting-specifications": ("review checkpoints", "ears candidates"),
     "eliciting-requirements": (
