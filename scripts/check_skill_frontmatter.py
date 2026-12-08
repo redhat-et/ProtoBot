@@ -25,9 +25,9 @@ each skill directory name to the substrings its description must contain,
 checked case-insensitively against the rendered (whitespace-normalized)
 ``description`` string. Every skill directory under ``.agents/skills/``
 must have an entry, even an empty one (``()``) for a skill whose body has
-no operations beyond prose (for example ``adr-supersession``); a skill
-discovered with no entry fails the check, so a maintainer must decide on
-its required terms instead of silently defaulting to a pass.
+no operations beyond prose; a skill discovered with no entry fails the
+check, so a maintainer must decide on its required terms instead of
+silently defaulting to a pass.
 
 Maintaining the table:
 

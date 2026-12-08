@@ -145,13 +145,13 @@ format above:
   superseded statements actually appear there. A citation naming the
   correct subsection title but the wrong statements, or a parent
   heading standing in for the specific subsection, is a defect.
-- When the amendment notes that an issue closed, a check resolved, or
-  an item merged, find that item's row in every verification table in
-  the ADR and confirm the amendment explicitly supersedes the row's
-  Evidence column if it previously asserted the item was unmerged or
-  pending. A row left asserting "not yet merged" or "pending" after
-  the amendment records the opposite disposition is a defect, even
-  when the amendment's own prose is internally consistent.
+- When the amendment notes that an item closed, merged, or abandoned,
+  find that item's row in every verification table in the ADR and confirm
+  the amendment explicitly supersedes the row's Evidence column if it
+  previously asserted the item was unverified, pending, or "not yet merged".
+  A row left asserting "not yet merged" or "pending" after the amendment
+  records the opposite disposition is a defect, even when the amendment's
+  own prose is internally consistent.
 
 ## What stays unauthorized
 
