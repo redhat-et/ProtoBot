@@ -51,10 +51,10 @@
 
 ## Context budget and prompt efficiency
 
-The `agents-md` warn limit in `.skillsaw.yaml` triggers the
-`context-budget` finding;
+The `agents-md` warn limit in `.skillsaw.yaml` triggers
+`context-budget`;
 [scripts/check_baseline_ratchet.py](scripts/check_baseline_ratchet.py)
-rejects `.skillsaw-baseline.json` ceiling increases.
+rejects ceiling increases.
 
 1. **Respect the prompt context budget.** Never raise or delete a
    `.skillsaw-baseline.json` ceiling row; after a genuine shrink, lower
@@ -113,7 +113,8 @@ defines membership. See the
 for the document listing, the cross-document coverage and
 deployment/security/persistent-state verification rules, the ADR
 immutability rule and its accepted-to-superseded status transition,
-and the accepted-risk and verification-table governance rule.
+the accepted-risk/verification-table governance rule, and
+adr-supersession's pre-PR `check_adr_amendments.py` check.
 
 [agent-harness-doc]: docs/architecture/agent-harness/
 [ears-and-review-doc]: .agents/skills/eliciting-requirements/references/ears-and-review.md

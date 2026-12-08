@@ -2,8 +2,9 @@
 name: "review-pr"
 description: >
   Provides a structured process and a comment format for reviewing pull
-  requests. Use when asked to "review a PR", "review PR #N", or "give me a
-  review".
+  requests, including running `check_adr_amendments.py` against the local
+  merge base on any `docs/decisions/` change. Use when asked to "review a
+  PR", "review PR #N", or "give me a review".
 ---
 
 # Reviewing a Pull Request
@@ -34,6 +35,9 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
   stops detailed specification analysis. Do not accept the script's `HEAD`
   fallback, or a passing result that skipped the base-relative checks, as a
   freshness pass.
+- For a diff touching `docs/decisions/`, run
+  `python3 scripts/check_adr_amendments.py <path-to-adr>` against the
+  merge base (see adr-supersession); a non-zero exit blocks, not advises.
 - Read the full diff. Then read every file the diff cites or depends on. For
   design documents, read the sibling documents end to end. Contradictions
   live in the parts that nobody cites.
@@ -106,7 +110,9 @@ The Drafting Table agent creates and refines backlog requests
   was checked" section of the local document, never in the posted review or
   its comments. An unresolved PR base or merge base, or a validator result
   that skipped the base-relative checks, is a blocking freshness finding, not
-  a check that found nothing. Do not create a GitHub review when
+  a check that found nothing. A `check_adr_amendments.py` failure on a
+  `docs/decisions/` change is likewise blocking, never advisory. Do not
+  create a GitHub review when
   no actionable comments are selected; preserve the required local verdict
   and "What was checked" sections.
 - Duplicate each finding posted inline once in the main GitHub review body, in

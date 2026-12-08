@@ -134,6 +134,7 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "subsection",
         "verification table evidence",
         "reviewing a supersession clause",
+        "check_adr_amendments.py",
     ),
     "board-tidy": ("project board", "ready", "stale"),
     "drafting-specifications": ("review checkpoints", "ears candidates"),
@@ -162,7 +163,7 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
     ),
     "pull-request": ("force-with-lease", "ancestry", "auto-merge"),
     "rebase-pr": ("force-with-lease", "ancestry", "worktree"),
-    "review-pr": ("structured process", "comment format"),
+    "review-pr": ("structured process", "comment format", "check_adr_amendments.py"),
     "specification-hierarchy": (
         "components, interfaces, and constraints",
         "persistent-state verification",
@@ -170,6 +171,7 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "cross-document staleness",
         "adr immutability",
         "accepted-risk",
+        "check_adr_amendments.py",
     ),
     "upgrade-fullsend": ("lock.yaml", "dry-run", "--check"),
 }
