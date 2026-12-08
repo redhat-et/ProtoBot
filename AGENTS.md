@@ -19,8 +19,8 @@
 - Do not claim merge-time-only checks passed after a gate pass;
   they commonly need network/Go toolchain access; gate- and CI-configuration
   runs cover only hooks that ran: report hooks passed vs. skipped
-  (e.g., `12 passed, 30 skipped (no files to check)`), not "all
-  hooks passed". If a gate check fails, do not hand-format files.
+  (e.g., `<N> passed, <M> skipped (no files to check)`), not
+  "all hooks passed". If a gate check fails, do not hand-format files.
   If `pre-commit run --files` cannot run, do not claim gate
   checks passed; if [scripts/lint.py](scripts/lint.py) cannot
   run, do not claim the CI configuration passed, even if the gate
