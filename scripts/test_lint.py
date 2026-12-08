@@ -1113,6 +1113,84 @@ class MainCheckParityTests(unittest.TestCase):
         self.assertIn("PARITY CHECK FAILED", message)
         self.assertIn("hook 'shared-hook' stages mismatch", message)
 
+    def test_check_parity_passes_with_migrated_legacy_stage_names(self) -> None:
+        # Legacy stage names ("commit", "push", "merge-commit") migrate
+        # to canonical equivalents ("pre-commit", "pre-push",
+        # "pre-merge-commit") in pre-commit itself (#917); a hook
+        # using the legacy spelling and one using the canonical
+        # spelling are execution-equivalent and must not be reported
+        # as a mismatch.
+        gate_config = self._config(
+            {"shared-hook": {"stages": ["commit", "push", "merge-commit"]}}
+        )
+        ci_config = self._config(
+            {"shared-hook": {"stages": ["pre-push", "pre-merge-commit", "pre-commit"]}}
+        )
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(0, rc)
+        self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
+    def test_check_parity_inherits_migrated_legacy_default_stages(self) -> None:
+        # Legacy aliases in top-level default_stages must also
+        # normalize before inheritance (#917): a hook that omits
+        # stages: inherits the migrated canonical name, so a legacy
+        # default_stages and a canonical default_stages that migrate to
+        # the same value pass parity.
+        gate_config = self._config({"shared-hook": {}})
+        gate_config["default_stages"] = ["commit"]
+        ci_config = self._config({"shared-hook": {}})
+        ci_config["default_stages"] = ["pre-commit"]
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(0, rc)
+        self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
+    def test_check_parity_detects_divergent_canonical_stages_after_migration(
+        self,
+    ) -> None:
+        # Migration must not collapse genuinely divergent stages: a
+        # legacy alias that migrates to "pre-commit" still mismatches
+        # a hook declaring the unrelated canonical stage "pre-push".
+        gate_config = self._config({"shared-hook": {"stages": ["commit"]}})
+        ci_config = self._config({"shared-hook": {"stages": ["pre-push"]}})
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(1, rc)
+        message = buf.getvalue()
+        self.assertIn("PARITY CHECK FAILED", message)
+        self.assertIn("hook 'shared-hook' stages mismatch", message)
+
     def test_check_parity_detects_explicit_empty_types_vs_omitted_types(
         self,
     ) -> None:

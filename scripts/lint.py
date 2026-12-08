@@ -265,6 +265,25 @@ def _run_each_config(paths: list[Path], scope_args: list[str]) -> int:
     return first_rc
 
 
+_STAGE_MIGRATIONS = {
+    "commit": "pre-commit",
+    "push": "pre-push",
+    "merge-commit": "pre-merge-commit",
+}
+
+
+def _normalize_stage(stage: str) -> str:
+    """Map a legacy pre-commit stage alias to its canonical name.
+
+    Pre-commit's own ``clientlib._STAGES``/``transform_stage`` migrate
+    ``commit`` -> ``pre-commit``, ``push`` -> ``pre-push``, and
+    ``merge-commit`` -> ``pre-merge-commit`` at runtime, so the two
+    spellings are execution-equivalent. *stage* is returned unchanged
+    when it is not one of these legacy aliases.
+    """
+    return _STAGE_MIGRATIONS.get(stage, stage)
+
+
 class _HookTriggers(NamedTuple):
     """One hook's normalized execution-trigger attributes.
 
@@ -306,10 +325,19 @@ def _hook_triggers(config: dict[str, Any]) -> dict[str, _HookTriggers]:
     ``stages: []`` inherit the configuration's top-level
     ``default_stages`` (pre-commit's own ``hook.stages or
     config.default_stages`` inheritance rule), which itself normalizes
-    to ``()`` when absent. ``types``, ``types_or``, ``exclude_types``,
+    to ``()`` when absent. Legacy stage aliases (``commit``, ``push``,
+    ``merge-commit``) are migrated to their canonical names
+    (``pre-commit``, ``pre-push``, ``pre-merge-commit``) before
+    sorting, mirroring pre-commit's own static migration, so a
+    configuration using a legacy alias and one using the canonical
+    name compare equal. ``types``, ``types_or``, ``exclude_types``,
     and ``stages`` sort so list order never causes a false mismatch.
     """
-    config_default_stages = tuple(sorted(config.get("default_stages") or ()))
+    config_default_stages = tuple(
+        sorted(
+            _normalize_stage(stage) for stage in (config.get("default_stages") or ())
+        )
+    )
     triggers: dict[str, _HookTriggers] = {}
     for repo in config.get("repos", []):
         for hook in repo.get("hooks", []):
@@ -324,7 +352,7 @@ def _hook_triggers(config: dict[str, Any]) -> dict[str, _HookTriggers]:
                 exclude_types=tuple(sorted(hook.get("exclude_types") or ())),
                 always_run=bool(hook.get("always_run") or False),
                 stages=(
-                    tuple(sorted(hook["stages"]))
+                    tuple(sorted(_normalize_stage(stage) for stage in hook["stages"]))
                     if hook.get("stages")
                     else config_default_stages
                 ),
