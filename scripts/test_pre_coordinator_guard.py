@@ -20,6 +20,16 @@ else:
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GUARD = REPO_ROOT / ".fullsend" / "scripts" / "pre-coordinator-guard.sh"
 HARNESS_DIR = REPO_ROOT / ".fullsend" / "harness"
+# The guard under test verifies these modules indirectly: it runs a copy of
+# itself against the real parser (staged into a temp scripts/ directory) and
+# the tests inspect the others with ast. ADR-0005 Rule 2 wants the
+# exercised-through-copy relationship declared.
+COVERS = (
+    "scripts/parse_managed_issue_scope.py",
+    "scripts/validate_coordinator_proposal.py",
+    "scripts/coordinator_admission.py",
+    "scripts/coordinator_mutations.py",
+)
 
 
 def _module_assignments(path: Path) -> dict[str, ast.AST]:
@@ -731,7 +741,7 @@ class GuardTest(unittest.TestCase):
         self._stage_parser(workspace / "scripts" / "parse_managed_issue_scope.py")
         empty_dir = Path(self.tmp.name) / "empty"
         empty_dir.mkdir()
-        copied = Path(self.tmp.name) / "a" / "b" / "guard.sh"
+        copied = Path(self.tmp.name) / "a" / "b" / "c" / "guard.sh"
         result = self._run(
             "code",
             guard_path=str(copied),
@@ -747,7 +757,7 @@ class GuardTest(unittest.TestCase):
     def test_parser_resolved_from_pwd(self) -> None:
         pwd_dir = Path(self.tmp.name) / "pwd-cwd"
         self._stage_parser(pwd_dir / "scripts" / "parse_managed_issue_scope.py")
-        copied = Path(self.tmp.name) / "a" / "b" / "guard.sh"
+        copied = Path(self.tmp.name) / "a" / "b" / "c" / "guard.sh"
         result = self._run(
             "code",
             guard_path=str(copied),
