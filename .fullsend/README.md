@@ -687,8 +687,10 @@ reason in the log) when any of these is true:
 Every GitHub API read in these checks (labels, body, pull requests, runs)
 fails closed after `GH_API_ATTEMPTS` attempts (retry pause `LABEL_LOOKUP_DELAY`,
 default 2 seconds, applied to all API reads),
-with a clear reason in the log; an empty labels read is cross-checked
-against the issue's label count and fails closed on a mismatch. The guard
+with a clear reason in the log; the labels read is cross-checked
+against the issue's label count (the returned names must account for
+every label the issue reports, for the empty and the non-empty read
+alike) and fails closed on a mismatch. The guard
 does not log issue bodies, tokens,
 or raw unbounded values. No `.github/workflows/` change is needed; the
 pre-script is repository-owned and runs on the Fullsend runner. Fullsend may
@@ -724,13 +726,21 @@ issue, never on the coordinator status issue:
    `/fs-code`. Create `queued` first if the repository does not have it. The
    run must fail before the coder sandbox starts and report why (the missing
    `assignment-active` label).
-2. Pass case: add `assignment-active` and a valid `Requirements:` line (for
-   example `Requirements: REQ-FOO-00001`), then comment `/fs-code` again. The
-   run must pass the pre-script and reach the coder sandbox.
+2. Pass case: first add a valid `Requirements:` line to the issue body
+   (for example `Requirements: REQ-FOO-00001`), then add the
+   `assignment-active` label, then comment `/fs-code` again. The run must
+   pass the pre-script and reach the coder sandbox. Keep this order:
+   admission can apply `needs-replan` when it runs while the label exists
+   but the body is still invalid, so the label must go on only after the
+   `Requirements:` line is valid.
+3. Cleanup: after the pass run and any linked PR or run settle, remove
+   the scratch issue's assignment labels (`assignment-active`, `queued`,
+   `ready-to-code`) or close the scratch issue, so its fake requirement
+   ID no longer reserves scope.
 
-Record both results on #372, as #710 required for the status issue guard.
-These harness files apply only after merge, so run this check after the
-merge.
+Record the two run results and the cleanup on #372, as #710 required
+for the status issue guard. These harness files apply only after merge,
+so run this check after the merge.
 
 **Deliberate limitation.** Issue-triggered Fullsend runs have
 `head_branch: main`, so live-run detection uses the branch convention only.
