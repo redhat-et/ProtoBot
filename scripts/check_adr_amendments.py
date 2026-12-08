@@ -617,6 +617,9 @@ def _replace_or_delete_mutations(
     for tag, i1, i2, j1, j2 in opcodes:
         if tag not in {"replace", "delete"}:
             continue
+        # A status field must not be hidden inside prose by a re-wrap.
+        # The status-line checks only handle status fields on their own
+        # line; a merge into prose would otherwise become silent.
         if (
             tag == "replace"
             and not any(old_fenced[i1:i2])
@@ -625,15 +628,12 @@ def _replace_or_delete_mutations(
                 "\n".join(old_lines[i1:i2]),
                 "\n".join(new_lines[j1:j2]),
             )
-        ):
-            # A status field must not be hidden inside prose by a re-wrap.
-            # The status-line checks only handle status fields on their own
-            # line; a merge into prose would otherwise become silent.
-            if not any(
+            and not any(
                 _is_status_field(line) or _is_status_line(line)
                 for line in old_lines[i1:i2]
-            ):
-                continue
+            )
+        ):
+            continue
         for k in range(i2 - i1):
             old_idx = i1 + k
             if authorized is not None and old_idx == authorized[0]:
