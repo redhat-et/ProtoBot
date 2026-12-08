@@ -320,6 +320,24 @@ class CountNumberedRuleItemsTests(unittest.TestCase):
     def test_no_headings_returns_zero(self) -> None:
         self.assertEqual(0, checker.count_numbered_rule_items("Just prose.\n"))
 
+    def test_counts_unbolded_items_under_a_rules_heading(self) -> None:
+        body = (
+            "## Operating Rules\n\n"
+            "1. Preserve the user's intended behavior.\n"
+            "2. Treat goals, rationale, and assumptions as different kinds.\n"
+        )
+        self.assertEqual(2, checker.count_numbered_rule_items(body))
+
+    def test_counts_mixed_bold_and_unbolded_items_under_a_rules_heading(
+        self,
+    ) -> None:
+        body = (
+            "## Rules for widgets\n\n"
+            "1. **First rule.** Text.\n"
+            "2. Second rule, with no bold lead.\n"
+        )
+        self.assertEqual(2, checker.count_numbered_rule_items(body))
+
 
 class RepositorySkillFilesTests(unittest.TestCase):
     """The repository's own skill files pass the check cleanly.
