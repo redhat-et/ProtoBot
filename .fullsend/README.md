@@ -711,18 +711,19 @@ PR can keep an issue unsettled for closure while not blocking dispatch;
 this guard's filter prevents outsider denial of service (a fork branch named
 `agent/<N>-` or `issue/<N>-` cannot stop all dispatch for issue N).
 
-**Operational prerequisite:** a human must create the `assignment-active`
-label in the repository. The repository has no such label today; admission
-(`scripts/coordinator_admission.py`) cannot hold the scope reservation and
-this guard stops every managed dispatch until a human creates it.
+**Operational prerequisite:** the repository must have the `assignment-active`
+label. Admission (`scripts/coordinator_admission.py`) cannot hold the scope
+reservation and this guard stops every managed dispatch until it exists. A
+fresh template instance must also create the `queued`, `needs-replan`, and
+`superseded` coordination labels before managed dispatch.
 
 **Post-merge verification (required before #372 closes).** On a scratch
 issue, never on the coordinator status issue:
 
 1. Stop case: label the issue `queued` (no `assignment-active`) and comment
-   `/fs-code`. The repository has no `queued` label today; create it when you
-   apply the label. The run must fail before the coder sandbox starts and
-   report why (the missing `assignment-active` label).
+   `/fs-code`. Create `queued` first if the repository does not have it. The
+   run must fail before the coder sandbox starts and report why (the missing
+   `assignment-active` label).
 2. Pass case: add `assignment-active` and a valid `Requirements:` line (for
    example `Requirements: REQ-FOO-00001`), then comment `/fs-code` again. The
    run must pass the pre-script and reach the coder sandbox.
