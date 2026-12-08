@@ -199,18 +199,21 @@ definition outright, since it serves no operational purpose. Today
 `harness/protobot-coordinator.yaml`.
 
 A harness that declares a local `agent:` must also declare a local
-`privilege_levels` block, and that block must contain a truthy `runtime`.
-The offline gate makes no network call, so it
-cannot resolve `privilege_levels` inherited from a pinned `base:`; rather
-than default to an unrestricted runtime when it cannot determine one, the
-gate reports a diagnostic and fails closed. A local block that exists but
-declares no truthy `runtime` (for example, only `pre_script` and
-`post_script`) is likewise rejected, since the runtime cannot be
-determined. The other five harness files
-set `base:` and no local `agent:`, so this requirement currently applies
-only to `harness/protobot-coordinator.yaml`, which sets `privilege_levels`
-locally. When the same agent is named by more than one harness, its tools
-are restricted if any naming harness resolves
+`privilege_levels` block, and that block must declare a recognized
+`runtime` privilege level (`read` or `write`, matched case-insensitively).
+The offline gate makes no network call, so it cannot resolve
+`privilege_levels` inherited from a pinned `base:`; rather than default
+to an unrestricted runtime when it cannot determine one, the gate reports a
+diagnostic and fails closed. A local block that declares no truthy `runtime`
+(for example, only `pre_script` and `post_script`), or whose value is a
+YAML falsy or null literal (`false`, `null`, `~`, `none`, `no`, `off`),
+is rejected because the runtime cannot be determined. An unrecognized value
+(such as `disabled`, `invalid`, or a typo like `raed`) is likewise
+rejected with an explicit diagnostic (`expected 'read' or 'write'`).
+The other five harness files set `base:` and no local `agent:`, so this
+requirement currently applies only to `harness/protobot-coordinator.yaml`,
+which sets `privilege_levels` locally. When the same agent is named by more
+than one harness, its tools are restricted if any naming harness resolves
 `privilege_levels.runtime: read`.
 
 ## Coordinator preflight
