@@ -2275,7 +2275,10 @@ _ADR_GAINS_CLAUSE = re.compile(
     rf"`HELPER_CONSUMERS`{_ADR_WS}gains{_ADR_WS}"
     rf"(?P<consumers>(?:(?!{_ADR_WS}as{_ADR_WS}).)+?)"
     rf"{_ADR_WS}as{_ADR_WS}(?:a{_ADR_WS})?declared{_ADR_WS}consumers?{_ADR_WS}of{_ADR_WS}"
-    rf"(?P<helpers>`{_ADR_SCRIPT_NAME}`|all{_ADR_WS}\w+{_ADR_WS}shared{_ADR_WS}helpers)",
+    rf"(?P<helpers>(?:both{_ADR_WS})?`{_ADR_SCRIPT_NAME}`"
+    rf"(?:(?:\s*,\s*(?:and{_ADR_WS})?|{_ADR_WS}and{_ADR_WS})"
+    rf"(?!`{_ADR_SCRIPT_NAME}`{_ADR_WS}as{_ADR_WS})`{_ADR_SCRIPT_NAME}`)*"
+    rf"|all{_ADR_WS}\w+{_ADR_WS}shared{_ADR_WS}helpers)",
     re.DOTALL,
 )
 _ADR_BOTH_HELPERS = re.compile(
@@ -3077,6 +3080,33 @@ class RepositoryConfigTests(unittest.TestCase):
             "pairs appearing under non-amendment level-2 headings such as "
             "## Related Documents must not be attributed to an amendment",
         )
+
+    def test_adr_0005_documented_helper_consumer_pairs_supports_multiple_explicit_helpers(
+        self,
+    ) -> None:
+        """The parser must capture multiple explicit helpers in a gains clause.
+
+        An amendment can list multiple explicit helpers joined by 'and'
+        (or commas and 'and') without using the stricter 'both ... and'
+        phrasing handled by ``_ADR_BOTH_HELPERS`` (e.g. ``HELPER_CONSUMERS``
+        gains `<consumer>` as a declared consumer of `<helper1>` and
+        `<helper2>`). The parser must capture all named helpers and document
+        a pair for each one.
+        """
+        sample_text = (
+            "## Amendment (December 2026, #999)\n\n"
+            "Inside function bodies, `scripts/check_gate_invariant.py`'s "
+            "`HELPER_CONSUMERS` gains `scripts/x.py` as a declared consumer of "
+            "`scripts/a.py` and `scripts/b.py`.\n"
+        )
+
+        pairs = _adr_0005_documented_helper_consumer_pairs(sample_text)
+
+        expected = {
+            ("scripts/a.py", "scripts/x.py"),
+            ("scripts/b.py", "scripts/x.py"),
+        }
+        self.assertEqual(expected, pairs)
 
     def test_protected_paths_skill_regex_matches_harness_integrity_hook(self) -> None:
         """The harness-integrity regex documented in protected-paths SKILL.md
