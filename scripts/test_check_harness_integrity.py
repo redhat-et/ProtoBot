@@ -1764,6 +1764,40 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
                             f"in {config_name}",
                         )
 
+    def test_pre_commit_hook_trigger_matches_wrapper_scripts(self) -> None:
+        """The harness-integrity hook's files: pattern covers wrapper scripts.
+
+        Both the local gate (.pre-commit-config.yaml) and the CI gate
+        (.github/pre-commit-ci.yaml) must trigger on
+        .fullsend/scripts/pre-coordinator-guard.sh and
+        .fullsend/scripts/pre-fix-branch-sync.sh (issue #842).
+        """
+        for config_name in (".pre-commit-config.yaml", ".github/pre-commit-ci.yaml"):
+            with self.subTest(config=config_name):
+                config_path = checker.REPO_ROOT / config_name
+                content = config_path.read_text(encoding="utf-8")
+
+                match = re.search(
+                    r"id: harness-integrity\n(?:.*\n)*?\s*files: (?P<pattern>\S+)",
+                    content,
+                )
+                self.assertIsNotNone(
+                    match,
+                    f"Expected to find the harness-integrity hook in {config_name}",
+                )
+                pattern = match.group("pattern")
+
+                for script in (
+                    ".fullsend/scripts/pre-coordinator-guard.sh",
+                    ".fullsend/scripts/pre-fix-branch-sync.sh",
+                ):
+                    with self.subTest(script=script):
+                        self.assertIsNotNone(
+                            re.match(pattern, script),
+                            f"Expected {script!r} to match files: {pattern!r} "
+                            f"in {config_name}",
+                        )
+
 
 class HarnessLockCoverageTests(unittest.TestCase):
     def setUp(self) -> None:
