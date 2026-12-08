@@ -541,3 +541,28 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(markdown_scan|test_markdown_scan)\.py$
+      # Offline MD049 (emphasis-style) check (issue #856):
+      # markdownlint-cli2 lives in .github/pre-commit-ci.yaml under
+      # ADR-0005 (Node.js + remote clone), leaving this gate with no
+      # Markdown emphasis-style validation. PR #846 introduced
+      # single-asterisk emphasis in .fullsend/README.md; review added a
+      # third instance; the approved PR then failed CI with 6 MD049
+      # errors, which pre-commit run --files and scripts/lint.py's
+      # offline parts could not catch.
+      - id: check-markdown-emphasis-style
+        name: check-markdown-emphasis-style
+        description: Flag single-asterisk emphasis (MD049)
+        entry: python3 scripts/check_markdown_emphasis_style.py
+        language: system
+        files: \.md$
+        # Match the markdownlint-cli2 ignores in .github/pre-commit-ci.yaml
+        # and .github/markdownlint-cli2.yaml, plus the intentionally
+        # non-compliant parity fixture corpus, so the offline gate does
+        # not fail on files CI never lints.
+        exclude: ^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/|tests/fixtures/markdownlint_parity/)
+      - id: test-markdown-emphasis-style
+        name: test-markdown-emphasis-style
+        entry: python3 scripts/test_check_markdown_emphasis_style.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(check_markdown_emphasis_style|test_check_markdown_emphasis_style|markdown_fence|frontmatter|markdown_scan)\.py$

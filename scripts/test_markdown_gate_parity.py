@@ -58,9 +58,9 @@ Adding a corpus entry: add the construct to the fixture file, regenerate
 the JSON recordings with ``--record``, and keep the Python checkers and
 the oracle in agreement. If a construct exposes a parity defect, fix the
 relevant checker in the same change; do not record an expectation that
-only the oracle (or only the checker) satisfies. When Issue #856 adds
-``scripts/check_markdown_emphasis_style.py`` for MD049, register the new
-rule in ``_CASES`` and add its fixture and recordings the same way.
+only the oracle (or only the checker) satisfies. Issue #856 added
+``scripts/check_markdown_emphasis_style.py`` for MD049, registered in
+``_CASES`` below with its own fixture and recordings.
 """
 
 from __future__ import annotations
@@ -76,9 +76,11 @@ from pathlib import Path
 
 if __package__:
     from scripts import check_markdown_atx_headings as _atx_checker
+    from scripts import check_markdown_emphasis_style as _emphasis_checker
     from scripts import check_markdown_line_length as _line_checker
 else:
     import check_markdown_atx_headings as _atx_checker
+    import check_markdown_emphasis_style as _emphasis_checker
     import check_markdown_line_length as _line_checker
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -90,6 +92,7 @@ CONFIG_PATH = REPO_ROOT / ".github" / "markdownlint-cli2.yaml"
 _CASES = [
     ("MD013", "md013", _line_checker),
     ("MD018", "md018", _atx_checker),
+    ("MD049", "md049", _emphasis_checker),
 ]
 
 # A markdownlint-cli2 default-reporter line, for example:
