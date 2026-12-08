@@ -289,12 +289,20 @@ def _hook_triggers(config: dict[str, Any]) -> dict[str, _HookTriggers]:
     An omitted ``files`` or ``exclude`` key normalizes to the empty
     string, pre-commit's effective default when the key is absent, so
     an explicit empty pattern and an omitted key compare equal. An
-    omitted ``types`` normalizes to pre-commit's own default,
-    ``("file",)``; omitted ``types_or``/``exclude_types``/``stages``
-    normalize to ``()``; an omitted ``always_run`` normalizes to
-    ``False``. ``types``, ``types_or``, ``exclude_types``, and
-    ``stages`` sort so list order never causes a false mismatch.
+    omitted ``types`` key normalizes to pre-commit's own default,
+    ``("file",)``; an explicit ``types: []`` normalizes to ``()``
+    instead, since an empty list is a real (if unusual) configuration
+    distinct from an omitted key. Omitted ``types_or``/``exclude_types``
+    normalize to ``()``, which is also what an explicit empty list
+    normalizes to, since both have the same effective behavior; an
+    omitted ``always_run`` normalizes to ``False``. An omitted
+    ``stages`` key inherits the configuration's top-level
+    ``default_stages`` (pre-commit's own inheritance rule), which
+    itself normalizes to ``()`` when absent. ``types``, ``types_or``,
+    ``exclude_types``, and ``stages`` sort so list order never causes a
+    false mismatch.
     """
+    config_default_stages = tuple(sorted(config.get("default_stages") or ()))
     triggers: dict[str, _HookTriggers] = {}
     for repo in config.get("repos", []):
         for hook in repo.get("hooks", []):
@@ -304,11 +312,15 @@ def _hook_triggers(config: dict[str, Any]) -> dict[str, _HookTriggers]:
             triggers[hook_id] = _HookTriggers(
                 files=hook.get("files") or "",
                 exclude=hook.get("exclude") or "",
-                types=tuple(sorted(hook.get("types") or ("file",))),
+                types=(tuple(sorted(hook["types"])) if "types" in hook else ("file",)),
                 types_or=tuple(sorted(hook.get("types_or") or ())),
                 exclude_types=tuple(sorted(hook.get("exclude_types") or ())),
                 always_run=bool(hook.get("always_run") or False),
-                stages=tuple(sorted(hook.get("stages") or ())),
+                stages=(
+                    tuple(sorted(hook["stages"]))
+                    if "stages" in hook
+                    else config_default_stages
+                ),
             )
     return triggers
 
