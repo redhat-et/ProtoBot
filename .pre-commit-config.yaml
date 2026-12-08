@@ -501,3 +501,26 @@ repos:
           - pyyaml==6.0.4
         pass_filenames: false
         files: ^(scripts/(select_comparison_base|test_select_comparison_base)\.py|\.github/workflows/ci-workflow\.yaml|\.github/actions/[^/]+/action\.ya?ml)$
+      # Offline MD013 (line-length) check (issue #819): markdownlint-cli2
+      # lives in .github/pre-commit-ci.yaml under ADR-0005 (Node.js +
+      # remote clone), leaving this gate with no Markdown line-length
+      # validation. PR #790 hard-wrapped .fullsend/README.md to 81
+      # characters on line 220 and failed CI 5 times over 2 hours before
+      # the fix landed. Added in its own block to keep concurrent
+      # .pre-commit-config.yaml changes (PRs #821, #853) simple to merge.
+      - id: check-markdown-line-length
+        name: check-markdown-line-length
+        description: Flag a prose line over 80 characters (MD013)
+        entry: python3 scripts/check_markdown_line_length.py
+        language: system
+        files: \.md$
+        # Match the markdownlint-cli2 ignores in .github/pre-commit-ci.yaml
+        # and .github/markdownlint-cli2.yaml so the offline gate does not
+        # fail on files CI never lints.
+        exclude: ^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/)
+      - id: test-check-markdown-line-length
+        name: test-check-markdown-line-length
+        entry: python3 scripts/test_check_markdown_line_length.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(check_markdown_line_length|test_check_markdown_line_length|markdown_fence|frontmatter)\.py$

@@ -1630,3 +1630,52 @@ Affected files are `scripts/check_gate_invariant.py`,
 under `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
 describes the gate invariant's import scanner. Therefore, no
 architecture document changes accompany this amendment.
+## Amendment (December 2026, #819)
+
+**[Amended December 2026, #819]**
+
+Issue #819 added `scripts/check_markdown_line_length.py`, an offline
+gate check for the MD013 (line-length) failure mode, and its companion
+test hook. PR #790 hard-wrapped `.fullsend/README.md` to 81 characters
+on line 220 and failed CI's `markdownlint-cli2` hook
+(`.github/pre-commit-ci.yaml`) five consecutive times over two hours
+before the fix landed, because the offline gate
+(`.pre-commit-config.yaml`) had no MD013 equivalent. This mirrors the
+`#801` amendment above for MD018: the check imports
+`scripts/markdown_fence.py`'s `fenced_code_mask` and
+`scripts/frontmatter.py`'s `split_frontmatter` inside function bodies
+rather than at module scope, for the reason given in that amendment, so
+`scripts/check_gate_invariant.py`'s `HELPER_CONSUMERS` gains
+`scripts/check_markdown_line_length.py` as a declared consumer of both
+`scripts/markdown_fence.py` (alongside
+`scripts/check_validator_spec_parity.py` and
+`scripts/check_markdown_atx_headings.py`) and `scripts/frontmatter.py`.
+The `test-check-markdown-line-length` hook's `files:` pattern names
+`markdown_fence.py` and `frontmatter.py` alongside the check and its
+test module.
+
+The check excludes fenced code blocks and table rows (matching
+`.github/markdownlint-cli2.yaml`'s `code_blocks: false` and
+`tables: false`), a leading YAML frontmatter block (matching
+markdownlint's default frontmatter handling), and, matching
+markdownlint's own MD013 exceptions, a line consisting solely of a
+CommonMark link reference definition or a Markdown link, and a line
+that has no internal whitespace once its leading list or blockquote
+marker is stripped (an unwrappable single token, such as a long URL).
+Running the check with no exclusions against every tracked Markdown
+file in the repository (outside the hook's `exclude:`) confirmed each
+exception against lines markdownlint does not flag in CI today, so none
+widen this check's tolerance beyond markdownlint's actual behavior.
+
+The check itself does not change the rules of this record. It is an
+offline, standard-library-only equivalent for exactly the MD013
+line-length failure mode; `markdownlint-cli2` remains in
+`.github/pre-commit-ci.yaml` under this ADR.
+
+Affected files are `scripts/check_gate_invariant.py`,
+`scripts/check_markdown_line_length.py`,
+`scripts/test_check_markdown_line_length.py`, `.pre-commit-config.yaml`,
+and this record. No document under `docs/architecture/`,
+`docs/architecture.md`, or `docs/vision.md` describes the gate
+invariant's hook triggers. Therefore, no architecture document changes
+accompany this amendment.
