@@ -312,12 +312,14 @@ def _hook_triggers(config: dict[str, Any]) -> dict[str, _HookTriggers]:
             triggers[hook_id] = _HookTriggers(
                 files=hook.get("files") or "",
                 exclude=hook.get("exclude") or "",
-                types=(tuple(sorted(hook["types"])) if "types" in hook else ("file",)),
+                types=(
+                    tuple(sorted(hook["types"] or ())) if "types" in hook else ("file",)
+                ),
                 types_or=tuple(sorted(hook.get("types_or") or ())),
                 exclude_types=tuple(sorted(hook.get("exclude_types") or ())),
                 always_run=bool(hook.get("always_run") or False),
                 stages=(
-                    tuple(sorted(hook["stages"]))
+                    tuple(sorted(hook["stages"] or ()))
                     if "stages" in hook
                     else config_default_stages
                 ),

@@ -1006,6 +1006,35 @@ class MainCheckParityTests(unittest.TestCase):
         self.assertIn("PARITY CHECK FAILED", message)
         self.assertIn("hook 'shared-hook' types mismatch", message)
 
+    def test_check_parity_handles_explicit_null_types_and_stages(
+        self,
+    ) -> None:
+        # Explicit YAML null values (types: None / stages: None) must
+        # normalize to empty tuples instead of raising TypeError when
+        # sorted (#868). When gate specifies types: None and stages:
+        # None while CI specifies explicit empty lists, both normalize
+        # to () and parity passes cleanly.
+        gate_config = self._config({"shared-hook": {"types": None, "stages": None}})
+        ci_config = self._config({"shared-hook": {"types": [], "stages": []}})
+
+        triggers = checker._hook_triggers(gate_config)
+        self.assertEqual((), triggers["shared-hook"].types)
+        self.assertEqual((), triggers["shared-hook"].stages)
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(0, rc)
+        self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
     def test_missing_pre_commit_binary_fails_with_the_pinned_version(self) -> None:
         # A missing pre-commit binary must not raise a traceback; the
         # error names the pinned version to install.
