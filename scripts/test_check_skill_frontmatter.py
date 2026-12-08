@@ -215,6 +215,111 @@ class CheckSkillFileTests(unittest.TestCase):
         with self._required_terms(()):
             self.assertEqual([], checker.check_skill_file("widget-triage", text))
 
+    def test_multi_rule_skill_requires_term_per_numbered_rule(self) -> None:
+        # A skill body declaring 3 numbered rules under a "Rules" heading
+        # must have at least 3 terms in its REQUIRED_DESCRIPTION_TERMS
+        # entry (issue #885): a table with fewer terms than rules silently
+        # drops coverage of the uncounted rules from frontmatter
+        # enforcement, as happened to specification-hierarchy after pull
+        # request #865.
+        text = (
+            "---\n"
+            'name: "widget-triage"\n'
+            "description: >\n"
+            "  Use when triaging widgets. Inspects the gizmo and replaces\n"
+            "  the sprocket.\n"
+            "---\n"
+            "\n"
+            "## Rules for triaging widgets\n"
+            "\n"
+            "1. **Inspect the gizmo.** Look for cracks.\n"
+            "2. **Replace the sprocket.** Use a new one.\n"
+            "3. **Log the triage.** Record what was found.\n"
+        )
+        with self._required_terms(("gizmo", "sprocket")):
+            errors = checker.check_skill_file("widget-triage", text)
+        self.assertEqual(1, len(errors))
+        self.assertIn("declares 3 numbered rule(s)", errors[0])
+        self.assertIn("has only 2 term(s)", errors[0])
+
+    def test_rule_count_matching_term_count_passes(self) -> None:
+        # The same 3-rule body with 3 declared terms must pass: the
+        # structural check only fails when the rule count exceeds the
+        # term count.
+        text = (
+            "---\n"
+            'name: "widget-triage"\n'
+            "description: >\n"
+            "  Use when triaging widgets. Inspects the gizmo, replaces\n"
+            "  the sprocket, and logs the triage.\n"
+            "---\n"
+            "\n"
+            "## Rules for triaging widgets\n"
+            "\n"
+            "1. **Inspect the gizmo.** Look for cracks.\n"
+            "2. **Replace the sprocket.** Use a new one.\n"
+            "3. **Log the triage.** Record what was found.\n"
+        )
+        with self._required_terms(("gizmo", "sprocket", "triage")):
+            self.assertEqual([], checker.check_skill_file("widget-triage", text))
+
+    def test_numbered_list_under_unrelated_heading_is_not_counted(self) -> None:
+        # A numbered, bold-led list under a heading that does not mention
+        # "rule"/"rules" (e.g. a procedural "Step 1" heading) must not
+        # count toward the structural check, even with fewer declared
+        # terms than list items.
+        text = (
+            "---\n"
+            'name: "widget-triage"\n'
+            "description: >\n"
+            "  Use when triaging widgets. Inspects the gizmo.\n"
+            "---\n"
+            "\n"
+            "## Step 1: Gather widgets\n"
+            "\n"
+            "1. **Find the gizmo.** Check the bin.\n"
+            "2. **Find the sprocket.** Check the drawer.\n"
+            "3. **Find the widget.** Check the shelf.\n"
+        )
+        with self._required_terms(("gizmo",)):
+            self.assertEqual([], checker.check_skill_file("widget-triage", text))
+
+
+class CountNumberedRuleItemsTests(unittest.TestCase):
+    """Unit coverage for ``count_numbered_rule_items`` in isolation."""
+
+    def test_counts_items_under_a_rules_heading(self) -> None:
+        body = (
+            "## Rules for widgets\n\n"
+            "1. **First rule.** Text.\n"
+            "2. **Second rule.** Text.\n"
+        )
+        self.assertEqual(2, checker.count_numbered_rule_items(body))
+
+    def test_ignores_bullet_list_under_a_rules_heading(self) -> None:
+        body = "## Rules for the content\n\n- A bullet, not a numbered rule.\n"
+        self.assertEqual(0, checker.count_numbered_rule_items(body))
+
+    def test_ignores_numbered_list_under_an_unrelated_heading(self) -> None:
+        body = (
+            "## Step 1: Gather context\n\n"
+            "1. **First step.** Text.\n"
+            "2. **Second step.** Text.\n"
+        )
+        self.assertEqual(0, checker.count_numbered_rule_items(body))
+
+    def test_stops_counting_at_the_next_same_level_heading(self) -> None:
+        body = (
+            "## Rules for widgets\n\n"
+            "1. **First rule.** Text.\n"
+            "## Unrelated section\n\n"
+            "1. **Not a rule.** Text.\n"
+        )
+        self.assertEqual(1, checker.count_numbered_rule_items(body))
+
+    def test_no_headings_returns_zero(self) -> None:
+        self.assertEqual(0, checker.count_numbered_rule_items("Just prose.\n"))
+
 
 class RepositorySkillFilesTests(unittest.TestCase):
     """The repository's own skill files pass the check cleanly.
@@ -292,6 +397,42 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
         self.assertIn("widget-triage", stderr.getvalue())
         self.assertIn("omits required operation term(s)", stderr.getvalue())
         self.assertIn("sprocket", stderr.getvalue())
+
+    def test_negative_fixture_reports_rule_coverage_diagnostic(self) -> None:
+        # The fixture skill's body declares 2 numbered rules under a
+        # "Rules" heading, but its table entry has only 1 term; the check
+        # must fail and name the rule/term counts (issue #885).
+        self._write_skill(
+            "widget-triage",
+            (
+                "---\n"
+                'name: "widget-triage"\n'
+                "description: >\n"
+                "  Use when triaging widgets. Inspects the gizmo.\n"
+                "---\n"
+                "\n"
+                "## Rules for triaging widgets\n"
+                "\n"
+                "1. **Inspect the gizmo.** Look for cracks.\n"
+                "2. **Replace the sprocket.** Use a new one.\n"
+            ),
+        )
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            patch.dict(
+                checker.REQUIRED_DESCRIPTION_TERMS,
+                {"widget-triage": ("gizmo",)},
+                clear=False,
+            ),
+        ):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = checker.check(None)
+        self.assertEqual(1, exit_code)
+        self.assertIn("widget-triage", stderr.getvalue())
+        self.assertIn("declares 2 numbered rule(s)", stderr.getvalue())
+        self.assertIn("has only 1 term(s)", stderr.getvalue())
 
     def test_positive_fixture_passes(self) -> None:
         self._write_skill("widget-triage", _VALID_SKILL)

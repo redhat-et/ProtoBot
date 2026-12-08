@@ -60,6 +60,28 @@ agnostic, containing only ``name`` and ``description`` -- a harness-
 specific key such as ``tools`` or ``user-invocable`` is rejected -- and
 ``name`` must equal the skill's directory basename.
 
+A hand-maintained table entry can also go stale in the other direction
+(issue #885): a skill body gains a new numbered rule, but nobody adds a
+corresponding term to ``REQUIRED_DESCRIPTION_TERMS``, so the table silently
+stops enforcing coverage of the new rule even though every term it does
+list still matches the description. This happened to the
+``specification-hierarchy`` entry after pull request #865: its table kept
+3 terms while its skill body grew to 6 numbered rules. Rather than parse
+rule prose and guess a matching English term -- the synonym-guessing
+approach issue #762 already rejected -- ``count_numbered_rule_items``
+counts how many numbered rule items appear under a heading whose text
+contains "rule"/"rules" (the convention this repository's governed skills
+and ``AGENTS.md`` use, e.g. "## Rules for creating or modifying
+specification documents"), and ``check_skill_file`` fails when that count
+exceeds the skill's declared term count. A skill's table should therefore
+declare exactly one term per numbered rule: that keeps the comparison
+tight enough that removing any single term drops the count below the rule
+count and trips the check, rather than hiding behind slack headroom from
+extra terms. A numbered, bold-led list under an unrelated heading (for
+example ``board-tidy``'s "## Step 1: ..." sections) is not counted,
+because only the heading text signals a governance-rule list, not the
+list's own numbered/bold formatting.
+
 Frontmatter delimiter extraction is shared with ``scripts/frontmatter.py``
 so a future checker for ``.fullsend/agents/*.md`` frontmatter (issue #748)
 can reuse the same parser instead of re-deriving it.
@@ -122,9 +144,12 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
     "rebase-pr": ("force-with-lease", "ancestry", "worktree"),
     "review-pr": ("structured process", "comment format"),
     "specification-hierarchy": (
+        "components, interfaces, and constraints",
+        "persistent-state verification",
         "cross-document coverage",
+        "cross-document staleness",
         "adr immutability",
-        "accepted-to-superseded",
+        "accepted-risk",
     ),
     "upgrade-fullsend": ("lock.yaml", "dry-run", "--check"),
 }
@@ -154,6 +179,84 @@ def _term_pattern(term: str) -> re.Pattern[str]:
     )
 
 
+# A markdown heading line, used to scope which numbered-list items count
+# as governance rules. Captures the leading '#' run (its level) and the
+# heading's text.
+_HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.*)$", re.MULTILINE)
+
+# A numbered rule list item's lead-in, matching the bold-lead format this
+# repository's numbered rules use, e.g. "1. **Account for all
+# components...**". This formatting is not unique to rule lists (numbered
+# steps use it too), so it is only counted within a section introduced by
+# a heading whose text matches _RULES_HEADING_WORD below.
+_NUMBERED_RULE_ITEM_PATTERN = re.compile(r"^\d+\.\s+\*\*", re.MULTILINE)
+
+# The word a heading's text must contain (case-insensitively, as a whole
+# word) to introduce a governance-rule section, e.g. "## Rules for
+# creating or modifying specification documents".
+_RULES_HEADING_WORD = re.compile(r"\brules?\b", re.IGNORECASE)
+
+
+def count_numbered_rule_items(body_text: str) -> int:
+    """Return how many numbered rule items *body_text* declares.
+
+    Scans *body_text* for a markdown heading whose text contains the word
+    "rule" or "rules" (case-insensitively) -- the convention this
+    repository's governed skills and ``AGENTS.md`` use to introduce a
+    numbered list of rules, e.g. "## Rules for creating or modifying
+    specification documents". Within each such heading's section (up to
+    the next heading at the same or a shallower level, or end of text),
+    counts numbered list items in the bold-lead format those rules use
+    (see ``_NUMBERED_RULE_ITEM_PATTERN``). A heading containing
+    "rule"/"rules" with no numbered items below it (for example a
+    bullet-only "Rules for the content" section) contributes zero. A
+    numbered, bold-led list under an unrelated heading (for example
+    ``board-tidy``'s "## Step 1: ..." sections) is not counted, because
+    only the heading text signals a governance-rule list, not the list's
+    own formatting.
+    """
+    headings = list(_HEADING_PATTERN.finditer(body_text))
+    total = 0
+    for index, heading in enumerate(headings):
+        if _RULES_HEADING_WORD.search(heading.group(2)) is None:
+            continue
+        level = len(heading.group(1))
+        section_start = heading.end()
+        section_end = len(body_text)
+        for later_heading in headings[index + 1 :]:
+            if len(later_heading.group(1)) <= level:
+                section_end = later_heading.start()
+                break
+        section_text = body_text[section_start:section_end]
+        total += len(_NUMBERED_RULE_ITEM_PATTERN.findall(section_text))
+    return total
+
+
+def _check_rule_coverage(skill_name: str, body_text: str) -> list[str]:
+    """Return a violation message when *body_text* out-declares its table entry.
+
+    Compares the skill body's numbered-rule count (see
+    ``count_numbered_rule_items``) against the number of terms
+    ``REQUIRED_DESCRIPTION_TERMS`` declares for *skill_name*. A skill with
+    no table entry is reported separately by the missing-entry check in
+    ``check_skill_file``, so this returns no violation for that case.
+    """
+    required_terms = REQUIRED_DESCRIPTION_TERMS.get(skill_name)
+    if required_terms is None:
+        return []
+    rule_item_count = count_numbered_rule_items(body_text)
+    if rule_item_count > len(required_terms):
+        message = (
+            f"skill body declares {rule_item_count} numbered rule(s) under "
+            'a heading matching "rule"/"rules" but REQUIRED_DESCRIPTION_TERMS '
+            f"for {skill_name!r} has only {len(required_terms)} term(s); add "
+            "a term for each rule so a future rule addition cannot silently "
+            "drop out of frontmatter enforcement"
+        )
+        return [message]
+    return []
+
+
 def _relative_posix_path(path_str: str) -> str:
     """Return *path_str* as a posix path relative to ``REPO_ROOT`` if possible."""
     path = Path(path_str)
@@ -181,7 +284,7 @@ def check_skill_file(skill_name: str, text: str) -> list[str]:
     split = split_frontmatter(text)
     if split is None:
         return ["missing opening/closing '---' YAML frontmatter delimiters"]
-    frontmatter_text, _body_text = split
+    frontmatter_text, body_text = split
     try:
         data = yaml.safe_load(frontmatter_text)
     except yaml.YAMLError as error:
@@ -233,6 +336,8 @@ def check_skill_file(skill_name: str, text: str) -> list[str]:
                     f"{missing} declared in REQUIRED_DESCRIPTION_TERMS for "
                     f"skill {skill_name!r}"
                 )
+
+    errors.extend(_check_rule_coverage(skill_name, body_text))
     return errors
 
 
