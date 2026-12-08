@@ -20,8 +20,9 @@ Tracked files:
 
 `scripts/test_markdown_gate_parity.py` compares its three sources:
 
-1. The Python checker (`scripts/check_markdown_line_length.py` or
-   `scripts/check_markdown_atx_headings.py`) applied to the fixture.
+1. The Python checker (`scripts/check_markdown_line_length.py`,
+   `scripts/check_markdown_atx_headings.py`, or
+   `scripts/check_markdown_emphasis_style.py`) applied to the fixture.
 2. The recorded line numbers in the JSON file.
 3. A live markdownlint-cli2 run with `.github/markdownlint-cli2.yaml`,
    when the binary is available.
