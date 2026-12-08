@@ -832,12 +832,14 @@ class MainCheckParityTests(unittest.TestCase):
         self.assertEqual(0, rc)
         self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
 
-    def test_check_parity_treats_an_omitted_trigger_as_empty(self) -> None:
-        # An omitted files:/exclude: key and an explicit empty string
-        # are pre-commit-equivalent (match everything); they must not
-        # be reported as a mismatch.
+    def test_check_parity_treats_an_omitted_files_trigger_as_empty(self) -> None:
+        # An omitted files: key and an explicit empty string are
+        # pre-commit-equivalent (match everything); they must not be
+        # reported as a mismatch. (exclude is not pre-commit-equivalent
+        # between omitted and explicit empty -- see
+        # test_check_parity_detects_omitted_vs_explicit_empty_exclude.)
         gate_config = self._config({"shared-hook": {}})
-        ci_config = self._config({"shared-hook": {"files": "", "exclude": ""}})
+        ci_config = self._config({"shared-hook": {"files": ""}})
 
         def _config_for_path(path: Path) -> dict[str, object]:
             return gate_config if path == checker.CONFIG_PATH else ci_config
@@ -852,6 +854,30 @@ class MainCheckParityTests(unittest.TestCase):
                 rc = checker.main(["--check-parity"])
         self.assertEqual(0, rc)
         self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
+    def test_check_parity_detects_omitted_vs_explicit_empty_exclude(self) -> None:
+        # An omitted exclude pattern defaults to r"^$" in pre-commit,
+        # whereas an explicit exclude: "" matches all paths. The
+        # parity check must detect this divergence rather than
+        # collapsing both to the empty string.
+        gate_config = self._config({"shared-hook": {}})
+        ci_config = self._config({"shared-hook": {"exclude": ""}})
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(1, rc)
+        message = buf.getvalue()
+        self.assertIn("PARITY CHECK FAILED", message)
+        self.assertIn("hook 'shared-hook' exclude mismatch", message)
 
     def test_check_parity_detects_hook_trigger_attribute_mismatch(self) -> None:
         # Divergence in any execution filter attribute -- not just
@@ -962,6 +988,61 @@ class MainCheckParityTests(unittest.TestCase):
         # set different top-level default_stages, the inherited stages
         # diverge even though neither hook names stages explicitly.
         gate_config = self._config({"shared-hook": {}})
+        gate_config["default_stages"] = ["pre-commit"]
+        ci_config = self._config({"shared-hook": {}})
+        ci_config["default_stages"] = ["pre-push"]
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(1, rc)
+        message = buf.getvalue()
+        self.assertIn("PARITY CHECK FAILED", message)
+        self.assertIn("hook 'shared-hook' stages mismatch", message)
+
+    def test_check_parity_inherits_default_stages_on_explicit_empty_stages(
+        self,
+    ) -> None:
+        # An explicit stages: [] inherits the configuration's top-level
+        # default_stages just like an omitted stages key does
+        # (pre-commit's hook.stages or config.default_stages rule);
+        # the two must not be treated as a mismatch.
+        gate_config = self._config({"shared-hook": {"stages": []}})
+        gate_config["default_stages"] = ["pre-commit"]
+        ci_config = self._config({"shared-hook": {}})
+        ci_config["default_stages"] = ["pre-commit"]
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(0, rc)
+        self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
+    def test_check_parity_detects_default_stages_mismatch_with_explicit_empty_stages(
+        self,
+    ) -> None:
+        # An explicit stages: [] still inherits the configuration's
+        # top-level default_stages; when the two configurations'
+        # top-level default_stages diverge, the inherited stages
+        # diverge too, even though one side names stages explicitly as
+        # empty.
+        gate_config = self._config({"shared-hook": {"stages": []}})
         gate_config["default_stages"] = ["pre-commit"]
         ci_config = self._config({"shared-hook": {}})
         ci_config["default_stages"] = ["pre-push"]
