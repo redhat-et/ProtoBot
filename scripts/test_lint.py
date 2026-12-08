@@ -1195,6 +1195,132 @@ class MainCheckParityTests(unittest.TestCase):
         self.assertIn(".pre-commit-config.yaml", message)
         self.assertNotIn(".github/pre-commit-ci.yaml", message)
 
+    def test_check_parity_detects_top_level_files_mismatch(self) -> None:
+        # A top-level files: filter diverges between the gate and CI
+        # configurations: parity fails and the mismatch is named
+        # (issue #918).
+        gate_config: dict[str, object] = {"files": r"\.py$", "repos": []}
+        ci_config: dict[str, object] = {"repos": []}
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(1, rc)
+        message = buf.getvalue()
+        self.assertIn("PARITY CHECK FAILED", message)
+        self.assertIn("top-level files mismatch", message)
+        self.assertIn(r"\.py$", message)
+
+    def test_check_parity_detects_top_level_exclude_mismatch(self) -> None:
+        # A top-level exclude: filter diverges between the gate and CI
+        # configurations: parity fails and the mismatch is named
+        # (issue #918).
+        gate_config: dict[str, object] = {"exclude": r"^vendor/", "repos": []}
+        ci_config: dict[str, object] = {"repos": []}
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(1, rc)
+        message = buf.getvalue()
+        self.assertIn("PARITY CHECK FAILED", message)
+        self.assertIn("top-level exclude mismatch", message)
+        self.assertIn("^vendor/", message)
+
+    def test_check_parity_detects_omitted_vs_explicit_empty_top_level_exclude(
+        self,
+    ) -> None:
+        # An omitted top-level exclude normalizes to r"^$" (matches
+        # nothing), whereas an explicit exclude: "" matches all paths.
+        # The parity check must detect this divergence rather than
+        # collapsing both to the empty string (issue #918).
+        gate_config: dict[str, object] = {"repos": []}
+        ci_config: dict[str, object] = {"exclude": "", "repos": []}
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(1, rc)
+        message = buf.getvalue()
+        self.assertIn("PARITY CHECK FAILED", message)
+        self.assertIn("top-level exclude mismatch", message)
+
+    def test_check_parity_passes_when_top_level_filters_match(self) -> None:
+        # Both configurations declare identical top-level files/exclude
+        # filters: parity passes cleanly (issue #918).
+        gate_config: dict[str, object] = {
+            "files": r"\.py$",
+            "exclude": r"^vendor/",
+            "repos": [],
+        }
+        ci_config: dict[str, object] = {
+            "files": r"\.py$",
+            "exclude": r"^vendor/",
+            "repos": [],
+        }
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(0, rc)
+        self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
+    def test_check_parity_passes_when_both_configs_omit_top_level_filters(
+        self,
+    ) -> None:
+        # Both configurations omit top-level files/exclude: parity
+        # passes cleanly (issue #918). This is also exercised
+        # implicitly by setUp's default {} config, but is asserted
+        # explicitly here for the top-level filter check itself.
+        gate_config: dict[str, object] = {"repos": []}
+        ci_config: dict[str, object] = {"repos": []}
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(0, rc)
+        self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
 
 class PrintPreCommitVersionTests(unittest.TestCase):
     def test_prints_pinned_version_without_reading_config(self) -> None:
