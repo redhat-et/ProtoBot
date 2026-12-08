@@ -2287,8 +2287,13 @@ _ADR_POSSESSIVE_NAME = re.compile(rf"`({_ADR_SCRIPT_NAME})`'s")
 # A sentence-ending period outside inline code spans, so scanning
 # backward for "the start of this sentence" ignores periods inside
 # backtick-quoted text while recognizing periods ending sentences that
-# conclude with unquoted or quoted script names.
-_ADR_SENTENCE_END = re.compile(r"(`+).*?\1|(?P<period>\.(?:\s|\Z))", re.DOTALL)
+# conclude with unquoted or quoted script names. Code spans are bounded
+# to the same line and cannot contain sentence-ending periods, so an
+# unterminated backtick in an earlier sentence cannot swallow real
+# sentence boundaries across lines or paragraphs.
+_ADR_SENTENCE_END = re.compile(
+    r"(`+)(?:(?!\.(?:\s|\Z))[^\n])*?\1|(?P<period>\.(?:\s|\Z))"
+)
 
 
 def _adr_0005_normalize_name(name: str) -> str:
@@ -3000,6 +3005,49 @@ class RepositoryConfigTests(unittest.TestCase):
             pairs,
             "an unrelated helper from a prior sentence ending in an unquoted "
             "script name must not be included by collective phrasing",
+        )
+
+    def test_adr_0005_collective_phrasing_sentence_boundary_unmatched_backtick(
+        self,
+    ) -> None:
+        """An unmatched backtick in an earlier sentence must not swallow sentence boundaries.
+
+        When resolving a collective "all N shared helpers" clause, an
+        unmatched opening backtick in an earlier sentence or paragraph
+        must not pair with subsequent backticks across lines to swallow
+        sentence-ending periods into a bogus code span, causing the
+        possessive-mention window to bleed backward into unrelated
+        sentences.
+        """
+        sample_text = (
+            "## Amendment (December 2026, #856)\n\n"
+            "An earlier sentence introduced `scripts/unrelated_helper.py`'s `some_func` "
+            "and contained an unmatched ` backtick.\n"
+            "The check imports `scripts/markdown_fence.py`'s `fenced_code_mask`, "
+            "`scripts/frontmatter.py`'s `split_frontmatter`, and "
+            "`scripts/markdown_scan.py`'s `find_repo_markdown_files` and "
+            "`relative_posix_path` inside function bodies rather than at module "
+            "scope, so `scripts/check_gate_invariant.py`'s `HELPER_CONSUMERS` gains "
+            "`scripts/check_markdown_emphasis_style.py` as a declared consumer of "
+            "all three shared helpers.\n"
+        )
+
+        pairs = _adr_0005_documented_helper_consumer_pairs(sample_text)
+
+        expected = {
+            ("scripts/markdown_fence.py", "scripts/check_markdown_emphasis_style.py"),
+            ("scripts/frontmatter.py", "scripts/check_markdown_emphasis_style.py"),
+            ("scripts/markdown_scan.py", "scripts/check_markdown_emphasis_style.py"),
+        }
+        self.assertEqual(expected, pairs)
+        self.assertNotIn(
+            (
+                "scripts/unrelated_helper.py",
+                "scripts/check_markdown_emphasis_style.py",
+            ),
+            pairs,
+            "an unrelated helper from an earlier sentence with an unmatched "
+            "backtick must not be included by collective phrasing",
         )
 
     def test_protected_paths_skill_regex_matches_harness_integrity_hook(self) -> None:
