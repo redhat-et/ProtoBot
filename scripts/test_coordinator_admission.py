@@ -1,0 +1,766 @@
+"""Tests for `scripts/coordinator_admission.py` (issue #370).
+
+Exercises the deterministic admission wrapper that implements [Scoped
+parallel admission and assignment
+lifetime](../docs/architecture.md#scoped-parallel-admission-and-assignment-lifetime):
+dependency-cycle detection, requirement-overlap-gated dispatch, and the
+red-main serialized repair assignment lifecycle. Pure of any GitHub API
+access, following the same pattern as
+`scripts/test_coordinator_mutations.py`.
+"""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+if __package__:
+    from scripts import coordinator_admission as admission
+else:
+    import coordinator_admission as admission
+
+STATUS_ISSUE = 705
+MAIN_SHA = "a" * 40
+
+
+def _issue(
+    number: int,
+    labels: list[str],
+    requirements: list[str] | None = None,
+    dependencies: list[int] | None = None,
+    pull_request: bool = False,
+    body: str | None = None,
+) -> dict:
+    body_lines = []
+    if requirements is not None or dependencies is not None:
+        body_lines.append("Intent: x")
+        body_lines.append("Requirements: " + ", ".join(requirements or []))
+        deps = ", ".join(f"#{d}" for d in (dependencies or []))
+        body_lines.append("Dependencies: " + (deps or "none"))
+    if body is not None:
+        rendered = body
+    else:
+        rendered = "\n".join(body_lines) if body_lines else ""
+    return {
+        "number": number,
+        "title": f"issue {number}",
+        "state": "open",
+        "labels": labels,
+        "pull_request": pull_request,
+        "body": rendered,
+    }
+
+
+def _repair_issue(
+    number: int,
+    labels: list[str],
+    requirements: list[str] | None = None,
+) -> dict:
+    """Build a repair-labeled issue body as the admission wrapper renders it."""
+    issue = _issue(
+        number,
+        labels,
+        requirements=requirements,
+        dependencies=[] if requirements is not None else None,
+    )
+    marker = (
+        f"\n{admission.REPAIR_ADMISSION_MARKER}"
+        if issue["body"]
+        else admission.REPAIR_ADMISSION_MARKER
+    )
+    issue["body"] = f"{issue['body']}{marker}\n"
+    return issue
+
+
+def _snapshot(
+    open_issues: list[dict] | None = None,
+    open_pull_requests: list[dict] | None = None,
+    live_runs: list[dict] | None = None,
+    evidence_report: dict | None = None,
+    main_sha: str = MAIN_SHA,
+) -> dict:
+    return {
+        "snapshot": {"main_sha": main_sha, "status_issue_number": STATUS_ISSUE},
+        "open_issues": open_issues or [],
+        "open_pull_requests": open_pull_requests or [],
+        "live_runs": live_runs or [],
+        "evidence_report": evidence_report or {},
+        "review_comments": [],
+        "state_digest": "sha256:" + "b" * 64,
+    }
+
+
+def _complete_report(statuses: dict[str, str]) -> dict:
+    return {
+        "schema_version": 1,
+        "status": "complete",
+        "requirements": [
+            {"requirement_id": req, "status": status}
+            for req, status in statuses.items()
+        ],
+    }
+
+
+class ManagedIssuesTests(unittest.TestCase):
+    def test_pull_requests_are_excluded(self) -> None:
+        managed = admission._managed_issues(
+            [_issue(1, ["queued"], pull_request=True)], STATUS_ISSUE
+        )
+        self.assertEqual(managed, {})
+
+    def test_status_issue_is_excluded_even_if_labeled(self) -> None:
+        managed = admission._managed_issues(
+            [_issue(STATUS_ISSUE, ["queued"])], STATUS_ISSUE
+        )
+        self.assertEqual(managed, {})
+
+    def test_issue_without_a_coordination_label_is_ignored(self) -> None:
+        managed = admission._managed_issues([_issue(1, ["bug"])], STATUS_ISSUE)
+        self.assertEqual(managed, {})
+
+    def test_parses_requirements_and_dependencies_from_body(self) -> None:
+        managed = admission._managed_issues(
+            [_issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[2])],
+            STATUS_ISSUE,
+        )
+        self.assertEqual(managed[1]["requirements"], {"REQ-AAA-00001"})
+        self.assertEqual(managed[1]["dependencies"], [2])
+        self.assertEqual(managed[1]["coordination_label"], "queued")
+
+
+class DependencyCycleTests(unittest.TestCase):
+    def test_no_dependencies_has_no_cycle(self) -> None:
+        managed = admission._managed_issues(
+            [_issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[])],
+            STATUS_ISSUE,
+        )
+        self.assertEqual(admission.find_dependency_cycles(managed), set())
+
+    def test_two_issue_mutual_dependency_is_a_cycle(self) -> None:
+        managed = admission._managed_issues(
+            [
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[2]),
+                _issue(2, ["queued"], requirements=["REQ-BBB-00001"], dependencies=[1]),
+            ],
+            STATUS_ISSUE,
+        )
+        self.assertEqual(admission.find_dependency_cycles(managed), {1, 2})
+
+    def test_self_dependency_is_a_cycle(self) -> None:
+        managed = admission._managed_issues(
+            [_issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[1])],
+            STATUS_ISSUE,
+        )
+        self.assertEqual(admission.find_dependency_cycles(managed), {1})
+
+    def test_dependency_on_a_closed_or_unmanaged_issue_is_not_a_cycle(self) -> None:
+        managed = admission._managed_issues(
+            [_issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[999])],
+            STATUS_ISSUE,
+        )
+        self.assertEqual(admission.find_dependency_cycles(managed), set())
+
+    def test_three_issue_cycle_is_fully_detected(self) -> None:
+        managed = admission._managed_issues(
+            [
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[2]),
+                _issue(2, ["queued"], requirements=["REQ-BBB-00001"], dependencies=[3]),
+                _issue(3, ["queued"], requirements=["REQ-CCC-00001"], dependencies=[1]),
+            ],
+            STATUS_ISSUE,
+        )
+        self.assertEqual(admission.find_dependency_cycles(managed), {1, 2, 3})
+
+    def test_linear_chain_has_no_cycle(self) -> None:
+        managed = admission._managed_issues(
+            [
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[2]),
+                _issue(2, ["queued"], requirements=["REQ-BBB-00001"], dependencies=[3]),
+                _issue(3, ["queued"], requirements=["REQ-CCC-00001"], dependencies=[]),
+            ],
+            STATUS_ISSUE,
+        )
+        self.assertEqual(admission.find_dependency_cycles(managed), set())
+
+
+class FailingRequirementIdsTests(unittest.TestCase):
+    def test_incomplete_report_yields_no_failures(self) -> None:
+        report = {"status": "incomplete", "requirements": []}
+        self.assertEqual(admission.failing_requirement_ids(report), set())
+
+    def test_complete_report_returns_only_failing_ids(self) -> None:
+        report = _complete_report(
+            {"REQ-AAA-00001": "passing", "REQ-BBB-00001": "failing"}
+        )
+        self.assertEqual(admission.failing_requirement_ids(report), {"REQ-BBB-00001"})
+
+    def test_empty_report_yields_no_failures(self) -> None:
+        self.assertEqual(admission.failing_requirement_ids({}), set())
+
+
+class BuildAdmissionPlanDispatchTests(unittest.TestCase):
+    def test_empty_snapshot_dispatches_nothing(self) -> None:
+        plan = admission.build_admission_plan(_snapshot(), STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertEqual(plan["evaluated_main_sha"], MAIN_SHA)
+
+    def test_queued_issue_with_no_conflict_is_admitted(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[])
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [{"op": "admit_issue", "issue": 1}])
+
+    def test_two_disjoint_queued_issues_are_both_admitted(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[]),
+                _issue(2, ["queued"], requirements=["REQ-BBB-00001"], dependencies=[]),
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        ops = [m["issue"] for m in plan["issue_mutations"]]
+        self.assertEqual(sorted(ops), [1, 2])
+
+    def test_overlap_with_active_assignment_blocks_dispatch(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                ),
+                _issue(2, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[]),
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+
+    def test_overlap_within_the_same_batch_admits_only_the_first(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[]),
+                _issue(2, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[]),
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [{"op": "admit_issue", "issue": 1}])
+
+    def test_unfinished_dependency_blocks_dispatch(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[2]),
+                _issue(2, ["queued"], requirements=["REQ-BBB-00001"], dependencies=[]),
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        ops = {m["issue"] for m in plan["issue_mutations"]}
+        self.assertNotIn(1, ops)
+        self.assertIn(2, ops)
+
+    def test_finished_dependency_not_in_open_issues_does_not_block(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[999]
+                )
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [{"op": "admit_issue", "issue": 1}])
+
+    def test_needs_replan_issue_is_not_dispatched(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1, ["needs-replan"], requirements=["REQ-AAA-00001"], dependencies=[]
+                )
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+
+    def test_skip_issues_excludes_a_proposal_targeted_issue_from_dispatch(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[])
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE, skip_issues={1})
+        self.assertEqual(plan["issue_mutations"], [])
+        self.assertTrue(any("skipping" in note for note in plan["notes"]))
+
+    def test_skip_issues_are_kept_in_the_graph_for_cycle_and_dependency_checks(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[2]),
+                _issue(2, ["queued"], requirements=["REQ-BBB-00001"], dependencies=[1]),
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE, skip_issues={2})
+        # #2 stays in the graph: the cycle is still detected, #1 is not
+        # admitted, and only #2's own relabel is suppressed.
+        relabels = {
+            m["issue"]: m for m in plan["issue_mutations"] if m["op"] == "relabel_issue"
+        }
+        self.assertEqual(set(relabels), {1})
+        self.assertEqual(relabels[1]["set_coordination_label"], "needs-replan")
+        self.assertFalse(any(m["op"] == "admit_issue" for m in plan["issue_mutations"]))
+        self.assertTrue(any("skipping" in note for note in plan["notes"]))
+
+    def test_skipped_open_dependency_blocks_dispatch(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[2]),
+                _issue(2, ["queued"], requirements=["REQ-BBB-00001"], dependencies=[]),
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE, skip_issues={2})
+        # #2 is targeted by this run's proposal, not finished; #1's
+        # dependency on the open #2 is unresolved, so #1 is not admitted.
+        self.assertEqual(plan["issue_mutations"], [])
+        self.assertTrue(any("dependency-blocked" in note for note in plan["notes"]))
+
+
+class DependencyCycleRelabelTests(unittest.TestCase):
+    def test_cycle_members_are_relabeled_needs_replan(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[2]),
+                _issue(2, ["queued"], requirements=["REQ-BBB-00001"], dependencies=[1]),
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        relabels = {
+            m["issue"]: m for m in plan["issue_mutations"] if m["op"] == "relabel_issue"
+        }
+        self.assertEqual(set(relabels), {1, 2})
+        for mutation in relabels.values():
+            self.assertEqual(mutation["set_coordination_label"], "needs-replan")
+        # Cyclic issues are not also dispatched.
+        self.assertFalse(any(m["op"] == "admit_issue" for m in plan["issue_mutations"]))
+
+    def test_already_needs_replan_cycle_member_is_not_relabeled_again(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["needs-replan"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[2],
+                ),
+                _issue(
+                    2,
+                    ["needs-replan"],
+                    requirements=["REQ-BBB-00001"],
+                    dependencies=[1],
+                ),
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+
+
+class RedMainRepairTests(unittest.TestCase):
+    def test_green_main_does_not_create_a_repair_issue(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[])
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any(m == {"op": "admit_issue", "issue": 1} for m in plan["issue_mutations"])
+        )
+
+    def test_failing_evidence_halts_ordinary_dispatch_and_creates_repair_issue(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[])
+            ],
+            evidence_report=_complete_report({"REQ-BBB-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        # Ordinary queued work is not dispatched while main is red.
+        self.assertFalse(any(m.get("issue") == 1 for m in plan["issue_mutations"]))
+        create_ops = [m for m in plan["issue_mutations"] if m["op"] == "create_issue"]
+        self.assertEqual(len(create_ops), 1)
+        self.assertIn(admission.REPAIR_LABEL, create_ops[0]["labels"])
+        self.assertIn("REQ-BBB-00001", create_ops[0]["body"])
+
+    def test_incomplete_evidence_does_not_trigger_repair(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[])
+            ],
+            evidence_report={"status": "incomplete", "requirements": []},
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [{"op": "admit_issue", "issue": 1}])
+
+    def test_active_assignment_holding_failing_requirement_is_paused(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        relabels = [m for m in plan["issue_mutations"] if m["op"] == "relabel_issue"]
+        self.assertEqual(len(relabels), 1)
+        self.assertEqual(relabels[0]["issue"], 1)
+        self.assertEqual(relabels[0]["set_coordination_label"], "needs-replan")
+
+    def test_paused_assignment_still_unsettled_is_not_folded_into_repair(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                ),
+                _repair_issue(2, [admission.REPAIR_LABEL, "queued"], requirements=[]),
+            ],
+            open_pull_requests=[{"head": "agent/1-repair-attempt"}],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        # REQ-AAA-00001 stays uncovered (with #1) rather than being folded into #2.
+        update_ops = [m for m in plan["issue_mutations"] if m["op"] == "update_issue"]
+        self.assertEqual(update_ops, [])
+
+    def test_settled_paused_assignment_is_folded_into_existing_repair_issue(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "needs-replan"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                ),
+                _repair_issue(2, [admission.REPAIR_LABEL, "queued"], requirements=[]),
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(
+            plan["closure_candidates"],
+            [
+                {
+                    "issue": 1,
+                    "reason": "repair-fold",
+                    "replacement_issues": [2],
+                    "rationale": (
+                        "Folded into red-main repair issue #2: holds failing "
+                        "requirement(s) ['REQ-AAA-00001'] and is settled (no live run "
+                        "or open pull request)."
+                    ),
+                    "reviewer_links": [],
+                }
+            ],
+        )
+        # REQ-AAA-00001 now belongs in the repair issue's scope.
+        update_ops = [m for m in plan["issue_mutations"] if m["op"] == "update_issue"]
+        self.assertEqual(len(update_ops), 1)
+        self.assertIn("REQ-AAA-00001", update_ops[0]["body"])
+
+    def test_existing_queued_repair_issue_is_dispatched(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _repair_issue(
+                    1,
+                    [admission.REPAIR_LABEL, "queued"],
+                    requirements=["REQ-AAA-00001"],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertIn({"op": "admit_issue", "issue": 1}, plan["issue_mutations"])
+
+    def test_active_repair_issue_scope_is_not_rewritten(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _repair_issue(
+                    1,
+                    [admission.REPAIR_LABEL, "assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                )
+            ],
+            evidence_report=_complete_report(
+                {"REQ-AAA-00001": "failing", "REQ-BBB-00001": "failing"}
+            ),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+
+
+class ScopeFailClosedTests(unittest.TestCase):
+    def test_missing_requirements_line_is_not_dispatched(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], body="Intent: x\nRequirements REQ-AAA-00001\n")
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+        self.assertTrue(any("no valid scope" in note for note in plan["notes"]))
+
+    def test_bodyless_issue_is_not_dispatched(self) -> None:
+        issue = _issue(1, ["queued"])
+        issue.pop("body")
+        plan = admission.build_admission_plan(
+            _snapshot(open_issues=[issue]), STATUS_ISSUE
+        )
+        self.assertEqual(plan["issue_mutations"], [])
+        self.assertTrue(any("no valid scope" in note for note in plan["notes"]))
+
+    def test_requirement_id_outside_the_pattern_is_not_dispatched(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["bogus-id"], dependencies=[])
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+
+    def test_injection_shaped_requirement_stays_data_and_is_not_dispatched(
+        self,
+    ) -> None:
+        opencode_pwned = Path("/tmp/opencode/PWNED846")
+        opencode_pwned.unlink(missing_ok=True)
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["queued"],
+                    body="Intent: x\nRequirements: REQ-A; touch /tmp/opencode/PWNED846\n",
+                )
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+        self.assertFalse(opencode_pwned.exists())
+
+    def test_unparseable_scope_issue_still_blocks_its_dependents(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], body="no scope lines here"),
+                _issue(2, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[1]),
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+        self.assertTrue(any("dependency-blocked" in note for note in plan["notes"]))
+
+
+class LabelOnlyActiveTests(unittest.TestCase):
+    def test_active_assignment_without_a_coordination_label_claims_its_requirement(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                ),
+                _issue(2, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[]),
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+        self.assertTrue(any("already held" in note for note in plan["notes"]))
+
+    def test_active_assignment_with_no_coordination_label_is_paused_in_red_main(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        relabels = [m for m in plan["issue_mutations"] if m["op"] == "relabel_issue"]
+        self.assertEqual(len(relabels), 1)
+        self.assertEqual(relabels[0]["issue"], 1)
+        self.assertEqual(relabels[0]["set_coordination_label"], "needs-replan")
+
+    def test_active_assignment_with_no_coordination_label_and_no_scope_fails_closed(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["assignment-active"]),  # no body at all
+                _issue(2, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[]),
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        # Nothing is dispatched while the active assignment's scope is
+        # unverifiable, and the unverifiable assignment is paused.
+        self.assertFalse(any(m["op"] == "admit_issue" for m in plan["issue_mutations"]))
+        relabels = [m for m in plan["issue_mutations"] if m["op"] == "relabel_issue"]
+        self.assertEqual(len(relabels), 1)
+        self.assertEqual(relabels[0]["issue"], 1)
+        self.assertEqual(relabels[0]["set_coordination_label"], "needs-replan")
+        self.assertTrue(any("failing closed" in note for note in plan["notes"]))
+
+
+class SkippedActiveInRedMainTests(unittest.TestCase):
+    def test_skipped_active_assignment_holding_a_failing_requirement_is_paused(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE, skip_issues={1})
+        relabels = [m for m in plan["issue_mutations"] if m["op"] == "relabel_issue"]
+        self.assertEqual(len(relabels), 1)
+        self.assertEqual(relabels[0]["issue"], 1)
+        self.assertEqual(relabels[0]["set_coordination_label"], "needs-replan")
+
+    def test_skipped_active_assignment_is_not_folded_into_a_repair_issue(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "needs-replan"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                ),
+                _repair_issue(2, [admission.REPAIR_LABEL, "queued"], requirements=[]),
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE, skip_issues={1})
+        self.assertEqual(plan["closure_candidates"], [])
+
+
+class RepairIssueMarkerTests(unittest.TestCase):
+    def test_repair_labeled_issue_without_the_admission_marker_is_not_rewritten(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(9, ["repair-assignment", "queued"], requirements=[]),
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        targeted = [m for m in plan["issue_mutations"] if m.get("issue") == 9]
+        self.assertEqual(targeted, [])
+        # A fresh, properly marked repair issue is created instead.
+        create_ops = [m for m in plan["issue_mutations"] if m["op"] == "create_issue"]
+        self.assertEqual(len(create_ops), 1)
+        self.assertTrue(
+            any("conflict" in note and "#9" in note for note in plan["notes"])
+        )
+
+    def test_repair_labeled_issue_without_the_marker_is_not_dispatched(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    9,
+                    ["repair-assignment", "queued"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                ),
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertFalse(any(m["op"] == "admit_issue" for m in plan["issue_mutations"]))
+
+    def test_marked_repair_issue_is_dispatched(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _repair_issue(
+                    9,
+                    ["repair-assignment", "queued"],
+                    requirements=["REQ-AAA-00001"],
+                ),
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertIn({"op": "admit_issue", "issue": 9}, plan["issue_mutations"])
+
+    def test_skipped_repair_issue_is_not_rewritten_or_dispatched(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _repair_issue(
+                    9,
+                    ["repair-assignment", "queued"],
+                    requirements=["REQ-BBB-00001"],
+                ),
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE, skip_issues={9})
+        targeted = [m for m in plan["issue_mutations"] if m.get("issue") == 9]
+        self.assertEqual(targeted, [])
+
+
+class StaleRepairIssueTests(unittest.TestCase):
+    def test_green_main_reports_a_stale_repair_issue_and_does_not_close_it(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _repair_issue(
+                    9,
+                    ["repair-assignment", "queued"],
+                    requirements=["REQ-AAA-00001"],
+                ),
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        # Not dispatched on green main (repair issues never dispatch there),
+        # not closed, and reported as stale.
+        self.assertEqual(plan["issue_mutations"], [])
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any("stale" in note or "repair issue #9" in note for note in plan["notes"])
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

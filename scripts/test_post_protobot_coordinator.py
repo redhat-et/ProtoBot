@@ -27,10 +27,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / ".fullsend" / "scripts" / "post-protobot-coordinator.sh"
 VALIDATE_PROPOSAL = REPO_ROOT / "scripts" / "validate_coordinator_proposal.py"
 COORDINATOR_MUTATIONS = REPO_ROOT / "scripts" / "coordinator_mutations.py"
+COORDINATOR_ADMISSION = REPO_ROOT / "scripts" / "coordinator_admission.py"
+PARSE_MANAGED_ISSUE_SCOPE = REPO_ROOT / "scripts" / "parse_managed_issue_scope.py"
 
 COVERS = (
     "scripts/coordinator_mutations.py",
     "scripts/validate_coordinator_proposal.py",
+    "scripts/coordinator_admission.py",
+    "scripts/parse_managed_issue_scope.py",
 )
 
 REPO_SLUG = "octo/example"
@@ -246,7 +250,55 @@ def _valid_proposal(**overrides: object) -> dict:
     return proposal
 
 
-class CoordinatorPostScriptTests(unittest.TestCase):
+def _managed_issue(
+    number: int,
+    labels: list[str],
+    requirements: list[str] | None = None,
+    dependencies: list[int] | None = None,
+    admission_marker: bool = False,
+) -> dict:
+    """Build an `open-issues.json` entry with a body admission can parse.
+
+    `admission_marker` appends the marker admission writes into its own
+    repair issues, as a repair issue admission itself created would carry.
+    """
+    deps = ", ".join(f"#{d}" for d in (dependencies or []))
+    body = (
+        "Intent: x\n"
+        f"Requirements: {', '.join(requirements or [])}\n"
+        f"Dependencies: {deps or 'none'}\n"
+    )
+    if admission_marker:
+        body += "_(protobot-coordinator admission)_\n"
+    return {
+        "number": number,
+        "title": f"issue {number}",
+        "state": "open",
+        "labels": labels,
+        "pull_request": False,
+        "body": body,
+    }
+
+
+def _complete_evidence_report(statuses: dict[str, str]) -> dict:
+    return {
+        "schema_version": 1,
+        "status": "complete",
+        "requirements": [
+            {"requirement_id": req, "status": status}
+            for req, status in statuses.items()
+        ],
+    }
+
+
+class _CoordinatorPostScriptFixture(unittest.TestCase):
+    """Shared hermetic checkout, fake `gh` CLI, and env plumbing.
+
+    Holds no `test_*` methods itself; `CoordinatorPostScriptTests` and
+    `CoordinatorAdmissionIntegrationTests` each subclass it directly (not
+    each other) so neither pulls in the other's test methods.
+    """
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -259,6 +311,8 @@ class CoordinatorPostScriptTests(unittest.TestCase):
         for name, src in (
             ("validate_coordinator_proposal.py", VALIDATE_PROPOSAL),
             ("coordinator_mutations.py", COORDINATOR_MUTATIONS),
+            ("coordinator_admission.py", COORDINATOR_ADMISSION),
+            ("parse_managed_issue_scope.py", PARSE_MANAGED_ISSUE_SCOPE),
         ):
             (self.target / "scripts" / name).write_text(
                 src.read_text(encoding="utf-8"), encoding="utf-8"
@@ -317,6 +371,7 @@ class CoordinatorPostScriptTests(unittest.TestCase):
         open_issues: list[dict] | None = None,
         open_pull_requests: list[dict] | None = None,
         live_runs: list[dict] | None = None,
+        evidence_report: dict | None = None,
     ) -> None:
         (snapshot_dir / "snapshot.json").write_text(
             json.dumps(
@@ -337,7 +392,10 @@ class CoordinatorPostScriptTests(unittest.TestCase):
         (snapshot_dir / "live-runs.json").write_text(
             json.dumps(live_runs or []), encoding="utf-8"
         )
-        (snapshot_dir / "evidence-report.json").write_text("{}", encoding="utf-8")
+        (snapshot_dir / "evidence-report.json").write_text(
+            json.dumps(evidence_report if evidence_report is not None else {}),
+            encoding="utf-8",
+        )
         (snapshot_dir / "review-comments.json").write_text("[]", encoding="utf-8")
         (snapshot_dir / "state-digest.txt").write_text(
             "sha256:" + "b" * 64, encoding="utf-8"
@@ -375,6 +433,8 @@ class CoordinatorPostScriptTests(unittest.TestCase):
     def _gh_log_text(self) -> str:
         return self.gh_log.read_text(encoding="utf-8")
 
+
+class CoordinatorPostScriptTests(_CoordinatorPostScriptFixture):
     # -- happy path -----------------------------------------------------
 
     def test_empty_proposal_posts_only_the_status_comment(self) -> None:
@@ -1057,6 +1117,171 @@ class CoordinatorPostScriptTests(unittest.TestCase):
         lines = [line.strip() for line in result.stderr.splitlines()]
         self.assertFalse(any(line.startswith("::error::injected") for line in lines))
         self.assertIn("Simulated Error", result.stderr)
+
+
+class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
+    """Exercises admission (issue #370) through the real post-script.
+
+    Shares `setUp` and helpers with `CoordinatorPostScriptTests` via
+    `_CoordinatorPostScriptFixture` so the fake `gh` CLI, hermetic checkout,
+    and env plumbing are identical, without inheriting its test methods.
+    """
+
+    def test_queued_issue_is_admitted_with_an_empty_proposal(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[_managed_issue(1, ["queued"], requirements=["REQ-AAA-00001"])],
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertIn(
+            f"POST repos/{REPO_SLUG}/issues/1/labels -f labels[]=assignment-active",
+            log,
+        )
+        self.assertIn(
+            f"POST repos/{REPO_SLUG}/issues/1/labels -f labels[]=ready-to-code", log
+        )
+
+    def test_admission_does_not_dispatch_an_issue_the_proposal_also_targets(
+        self,
+    ) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                _managed_issue(42, ["queued"], requirements=["REQ-AAA-00001"])
+            ],
+        )
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "relabel",
+                    "issue": 42,
+                    "coordination_label": "needs-replan",
+                    "rationale": "replanning",
+                }
+            ]
+        )
+        self._write_proposal(proposal)
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertNotIn("labels[]=ready-to-code", log)
+        self.assertNotIn("labels[]=assignment-active", log)
+        self.assertIn("labels[]=needs-replan", log)
+
+    def test_schema_invalid_proposal_does_not_suppress_admission(self) -> None:
+        """T1: the admission skip list is read only after schema validation.
+
+        A proposal that fails the strict schema but targets #42 must not
+        suppress admission of #42; admission acts on the staged GitHub
+        state alone and the invalid proposal is not trusted for skipping.
+        """
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                _managed_issue(42, ["queued"], requirements=["REQ-AAA-00001"])
+            ],
+        )
+        self._write_proposal({"schema_version": 2})
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        log = self._gh_log_text()
+        self.assertIn(
+            f"POST repos/{REPO_SLUG}/issues/42/labels -f labels[]=assignment-active",
+            log,
+        )
+
+    def test_dependency_cycle_is_relabeled_needs_replan_and_not_dispatched(
+        self,
+    ) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                _managed_issue(
+                    1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[2]
+                ),
+                _managed_issue(
+                    2, ["queued"], requirements=["REQ-BBB-00001"], dependencies=[1]
+                ),
+            ],
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertNotIn("labels[]=ready-to-code", log)
+        self.assertIn(
+            f"repos/{REPO_SLUG}/issues/1/labels -f labels[]=needs-replan", log
+        )
+        self.assertIn(
+            f"repos/{REPO_SLUG}/issues/2/labels -f labels[]=needs-replan", log
+        )
+
+    def test_red_main_halts_ordinary_dispatch_and_creates_repair_issue(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[_managed_issue(1, ["queued"], requirements=["REQ-AAA-00001"])],
+            evidence_report=_complete_evidence_report({"REQ-BBB-00001": "failing"}),
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertNotIn("issues/1/labels", log)
+        self.assertIn(f"POST repos/{REPO_SLUG}/issues ", log)
+        self.assertIn("REQ-BBB-00001", log)
+        self.assertIn("repair-assignment", log)
+
+    def test_red_main_pauses_active_assignment_holding_failing_requirement(
+        self,
+    ) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                _managed_issue(
+                    7,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                )
+            ],
+            evidence_report=_complete_evidence_report({"REQ-AAA-00001": "failing"}),
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertIn(
+            f"repos/{REPO_SLUG}/issues/7/labels -f labels[]=needs-replan", log
+        )
+
+    def test_settled_paused_assignment_is_folded_into_repair_via_closure(
+        self,
+    ) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                _managed_issue(
+                    7,
+                    ["assignment-active", "needs-replan"],
+                    requirements=["REQ-AAA-00001"],
+                ),
+                _managed_issue(
+                    9, ["repair-assignment", "queued"], admission_marker=True
+                ),
+            ],
+            evidence_report=_complete_evidence_report({"REQ-AAA-00001": "failing"}),
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertIn(f"PATCH repos/{REPO_SLUG}/issues/7 ", log)
+        self.assertIn("state=closed", log)
+        self.assertIn(f"repos/{REPO_SLUG}/issues/7/labels -f labels[]=superseded", log)
 
 
 if __name__ == "__main__":
