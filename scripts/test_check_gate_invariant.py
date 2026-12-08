@@ -1270,6 +1270,20 @@ class CheckConfigTests(unittest.TestCase):
 
         self.assertEqual([], self.run_checker().diagnostics)
 
+    def test_checker_with_companion_hook_missing_id_reports_once(self) -> None:
+        """Report missing id on companion hook once without companion-id mismatch."""
+        companion_missing_id = (
+            "      - entry: python3 scripts/test_check_widget.py\n"
+            "        language: system\n"
+        )
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, companion_missing_id))
+        self.write_widget_scripts(STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn('must set an "id"', diagnostics[0])
+
     def test_hook_files_pattern_must_cover_globbed_scripts(self) -> None:
         """Reject a files regex that misses a script the entry globs."""
         self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
