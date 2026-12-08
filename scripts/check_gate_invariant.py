@@ -27,12 +27,16 @@ Rules (ADR-0005):
   and the resolved script path stays inside ``scripts/``. Every import
   in the entry script, at any nesting depth, must be a standard-library
   module or resolve to a repository file. Imports resolve the way
-  Python resolves them: a bare import searches only the base of the
-  file being scanned -- the entry script's directory for the entry
-  script, and the directory its package was imported from for a
-  reached module -- with no implicit ``scripts/`` fallback;
-  ``scripts.``-prefixed imports resolve from the repository root; a
-  package ``__init__.py`` wins over a same-named module file;
+  Python resolves them: a bare import searches the base of the file
+  being scanned -- the entry script's directory for the entry script,
+  and the directory its package was imported from for a reached
+  module -- falling back to the entry script's own directory when
+  that base does not resolve it, because the interpreter sets
+  ``sys.path[0]`` once, to the entry script's directory, for the life
+  of the process, so a reached module's bare import can still resolve
+  there the way it would at runtime; no other implicit fallback
+  applies. ``scripts.``-prefixed imports resolve from the repository
+  root; a package ``__init__.py`` wins over a same-named module file;
   namespace directories are allowed along a path whose leaf module
   file exists; a ``from`` import of a name that the package
   initializer binds is an attribute, not a submodule; and relative
@@ -40,15 +44,20 @@ Rules (ADR-0005):
   file, then load with the same package-initializer, name, and
   namespace-package handling as an absolute ``from`` import, failing
   closed when they go above the top-level package or resolve to no
-  file. Repository files are inspected transitively for
-  the imports that execute at import time: class bodies count.
-  Function and method bodies are not scanned, because they do not
-  execute at import time (``scripts/lint.py`` imports PyYAML inside
-  ``_load_config``). A ``try`` handler does not excuse a third-party
-  import: a handler that only swallows ``ImportError``,
+  file. Repository files are inspected transitively for every
+  import, at any nesting depth, the same way the entry script is:
+  class, function, and method bodies all count, because a deferred
+  import is not invisible to the gate merely because it runs later
+  than module import time. A ``try`` handler does not excuse a
+  third-party import: a handler that only swallows ``ImportError``,
   ``Exception``, or every exception (a bare ``except``) is not a
   working fallback, so a guarded import is a violation like any
-  other (ADR-0005 item 1).
+  other (ADR-0005 item 1). A non-standard-library, non-repository
+  import inside a reached repository file is permitted only when the
+  file's path and the import's root module name are registered in
+  ``ALLOWED_DEFERRED_IMPORTS`` (``scripts/lint.py`` permits ``yaml``
+  for the deferred PyYAML import in ``_load_config``); any other such
+  import is a violation (ADR-0005 item 1).
 * Every ``scripts/check_NAME.py`` gate checker has a companion hook
   that runs ``scripts/test_check_NAME.py``, so its negative fixtures
   run in the rehearsal.
@@ -96,6 +105,7 @@ import posixpath
 import re
 import shlex
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -153,6 +163,25 @@ HELPER_CONSUMERS: dict[str, frozenset[str]] = {
             "scripts/check_markdown_atx_headings.py",
         }
     ),
+}
+# ADR-0005 item 1 amendment (issue #854): a reached repository file's
+# import is scanned at every nesting depth, including function and
+# method bodies, so a deferred (function- or method-scope) import is
+# no longer invisible to the scan the way a module-scope-only scan
+# would miss it. Each entry names one reached file's repository-
+# relative path and the non-standard-library module names it is
+# vetted to import: either lazily, in a function or method body
+# (``scripts/lint.py``'s ``_load_config``), or unconditionally, when a
+# hook reaches the file only through another module's deferred import
+# of it (``scripts/check_gate_invariant.py`` imports PyYAML at module
+# scope, but a ``language: system`` hook reaches it only through
+# ``scripts/rehearse_gate.py``'s deferred
+# ``check_gate_invariant_preflight`` import, never by calling
+# ``check_gate_invariant.main`` itself). Keep this allowlist small;
+# document additions in the ADR-0005 amendment.
+ALLOWED_DEFERRED_IMPORTS: dict[str, set[str]] = {
+    "scripts/lint.py": {"yaml"},
+    "scripts/check_gate_invariant.py": {"yaml"},
 }
 
 
@@ -536,6 +565,44 @@ def _scan_imports(
             _scan_from_import(node, chain, state)
 
 
+def _is_allowed_deferred_import(root: str, chain: tuple[ScanFrame, ...]) -> bool:
+    """Return True when *root* is a vetted deferred import of the current file.
+
+    The current file is the last frame of *chain*: the file whose
+    import statement is being resolved. ``ALLOWED_DEFERRED_IMPORTS``
+    names, per file, the non-standard-library module names that file
+    is vetted to import lazily (ADR-0005 item 1 amendment, issue
+    #854): since a reached file's function and method bodies are
+    scanned the same way its module scope is, an unregistered
+    deferred import is a violation like any other.
+    """
+    return root in ALLOWED_DEFERRED_IMPORTS.get(chain[-1].file, set())
+
+
+def _resolve_bare_import(
+    resolve: Callable[[str], list[str]],
+    base: str,
+    chain: tuple[ScanFrame, ...],
+) -> tuple[list[str], str]:
+    """Return the files *resolve* finds for *base*, with the base used.
+
+    *resolve* resolves a bare module name against one base directory.
+    When *base* (the current file's own base, the last frame of
+    *chain*) finds nothing, retry against the entry script's base (the
+    first frame of *chain*): the interpreter sets ``sys.path[0]`` once,
+    to the entry script's own directory, for the life of the process,
+    so a reached file's bare import can still resolve there the way it
+    would at runtime, even when the file's own base (computed from how
+    an importer reached it) does not satisfy it.
+    """
+    files = resolve(base)
+    entry_base = chain[0].base
+    if files or base == entry_base:
+        return files, base
+    entry_files = resolve(entry_base)
+    return (entry_files, entry_base) if entry_files else (files, base)
+
+
 def _scan_dotted_import(
     dotted: str,
     chain: tuple[ScanFrame, ...],
@@ -543,22 +610,30 @@ def _scan_dotted_import(
 ) -> None:
     """Inspect one dotted module name of an ``import`` statement.
 
-    A bare name searches only the base of the file being scanned (the
-    last frame of *chain*): Python searches ``sys.path``, never a
+    A bare name searches the base of the file being scanned (the last
+    frame of *chain*), falling back to the entry script's base
+    (``_resolve_bare_import``): Python searches ``sys.path``, never a
     sibling directory. ``scripts.``-prefixed names resolve from the
     repository root. A name that resolves nowhere and whose root is
-    not standard library is a third-party import.
+    not standard library is a third-party import, unless the
+    importing file is vetted for it (``ALLOWED_DEFERRED_IMPORTS``).
     """
     if dotted == "scripts" or dotted.startswith("scripts."):
         files = _module_files_in_base("", dotted, state.repo_root)
         _scan_file_list(files, "", chain, state)
         return
     root = dotted.split(".")[0]
-    files = _module_files_in_base(chain[-1].base, dotted, state.repo_root)
+    files, base = _resolve_bare_import(
+        lambda base: _module_files_in_base(base, dotted, state.repo_root),
+        chain[-1].base,
+        chain,
+    )
     if files:
-        _scan_file_list(files, chain[-1].base, chain, state)
+        _scan_file_list(files, base, chain, state)
         return
-    if root not in sys.stdlib_module_names:
+    if root not in sys.stdlib_module_names and not _is_allowed_deferred_import(
+        root, chain
+    ):
         problem = _third_party_detail(root)
         state.diagnostics.append(_import_diagnostic(chain, problem, THIRD_PARTY_FIX))
 
@@ -574,12 +649,21 @@ def _scan_from_import(
         return
     module = node.module or ""
     root = module.split(".")[0]
-    base = "" if root == "scripts" else chain[-1].base
-    files = _from_import_files(node, module, base, state.repo_root)
+    if root == "scripts":
+        base = ""
+        files = _from_import_files(node, module, base, state.repo_root)
+    else:
+        files, base = _resolve_bare_import(
+            lambda base: _from_import_files(node, module, base, state.repo_root),
+            chain[-1].base,
+            chain,
+        )
     if files:
         _scan_file_list(files, base, chain, state)
         return
-    if root not in sys.stdlib_module_names:
+    if root not in sys.stdlib_module_names and not _is_allowed_deferred_import(
+        root, chain
+    ):
         problem = _third_party_detail(root)
         state.diagnostics.append(_import_diagnostic(chain, problem, THIRD_PARTY_FIX))
 
@@ -741,7 +825,11 @@ def _scan_repository_file(
 
     An already-visited file is not parsed again, but it still extends
     the chain, so a submodule diagnostic names the package files that
-    import it.
+    import it. Every import in the file is scanned, at any nesting
+    depth, the same way the entry script is scanned (ADR-0005 item 1
+    amendment, issue #854): a deferred import inside a function or
+    method body is not invisible merely because it runs later than
+    module import time.
     """
     extended = (*chain, frame)
     if frame.file in state.visited:
@@ -749,7 +837,7 @@ def _scan_repository_file(
     state.visited.add(frame.file)
     tree = _parse_repository_module(frame.file, state.repo_root)
     if tree is not None:
-        _scan_imports(_module_scope_imports(tree), extended, state)
+        _scan_imports(_all_imports(tree), extended, state)
     return extended
 
 
@@ -915,43 +1003,27 @@ def _dedupe(files: list[str]) -> list[str]:
 
 def _all_imports(tree: ast.Module) -> list[ast.Import | ast.ImportFrom]:
     """Return every import in *tree*, at any nesting depth."""
-    collector = _ImportCollector(module_scope_only=False)
-    collector.visit(tree)
-    return collector.imports
-
-
-def _module_scope_imports(
-    tree: ast.Module,
-) -> list[ast.Import | ast.ImportFrom]:
-    """Return the imports that execute when the module is imported.
-
-    Module-level ``if``, ``try``, and loop blocks run at import time,
-    and so do class bodies, so their imports count. Function and async
-    function bodies (including methods) run only when called, so their
-    imports do not (``scripts/lint.py`` imports PyYAML inside
-    ``_load_config``).
-    """
-    collector = _ImportCollector(module_scope_only=True)
+    collector = _ImportCollector()
     collector.visit(tree)
     return collector.imports
 
 
 class _ImportCollector(ast.NodeVisitor):
-    """Collect each import node in a module.
+    """Collect each import node in a module, at any nesting depth.
 
-    When *module_scope_only* is set, imports inside function and async
-    function bodies are not collected: they run only when the function
-    is called, not at module import time. Class bodies are always
-    collected: they run when the class statement runs. ``try``
+    Module-level ``if``, ``try``, and loop blocks, class bodies, and
+    function and async function bodies (including methods) are all
+    descended into: a deferred import is not invisible merely because
+    it runs only when the function is called, rather than at module
+    import time (ADR-0005 item 1 amendment, issue #854). ``try``
     statement bodies, handlers, ``else`` bodies, and ``finally``
     bodies are collected like any other block: a handler that only
     swallows ``ImportError`` is not a working fallback, so it does not
     make an import optional.
     """
 
-    def __init__(self, module_scope_only: bool) -> None:
+    def __init__(self) -> None:
         self.imports: list[ast.Import | ast.ImportFrom] = []
-        self._module_scope_only = module_scope_only
 
     def visit_Import(self, node: ast.Import) -> None:
         """Record one ``import`` statement."""
@@ -960,13 +1032,6 @@ class _ImportCollector(ast.NodeVisitor):
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         """Record one ``from`` import statement."""
         self.imports.append(node)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        """Descend into the body only when every nested import counts."""
-        if not self._module_scope_only:
-            self.generic_visit(node)
-
-    visit_AsyncFunctionDef = visit_FunctionDef
 
 
 def _import_diagnostic(

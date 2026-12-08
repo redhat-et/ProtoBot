@@ -629,13 +629,136 @@ class CheckConfigTests(unittest.TestCase):
         self.assertIn("yaml", diagnostics[0])
         self.assertIn("scripts/helper.py", diagnostics[0])
 
-    def test_repository_module_function_nested_import_passes(self) -> None:
-        """Allow a function-nested import in a repository module."""
+    def test_repository_module_function_nested_import_fails(self) -> None:
+        """Reject an unallowlisted function-nested import in a repository module.
+
+        ADR-0005 item 1 amendment (issue #854): a reached module's
+        function and method bodies are scanned the same way its module
+        scope is, so a deferred third-party import is a violation like
+        any other unless the file is registered in
+        ``ALLOWED_DEFERRED_IMPORTS``.
+        """
         self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
         self.write_widget_scripts("import helper\n")
         self.write_script("scripts/helper.py", "def load():\n    import yaml\n")
 
-        self.assertEqual([], self.run_checker().diagnostics)
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("yaml", diagnostics[0])
+        self.assertIn("scripts/helper.py", diagnostics[0])
+
+    def test_repository_module_function_nested_import_allowlisted_passes(self) -> None:
+        """Allow a function-nested import registered in ALLOWED_DEFERRED_IMPORTS."""
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts("import helper\n")
+        self.write_script("scripts/helper.py", "def load():\n    import yaml\n")
+
+        with unittest.mock.patch.dict(
+            checker.ALLOWED_DEFERRED_IMPORTS,
+            {"scripts/helper.py": {"yaml"}},
+        ):
+            diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual([], diagnostics)
+
+    def test_repository_module_method_nested_import_fails(self) -> None:
+        """Reject an unallowlisted method-nested import in a repository module."""
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts("import helper\n")
+        self.write_script(
+            "scripts/helper.py",
+            "class Loader:\n    def load(self):\n        import yaml\n",
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("yaml", diagnostics[0])
+        self.assertIn("scripts/helper.py", diagnostics[0])
+
+    def test_reached_module_bare_sibling_import_falls_back_to_entry_base(self) -> None:
+        """Resolve a reached module's bare sibling import against the entry's base.
+
+        The interpreter sets ``sys.path[0]`` once, to the entry
+        script's own directory, for the life of the process: a module
+        reached through a ``scripts.``-prefixed import (base "") can
+        still resolve a bare import of a sibling script the way it
+        would at runtime, mirroring ``scripts/ci.py``'s
+        ``try: import git_base`` / ``except ImportError: from scripts
+        import git_base`` pattern (ADR-0005 item 1 amendment, issue
+        #854).
+        """
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts("from scripts import helper\n")
+        self.write_script(
+            "scripts/helper.py",
+            "try:\n    import sibling\nexcept ImportError:\n"
+            "    from scripts import sibling\n",
+        )
+        self.write_script("scripts/sibling.py", STDLIB_SCRIPT_SOURCE)
+
+        report = self.run_checker()
+
+        self.assertEqual([], report.diagnostics)
+
+    def test_reached_module_bare_import_without_entry_base_match_fails(self) -> None:
+        """Reject a reached module's bare import that no base resolves.
+
+        The entry-base fallback must not mask a genuine third-party
+        import: ``phantom`` resolves against neither the importing
+        file's own base nor the entry script's base.
+        """
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts("from scripts import helper\n")
+        self.write_script("scripts/helper.py", "import phantom\n")
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("phantom", diagnostics[0])
+        self.assertIn("scripts/helper.py", diagnostics[0])
+
+    def test_function_scoped_import_recurses_into_the_reached_module(self) -> None:
+        """A function-scoped import of a repository module still recurses into it.
+
+        Closing the function-scope loophole (ADR-0005 item 1 amendment,
+        issue #854) requires scanning the modules a deferred import
+        reaches, not only the deferred import statement itself:
+        otherwise a second hop, inside the reached module, could hide a
+        third-party import the same way the first hop did before this
+        fix.
+        """
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts("import helper\n")
+        self.write_script(
+            "scripts/helper.py",
+            "def run():\n    from scripts.deep import value\n    return value\n",
+        )
+        self.write_script("scripts/deep.py", "import yaml\n")
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("yaml", diagnostics[0])
+        self.assertIn("scripts/deep.py", diagnostics[0])
+
+    def test_function_scoped_import_recursion_allowlisted_passes(self) -> None:
+        """Allow the second hop's import when the reached module is allowlisted."""
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts("import helper\n")
+        self.write_script(
+            "scripts/helper.py",
+            "def run():\n    from scripts.deep import value\n    return value\n",
+        )
+        self.write_script("scripts/deep.py", "import yaml\n")
+
+        with unittest.mock.patch.dict(
+            checker.ALLOWED_DEFERRED_IMPORTS, {"scripts/deep.py": {"yaml"}}
+        ):
+            diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual([], diagnostics)
 
     def test_repository_module_guarded_import_fails(self) -> None:
         """Reject a guarded third-party import inside an imported module."""
