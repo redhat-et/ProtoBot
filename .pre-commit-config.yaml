@@ -447,6 +447,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(validate_coordinator_proposal|test_validate_coordinator_proposal)\.py$
+      - id: test-parse-managed-issue-scope
+        name: test-parse-managed-issue-scope
+        entry: python3 scripts/test_parse_managed_issue_scope.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(parse_managed_issue_scope|test_parse_managed_issue_scope|coordinator_mutations|validate_coordinator_proposal)\.py$
       - id: test-coordinator-mutations
         name: test-coordinator-mutations
         entry: python3 scripts/test_coordinator_mutations.py
