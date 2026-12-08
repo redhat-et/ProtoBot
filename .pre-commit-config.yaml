@@ -362,17 +362,18 @@ repos:
       # parity with scripts/check_adr_amendments.py's diagnostic
       # (issue #761). Offline per ADR-0005: reads file contents only,
       # no VCS ref. Any future diagnostic_source script added to
-      # GOVERNANCE_PHRASES must also be included in 'files' below;
+      # Every GovernancePhrase 'source' and 'diagnostic_source' must
+      # also be included in 'files' below;
       # test_check_agents_governance.py enforces this coverage.
       # always_run: true fails the hook closed on a staged deletion
-      # or rename of AGENTS.md, which 'files' alone would skip
-      # (issue #804).
+      # or rename of AGENTS.md or a phrase source, which 'files'
+      # alone would skip (issue #804).
       - id: agents-governance
         name: agents-governance
         entry: python3 scripts/check_agents_governance.py
         language: system
         pass_filenames: false
-        files: ^(AGENTS\.md|scripts/check_(agents_governance|adr_amendments)\.py)$
+        files: ^(AGENTS\.md|\.agents/skills/specification-hierarchy/SKILL\.md|scripts/check_(agents_governance|adr_amendments)\.py)$
         always_run: true
       - id: test-agents-governance
         name: test-agents-governance

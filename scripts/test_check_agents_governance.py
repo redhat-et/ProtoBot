@@ -16,7 +16,23 @@ if __package__:
 else:
     import check_agents_governance as checker
 
+# Only the one declared phrase whose ``source`` is AGENTS.md (the Rule
+# 4 grammatical referent) needs to live here; the other four declared
+# phrases moved to the specification-hierarchy skill (issue #840).
 _VALID_AGENTS_MD = """# AGENTS
+
+4. **Review agents must check for a linked issue or
+   justification.** When reviewing a PR creating or modifying a skill
+   file, verify the PR meets Rule 2's issue-or-justification requirement;
+   reject comments.
+"""
+
+# The four declared phrases whose ``source`` is the specification-hierarchy
+# skill (moved out of AGENTS.md by issue #840).
+_VALID_SPEC_HIERARCHY_SKILL = """---
+name: "specification-hierarchy"
+description: test fixture
+---
 
 5. **Preserve accepted and superseded architecture decision records.**
    Accepted and superseded records under `docs/decisions/` are
@@ -29,11 +45,6 @@ _VALID_AGENTS_MD = """# AGENTS
    prose describing that behavior.
 
 Keep interaction contract for the first local Drafting Table.
-
-4. **Review agents must check for a linked issue or
-   justification.** When reviewing a PR creating or modifying a skill
-   file, verify the PR meets Rule 2's issue-or-justification requirement;
-   reject comments.
 
 6. **Accepted risks require authorization; verification tables state
    executed methods only.** Flag an unauthorized risk or unverified
@@ -60,14 +71,19 @@ def _write_fixture_repo(
     tmp_path: Path,
     agents_md: str = _VALID_AGENTS_MD,
     adr_amendments: str = _VALID_ADR_AMENDMENTS,
+    spec_hierarchy_skill: str = _VALID_SPEC_HIERARCHY_SKILL,
 ) -> Path:
-    """Write a minimal repo tree with AGENTS.md and the ADR checker."""
+    """Write a minimal repo tree with AGENTS.md, the specification-hierarchy
+    skill, and the ADR checker."""
     (tmp_path / "AGENTS.md").write_text(agents_md, encoding="utf-8")
     scripts_dir = tmp_path / "scripts"
     scripts_dir.mkdir()
     (scripts_dir / "check_adr_amendments.py").write_text(
         adr_amendments, encoding="utf-8"
     )
+    skill_dir = tmp_path / ".agents" / "skills" / "specification-hierarchy"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(spec_hierarchy_skill, encoding="utf-8")
     return tmp_path
 
 
@@ -87,32 +103,6 @@ class MissingInAgentsMdTests(unittest.TestCase):
     def test_valid_file_has_no_missing_phrases(self) -> None:
         self.assertEqual([], checker.missing_in_agents_md(_VALID_AGENTS_MD))
 
-    def test_dropped_or_replaced_is_detected(self) -> None:
-        """Dropping 'or replaced' from Rule 5 is the issue #761 regression."""
-        corrupted = _VALID_AGENTS_MD.replace(
-            "never rewritten or replaced in place", "never rewritten in place"
-        )
-        missing = checker.missing_in_agents_md(corrupted)
-        self.assertEqual(1, len(missing))
-        self.assertEqual("rewritten or replaced in place", missing[0].phrase)
-
-    def test_dropped_every_is_detected(self) -> None:
-        corrupted = _VALID_AGENTS_MD.replace(
-            "search\n   every other governed", "search\n   other governed"
-        )
-        missing = checker.missing_in_agents_md(corrupted)
-        self.assertEqual(
-            ["search every other governed docs/ document"],
-            [p.phrase for p in missing],
-        )
-
-    def test_dropped_local_is_detected(self) -> None:
-        corrupted = _VALID_AGENTS_MD.replace(
-            "first local Drafting Table", "first Drafting Table"
-        )
-        missing = checker.missing_in_agents_md(corrupted)
-        self.assertEqual(["first local Drafting Table"], [p.phrase for p in missing])
-
     def test_dropped_rule_referent_is_detected(self) -> None:
         """Dropping 'the PR meets' from Rule 4 is the issue #761 regression."""
         corrupted = _VALID_AGENTS_MD.replace(
@@ -125,13 +115,51 @@ class MissingInAgentsMdTests(unittest.TestCase):
             [p.phrase for p in missing],
         )
 
+
+class MissingInSpecHierarchySkillTests(unittest.TestCase):
+    """Phrases whose ``source`` moved to the specification-hierarchy skill (issue #840)."""
+
+    def _missing(self, text: str) -> list[checker.GovernancePhrase]:
+        return checker.missing_phrases_in_text(
+            text, checker.phrases_for_source(checker.SPEC_HIERARCHY_SKILL_RELATIVE)
+        )
+
+    def test_valid_file_has_no_missing_phrases(self) -> None:
+        self.assertEqual([], self._missing(_VALID_SPEC_HIERARCHY_SKILL))
+
+    def test_dropped_or_replaced_is_detected(self) -> None:
+        """Dropping 'or replaced' from Rule 5 is the issue #761 regression."""
+        corrupted = _VALID_SPEC_HIERARCHY_SKILL.replace(
+            "never rewritten or replaced in place", "never rewritten in place"
+        )
+        missing = self._missing(corrupted)
+        self.assertEqual(1, len(missing))
+        self.assertEqual("rewritten or replaced in place", missing[0].phrase)
+
+    def test_dropped_every_is_detected(self) -> None:
+        corrupted = _VALID_SPEC_HIERARCHY_SKILL.replace(
+            "search\n   every other governed", "search\n   other governed"
+        )
+        missing = self._missing(corrupted)
+        self.assertEqual(
+            ["search every other governed docs/ document"],
+            [p.phrase for p in missing],
+        )
+
+    def test_dropped_local_is_detected(self) -> None:
+        corrupted = _VALID_SPEC_HIERARCHY_SKILL.replace(
+            "first local Drafting Table", "first Drafting Table"
+        )
+        missing = self._missing(corrupted)
+        self.assertEqual(["first local Drafting Table"], [p.phrase for p in missing])
+
     def test_dropped_executed_methods_only_is_detected(self) -> None:
         """Dropping 'executed methods only' from Rule 6 is issue #827."""
-        corrupted = _VALID_AGENTS_MD.replace(
+        corrupted = _VALID_SPEC_HIERARCHY_SKILL.replace(
             "verification tables state\n   executed methods only",
             "verification tables state\n   validated results",
         )
-        missing = checker.missing_in_agents_md(corrupted)
+        missing = self._missing(corrupted)
         self.assertEqual(["executed methods only"], [p.phrase for p in missing])
 
 
@@ -371,6 +399,18 @@ class PreCommitConfigTests(unittest.TestCase):
         assert unregistered.diagnostic_source is not None
         self.assertIsNone(pattern.search(unregistered.diagnostic_source.as_posix()))
 
+    def test_agents_governance_hook_covers_all_phrase_sources(self) -> None:
+        """The agents-governance hook files regex must cover every declared phrase source."""
+        pattern = self._get_hook_files_pattern()
+        for phrase in checker.GOVERNANCE_PHRASES:
+            source_posix = phrase.source.as_posix()
+            self.assertIsNotNone(
+                pattern.search(source_posix),
+                f"GOVERNANCE_PHRASES source '{source_posix}' is not matched by "
+                f".pre-commit-config.yaml's agents-governance files pattern: "
+                f"{pattern.pattern}",
+            )
+
     def test_agents_governance_hook_has_always_run(self) -> None:
         """The agents-governance hook must set always_run: true.
 
@@ -405,11 +445,11 @@ class CheckTests(unittest.TestCase):
         self.assertIn("Validated 5", stdout.getvalue())
 
     def test_missing_phrase_fails_with_actionable_diagnostic(self) -> None:
-        corrupted = _VALID_AGENTS_MD.replace(
+        corrupted = _VALID_SPEC_HIERARCHY_SKILL.replace(
             "never rewritten or replaced in place", "never rewritten in place"
         )
         with tempfile.TemporaryDirectory() as tmp:
-            repo_root = _write_fixture_repo(Path(tmp), agents_md=corrupted)
+            repo_root = _write_fixture_repo(Path(tmp), spec_hierarchy_skill=corrupted)
             stderr = io.StringIO()
             with contextlib.redirect_stderr(stderr):
                 result = checker.check(repo_root=repo_root)
