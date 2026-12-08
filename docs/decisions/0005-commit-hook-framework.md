@@ -1630,3 +1630,73 @@ Affected files are `scripts/check_gate_invariant.py`,
 under `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
 describes the gate invariant's import scanner. Therefore, no
 architecture document changes accompany this amendment.
+
+## Amendment (December 2026, #819)
+
+**[Amended December 2026, #819]**
+
+Issue #819 added `scripts/check_markdown_line_length.py`, an offline
+gate check for the MD013 (line-length) failure mode, and its companion
+test hook. PR #790 hard-wrapped `.fullsend/README.md` to 81 characters
+on line 220 and failed CI's `markdownlint-cli2` hook
+(`.github/pre-commit-ci.yaml`) five consecutive times over two hours
+before the fix landed, because the offline gate
+(`.pre-commit-config.yaml`) had no MD013 equivalent. This mirrors the
+`#801` amendment above for MD018: the check imports
+`scripts/markdown_fence.py`'s `fenced_code_mask`,
+`scripts/frontmatter.py`'s `split_frontmatter`, and the shared
+`scripts/markdown_scan.py` module's `find_repo_markdown_files` and
+`relative_posix_path` (extracted from a duplicated copy in each Markdown
+checker so the unreachable symlink-cycle guard does not propagate)
+inside function bodies rather than at module scope, so
+`scripts/check_gate_invariant.py`'s `HELPER_CONSUMERS` gains
+`scripts/check_markdown_atx_headings.py` and
+`scripts/check_markdown_line_length.py` as declared consumers of
+`scripts/markdown_scan.py`, `scripts/check_markdown_line_length.py` as a
+declared consumer of both `scripts/markdown_fence.py` (alongside
+`scripts/check_validator_spec_parity.py` and
+`scripts/check_markdown_atx_headings.py`) and `scripts/frontmatter.py`.
+The test hooks' `files:` patterns name `markdown_scan.py` alongside the
+checks and their test modules, and a `test-markdown-scan` hook runs the
+shared helper's tests.
+
+The check approximates markdownlint's MD013 with the default 80-column
+limit and `stern: true` (a long line is allowed only when it contains
+no spaces), `code_blocks: false` (fenced code blocks and indented code
+blocks that do not interrupt a paragraph), and `tables: false` (GFM
+pipe tables: a header row followed by a delimiter row with the same
+number of cells, and the body rows until a blank line or another
+block-level element starts; a lone `| ... |` line is not exempt). It
+also excludes a leading YAML frontmatter block (matching
+markdownlint's default frontmatter handling), a line that is exactly
+one single-line CommonMark link reference definition (a label, a colon,
+a destination, an optional title, and nothing else), a line consisting
+solely of a Markdown link, image, or autolink (including a bare
+`https?://` or `www.` URL, optionally emphasis-wrapped as
+`**[text](url)**`), and a line whose content matches markdownlint's
+`notWrappableRe` (`^(?:[#>\s]*\s)?\S*$`; only `#`, `>`, and
+whitespace may precede the final run of non-whitespace, so a long
+token after a list marker is not exempt). The 80-column limit is hard-coded to
+markdownlint's default and is not read from the configuration; the
+remaining differences from markdownlint are documented in the module
+docstring. Probing this check and `markdownlint-cli2` against the same
+fixtures (lone and real table rows, valid and invalid reference
+definitions, indented code, headings with unbreakable tokens, and
+table termination at blank lines and block starts) shows the same
+MD013 result for each probed case.
+
+The check itself does not change the rules of this record. It is an
+offline, standard-library-only approximation of markdownlint's MD013
+line-length rule; `markdownlint-cli2` remains in
+`.github/pre-commit-ci.yaml` under this ADR.
+
+Affected files are `scripts/check_gate_invariant.py`,
+`scripts/check_markdown_line_length.py`,
+`scripts/test_check_markdown_line_length.py`,
+`scripts/check_markdown_atx_headings.py`,
+`scripts/test_check_markdown_atx_headings.py`,
+`scripts/markdown_scan.py`, `scripts/test_markdown_scan.py`,
+`.pre-commit-config.yaml`, and this record. No document under
+`docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
+describes the gate invariant's hook triggers. Therefore, no
+architecture document changes accompany this amendment.

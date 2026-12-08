@@ -160,8 +160,16 @@ HELPER_CONSUMERS: dict[str, frozenset[str]] = {
         {
             "scripts/check_validator_spec_parity.py",
             "scripts/check_markdown_atx_headings.py",
+            "scripts/check_markdown_line_length.py",
         }
     ),
+    "scripts/markdown_scan.py": frozenset(
+        {
+            "scripts/check_markdown_atx_headings.py",
+            "scripts/check_markdown_line_length.py",
+        }
+    ),
+    "scripts/frontmatter.py": frozenset({"scripts/check_markdown_line_length.py"}),
 }
 # ADR-0005 item 1 amendment (issue #854): a reached repository file's import is
 # scanned at every nesting depth, including function and method bodies, so a

@@ -288,55 +288,6 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(1, exit_code)
             self.assertIn("docs/sub/bad.md:1:", captured_err.getvalue())
 
-    def test_relative_posix_path_resolves_relative_to_repo_root_from_subdirectory(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_repo = Path(tmp)
-            subdir = tmp_repo / "subdir"
-            subdir.mkdir()
-            orig_cwd = Path.cwd()
-            try:
-                os.chdir(subdir)
-                with mock.patch.object(checker, "REPO_ROOT", tmp_repo):
-                    self.assertEqual(
-                        "subdir/file.md",
-                        checker._relative_posix_path("file.md"),
-                    )
-            finally:
-                os.chdir(orig_cwd)
-
-    def test_find_repo_markdown_files_handles_symlink_cycle(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_repo = Path(tmp)
-            nested = tmp_repo / "nested"
-            nested.mkdir()
-            (nested / "doc.md").write_text("# Heading\n", encoding="utf-8")
-            try:
-                (nested / "loop").symlink_to(nested)
-            except (OSError, NotImplementedError):
-                self.skipTest("Symlinks not supported on this platform")
-            files = checker._find_repo_markdown_files(tmp_repo)
-            self.assertEqual([nested / "doc.md"], files)
-
-    def test_find_repo_markdown_files_skips_symlinked_directories(self) -> None:
-        with (
-            tempfile.TemporaryDirectory() as tmp1,
-            tempfile.TemporaryDirectory() as tmp2,
-        ):
-            tmp_repo = Path(tmp1)
-            outside = Path(tmp2)
-            (outside / "external.md").write_text("# External\n", encoding="utf-8")
-            nested = tmp_repo / "nested"
-            nested.mkdir()
-            (nested / "local.md").write_text("# Local\n", encoding="utf-8")
-            try:
-                (nested / "link_dir").symlink_to(outside, target_is_directory=True)
-            except (OSError, NotImplementedError):
-                self.skipTest("Symlinks not supported on this platform")
-            files = checker._find_repo_markdown_files(tmp_repo)
-            self.assertEqual([nested / "local.md"], files)
-
 
 class MainTests(unittest.TestCase):
     def test_help_exits_zero(self) -> None:
