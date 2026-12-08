@@ -112,7 +112,7 @@ the checker rejects only this named three-directory set
 - **Command:** `python3 scripts/check_harness_integrity.py`
 - **Pre-commit hook:** `harness-integrity` in
   [.pre-commit-config.yaml](../../../.pre-commit-config.yaml), matching
-  `^(\.fullsend/(agents/[^/]+\.md|config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/pre-fix-branch-sync\.sh)|validator/internal/taxonomy/taxonomy\.go)$`.
+  `^(\.fullsend/(agents/[^/]+\.md|config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/(pre-fix-branch-sync|pre-coordinator-guard)\.sh)|validator/internal/taxonomy/taxonomy\.go)$`.
 - **Diagnostic shapes:**
   - `missing required REVIEW_PROTECTED_PATHS`
   - `missing required REVIEW_PROTECTED_PATHS in env.<context>`
