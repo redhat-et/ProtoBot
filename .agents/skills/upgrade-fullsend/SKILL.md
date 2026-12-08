@@ -35,6 +35,13 @@ changes:
   resolved from the matching `fullsend-ai/fullsend` tag, including
   `fullsend.yaml` and `prioritize.yml` (which references
   `reusable-prioritize.yml`).
+- Fullsend reusable-workflow commit/tag references in Markdown files under
+  `docs/` — workflow-file blob permalinks (under `/.github/workflows/`) and
+  backtick-SHA-plus-`(vX.Y.Z)` pairs, as in `docs/architecture/ProtoBotV2.md`
+  Appendix C — to the same resolved values as the workflow pins above.
+  Repositories without these references are unaffected. Non-workflow source
+  permalinks (such as `/internal/...` with line-range anchors) are excluded
+  from automatic rewriting to prevent stale line anchors and require manual audit.
 - `.fullsend/lock.yaml`, by running `fullsend lock --all --update` after the
   pin files are written.
 
@@ -164,54 +171,55 @@ timing.
 
 ## Step 4: Apply approved repository settings
 
-Apply only individually approved setting rows for the same explicit target.
-Use the [settings application and readback
-procedure](references/github-setup.md#applying-approved-settings).
-Keep secret values out of chat, command arguments, logs, and committed files;
-use an approved private file outside the worktree or an interactive local
-prompt. Never bulk-import or delete settings solely because workflow
-references changed. Verify variables by value and secrets by presence/update
-metadata only. Stop on a failed write rather than taking an unapproved
-fallback.
+Apply only individually approved setting rows for the same explicit target
+per the [settings application and readback
+procedure](references/github-setup.md#applying-approved-settings). Keep secrets
+out of chat, arguments, logs, and committed files; use an approved private
+file or local prompt. Never bulk-import or delete settings solely because
+workflow references changed. Verify variables by value and secrets by
+presence/update metadata only. Stop on a failed write.
 
 ## Step 5: Update repository pins
 
-Run the pin updater using Step 3's paths (`--write` is required on every
-upgrade, and the default is a dry run):
+Run the updater using Step 3's paths (`--write` is required every
+upgrade; default is a dry run):
 
 ```bash
 python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT"
 ```
 
-Review the plan, then apply it:
+Review the plan, then apply:
 
 ```bash
 python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT" --write
 ```
 
-When `.fullsend` exists, `--write` also runs `fullsend lock --all --update` to
-re-pin inherited base scripts (issue #646). If `fullsend` is missing, times
-out, or fails, the updater exits `2` without rolling back written pin files.
+When `.fullsend` exists, `--write` also runs `fullsend lock --all --update`,
+re-pinning inherited base scripts (issue #646). If `fullsend` is missing, times
+out, or fails, the updater exits `2` without rolling back pin files.
 Fix `fullsend` and rerun, or pass `--lock-timeout <seconds>`,
-`--fullsend-bin`, or `--skip-lock-refresh` (valid only when no `base:`
+`--fullsend-bin`, or `--skip-lock-refresh` (only when no `base:`
 changed).
 
-Use `--check` in CI to report stale pins without writing:
+Use `--check` to flag stale pins without writing:
 
 ```bash
 python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT" --check
 ```
 
-Pass `--harness-file` or `--workflow-file` only for non-default paths. Default
-discovery confines files to `--root` and rejects symlink escapes. Invalid
-releases, read errors, and resolution failures exit `2` before writes. Writes
-replace each file atomically, not as a multi-file transaction.
+`docs/` Markdown pins resync too; `--check` covers them.
+
+Pass `--harness-file`, `--workflow-file`, or `--doc-file` only for
+non-default paths. Default discovery confines files to `--root` and rejects
+symlink escapes. Invalid releases, read errors, and resolution failures exit
+`2` before writes. Writes replace each file atomically, not as a multi-file
+transaction.
 
 Reusable-workflow pins match when both the 40-character SHA and release tag
-match. Quoted references retain their quotes with the tag comment outside the
+match. Quoted references retain quotes; the tag comment stays outside the
 scalar, preserving any separator or adding ` # `.
 
 The same `--write` run rewrites standalone harness `image:` digests and
@@ -227,11 +235,13 @@ harness file bytes.
 
 On ProtoBot, also compare `FULLSEND_PRE_COMMIT_VERSION` in
 `scripts/lint.py` with `PRECOMMIT_VERSION` in the target release's
-`images/sandbox/Containerfile`, and update `FULLSEND_PRE_COMMIT_VERSION` when
-they differ.
+`images/sandbox/Containerfile`; update it when they
+differ.
 
 ## Step 6: Verify and document the upgrade
 
 Read [the verification reference](references/verification.md) and run its
-release-specific config audit, inherited-value check, and applicable repository
-checks. Do not report the upgrade complete until every required check passes.
+checks: the release-specific config audit, inherited-value check, applicable
+repository checks, manual workflow parameter audit, and Step 5's `--check`
+(`--check` verifies commit and tag pins only; fix reported stale references
+via `--write`). Do not report the upgrade complete until every check passes.
