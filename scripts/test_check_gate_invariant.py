@@ -2145,6 +2145,43 @@ class GateInvariantMutationTests(unittest.TestCase):
             mutated_pattern_argument,
         )
 
+    def test_assert_test_fails_under_mutation_surfaces_runtime_error(self) -> None:
+        """Exceptions raised by mutated_impl must fail with unexpected runtime error."""
+        case = GateInvariantMutationTests()
+
+        def raising_impl(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("simulated mutation runtime failure")
+
+        with self.assertRaises(AssertionError) as cm:
+            case.assert_test_fails_under_mutation(
+                "test_glob_method_non_constant_case_sensitive_falls_back_to_case_sensitive",
+                "_glob_method_pattern_argument",
+                raising_impl,
+            )
+
+        self.assertIn(
+            "encountered an unexpected runtime error when "
+            "_glob_method_pattern_argument was mutated",
+            str(cm.exception),
+        )
+        self.assertIn("simulated mutation runtime failure", str(cm.exception))
+
+    def test_assert_test_fails_under_mutation_propagates_skip(self) -> None:
+        """Target tests that skip must propagate the skip via self.skipTest."""
+        case = GateInvariantMutationTests()
+
+        def skipping_impl(*_args: Any, **_kwargs: Any) -> Any:
+            raise unittest.SkipTest("simulated skip condition")
+
+        with self.assertRaises(unittest.SkipTest) as cm:
+            case.assert_test_fails_under_mutation(
+                "test_glob_method_non_constant_case_sensitive_falls_back_to_case_sensitive",
+                "_glob_method_pattern_argument",
+                skipping_impl,
+            )
+
+        self.assertIn("simulated skip condition", str(cm.exception))
+
 
 # ADR-0005 Rule 2 documents a ``HELPER_CONSUMERS`` (helper, consumer)
 # relationship through one of a handful of recurring phrasings; each
