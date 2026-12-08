@@ -108,101 +108,15 @@ modifying, or consolidating entries.
 ## Specification document hierarchy
 
 Every `docs/` Markdown file is a governed hierarchy member; prefix
-defines membership.
+defines membership. See the
+[specification-hierarchy skill](.agents/skills/specification-hierarchy/SKILL.md)
+for the document listing, the cross-document coverage and
+deployment/security/persistent-state verification rules, the ADR
+immutability rule and its accepted-to-superseded status transition,
+and the accepted-risk and verification-table governance rule.
 
-- `docs/vision.md` — Vision artifact (purpose, users, outcomes).
-- `docs/architecture.md` — Architecture artifact (external interfaces,
-  persistent state, environmental constraints).
-- `docs/architecture/overview.md` — guiding principles, EARS
-  format, workflow, and platform.
-- `docs/architecture/components.md` — component architecture,
-  interfaces, and cross-cutting concerns.
-- [`docs/architecture/git-integration.md`][git-integration-doc] — Git
-  integration.
-- [`docs/architecture/validation-rules.md`][validation-rules-doc] —
-  validation contract.
-- [`docs/architecture/drafting-table-wms.md`][drafting-table-wms-doc] —
-  WMS contract.
-- [`docs/architecture/jobsite-sandbox.md`][jobsite-sandbox-doc] —
-  Job Site sandbox contract.
-- `docs/architecture/user-interaction-flow.md` — phase details,
-  sequence diagrams, testing strategy.
-- `docs/architecture/drafting-table-ux.md` — stable interaction
-  contract for the first local Drafting Table.
-- [`docs/architecture/agent-harness/`][agent-harness-doc] —
-  Adapter Contract and bindings.
-- [`docs/architecture/related-work.md`][related-work-doc] —
-  related work.
-- [`docs/architecture/evaluation-corpus.md`][evaluation-corpus-doc] —
-  evaluation corpus contract.
-- `docs/architecture/open-questions.md` — unresolved design questions
-  across all areas.
-- `docs/decisions/` — architecture decision records.
-
-[git-integration-doc]: docs/architecture/git-integration.md
-[validation-rules-doc]: docs/architecture/validation-rules.md
 [agent-harness-doc]: docs/architecture/agent-harness/
 [ears-and-review-doc]: .agents/skills/eliciting-requirements/references/ears-and-review.md
-[drafting-table-wms-doc]: docs/architecture/drafting-table-wms.md
-[related-work-doc]: docs/architecture/related-work.md
-[evaluation-corpus-doc]: docs/architecture/evaluation-corpus.md
-[jobsite-sandbox-doc]: docs/architecture/jobsite-sandbox.md
-
-### Rules for creating or modifying specification documents
-
-For `docs/` documents:
-
-1. **Account for all components, interfaces, and constraints.**
-   Specification documents must account for every
-   component, interface, and constraint in
-   `docs/architecture/components.md` and
-   `docs/architecture/overview.md`, and address, not silently
-   omit, those relevant to their scope.
-
-2. **Verify deployment topology, security posture, and
-   persistent state coverage.** Cross-check
-   `docs/architecture/overview.md` and `docs/architecture.md`:
-   deployment topology (single-player, multi-player, web),
-   security posture (credential isolation, sandbox
-   constraints), and persistent state (all Architecture stores)
-   where relevant.
-
-3. **Review agents must check cross-document coverage.** When
-   reviewing a specification-document PR, verify the document
-   accounts for components, interfaces, and constraints from
-   `components.md` and `overview.md`. Findings must include coverage
-   gaps, not only formatting and cross-reference matching. Do not raise
-   hierarchy-membership findings for unlisted `docs/` files.
-   Beyond link freshness and heading alignment:
-   register new capabilities where `components.md` enumerates
-   them, avoid conflicting with `overview.md` or
-   `components.md` principles (e.g., harness-agnostic
-   Toolkit principle), and match defined ProtoBot
-   keywords and relationship terms; an undeclared alias for a
-   defined keyword is a defect.
-
-4. **Review agents must check for staleness introduced
-   elsewhere.** When a PR changes a contract, lifecycle, or
-   behavior description in a specification document, search every other
-   governed `docs/` document for prose describing that behavior
-   and flag any not updated to match.
-
-5. **Preserve accepted and superseded architecture decision records.**
-   Accepted and superseded records under `docs/decisions/` are
-   immutable: never rewritten or replaced in place, deleted, or
-   renamed, even after supersession or component retirement. To amend a
-   record, append a dated amendment block citing the change,
-   rationale, and updated architecture documents. The only authorized
-   transition is a dated accepted-to-superseded status-line change per
-   the [supersession
-   skill](.agents/skills/adr-supersession/SKILL.md). Review agents must
-   verify no in-place rewrite or replacement, deletion, or rename, and
-   amendments and transitions match it.
-
-6. **Accepted risks require authorization; verification tables state
-   executed methods only.** Flag an unauthorized risk or unverified
-   live-validation claim as a blocking governance violation; see
-   [adr-risk-governance skill](.agents/skills/adr-risk-governance/SKILL.md).
 
 ## Agent skills
 

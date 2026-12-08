@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
-"""Fail if AGENTS.md drops a declared governance invariant phrase.
+"""Fail if a declared governance invariant phrase drops from its source file.
 
 Used as the ``agents-governance`` local pre-commit hook (and via
-``scripts/lint.py``). Issue #761 is a regression of issue #545: a
+``scripts/lint.py``). Each declared phrase names the repo-relative
+file it must appear in (``source``, defaulting to ``AGENTS.md``); issue
+#840 moved the specification-document hierarchy listing and rules out
+of ``AGENTS.md`` into
+``.agents/skills/specification-hierarchy/SKILL.md`` to relieve
+chronic context-budget ceiling thrashing, and the four governance
+phrases that moved with that text now declare
+``.agents/skills/specification-hierarchy/SKILL.md`` as their
+``source`` so this check keeps verifying them in their new home
+instead of in ``AGENTS.md``. Issue #761 is a regression of issue #545: a
 context-budget prose consolidation under ``AGENTS.md``'s token ceiling
 dropped four governance clauses (an ADR-immutability word, an
 exhaustive-search qualifier, a deployment-topology word, and a
@@ -11,7 +20,7 @@ grammatical referent) while satisfying every existing check, because
 token count, not the wording inside it. This script adds the missing
 deterministic layer: a declared tuple of short invariant phrases that
 must stay verbatim (after Markdown rewrap and inline-code-backtick
-normalization) in ``AGENTS.md``.
+normalization) in their declared ``source`` file.
 
 ``GOVERNANCE_PHRASES`` is declared data, not a frozen specification. A
 PR that deliberately changes the wording of a rule updates the
@@ -20,11 +29,15 @@ V1-only text such as "first local Drafting Table" against an
 authorized future rewrite (see the ``AGENTS.md`` Context Budget
 Rule 3 discussion in issue #761's triage).
 
-A phrase may also declare a ``diagnostic_source``: a repository script
+A phrase's ``source`` is the only file it is checked against; a phrase
+missing from every other file (including ``AGENTS.md``, when ``source``
+names a different file) is not itself a violation. A phrase may also
+declare a ``diagnostic_source``: a repository script
 whose string literals must independently contain the same phrase. This
 guards diagnostic parity in both directions -- the phrase disappearing
-from ``AGENTS.md``, or the named script's diagnostic message drifting
-away from the wording ``AGENTS.md`` promises. The source is parsed
+from its declared ``source`` file, or the named script's diagnostic
+message drifting away from the wording that ``source`` file promises.
+The source is parsed
 with the ``ast`` module instead of a line-based search, because an
 implicitly concatenated string literal (an f-string followed by a
 plain string, as in ``check_adr_amendments.py``'s mutation diagnostic)
@@ -35,7 +48,7 @@ This check reads only working-tree file contents. Per ADR-0005
 (``docs/decisions/0005-commit-hook-framework.md``), the gate
 configuration holds only hooks that run with no VCS access, so this
 script takes no git ref and inspects no diff; it is a presence check
-against ``AGENTS.md`` and the declared sources as they stand.
+against each phrase's declared ``source`` file as it stands.
 """
 
 from __future__ import annotations
@@ -49,11 +62,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AGENTS_MD_RELATIVE = Path("AGENTS.md")
+SPEC_HIERARCHY_SKILL_RELATIVE = Path(".agents/skills/specification-hierarchy/SKILL.md")
 
 
 @dataclass(frozen=True)
 class GovernancePhrase:
-    """One AGENTS.md governance phrase a consolidation must not drop.
+    """One governance phrase a consolidation must not drop.
 
     ``phrase`` is matched after ``_normalize`` collapses Markdown line
     wraps and strips inline-code backticks, so a deliberate rewrap or
@@ -66,13 +80,14 @@ class GovernancePhrase:
 
     phrase: str
     rationale: str
+    source: Path = AGENTS_MD_RELATIVE
     diagnostic_source: Path | None = None
 
 
 # Declared governance invariant phrases (issue #761). Keep this table
-# as plain data: an intentional rule change in AGENTS.md updates the
-# matching entry's `phrase` in the same PR instead of treating the
-# table as a permanent freeze. If adding an entry with a
+# as plain data: an intentional rule change in a phrase's declared
+# source updates the matching entry's `phrase` in the same PR instead
+# of treating the table as a permanent freeze. If adding an entry with a
 # `diagnostic_source`, also update the `agents-governance` hook's
 # `files` regex in `.pre-commit-config.yaml` (enforced by
 # `test_check_agents_governance.py`).
@@ -80,27 +95,30 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
     GovernancePhrase(
         phrase="rewritten or replaced in place",
         rationale=(
-            "ADR immutability (AGENTS.md Specification Document "
-            "Hierarchy, 'Preserve accepted and superseded architecture "
-            "decision records'); must match "
+            "ADR immutability (specification-hierarchy skill, "
+            "'Preserve accepted and superseded architecture decision "
+            "records'); must match "
             "scripts/check_adr_amendments.py's mutation diagnostic"
         ),
+        source=SPEC_HIERARCHY_SKILL_RELATIVE,
         diagnostic_source=Path("scripts") / "check_adr_amendments.py",
     ),
     GovernancePhrase(
         phrase="search every other governed docs/ document",
         rationale=(
-            "Exhaustive cross-document staleness search (AGENTS.md "
-            "Specification Document Hierarchy, 'Review agents must "
+            "Exhaustive cross-document staleness search "
+            "(specification-hierarchy skill, 'Review agents must "
             "check for staleness introduced elsewhere')"
         ),
+        source=SPEC_HIERARCHY_SKILL_RELATIVE,
     ),
     GovernancePhrase(
         phrase="first local Drafting Table",
         rationale=(
             "Drafting Table UX deployment-topology contract "
-            "(AGENTS.md Specification Document Hierarchy)"
+            "(specification-hierarchy skill)"
         ),
+        source=SPEC_HIERARCHY_SKILL_RELATIVE,
     ),
     GovernancePhrase(
         phrase="verify the PR meets Rule 2's issue-or-justification requirement",
@@ -113,10 +131,11 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
     GovernancePhrase(
         phrase="executed methods only",
         rationale=(
-            "Verification table accuracy (AGENTS.md Specification "
-            "Document Hierarchy, 'Accepted risks require authorization; "
+            "Verification table accuracy (specification-hierarchy "
+            "skill, 'Accepted risks require authorization; "
             "verification tables state executed methods only')"
         ),
+        source=SPEC_HIERARCHY_SKILL_RELATIVE,
     ),
 )
 
@@ -136,14 +155,38 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text.replace("`", "")).strip()
 
 
-def missing_in_agents_md(agents_text: str) -> list[GovernancePhrase]:
-    """Return the declared phrases absent from *agents_text*."""
-    normalized = _normalize(agents_text)
+def phrases_for_source(
+    source: Path, phrases: tuple[GovernancePhrase, ...] = GOVERNANCE_PHRASES
+) -> tuple[GovernancePhrase, ...]:
+    """Return the declared *phrases* whose ``source`` is *source*."""
+    return tuple(
+        governance_phrase
+        for governance_phrase in phrases
+        if governance_phrase.source == source
+    )
+
+
+def missing_phrases_in_text(
+    text: str, phrases: tuple[GovernancePhrase, ...]
+) -> list[GovernancePhrase]:
+    """Return the declared *phrases* absent from *text*."""
+    normalized = _normalize(text)
     return [
         governance_phrase
-        for governance_phrase in GOVERNANCE_PHRASES
+        for governance_phrase in phrases
         if _normalize(governance_phrase.phrase) not in normalized
     ]
+
+
+def missing_in_agents_md(agents_text: str) -> list[GovernancePhrase]:
+    """Return the declared AGENTS.md-sourced phrases absent from *agents_text*.
+
+    Only phrases whose declared ``source`` is ``AGENTS.md`` are checked; a
+    phrase whose ``source`` names a different file (e.g. the
+    specification-hierarchy skill) is never "missing" from AGENTS.md text
+    because it was never declared to live there.
+    """
+    return missing_phrases_in_text(agents_text, phrases_for_source(AGENTS_MD_RELATIVE))
 
 
 def _docstring_constant_ids(tree: ast.AST) -> set[int]:
@@ -236,32 +279,44 @@ def diagnostic_drift_errors(
                 f"{relative_source.as_posix()} no longer emits a string "
                 f'literal containing "{governance_phrase.phrase}"; update '
                 "GOVERNANCE_PHRASES in scripts/check_agents_governance.py "
-                "and AGENTS.md together"
+                f"and {governance_phrase.source.as_posix()} together"
             )
     return errors
 
 
-def missing_phrase_errors(agents_text: str, agents_md_rel: str) -> list[str]:
-    """Return one diagnostic for each declared phrase missing from AGENTS.md."""
-    return [
-        "ERROR: AGENTS.md governance invariant phrase missing: "
-        f'"{governance_phrase.phrase}" ({governance_phrase.rationale}) is '
-        f"no longer present in {agents_md_rel}"
-        for governance_phrase in missing_in_agents_md(agents_text)
-    ]
+def missing_phrase_errors(
+    repo_root: Path,
+    phrases: tuple[GovernancePhrase, ...] = GOVERNANCE_PHRASES,
+) -> list[str]:
+    """Return one diagnostic for each declared phrase missing from its source."""
+    sources: list[Path] = []
+    for governance_phrase in phrases:
+        if governance_phrase.source not in sources:
+            sources.append(governance_phrase.source)
+
+    errors: list[str] = []
+    for source in sources:
+        source_path = repo_root / source
+        source_rel = source.as_posix()
+        try:
+            source_text = source_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            errors.append(f"ERROR: cannot read {source_path}: {exc}")
+            continue
+        for governance_phrase in missing_phrases_in_text(
+            source_text, phrases_for_source(source, phrases=phrases)
+        ):
+            errors.append(
+                "ERROR: governance invariant phrase missing: "
+                f'"{governance_phrase.phrase}" ({governance_phrase.rationale}) is '
+                f"no longer present in {source_rel}"
+            )
+    return errors
 
 
 def check(repo_root: Path = REPO_ROOT) -> int:
-    """Return 0 when AGENTS.md retains every declared governance phrase."""
-    agents_md_path = repo_root / AGENTS_MD_RELATIVE
-    try:
-        agents_text = agents_md_path.read_text(encoding="utf-8")
-    except OSError as exc:
-        print(f"ERROR: cannot read {agents_md_path}: {exc}", file=sys.stderr)
-        return 1
-
-    agents_md_rel = AGENTS_MD_RELATIVE.as_posix()
-    errors = missing_phrase_errors(agents_text, agents_md_rel)
+    """Return 0 when every governance source file retains its declared phrases."""
+    errors = missing_phrase_errors(repo_root)
     errors.extend(diagnostic_drift_errors(repo_root))
 
     if errors:
@@ -269,15 +324,21 @@ def check(repo_root: Path = REPO_ROOT) -> int:
             print(line, file=sys.stderr)
         return 1
 
+    sources_rel = sorted(
+        {
+            governance_phrase.source.as_posix()
+            for governance_phrase in GOVERNANCE_PHRASES
+        }
+    )
     print(
         f"Validated {len(GOVERNANCE_PHRASES)} governance invariant phrase(s) "
-        f"in {agents_md_rel}."
+        f"across {len(sources_rel)} file(s): {', '.join(sources_rel)}."
     )
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse CLI arguments and check AGENTS.md governance invariants."""
+    """Parse CLI arguments and check the declared governance invariants."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "files",

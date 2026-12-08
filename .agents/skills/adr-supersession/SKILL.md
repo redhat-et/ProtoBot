@@ -11,18 +11,19 @@ description: >
 
 # ADR Supersession Format
 
-`AGENTS.md` Rule 5 makes accepted and superseded architecture decision
-records immutable, with one authorized exception: a dated
-accepted-to-superseded status-line transition paired with an appended
-dated amendment block. The `adr-amendments` hook
-(`scripts/check_adr_amendments.py`) enforces this exact format; it runs
-in `.github/pre-commit-ci.yaml` at merge time in CI, not as a local
-sandbox gate hook. A transition that does not match every part below
-is rejected as an unauthorized rewrite. Separately, every inserted
-range anywhere in an accepted or superseded ADR — not only within a
-supersession transition — must contain a dated amendment marker, and
-the marker must sit outside every hidden region, or the insertion is
-rejected; a reviewer must confirm the prose citation.
+The specification-hierarchy skill
+(`.agents/skills/specification-hierarchy/SKILL.md` Rule 5) makes
+accepted and superseded architecture decision records immutable, with
+one authorized exception: a dated accepted-to-superseded status-line
+transition paired with an appended dated amendment block. The
+`adr-amendments` hook (`scripts/check_adr_amendments.py`) enforces this
+exact format; it runs in `.github/pre-commit-ci.yaml` at merge time in
+CI, not as a local sandbox gate hook. A transition that does not match
+every part below is rejected as an unauthorized rewrite. Separately,
+every inserted range anywhere in an accepted or superseded ADR — not
+only within a supersession transition — must contain a dated amendment
+marker, and the marker must sit outside every hidden region, or the
+insertion is rejected; a reviewer must confirm the prose citation.
 
 ## Status-line transition
 
@@ -115,13 +116,15 @@ changes only this record.
 
 Ordinary free-text amendments to an ADR that is not being superseded
 (for example, the existing amendments in `docs/decisions/0001-*.md`)
-follow `AGENTS.md` Rule 5: every inserted range must contain a dated
-amendment marker (`**[Amended Month Year]**` or `**[Amended Month
-Year, #NNN]**`), and the marker must sit outside every hidden region,
-citing the change, its rationale, and updated architecture documents;
-an inserted range with no marker is rejected. Unlike the supersession
-marker above, the marker must begin the line; prose may follow it, and
-it may sit before trailing sections rather than only at the file's end.
+follow the specification-hierarchy skill
+(`.agents/skills/specification-hierarchy/SKILL.md` Rule 5): every
+inserted range must contain a dated amendment marker
+(`**[Amended Month Year]**` or `**[Amended Month Year, #NNN]**`), and
+the marker must sit outside every hidden region, citing the change,
+its rationale, and updated architecture documents; an inserted range
+with no marker is rejected. Unlike the supersession marker above, the
+marker must begin the line; prose may follow it, and it may sit before
+trailing sections rather than only at the file's end.
 
 A supersession transition is stricter: it accepts only the exact
 `**[Amended Month Year]**` line, with nothing else on it, as a

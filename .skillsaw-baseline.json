@@ -1,13 +1,13 @@
 {
   "version": "1",
   "generated_by": "skillsaw 0.23.0",
-  "generated_at": "2026-12-01T15:19:14.338523+00:00",
+  "generated_at": "2026-12-08T15:19:40.053351+00:00",
   "violations": [
     {
       "fingerprint": "d0aa041aff2100fd",
       "rule_id": "content-inconsistent-terminology",
       "file_path": ".agents/skills/pull-request/SKILL.md",
-      "line": 10,
+      "line": 16,
       "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
       "severity": "info"
     },
@@ -15,7 +15,7 @@
       "fingerprint": "fd3002e0167af00e",
       "rule_id": "content-inconsistent-terminology",
       "file_path": ".agents/skills/rebase-pr/SKILL.md",
-      "line": 12,
+      "line": 19,
       "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
       "severity": "info"
     },
@@ -23,7 +23,7 @@
       "fingerprint": "303855f76d27a69c",
       "rule_id": "content-inconsistent-terminology",
       "file_path": "AGENTS.md",
-      "line": 12,
+      "line": 16,
       "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
       "severity": "info"
     },
@@ -47,24 +47,16 @@
       "fingerprint": "c82a952c176f718c",
       "rule_id": "content-negative-only",
       "file_path": "docs/architecture.md",
-      "line": 1318,
+      "line": 1324,
       "message": "Negative-only instruction without alternative: 'requirement text. Do not use historical issues, coordination metadata, old'",
       "severity": "info"
     },
     {
-      "fingerprint": "c1f31b0a7b5557ce",
-      "rule_id": "content-repeated-directive",
-      "file_path": "docs/architecture.md",
-      "line": 1727,
-      "message": "Directive 'Validate the composed coordinator \u2014 the prototype's caller \u2026' restates (90% similar) the directive at line 977 \u2014 state each instruction once",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "4c499c070d057873",
+      "fingerprint": "e415054e81965389",
       "rule_id": "content-section-length",
-      "file_path": "AGENTS.md",
-      "line": 154,
-      "message": "Section 'Rules for creating or modifying specification documents' is ~626 tokens (max recommended: 500)",
+      "file_path": ".agents/skills/specification-hierarchy/SKILL.md",
+      "line": 58,
+      "message": "Section 'Rules for creating or modifying specification documents' is ~662 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
@@ -88,7 +80,7 @@
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
       "line": 129,
-      "message": "Section 'Environmental Constraints' is ~703 tokens (max recommended: 500)",
+      "message": "Section 'Environmental Constraints' is ~991 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
@@ -112,14 +104,14 @@
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
       "line": 781,
-      "message": "Section 'Validator' is ~897 tokens (max recommended: 500)",
+      "message": "Section 'Validator' is ~905 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
       "fingerprint": "d08103a88fbbf352",
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
-      "line": 846,
+      "line": 847,
       "message": "Section 'Specification pull request check' is ~616 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -127,7 +119,7 @@
       "fingerprint": "6f87ed0579d4b643",
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
-      "line": 891,
+      "line": 892,
       "message": "Section 'Repository-owned coordinator and Fullsend integration' is ~1816 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -135,7 +127,7 @@
       "fingerprint": "778081d9bf879672",
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
-      "line": 1027,
+      "line": 1028,
       "message": "Section 'Scoped parallel admission and assignment lifetime' is ~852 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -143,7 +135,7 @@
       "fingerprint": "7a86ee430d97d8f4",
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
-      "line": 1079,
+      "line": 1080,
       "message": "Section 'Completion and closure' is ~912 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -151,7 +143,7 @@
       "fingerprint": "b4dbe0377f4e7ec0",
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
-      "line": 1201,
+      "line": 1202,
       "message": "Section 'Evidence report' is ~516 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -159,31 +151,31 @@
       "fingerprint": "6c5dc0893ba04241",
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
-      "line": 1249,
-      "message": "Section 'Check profiles' is ~662 tokens (max recommended: 500)",
+      "line": 1250,
+      "message": "Section 'Check profiles' is ~772 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
       "fingerprint": "39b32e6b47efae97",
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
-      "line": 1288,
-      "message": "Section 'Invariants and enforcement' is ~794 tokens (max recommended: 500)",
+      "line": 1294,
+      "message": "Section 'Invariants and enforcement' is ~800 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
       "fingerprint": "d53af5eefa8e24c4",
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
-      "line": 1340,
-      "message": "Section 'Template and instantiation' is ~515 tokens (max recommended: 500)",
+      "line": 1346,
+      "message": "Section 'Template and instantiation' is ~575 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
       "fingerprint": "4822b38afa5f9a7f",
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
-      "line": 1378,
+      "line": 1388,
       "message": "Section 'Operating model' is ~555 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -191,7 +183,7 @@
       "fingerprint": "9e78ca1c41a15aab",
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
-      "line": 1475,
+      "line": 1485,
       "message": "Section 'Open questions' is ~946 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -199,111 +191,23 @@
       "fingerprint": "0d9d10c7e8161095",
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
-      "line": 1620,
-      "message": "Section 'Shared agent and standalone harness' is ~513 tokens (max recommended: 500)",
+      "line": 1630,
+      "message": "Section 'Shared agent and standalone harness' is ~756 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
       "fingerprint": "4174f8d58d245f6d",
       "rule_id": "content-section-length",
       "file_path": "docs/architecture.md",
-      "line": 1659,
-      "message": "Section 'Trusted state and credential boundary' is ~1292 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "a9318724a373f497",
-      "rule_id": "content-unlinked-internal-reference",
-      "file_path": "AGENTS.md",
-      "line": 116,
-      "message": "Unlinked path reference: 'docs/vision.md' \u2014 consider wrapping in link syntax [docs/vision.md](docs/vision.md)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "47dac172d407345a",
-      "rule_id": "content-unlinked-internal-reference",
-      "file_path": "AGENTS.md",
-      "line": 117,
-      "message": "Unlinked path reference: 'docs/architecture.md' \u2014 consider wrapping in link syntax [docs/architecture.md](docs/architecture.md)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "54f428cdc6d515d2",
-      "rule_id": "content-unlinked-internal-reference",
-      "file_path": "AGENTS.md",
-      "line": 119,
-      "message": "Unlinked path reference: 'docs/architecture/overview.md' \u2014 consider wrapping in link syntax [docs/architecture/overview.md](docs/architecture/overview.md)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "ebe6f96b1ce209bd",
-      "rule_id": "content-unlinked-internal-reference",
-      "file_path": "AGENTS.md",
-      "line": 121,
-      "message": "Unlinked path reference: 'docs/architecture/components.md' \u2014 consider wrapping in link syntax [docs/architecture/components.md](docs/architecture/components.md)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "26f8f76319c9adfd",
-      "rule_id": "content-unlinked-internal-reference",
-      "file_path": "AGENTS.md",
-      "line": 131,
-      "message": "Unlinked path reference: 'docs/architecture/user-interaction-flow.md' \u2014 consider wrapping in link syntax [docs/architecture/user-interaction-flow.md](docs/architecture/user-interaction-flow.md)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "c4cf96f3ec3152a2",
-      "rule_id": "content-unlinked-internal-reference",
-      "file_path": "AGENTS.md",
-      "line": 133,
-      "message": "Unlinked path reference: 'docs/architecture/drafting-table-ux.md' \u2014 consider wrapping in link syntax [docs/architecture/drafting-table-ux.md](docs/architecture/drafting-table-ux.md)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "0272755d7b446f0c",
-      "rule_id": "content-unlinked-internal-reference",
-      "file_path": "AGENTS.md",
-      "line": 141,
-      "message": "Unlinked path reference: 'docs/architecture/open-questions.md' \u2014 consider wrapping in link syntax [docs/architecture/open-questions.md](docs/architecture/open-questions.md)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "61dde6b158f12c87",
-      "rule_id": "content-unlinked-internal-reference",
-      "file_path": "AGENTS.md",
-      "line": 162,
-      "message": "Unlinked path reference: 'docs/architecture/components.md' \u2014 consider wrapping in link syntax [docs/architecture/components.md](docs/architecture/components.md)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "3a468db5b7370074",
-      "rule_id": "content-unlinked-internal-reference",
-      "file_path": "AGENTS.md",
-      "line": 163,
-      "message": "Unlinked path reference: 'docs/architecture/overview.md' \u2014 consider wrapping in link syntax [docs/architecture/overview.md](docs/architecture/overview.md)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "4af689640905c6bd",
-      "rule_id": "content-unlinked-internal-reference",
-      "file_path": "AGENTS.md",
-      "line": 168,
-      "message": "Unlinked path reference: 'docs/architecture/overview.md' \u2014 consider wrapping in link syntax [docs/architecture/overview.md](docs/architecture/overview.md)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "4af689640905c6bd",
-      "rule_id": "content-unlinked-internal-reference",
-      "file_path": "AGENTS.md",
-      "line": 168,
-      "message": "Unlinked path reference: 'docs/architecture.md' \u2014 consider wrapping in link syntax [docs/architecture.md](docs/architecture.md)",
+      "line": 1693,
+      "message": "Section 'Trusted state and credential boundary' is ~1620 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
       "fingerprint": "39e3adb3a49cdfc4",
       "rule_id": "content-weak-language",
       "file_path": "docs/architecture.md",
-      "line": 1333,
+      "line": 1339,
       "message": "Weak language (hedging): 'as needed' \u2014 Replace 'as needed' with specific triggers",
       "severity": "info"
     },
@@ -311,9 +215,9 @@
       "fingerprint": "9ac2052ca695ae1d",
       "rule_id": "context-budget",
       "file_path": "AGENTS.md",
-      "message": "Estimated 3,371 tokens exceeds agents-md warn limit of 3,300",
+      "message": "Estimated 2,338 tokens exceeds agents-md warn limit of 2,300",
       "severity": "warning",
-      "value": 3371,
+      "value": 2338,
       "baseline_mode": "ceiling"
     }
   ]

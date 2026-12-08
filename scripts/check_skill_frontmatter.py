@@ -121,6 +121,11 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
     "pull-request": ("force-with-lease", "ancestry", "auto-merge"),
     "rebase-pr": ("force-with-lease", "ancestry", "worktree"),
     "review-pr": ("structured process", "comment format"),
+    "specification-hierarchy": (
+        "cross-document coverage",
+        "adr immutability",
+        "accepted-to-superseded",
+    ),
     "upgrade-fullsend": ("lock.yaml", "dry-run", "--check"),
 }
 
