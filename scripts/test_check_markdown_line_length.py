@@ -257,6 +257,112 @@ class FindViolationsPositiveTests(unittest.TestCase):
         self.assertEqual([(8, prose)], checker.find_violations(text))
 
 
+class DirectiveMaskTests(unittest.TestCase):
+    """``<!-- markdownlint-disable -->`` and friends mask MD013.
+
+    Expectations below were cross-checked against a live
+    ``markdownlint-cli2 v0.24.2`` run with
+    ``.github/markdownlint-cli2.yaml`` (issue #949).
+    """
+
+    def test_block_disable_enable_masks_only_the_block(self) -> None:
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = (
+            f"{over_80}\n"
+            "<!-- markdownlint-disable MD013 -->\n"
+            f"{over_80}\n"
+            "<!-- markdownlint-enable MD013 -->\n"
+            f"{over_80}\n"
+        )
+        self.assertEqual([(1, over_80), (5, over_80)], checker.find_violations(text))
+
+    def test_disable_line_masks_only_its_own_line(self) -> None:
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = f"{over_80} <!-- markdownlint-disable-line MD013 -->\n{over_80}\n"
+        self.assertEqual([(2, over_80)], checker.find_violations(text))
+
+    def test_disable_next_line_masks_only_the_following_line(self) -> None:
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = f"<!-- markdownlint-disable-next-line MD013 -->\n{over_80}\n{over_80}\n"
+        self.assertEqual([(3, over_80)], checker.find_violations(text))
+
+    def test_disable_for_a_different_rule_does_not_mask_md013(self) -> None:
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = (
+            "<!-- markdownlint-disable MD018 -->\n"
+            f"{over_80}\n"
+            "<!-- markdownlint-enable MD018 -->\n"
+        )
+        self.assertEqual([(2, over_80)], checker.find_violations(text))
+
+    def test_bare_disable_masks_md013_too(self) -> None:
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = (
+            f"<!-- markdownlint-disable -->\n{over_80}\n<!-- markdownlint-enable -->\n"
+        )
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_multi_rule_disable_list_masks_md013(self) -> None:
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = (
+            "<!-- markdownlint-disable MD018 MD013 -->\n"
+            f"{over_80}\n"
+            "<!-- markdownlint-enable MD018 MD013 -->\n"
+        )
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_line_length_alias_masks_md013(self) -> None:
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = (
+            "<!-- markdownlint-disable line-length -->\n"
+            f"{over_80}\n"
+            "<!-- markdownlint-enable line-length -->\n"
+        )
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_directive_is_case_insensitive(self) -> None:
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = (
+            "<!-- MARKDOWNLINT-DISABLE md013 -->\n"
+            f"{over_80}\n"
+            "<!-- MARKDOWNLINT-ENABLE md013 -->\n"
+        )
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_disable_line_cannot_be_reversed_by_enable_on_the_same_line(
+        self,
+    ) -> None:
+        # markdownlint applies disable-line/disable-next-line as a later
+        # pass over the already-computed toggle state, so a same-line
+        # enable comment does not win.
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = (
+            f"{over_80} <!-- markdownlint-disable-line MD013 -->"
+            " <!-- markdownlint-enable MD013 -->\n"
+        )
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_directive_inside_fenced_code_block_still_takes_effect(self) -> None:
+        # markdownlint scans directives as raw text, independent of the
+        # parsed document tree, so a directive inside a fence still
+        # toggles state for lines outside the fence.
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = f"```text\n<!-- markdownlint-disable MD013 -->\n```\n{over_80}\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_directive_split_across_lines_is_not_recognized(self) -> None:
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = "<!-- markdownlint-disable\nMD013 -->\n" + over_80 + "\n"
+        self.assertEqual([(3, over_80)], checker.find_violations(text))
+
+    def test_unsupported_action_is_inert(self) -> None:
+        # capture/restore and disable-file/enable-file are out of scope;
+        # this check never masks a line because of them.
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = f"<!-- markdownlint-disable-file MD013 -->\n{over_80}\n"
+        self.assertEqual([(2, over_80)], checker.find_violations(text))
+
+
 class CheckTests(unittest.TestCase):
     def test_check_reports_violation_and_returns_1(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

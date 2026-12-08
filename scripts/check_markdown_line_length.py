@@ -47,6 +47,19 @@ default of 80 columns applies. This check mirrors those settings:
   non-whitespace), an optional title, and nothing else. A line such as
   ``[label]: this is not a url ...`` is not a reference definition and
   is reported.
+- markdownlint's inline configuration comments are honored for MD013:
+  ``<!-- markdownlint-disable [rules] -->`` / ``-enable [rules]``
+  (a stateful toggle, in effect starting with directives on the line
+  that carries them) and ``-disable-line [rules]`` /
+  ``-disable-next-line [rules]`` (a one-line override that always
+  masks the target line, independent of the toggle state and not
+  reversible by another directive on the same line). A directive with
+  no rule names, or one listing ``MD013`` or its ``line-length``
+  alias (case-insensitive), targets this check; a directive naming
+  only other rules (for example ``MD018``) does not. See
+  ``_INLINE_DIRECTIVE`` and ``_directive_mask`` below, which mirror
+  markdownlint's ``inlineCommentStartRe`` and per-line state tracking
+  (issue #949).
 
 Known differences from markdownlint (documented limits, not an attempt
 to reproduce the full rule):
@@ -68,6 +81,17 @@ to reproduce the full rule):
 - HTML blocks and math blocks are not masked by markdownlint's MD013
   either (verified against markdownlint-cli2), so this check flags
   over-length lines in them as well.
+- Only ``disable``, ``enable``, ``disable-line``, and
+  ``disable-next-line`` directives are recognized. markdownlint's
+  ``capture``/``restore``, ``disable-file``/``enable-file``, and
+  ``configure-file`` actions are not supported; a comment using one of
+  them is inert here.
+- A directive must open and close (``<!--`` ... ``-->``) on the same
+  line, matching markdownlint's own single-line comment scan; a
+  comment split across lines is not recognized by either side.
+- A directive is recognized as plain text, independent of fenced code
+  blocks, tables, or frontmatter -- matching markdownlint, which scans
+  raw lines rather than the parsed document tree.
 
 The fixture corpus in ``tests/fixtures/markdownlint_parity/`` and
 ``scripts/test_markdown_gate_parity.py`` (issue #884) pin the shapes
@@ -160,6 +184,28 @@ _SOLE_LINK_LINE = re.compile(
 # ``1)``) does not qualify.
 _NOT_WRAPPABLE = re.compile(r"^(?:[#>\s]*\s)?\S*$")
 
+# A markdownlint inline configuration comment that opens and closes on one
+# line. Mirrors markdownlint's ``inlineCommentStartRe`` plus its
+# ``indexOf("-->", ...)`` parameter scan. All nine of markdownlint's
+# actions are listed -- longer, more specific names first within each
+# ``disable``/``enable`` prefix group, so e.g. ``disable-file`` is not
+# mistaken for a bare ``disable`` with ``-file ...`` leaking into its
+# parameter -- but ``_directive_mask`` below only acts on ``disable``,
+# ``enable``, ``disable-line``, and ``disable-next-line`` (see the module
+# docstring); a comment using one of the other five actions is matched
+# (and so does not leak into a shorter action's parameter) but otherwise
+# ignored. Matching is case-insensitive, like markdownlint's
+# ``gi``-flagged regex.
+_INLINE_DIRECTIVE = re.compile(
+    r"<!--\s*markdownlint-(disable-next-line|disable-line|disable-file|enable-file"
+    r"|disable|enable|capture|restore|configure-file)\b(.*?)-->",
+    re.IGNORECASE,
+)
+
+# The rule id and alias (markdownlint's ``names: ["MD013", "line-length"]``)
+# that select this rule in a directive's rule-name list.
+_MD013_DIRECTIVE_NAMES = frozenset({"MD013", "LINE-LENGTH"})
+
 # Paths excluded from repository-wide Markdown scans, matching the
 # ``exclude:`` pattern registered in ``.pre-commit-config.yaml``. The
 # parity fixture corpus under ``tests/fixtures/markdownlint_parity/`` is
@@ -181,6 +227,59 @@ def _is_unbreakable_token(line: str) -> bool:
     (``- <token>``) is still reported, matching markdownlint.
     """
     return bool(_NOT_WRAPPABLE.match(line))
+
+
+def _directive_targets_md013(parameter: str) -> bool:
+    """Return True when a directive's rule-name *parameter* selects MD013.
+
+    A blank parameter (a bare ``<!-- markdownlint-disable -->``) targets
+    every rule, matching markdownlint's ``applyEnableDisable``, which
+    expands an empty parameter to its full rule list. Otherwise the
+    parameter is a whitespace-separated list of rule ids or aliases,
+    matched case-insensitively against ``_MD013_DIRECTIVE_NAMES``.
+    """
+    trimmed = parameter.strip()
+    if not trimmed:
+        return True
+    return any(name.upper() in _MD013_DIRECTIVE_NAMES for name in trimmed.split())
+
+
+def _directive_mask(lines: list[str]) -> list[bool]:
+    """Return a per-line mask that is True where MD013 is masked for *lines*.
+
+    ``disable``/``enable`` form a stateful toggle (MD013 starts enabled,
+    matching ``.github/markdownlint-cli2.yaml``'s ``default: true``): a
+    directive updates the toggle before the mask for its own line is
+    recorded, so a line that both carries a ``disable`` comment and
+    over-length prose is itself masked, and a line that re-``enable``s
+    MD013 is itself evaluated under the new state. This mirrors
+    markdownlint updating its per-line state immediately after scanning
+    each line's own directives.
+
+    ``disable-line`` and ``disable-next-line`` are a separate, one-way
+    overlay: they only ever mask a line, applied after the toggle mask is
+    computed, so they cannot be reversed by an ``enable`` directive on the
+    same line (matching markdownlint, which applies them as a later pass
+    over the already-computed per-line state).
+    """
+    mask = [False] * len(lines)
+    disabled = False
+    total = len(lines)
+    for index, line in enumerate(lines):
+        for match in _INLINE_DIRECTIVE.finditer(line):
+            action = match.group(1).lower()
+            if not _directive_targets_md013(match.group(2)):
+                continue
+            if action == "disable":
+                disabled = True
+            elif action == "enable":
+                disabled = False
+            elif action == "disable-line":
+                mask[index] = True
+            elif action == "disable-next-line" and index + 1 < total:
+                mask[index + 1] = True
+        mask[index] = mask[index] or disabled
+    return mask
 
 
 def _split_table_row(line: str) -> list[str] | None:
@@ -307,7 +406,11 @@ def find_violations(text: str) -> list[tuple[int, str]]:
     A YAML frontmatter block at the top of *text* is excluded entirely.
     Lines inside a fenced code block, indented code block, GFM pipe
     table, link reference definition, sole-link line, and unbreakable
-    single-token line are also excluded.
+    single-token line are also excluded. A line masked by a
+    markdownlint inline configuration directive (see ``_directive_mask``)
+    is excluded too, evaluated over the same raw lines as everything
+    else -- a directive inside a fenced code block still takes effect,
+    matching markdownlint's own raw-line directive scan.
 
     The ``markdown_fence`` and ``frontmatter`` imports are deferred to
     this function body (rather than module scope). They resolve to
@@ -341,6 +444,7 @@ def find_violations(text: str) -> list[tuple[int, str]]:
     fenced = fenced_code_mask(lines)
     table_lines = _table_line_mask(lines, fenced)
     indented = _indented_code_mask(lines, fenced, table_lines)
+    directive_disabled = _directive_mask(lines)
     violations: list[tuple[int, str]] = []
     for index, line in enumerate(lines):
         if len(line.rstrip("\r\n")) <= _LINE_LENGTH_LIMIT:
@@ -350,6 +454,8 @@ def find_violations(text: str) -> list[tuple[int, str]]:
         if table_lines[index]:
             continue
         if indented[index]:
+            continue
+        if directive_disabled[index]:
             continue
         if _LINK_REFERENCE_DEFINITION.match(line):
             continue
