@@ -87,7 +87,6 @@ class FindViolationsPositiveTests(unittest.TestCase):
         self.assertEqual([], checker.find_violations("a short line\n"))
 
     def test_exactly_at_limit_is_ignored(self) -> None:
-        line = "a" * 79 + " b"  # exactly 81? ensure boundary: 80 chars total
         line = "a" * 78 + " b"
         self.assertEqual(80, len(line))
         self.assertEqual([], checker.find_violations(f"{line}\n"))

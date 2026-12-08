@@ -529,8 +529,8 @@ repos:
         # non-compliant parity fixture corpus, so the offline gate does
         # not fail on files CI never lints.
         exclude: ^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/|tests/fixtures/markdownlint_parity/)
-      - id: test-check-markdown-line-length
-        name: test-check-markdown-line-length
+      - id: test-markdown-line-length
+        name: test-markdown-line-length
         entry: python3 scripts/test_check_markdown_line_length.py
         language: system
         pass_filenames: false
