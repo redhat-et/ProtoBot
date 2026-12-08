@@ -129,6 +129,15 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
         ),
     ),
     GovernancePhrase(
+        phrase="Accepted risks require authorization",
+        rationale=(
+            "ADR accepted-risk governance (specification-hierarchy "
+            "skill, 'Accepted risks require authorization; "
+            "verification tables state executed methods only')"
+        ),
+        source=SPEC_HIERARCHY_SKILL_RELATIVE,
+    ),
+    GovernancePhrase(
         phrase="executed methods only",
         rationale=(
             "Verification table accuracy (specification-hierarchy "
