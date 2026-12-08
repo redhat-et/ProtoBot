@@ -289,10 +289,16 @@ class ConflictRouterTests(unittest.TestCase):
     def _log(self) -> str:
         return self.log.read_text(encoding="utf-8")
 
-    def _run(self, **extra: str) -> subprocess.CompletedProcess[str]:
+    def _run(self, **extra: str | None) -> subprocess.CompletedProcess[str]:
+        """Run the script. A value of ``None`` removes the variable from the env."""
+        env = {
+            key: value
+            for key, value in {**self.env, **extra}.items()
+            if value is not None
+        }
         return subprocess.run(
             [host_tool.require_host_binary("python3"), str(SCRIPT)],
-            env={**self.env, **extra},
+            env=env,
             capture_output=True,
             text=True,
             check=False,
@@ -455,6 +461,59 @@ class ConflictRouterTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("test-token", result.stderr)
+
+    def test_mergeable_at_commit_cap_keeps_label(self) -> None:
+        """250 commits with no merge commit keeps the existing label."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="MERGEABLE", labels=("merge-conflict", "needs-human"))
+        self._commits(7, [_regular_commit(f"{i:040x}") for i in range(250)])
+        self._write_comments(7, [])
+        self._seed_labels(7, ("merge-conflict", "needs-human"))
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--remove-label", self._log())
+        self.assertIn("merge-conflict", self._labels(7))
+        self.assertEqual(self._comments(7), [])
+
+    def test_mergeable_below_commit_cap_removes_label(self) -> None:
+        """249 commits with no merge commit removes the stale label."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="MERGEABLE", labels=("merge-conflict", "needs-human"))
+        self._commits(7, [_regular_commit(f"{i:040x}") for i in range(249)])
+        self._write_comments(7, [])
+        self._seed_labels(7, ("merge-conflict", "needs-human"))
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--remove-label merge-conflict", self._log())
+        self.assertNotIn("merge-conflict", self._labels(7))
+        self.assertIn("needs-human", self._labels(7))
+
+    def test_missing_gh_token_exits_non_zero(self) -> None:
+        """A missing GH_TOKEN is a configuration error."""
+        result = self._run(GH_TOKEN=None)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("GH_TOKEN", result.stderr)
+
+    def test_malformed_gh_repo_exits_non_zero(self) -> None:
+        """A GH_REPO that is not owner/repo is a configuration error."""
+        result = self._run(GH_REPO="bad")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("GH_REPO", result.stderr)
+
+    def test_closed_event_with_non_numeric_pr_exits_non_zero(self) -> None:
+        """A non-numeric EVENT_PR on a closed pull_request event is an error."""
+        result = self._run(
+            EVENT_NAME="pull_request", EVENT_ACTION="closed", EVENT_PR="abc"
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("EVENT_PR", result.stderr)
 
     def test_unsafe_base_ref_is_omitted_from_comment(self) -> None:
         """A base ref with Markdown-breaking characters is left out of the body."""

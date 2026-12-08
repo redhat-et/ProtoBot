@@ -20,7 +20,10 @@ conditions, not on ``mergeable`` alone:
 the value yet. The script takes no label or comment action for that pull
 request and leaves any existing ``merge-conflict`` label in place. The
 commits endpoint is read only when ``mergeable`` is ``MERGEABLE``, so a
-conflicting pull request stays actionable when that endpoint fails. The
+conflicting pull request stays actionable when that endpoint fails. When the
+endpoint reports 250 commits and no merge commit, the script cannot tell,
+and a ``MERGEABLE`` pull request takes no action and keeps any existing
+``merge-conflict`` label. The
 script also skips a pull request whose view reports any state other than
 ``OPEN``, so a scan cannot relabel a pull request that closed after the
 list fetch.
@@ -212,11 +215,16 @@ def _parse_pr_detail(detail: object) -> tuple[object, str, str, str | None, list
     return mergeable, head_sha, base_sha, base_ref, labels
 
 
-def _classify(mergeable: object, merge_commit: bool) -> str:
-    """Classify the merge state. Return ``action``, ``clean``, or ``unknown``."""
-    if mergeable == "CONFLICTING" or merge_commit:
+def _classify(mergeable: object, merge_commit: bool | None) -> str:
+    """Classify the merge state. Return ``action``, ``clean``, or ``unknown``.
+
+    A ``MERGEABLE`` pull request at the commits endpoint cap
+    (``merge_commit`` is ``None``) is ``unknown``. It takes no action and
+    keeps any existing ``merge-conflict`` label.
+    """
+    if mergeable == "CONFLICTING" or merge_commit is True:
         return "action"
-    if mergeable == "MERGEABLE":
+    if mergeable == "MERGEABLE" and merge_commit is False:
         return "clean"
     return "unknown"
 
@@ -302,7 +310,7 @@ def _remove_label(repo: str, number: int, label: str) -> None:
     _gh(["pr", "edit", str(number), "--repo", repo, "--remove-label", label])
 
 
-def _has_merge_commit(repo: str, number: int) -> bool:
+def _has_merge_commit(repo: str, number: int) -> bool | None:
     # GitHub caps this endpoint at 250 commits. A pull request with more
     # commits can hide a later merge commit. The CONFLICTING state and the
     # wrapper's merge-commit refusal still cover the common cases.
@@ -315,6 +323,8 @@ def _has_merge_commit(repo: str, number: int) -> bool:
         parents = commit.get("parents") or []
         if len(parents) > 1:
             return True
+    if len(commits) >= 250:
+        return None
     return False
 
 

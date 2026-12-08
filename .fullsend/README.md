@@ -78,19 +78,22 @@ prove that the remaining commits avoid governed paths, it fails closed. It
 treats the conflict as governed, pushes nothing, and exits non-zero.
 
 A conflict that touches any governed path keeps criterion 4 of issue #549.
-The wrapper aborts the rebase, restores `HEAD`, pushes nothing, and fails the
-run. The error names the conflicting governed files. A human resolves a
-governed-path conflict with the `rebase-pr` procedure.
+The wrapper checks the conflicting paths, the full diff of the stopped
+commit, and every later commit in the replay. A governed path in any of them
+keeps criterion 4. The wrapper aborts the rebase, restores `HEAD`, pushes
+nothing, and fails the run. The error names the conflicting governed files. A
+human resolves a governed-path conflict with the `rebase-pr` procedure.
 
 A conflict that touches only non-governed paths hands off to the sandbox fix
 agent. The wrapper aborts the local rebase, restores `HEAD`, and checks the
 handoff cap. It then runs the pinned upstream `pre-fix.sh` so the sandbox
 checkout has the base branch. After `pre-fix.sh` succeeds, the wrapper adds
-the `needs-human` label, posts one handoff comment, and exits 0. If the
-conflict occurs on the second rebase after `pre-fix.sh` moved
-`origin/<base>`, the wrapper aborts that rebase, restores `HEAD`, and checks
-the handoff cap. It then adds the `needs-human` label, posts one handoff
-comment, and exits 0 without a second `pre-fix.sh` run. The sandbox starts with
+the `needs-human` label, posts one handoff comment, and exits 0. When the
+first rebase succeeds, the wrapper runs `pre-fix.sh` and rechecks the base.
+If the base moved, it reclassifies the second rebase. A governed conflict
+stops the run. A non-governed conflict aborts that rebase, restores `HEAD`,
+checks the handoff cap, and records the handoff without a second `pre-fix.sh`
+run. A clean rebase follows the normal publish path. The sandbox starts with
 `FIX_CONFLICT_UPDATE_STRATEGY: rebase`. The agent rebases and resolves the
 conflict, and the post-script publishes the result. No handoff creates a merge
 commit.
@@ -101,6 +104,10 @@ records the `needs-human` label and the handoff comment only after the
 upstream script succeeds. At the cap, the wrapper logs an error, pushes
 nothing, and fails the run. A human then rebases with `rebase-pr`.
 `FIX_HANDOFF_CAP` overrides the cap. An invalid value falls back to three.
+
+The wrapper uses `PUSH_TOKEN` for the label and comment calls. That token
+carries `contents: write`, `issues: write`, and `pull-requests: write` per
+the upstream post-fix contract. `GH_TOKEN` is the fallback for local runs.
 
 `harness/fix.yaml` sets `FIX_CONFLICT_UPDATE_STRATEGY` to `rebase` for the
 runner and the sandbox, replacing the upstream default `merge`. A merge commit
@@ -153,9 +160,11 @@ with `persist-credentials: false`, and runs `scripts/conflict_router.py`.
 The router checks open pull requests whose head branch starts with `agent/`
 and whose head repository is this repository. It acts when `mergeable` is
 `CONFLICTING` or when the branch holds a merge commit that is not in the base
-branch (the delayed "Update branch" case). When `mergeable` is `UNKNOWN` or
-`null`, the router takes no action and leaves any existing `merge-conflict`
-label in place.
+branch (the delayed "Update branch" case). The commits endpoint stops at 250
+commits. When the router reaches that cap without finding a merge commit, it
+treats the state as unknown and keeps `merge-conflict`. When `mergeable` is
+`UNKNOWN` or `null`, the router takes no action and leaves any existing
+`merge-conflict` label in place.
 
 For an actionable pull request, the router creates the `merge-conflict` label
 if it is missing and applies `merge-conflict` and `needs-human`. It does not
@@ -164,13 +173,18 @@ with the hidden marker `<!-- protobot:conflict-router:<head>:<base> -->`. The
 body names the base branch (when the ref matches `[A-Za-z0-9._/-]+`) and base
 commit, and sends the reader to `rebase-pr`. The body omits conflicting file
 names because the router runs no git probe. Repeat runs with the same
-`(head SHA, base SHA)` pair post no second comment.
+`(head SHA, base SHA)` pair post no second comment. The router labels and
+comments. It does not start a fix run. A fix run starts from the fullsend
+shim's pull request or comment triggers.
 
 When a pull request becomes `MERGEABLE` and holds no merge commit, the router
 removes `merge-conflict` and keeps `needs-human`. On a `pull_request`
 `closed` event, the router removes `merge-conflict` from that pull request
 when it is an `agent/*` pull request in this repository, and skips the open
-pull request scan.
+pull request scan. GitHub does not run `pull_request` workflows on a pull
+request that has a merge conflict. A conflicting pull request that closes
+can therefore keep `merge-conflict` and `needs-human`. The labels are
+harmless, and a maintainer can remove them.
 
 The workflow skips fork pull requests for `pull_request` events when
 `head.repo.id` differs from `github.repository_id`, and uses `pull_request`

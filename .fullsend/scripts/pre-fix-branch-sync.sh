@@ -177,8 +177,11 @@ handoff_cap() {
   esac
 }
 
-# Run gh with the token scoped to the command. The token never reaches a
-# file or a process argument list.
+# Run gh with the token scoped to the command. PUSH_TOKEN is preferred
+# because it carries contents: write, issues: write, and pull-requests:
+# write per the upstream post-fix contract, so it can add labels and post
+# comments. GH_TOKEN is the fallback for local runs. The token never
+# reaches a file or a process argument list.
 gh_authed() {
   GH_TOKEN="${PUSH_TOKEN:-${GH_TOKEN:-}}" gh "$@"
 }
@@ -244,7 +247,10 @@ record_handoff() {
   local body
   body="<!-- protobot:fix-handoff --> Fix handoff: attempt ${handoff_attempt} of ${handoff_cap_value}. The rebase onto ${base_sha} does not apply cleanly. The conflict is outside governed paths. The sandbox fix agent reconciles the rebase. A human must review the result or rebase by hand with the rebase-pr procedure."
   if ! gh_authed api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" -f body="${body}"; then
-    log_error "Could not post the handoff comment on PR ${PR_NUMBER}; nothing was pushed."
+    log_error "Could not post the handoff comment on PR ${PR_NUMBER}; removing the needs-human label. Nothing was pushed."
+    if ! gh_authed pr edit "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --remove-label needs-human; then
+      log_error "Could not remove the needs-human label from PR ${PR_NUMBER}; a human must remove it by hand."
+    fi
     return 1
   fi
 }
@@ -423,6 +429,12 @@ rebase_onto_base() {
           remaining_failed=true
         fi
       fi
+      local stopped_list="${work_dir}/stopped-paths" stopped_failed=false
+      if [ -n "${rebase_head}" ]; then
+        if ! git_repo diff-tree -r --root --no-renames --name-only --no-commit-id -z "${rebase_head}" > "${stopped_list}"; then
+          stopped_failed=true
+        fi
+      fi
       if ! abort_output="$(git_repo rebase --abort 2>&1)"; then
         abort_failed=true
       fi
@@ -438,6 +450,10 @@ rebase_onto_base() {
         log_error "Cannot determine the remaining commits of the rebase; the conflict is treated as governed. Nothing was pushed."
         return 1
       fi
+      if [ "${stopped_failed}" = "true" ]; then
+        log_error "Cannot determine the stopped commit paths; the conflict is treated as governed. Nothing was pushed."
+        return 1
+      fi
       if ! load_governed_paths; then
         return 1
       fi
@@ -450,6 +466,19 @@ rebase_onto_base() {
       if [ -n "${governed_hits}" ]; then
         log_error "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in governed paths: ${governed_hits}. Resolve the conflict by hand; nothing was pushed."
         return 1
+      fi
+      if [ -s "${stopped_list}" ]; then
+        local stopped_hits="" stopped_path
+        while IFS= read -r -d '' stopped_path; do
+          [ -z "${stopped_path}" ] && continue
+          if is_governed "${stopped_path}"; then
+            stopped_hits="${stopped_hits}${stopped_hits:+, }${stopped_path}"
+          fi
+        done < "${stopped_list}"
+        if [ -n "${stopped_hits}" ]; then
+          log_error "The stopped commit touches governed paths: ${stopped_hits}. Resolve the conflict by hand; nothing was pushed."
+          return 1
+        fi
       fi
       if [ -s "${remaining_list}" ]; then
         local remaining_hits="" remaining_path
@@ -482,24 +511,16 @@ rebase_onto_base() {
 rebase_onto_base || exit 1
 synced_base_sha="$(git_repo rev-parse --verify "${base_ref}")"
 
-# --- 5. Hand off a non-governed conflict; else run the upstream pre-script --
-# On a handoff, check the cap, run the upstream script on the unmodified
-# checkout, record the handoff, and stop. The sandbox agent rebases.
+# --- 5. Sync, then run the pinned upstream pre-script; hand off on conflict -
+# A first-conflict handoff prepares the cap check before the upstream script
+# runs. The upstream script must run only once. When it moves origin/<base>
+# after a conflict, the second rebase decides the outcome.
+handoff_prepared=false
 if [ "${handoff}" = "true" ]; then
   if ! prepare_handoff; then
     exit 1
   fi
-  upstream_status=0
-  bash "${upstream}" || upstream_status=$?
-  if [ "${upstream_status}" -ne 0 ]; then
-    log_error "Upstream pre-fix.sh failed (exit ${upstream_status}); nothing was pushed."
-    restore_original_head
-    exit "${upstream_status}"
-  fi
-  if ! record_handoff; then
-    exit 1
-  fi
-  exit 0
+  handoff_prepared=true
 fi
 
 # Run the pinned upstream pre-script on the synced tree. It resolves
@@ -515,10 +536,13 @@ fi
 
 # When the forge reports a conflict, the upstream script fetches the base
 # branch itself. If that moved origin/<base>, the sync above is stale, so sync
-# again before publishing. A handoff exits before this point, so the sandbox
-# agent does the rebase.
+# again before publishing. A handoff whose base moved rebases again and
+# reclassifies the result. The sandbox agent does the rebase.
 if [ "$(git_repo rev-parse --verify "${base_ref}")" != "${synced_base_sha}" ]; then
   echo "origin/${base_branch} moved while the upstream script ran; syncing again"
+  if [ "${handoff}" = "true" ]; then
+    handoff=false
+  fi
   if ! rebase_onto_base; then
     restore_original_head
     exit 1
@@ -529,14 +553,22 @@ if [ "$(git_repo rev-parse --verify "${base_ref}")" != "${synced_base_sha}" ]; t
     # Check the cap. Record the handoff. Do not run the upstream script
     # again.
     restore_original_head || exit 1
-    if ! prepare_handoff; then
-      exit 1
+    if [ "${handoff_prepared}" != "true" ]; then
+      if ! prepare_handoff; then
+        exit 1
+      fi
     fi
     if ! record_handoff; then
       exit 1
     fi
     exit 0
   fi
+elif [ "${handoff}" = "true" ]; then
+  # The base did not move. Record the handoff and stop.
+  if ! record_handoff; then
+    exit 1
+  fi
+  exit 0
 fi
 
 # --- 6. Publish the rebased branch with a lease ---------------------------
