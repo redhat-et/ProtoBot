@@ -134,9 +134,9 @@ incompatible decisions.
 
 | Constraint | Rationale |
 | --- | --- |
-| Minted credentials | Fullsend roles obtain short-lived App credentials from the hosted mint. The coordinator uses the existing `retro` identity. Source inspection of the repository-pinned v0.58.0 commit shows the mint requires an enrolled repository, a non-empty owner, and a matching `job_workflow_ref` host and basename. It does not bind the caller. Because the reusable workflow accepts a caller-supplied matrix and mints the matrix role, a same-repository branch workflow can mint the `retro` write role, which has `pull_requests: write` and `issues: write`, and use that token directly outside the trusted post-script. The maintainer accepted this risk on 2026-12-04 ([ADR-0006][adr-0006], [Appendix C](#trusted-state-and-credential-boundary)). Live mint verification and a server-side caller allowlist remain follow-ups. Agents never receive repository secrets, and no token returns through outputs or artifacts. |
+| Minted credentials | Fullsend roles obtain short-lived App credentials from the hosted mint. The coordinator uses the existing `retro` identity. Source inspection of the repository-pinned v0.58.0 commit shows the mint requires an enrolled repository, a non-empty owner, and a matching `job_workflow_ref` host and basename. It does not bind the caller. Because the reusable workflow accepts a caller-supplied matrix and mints the matrix role, a same-repository branch workflow can mint the `retro` write role, which has `pull_requests: write` and `issues: write`, and use that token directly outside the trusted post-script. The maintainer accepted this risk on 2026-12-04 ([ADR-0006][adr-0006], [Appendix C](#trusted-state-and-credential-boundary)). On 2026-12-07, the maintainer decided to close issue #735 as Not Planned, so the live IAM and live mint checks are not planned. A server-side caller allowlist from the Fullsend hosting team remains a recommended follow-up. Agents never receive repository secrets, and no token returns through outputs or artifacts. |
 | Sandbox isolation | Agents run in the Fullsend sandbox. The sandbox holds no GitHub token and no authenticated GitHub proxy. Staged issue, pull request, run, and evidence text is untrusted data. Per-pull-request and main suites run with minimum read-only permissions, a fresh checkout, and no persisted credentials. |
-| Inference credential boundary | The coordinator uses the scoped-WIF mechanism selected by [ADR-0006][adr-0006]. The inference gateway is not adopted in this adoption because it needs a separately operated gateway host and a model-route change, and this design states that no hosting change is needed. Live checks on 2026-12-04 verified the provider (`gh-redhat-et-protobot`, with audiences including `fullsend-mint` and the IAM provider audience) and the project-level `roles/aiplatform.user` binding (shared with Hermes). Inherited and resource-level grants are unverified. That role grants the Vertex AI API plus read-only `resourcemanager.projects.get` and `resourcemanager.projects.list`, which is broader than model invocation and does not satisfy a model-invocation-only boundary. Any repository writer can obtain this credential through a branch workflow that requests `id-token: write`. The grant is repository-wide and pre-existing. The maintainer accepted the residual scope on 2026-12-04. Live verification is a follow-up. |
+| Inference credential boundary | The coordinator uses the scoped-WIF mechanism selected by [ADR-0006][adr-0006]. The inference gateway is not adopted in this adoption because it needs a separately operated gateway host and a model-route change, and this design states that no hosting change is needed. Live checks on 2026-12-04 verified the provider (`gh-redhat-et-protobot`, with audiences including `fullsend-mint` and the IAM provider audience) and the project-level `roles/aiplatform.user` binding (shared with Hermes). Inherited and resource-level grants are unverified. That role grants the Vertex AI API plus read-only `resourcemanager.projects.get` and `resourcemanager.projects.list`, which is broader than model invocation and does not satisfy a model-invocation-only boundary. Any repository writer can obtain this credential through a branch workflow that requests `id-token: write`. The grant is repository-wide and pre-existing. The maintainer accepted the residual scope on 2026-12-04. The live IAM and live mint checks are not planned (issue #735). |
 | No database | Git, GitHub Issues, and CI artifacts are the only stores. |
 | No separate coordination service | Coordination uses issue labels, issue state, GitHub's native issue dependencies, one serialized Actions caller, and the shared coordinator harness inside existing Fullsend execution. |
 | GitHub is the only tracker | There is no multi-tracker abstraction. |
@@ -899,9 +899,13 @@ pre/post scripts; upstream Fullsend does not already implement this
 reconciliation. The harness is a shared resource: it lives in the ProtoBot
 repository, and each prototype repository pins the digest it runs. No changes
 to mint configuration, hosting, roles, App permissions, or Fullsend version
-are needed. The inference credential boundary is selected and verified at
+are needed. [ADR-0006][adr-0006] selects the inference credential boundary at
 adoption ([Appendix C: Coordinator execution
-contract](#appendix-c-coordinator-execution-contract)).
+contract](#appendix-c-coordinator-execution-contract)). Inherited,
+resource-level, and public IAM grants and the live mint configuration remain
+unverified. This residual uncertainty is not a separate accepted risk. The
+maintainer decided on 2026-12-07 to close issue #735 as Not Planned, and the
+ADR-0006 amendment records that disposition.
 
 | Piece | Responsibility |
 | --- | --- |
@@ -1749,10 +1753,10 @@ permissions outside the Vertex AI API are the read-only
 model-invocation-only boundary. Any repository writer can obtain this
 credential through a branch workflow that requests `id-token: write`. The grant
 is repository-wide and pre-existing. The maintainer accepted the residual scope
-on 2026-12-04. Live verification is a follow-up. All coordinator agent
-judgments, including ask and closure verification, use only staged data and
-model access. Product suites remain separate and secret-free
-([Evidence report](#evidence-report)).
+on 2026-12-04. The live IAM and live mint checks are not planned (issue #735).
+All coordinator agent judgments, including ask and closure verification, use
+only staged data and model access. Product suites remain separate and
+secret-free ([Evidence report](#evidence-report)).
 
 After successful inference and sandbox teardown, the trusted post-script
 validates result schema and proposed actions before any coordination mutation,
@@ -1765,14 +1769,15 @@ output never authorizes an unchecked mutation.
 Source inspection of the repository-pinned v0.58.0 commit shows the
 [mint trust boundary][mint-trust] requires an enrolled repository, a non-empty
 owner, and a matching `job_workflow_ref` host and basename. It does not bind the
-caller. The live mint policy check is a follow-up. The reusable workflow accepts
-a caller-supplied matrix and mints the matrix role. A same-repository branch
-workflow can mint the `retro` write role, which has `pull_requests: write` and
-`issues: write`. The attacker can use that token directly, outside the trusted
-post-script. A caller-side pre-mint caller-ref validation is insufficient
-because the caller is attacker-controlled. The maintainer accepted this risk
-on 2026-12-04 ([ADR-0006][adr-0006]). A server-side caller allowlist remains a
-recommended follow-up. Generated repository inference WIF binds
+caller. The reusable workflow accepts a caller-supplied matrix and mints the
+matrix role. A same-repository branch workflow can mint the `retro` write role,
+which has `pull_requests: write` and `issues: write`. The attacker can use that
+token directly, outside the trusted post-script. A caller-side pre-mint
+caller-ref validation is insufficient because the caller is attacker-controlled.
+The maintainer accepted this risk on 2026-12-04 ([ADR-0006][adr-0006]). The
+live IAM and live mint checks are not planned (issue #735). A server-side
+caller allowlist from the Fullsend hosting team remains a recommended
+follow-up. Generated repository inference WIF binds
 `assertion.repository`, not a workflow ref. Validate the composed coordinator
 (the prototype caller plus the shared harness) through smoke tests
 ([Repository-owned coordinator and Fullsend
