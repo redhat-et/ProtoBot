@@ -1382,6 +1382,50 @@ class LocalFileReferenceIntegrityTests(unittest.TestCase):
         self.assertEqual(1, len(diagnostics))
         self.assertIn("duplicate top-level agent entries", diagnostics[0])
 
+    def test_duplicate_top_level_agent_entries_mixed_quotes_are_rejected(
+        self,
+    ) -> None:
+        """A duplicate top-level ``agent:`` key is rejected across quote styles.
+
+        ``_parse_top_level_scalar_fields`` normalizes key names before
+        comparing them for duplicates, so a bare ``agent:`` followed by a
+        quoted ``"agent":`` must be diagnosed the same way two bare
+        declarations are (issue #920, following up on #851/#902).
+        """
+        path = self.write_harness('agent: agents/first.md\n"agent": agents/second.md\n')
+
+        diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("duplicate top-level agent entries", diagnostics[0])
+
+    def test_parse_agent_field_quoted_and_duplicate(self) -> None:
+        """_parse_agent_field parses quoted keys and drops duplicate entries.
+
+        Direct unit tests for ``_parse_agent_field`` (issue #920, following
+        up on #851/#902): it delegates to
+        ``_parse_top_level_scalar_fields``, so this asserts it parses both
+        quote styles and returns ``None`` on a duplicate top-level
+        ``agent:`` declaration, matching the drop-on-duplicate contract
+        documented in its docstring.
+        """
+        self.assertEqual(
+            "agents/custom.md",
+            checker._parse_agent_field('"agent": agents/custom.md\n'),
+        )
+        self.assertEqual(
+            "agents/custom.md",
+            checker._parse_agent_field("'agent': agents/custom.md\n"),
+        )
+        self.assertIsNone(
+            checker._parse_agent_field("agent: first.md\nagent: second.md\n")
+        )
+        self.assertIsNone(
+            checker._parse_agent_field('agent: first.md\n"agent": second.md\n')
+        )
+
     def test_quoted_keys_and_spaced_colon_are_parsed(self) -> None:
         """Quoted keys and whitespace before the colon are matched.
 
