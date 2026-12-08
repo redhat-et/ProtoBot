@@ -566,3 +566,22 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(check_markdown_emphasis_style|test_check_markdown_emphasis_style|markdown_fence|frontmatter|markdown_scan)\.py$
+      # Offline markdown gate parity check (issue #943): PR #907 added
+      # scripts/test_markdown_gate_parity.py, which compares the
+      # offline MD013/MD018/MD049 checkers above against recorded
+      # markdownlint-cli2 oracle expectations purely with the Python
+      # standard library, but registered the hook only in
+      # .github/pre-commit-ci.yaml under language: node. That left
+      # this offline gate with no parity verification, so a checker
+      # regression surfaced only at CI merge time. Without
+      # markdownlint-cli2 on PATH, the script compares the Python
+      # checkers against the recorded JSON expectations only and
+      # prints a skip note for the live-oracle comparison; the trigger
+      # mirrors .github/pre-commit-ci.yaml's test-markdown-gate-parity
+      # hook (scripts/lint.py --check-parity enforces the match).
+      - id: test-markdown-gate-parity
+        name: test-markdown-gate-parity
+        entry: python3 scripts/test_markdown_gate_parity.py
+        language: system
+        pass_filenames: false
+        files: ^(scripts/(check_markdown_line_length|check_markdown_atx_headings|check_markdown_emphasis_style|test_markdown_gate_parity|markdown_fence|markdown_scan|frontmatter)\.py|\.github/markdownlint-cli2\.yaml|tests/fixtures/markdownlint_parity/.+)$
