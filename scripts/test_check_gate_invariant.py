@@ -2243,89 +2243,142 @@ class GateInvariantMutationTests(unittest.TestCase):
 
 
 # ADR-0005 Rule 2 documents a ``HELPER_CONSUMERS`` (helper, consumer)
-# relationship through one of a handful of recurring phrasings; each
-# pattern below is anchored to the literal sentence structure an
-# amendment used, keyed to the issue that added it, so a pair is only
-# recognized when the ADR text actually asserts the relationship
-# rather than merely mentioning both names somewhere nearby (issue
-# #916). A future amendment that documents a new pair in a phrasing
-# not covered here needs a new pattern, not a relaxation of these.
+# relationship by stating it, within a single amendment section, in
+# one of four recurring grammatical shapes (a cluster list's
+# ``(consumers: ...)`` parenthetical, a "declares X as a Y consumer"
+# sentence, a "HELPER_CONSUMERS gains X as a declared consumer of Y"
+# sentence, or a "X as a declared consumer of both Y and Z" sentence).
+# Parsing is scoped to one ``## Amendment (...)`` section at a time so
+# a pair is only recognized when the ADR text actually asserts the
+# relationship, rather than merely mentioning both names somewhere
+# nearby in a longer document (issue #916) or in an unrelated section
+# that happens to also mention ``HELPER_CONSUMERS`` (issue #930). A
+# "HELPER_CONSUMERS gains ... as a declared consumer of all N shared
+# helpers" collective reference is resolved against the shared-helper
+# names that sentence already introduced by possessive mention (for
+# example "`scripts/x.py`'s `some_function`"), so a future amendment
+# using that natural collective phrasing does not need a new,
+# issue-specific pattern (issue #930).
 _ADR_SCRIPT_NAME = r"(?:scripts/)?[\w./-]+\.py"
 _ADR_WS = r"\s+"
+_ADR_AMENDMENT_HEADING = re.compile(r"^## Amendment\s*\([^)]*\)\s*$", re.MULTILINE)
+_ADR_CLUSTER_LIST = re.compile(
+    rf"`({_ADR_SCRIPT_NAME})`\s*\(consumers?:\s*([^)]*)\)", re.DOTALL
+)
+_ADR_DECLARES_IN = re.compile(
+    rf"declares{_ADR_WS}`({_ADR_SCRIPT_NAME})`{_ADR_WS}as{_ADR_WS}an?{_ADR_WS}"
+    rf"`({_ADR_SCRIPT_NAME})`{_ADR_WS}consumer{_ADR_WS}in{_ADR_WS}`HELPER_CONSUMERS`",
+    re.DOTALL,
+)
+_ADR_GAINS_CLAUSE = re.compile(
+    rf"`HELPER_CONSUMERS`{_ADR_WS}gains{_ADR_WS}"
+    rf"(?P<consumers>(?:(?!{_ADR_WS}as{_ADR_WS}).)+?)"
+    rf"{_ADR_WS}as{_ADR_WS}(?:a{_ADR_WS})?declared{_ADR_WS}consumers?{_ADR_WS}of{_ADR_WS}"
+    rf"(?P<helpers>`{_ADR_SCRIPT_NAME}`|all{_ADR_WS}\w+{_ADR_WS}shared{_ADR_WS}helpers)",
+    re.DOTALL,
+)
+_ADR_BOTH_HELPERS = re.compile(
+    rf"`({_ADR_SCRIPT_NAME})`{_ADR_WS}as{_ADR_WS}a{_ADR_WS}declared{_ADR_WS}consumer"
+    rf"{_ADR_WS}of{_ADR_WS}both{_ADR_WS}`({_ADR_SCRIPT_NAME})`\s*\([^)]*\)\s*and"
+    rf"{_ADR_WS}`({_ADR_SCRIPT_NAME})`",
+    re.DOTALL,
+)
+_ADR_POSSESSIVE_NAME = re.compile(rf"`({_ADR_SCRIPT_NAME})`'s")
+# A sentence-ending period, distinguished from the literal ".py" in a
+# script name, so scanning backward for "the start of this sentence"
+# does not stop inside a backtick-quoted script name.
+_ADR_SENTENCE_END = re.compile(r"(?<!\.py)\.(?:\s|\Z)")
+
+
+def _adr_0005_normalize_name(name: str) -> str:
+    """Normalize a backtick-quoted script name to a repository-relative path.
+
+    A bare basename (no directory component, the form the #731
+    amendment's cluster list uses for consumers) is normalized to a
+    ``scripts/``-relative path so it compares equal to
+    ``HELPER_CONSUMERS``'s own keys and values. A name that already
+    names a directory (for example a ``tests/`` fixture) is left
+    unchanged rather than incorrectly nested under ``scripts/``.
+    """
+    if name.startswith("scripts/") or Path(name).parent != Path("."):
+        return name
+    return f"scripts/{name}"
 
 
 def _adr_0005_names(span: str) -> list[str]:
-    """Return each backtick-quoted ``scripts/*.py`` name in *span*.
-
-    A bare basename (no ``scripts/`` prefix, the form the #731
-    amendment's cluster list uses for consumers) is normalized to a
-    repository-relative path so it compares equal to
-    ``HELPER_CONSUMERS``'s own keys and values.
-    """
-    names = re.findall(rf"`({_ADR_SCRIPT_NAME})`", span)
+    """Return each backtick-quoted ``*.py`` name in *span*, normalized."""
     return [
-        name if name.startswith("scripts/") else f"scripts/{name}" for name in names
+        _adr_0005_normalize_name(name)
+        for name in re.findall(rf"`({_ADR_SCRIPT_NAME})`", span)
     ]
 
 
-def _adr_0005_documented_helper_consumer_pairs(adr_text: str) -> set[tuple[str, str]]:
-    """Return every (helper, consumer) pair ADR-0005's text documents.
+def _adr_0005_amendment_sections(adr_text: str) -> list[str]:
+    """Split *adr_text* into sections at ``## Amendment (...)`` headings.
 
-    Four phrasings cover every ``HELPER_CONSUMERS`` entry on ``main``
-    today:
-
-    * The #731 amendment's initial cluster list: a helper followed by
-      a parenthetical ``(consumer: ...)``/``(consumers: ...)`` naming
-      its consumers.
-    * The #801 amendment's "declares `<consumer>` as a `<helper>`
-      consumer in `HELPER_CONSUMERS`" sentence.
-    * The #819 amendment's "`HELPER_CONSUMERS` gains `<c1>` and
-      `<c2>` as declared consumers of `<helper>`" sentence.
-    * The #819 amendment's "`<consumer>` as a declared consumer of
-      both `<helper1>` (alongside ...) and `<helper2>`" sentence. The
-      "alongside" parenthetical restates the helper's other,
-      already-documented consumers for context; it is deliberately not
-      parsed for new pairs so a passing restatement cannot stand in
-      for that pair's own amendment.
+    Text before the first heading is dropped: ADR-0005 Rule 2 only
+    documents ``HELPER_CONSUMERS`` pairs inside amendment sections, so
+    that leading text carries no pairs to recognize.
     """
+    headings = list(_ADR_AMENDMENT_HEADING.finditer(adr_text))
+    return [
+        adr_text[
+            heading.end() : (
+                headings[index + 1].start()
+                if index + 1 < len(headings)
+                else len(adr_text)
+            )
+        ]
+        for index, heading in enumerate(headings)
+    ]
+
+
+def _adr_0005_section_pairs(section: str) -> set[tuple[str, str]]:
+    """Return every (helper, consumer) pair *section* documents."""
     pairs: set[tuple[str, str]] = set()
 
-    for match in re.finditer(
-        rf"`(scripts/{_ADR_SCRIPT_NAME})`\s*\(consumers?:\s*([^)]*)\)",
-        adr_text,
-        re.DOTALL,
-    ):
+    for match in _ADR_CLUSTER_LIST.finditer(section):
         helper = _adr_0005_names(f"`{match.group(1)}`")[0]
         for consumer in _adr_0005_names(match.group(2)):
             pairs.add((helper, consumer))
 
-    for match in re.finditer(
-        rf"declares{_ADR_WS}`({_ADR_SCRIPT_NAME})`{_ADR_WS}as{_ADR_WS}an?{_ADR_WS}"
-        rf"`({_ADR_SCRIPT_NAME})`{_ADR_WS}consumer{_ADR_WS}in{_ADR_WS}`HELPER_CONSUMERS`",
-        adr_text,
-        re.DOTALL,
-    ):
+    for match in _ADR_DECLARES_IN.finditer(section):
         consumer = _adr_0005_names(f"`{match.group(1)}`")[0]
         helper = _adr_0005_names(f"`{match.group(2)}`")[0]
         pairs.add((helper, consumer))
 
-    for match in re.finditer(
-        rf"`HELPER_CONSUMERS`{_ADR_WS}gains{_ADR_WS}(.*?){_ADR_WS}as{_ADR_WS}declared"
-        rf"{_ADR_WS}consumers?{_ADR_WS}of{_ADR_WS}`({_ADR_SCRIPT_NAME})`",
-        adr_text,
-        re.DOTALL,
-    ):
-        helper = _adr_0005_names(f"`{match.group(2)}`")[0]
-        for consumer in _adr_0005_names(match.group(1)):
-            pairs.add((helper, consumer))
+    for match in _ADR_GAINS_CLAUSE.finditer(section):
+        consumers = _adr_0005_names(match.group("consumers"))
+        explicit_helpers = _adr_0005_names(match.group("helpers"))
+        if explicit_helpers:
+            helpers = explicit_helpers
+        else:
+            # A collective "all N shared helpers" reference: resolve it
+            # against the shared-helper names this sentence already
+            # introduced by possessive mention, excluding the module
+            # whose own ``HELPER_CONSUMERS`` dict is "gaining" a
+            # consumer -- it is never itself a shared helper.
+            sentence_start = 0
+            for end_match in _ADR_SENTENCE_END.finditer(section, 0, match.start()):
+                sentence_start = end_match.end()
+            window = section[sentence_start : match.start()]
+            owner_match = re.search(rf"`({_ADR_SCRIPT_NAME})`'s\s*\Z", window)
+            owner = (
+                _adr_0005_normalize_name(owner_match.group(1)) if owner_match else None
+            )
+            helpers = [
+                name
+                for name in (
+                    _adr_0005_normalize_name(name)
+                    for name in _ADR_POSSESSIVE_NAME.findall(window)
+                )
+                if name != owner
+            ]
+        for helper in helpers:
+            for consumer in consumers:
+                pairs.add((helper, consumer))
 
-    for match in re.finditer(
-        rf"`({_ADR_SCRIPT_NAME})`{_ADR_WS}as{_ADR_WS}a{_ADR_WS}declared{_ADR_WS}consumer"
-        rf"{_ADR_WS}of{_ADR_WS}both{_ADR_WS}`({_ADR_SCRIPT_NAME})`\s*\([^)]*\)\s*and"
-        rf"{_ADR_WS}`({_ADR_SCRIPT_NAME})`",
-        adr_text,
-        re.DOTALL,
-    ):
+    for match in _ADR_BOTH_HELPERS.finditer(section):
         consumer = _adr_0005_names(f"`{match.group(1)}`")[0]
         for helper in (
             _adr_0005_names(f"`{match.group(2)}`")[0],
@@ -2333,6 +2386,19 @@ def _adr_0005_documented_helper_consumer_pairs(adr_text: str) -> set[tuple[str, 
         ):
             pairs.add((helper, consumer))
 
+    return pairs
+
+
+def _adr_0005_documented_helper_consumer_pairs(adr_text: str) -> set[tuple[str, str]]:
+    """Return every (helper, consumer) pair ADR-0005's text documents.
+
+    Each ``## Amendment (...)`` section is parsed independently (see
+    the module-level comment above for the grammatical shapes
+    recognized and why parsing is section-scoped).
+    """
+    pairs: set[tuple[str, str]] = set()
+    for section in _adr_0005_amendment_sections(adr_text):
+        pairs |= _adr_0005_section_pairs(section)
     return pairs
 
 
@@ -2782,8 +2848,15 @@ class RepositoryConfigTests(unittest.TestCase):
         PR #903's development notes (issue #916) observed that
         temporarily removing the ``[Amended December 2026, #801]`` block
         did not fail the prior, whole-document-search test. Removing the
-        #819 amendment section here must fail for the four
-        ``HELPER_CONSUMERS`` pairs that section documents.
+        #819 amendment section here must fail for the pairs that section
+        introduced.
+
+        Asserting against the specific pairs #819 introduced, rather
+        than the full ``HELPER_CONSUMERS`` dictionary, isolates this
+        mutation test: an unrelated documentation defect elsewhere in
+        ``HELPER_CONSUMERS`` would otherwise fail this assertion for a
+        pair the #819 removal never touched, concealing whether the
+        removal itself was actually detected (issue #930).
         """
         adr_path = (
             checker.REPO_ROOT / "docs" / "decisions" / "0005-commit-hook-framework.md"
@@ -2798,13 +2871,69 @@ class RepositoryConfigTests(unittest.TestCase):
         self.assertNotEqual(
             adr_text, without_819, "the #819 amendment section was not found to remove"
         )
+        introduced_819 = {
+            "scripts/markdown_fence.py": frozenset(
+                ["scripts/check_markdown_line_length.py"]
+            ),
+            "scripts/frontmatter.py": frozenset(
+                ["scripts/check_markdown_line_length.py"]
+            ),
+            "scripts/markdown_scan.py": frozenset(
+                ["scripts/check_markdown_line_length.py"]
+            ),
+        }
 
         with self.assertRaises(AssertionError) as context:
-            self._assert_helper_consumers_documented(
-                checker.HELPER_CONSUMERS, without_819
-            )
+            self._assert_helper_consumers_documented(introduced_819, without_819)
 
         self.assertIn("scripts/check_markdown_line_length.py", str(context.exception))
+
+    def test_adr_0005_documented_helper_consumer_pairs_supports_collective_phrasing(
+        self,
+    ) -> None:
+        """The parser must resolve a collective "all N shared helpers" clause.
+
+        The #856 amendment originally documented three pairs with a
+        single collective sentence ("`HELPER_CONSUMERS` gains `<consumer>`
+        as a declared consumer of all three shared helpers") rather than
+        one explicit sentence per pair. PR #922's hardcoded, per-issue
+        regexes could not parse that natural phrasing, which broke `main`
+        within seconds of a sibling PR merging it (issue #930). The parser
+        must resolve the collective reference against the shared-helper
+        names the same sentence already introduced by possessive mention,
+        without a maintainer having to rephrase the amendment to match a
+        new hardcoded pattern.
+        """
+        sample_text = (
+            "## Amendment (December 2026, #856)\n\n"
+            "The check imports `scripts/markdown_fence.py`'s `fenced_code_mask`, "
+            "`scripts/frontmatter.py`'s `split_frontmatter`, and "
+            "`scripts/markdown_scan.py`'s `find_repo_markdown_files` and "
+            "`relative_posix_path` inside function bodies rather than at module "
+            "scope, so `scripts/check_gate_invariant.py`'s `HELPER_CONSUMERS` gains "
+            "`scripts/check_markdown_emphasis_style.py` as a declared consumer of "
+            "all three shared helpers.\n"
+        )
+
+        pairs = _adr_0005_documented_helper_consumer_pairs(sample_text)
+
+        expected = {
+            ("scripts/markdown_fence.py", "scripts/check_markdown_emphasis_style.py"),
+            ("scripts/frontmatter.py", "scripts/check_markdown_emphasis_style.py"),
+            ("scripts/markdown_scan.py", "scripts/check_markdown_emphasis_style.py"),
+        }
+        self.assertTrue(
+            expected.issubset(pairs), f"Missing parsed pairs: {expected - pairs}"
+        )
+        self.assertNotIn(
+            (
+                "scripts/check_gate_invariant.py",
+                "scripts/check_markdown_emphasis_style.py",
+            ),
+            pairs,
+            "the module whose HELPER_CONSUMERS dict is gaining a consumer must not "
+            "be treated as one of the shared helpers it names",
+        )
 
     def test_protected_paths_skill_regex_matches_harness_integrity_hook(self) -> None:
         """The harness-integrity regex documented in protected-paths SKILL.md
