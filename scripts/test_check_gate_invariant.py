@@ -2047,12 +2047,11 @@ class RepositoryConfigTests(unittest.TestCase):
 
             types_or = hook.get("types_or") or []
             if types_or:
-                self.assertIn(
-                    "go",
-                    types_or,
+                self.assertTrue(
+                    bool(set(types_or) & target_tags),
                     f"harness-integrity 'types_or' filter {types_or!r} in "
-                    f"{rel_path} does not include 'go', so it would not "
-                    f"match {target_path}",
+                    f"{rel_path} shares no tag with {target_path} "
+                    f"(path tags: {sorted(target_tags)})",
                 )
 
     def test_protected_paths_skill_regex_matches_harness_integrity_hook(self) -> None:
