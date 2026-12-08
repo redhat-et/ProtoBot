@@ -13,10 +13,11 @@ default of 80 columns applies. This check mirrors those settings:
   follow it.
 - With ``stern: true``, markdownlint reports a long line that contains
   spaces (it could be rewrapped) and allows a long line only when the
-  line contains no spaces at all. This check mirrors that with the
-  unbreakable-token exception: a line whose content (once any leading
-  list, blockquote, or ATX heading marker is stripped) has no internal
-  whitespace is not reported.
+  line satisfies its ``notWrappableRe`` (``^(?:[#>\\s]*\\s)?\\S*$``): only
+  ``#``, ``>``, and whitespace may precede the final run of
+  non-whitespace. This check mirrors that with the unbreakable-token
+  exception: a line whose content has no internal whitespace is not
+  reported. A list marker before a single long token does not qualify.
 - ``code_blocks: false`` excludes fenced code blocks (via
   ``scripts/markdown_fence.py``'s ``fenced_code_mask``, shared with
   ``scripts/check_adr_amendments.py``,
@@ -36,9 +37,11 @@ default of 80 columns applies. This check mirrors those settings:
 - markdownlint's MD013 always exempts a line consisting solely of a
   CommonMark link reference definition (``[label]: destination`` with an
   optional title and nothing else) and a stand-alone line consisting
-  solely of a Markdown link or autolink, because neither can be split
-  across lines. This check mirrors that: see
-  ``_LINK_REFERENCE_DEFINITION`` and ``_SOLE_LINK_LINE`` below. The
+  solely of a Markdown link, image, autolink, or GFM literal autolink
+  (a bare ``https?://`` or ``www.`` URL), optionally emphasis-wrapped
+  (``**[text](url)**``), because neither can be split across lines.
+  This check mirrors that: see ``_LINK_REFERENCE_DEFINITION`` and
+  ``_SOLE_LINK_LINE`` below. The
   link reference definition must be a complete single-line definition:
   an opening bracket pair, a colon, a destination (angle-bracketed or
   non-whitespace), an optional title, and nothing else. A line such as
@@ -83,7 +86,7 @@ and ``relative_posix_path``, ``scripts/markdown_fence.py``'s
 ``split_frontmatter`` inside function bodies rather than at module scope,
 mirroring ``scripts/check_markdown_atx_headings.py``'s
 ``find_violations``; ``scripts/check_gate_invariant.py``'s
-``HELPER_CONSUMERS`` declares this module a consumer of both shared
+``HELPER_CONSUMERS`` declares this module a consumer of all three shared
 helpers.
 """
 
@@ -132,24 +135,24 @@ _LINK_REFERENCE_DEFINITION = re.compile(
     r"[ \t]*$"
 )
 
-# A line consisting solely of a Markdown link/image (inline syntax) or
-# an autolink, optionally prefixed by a single list marker or
-# blockquote marker and its following whitespace. Matches markdownlint's
-# exception for a stand-alone line that is only a link: wrapping it would
-# break the URL.
+# A line consisting solely of a Markdown link/image (inline syntax), an
+# autolink, or a GFM literal autolink (a bare ``https?://`` or ``www.`` URL),
+# optionally prefixed by a single list marker or blockquote marker and its
+# following whitespace, or optionally wrapped in one pair of emphasis
+# markers (``**[text](url)**``). Matches markdownlint's exception for a
+# stand-alone line that is only a link: wrapping it would break the URL.
 _SOLE_LINK_LINE = re.compile(
     r"^\s*(?:[-*+]\s+|\d+[.)]\s+|>\s*)?"
-    r"(?:!?\[[^\]]*\]\([^)]*\)|<\S+>)\s*$"
+    r"(?:!?\[[^\]]*\]\([^)]*\)|<\S+>|(?:https?://|www\.)\S+"
+    r"|(\*\*|__|\*|_)!?\[[^\]]*\]\([^)]*\)\1)"
+    r"\s*$"
 )
 
-# A leading list marker, numbered-list marker, or blockquote marker
-# (repeated, for a nested list item), stripped before testing whether
-# the remaining content has any internal whitespace.
-_LEADING_MARKERS = re.compile(r"^(?:[-*+]\s+|\d+[.)]\s+|>\s*)*")
-
-# A leading ATX heading marker, stripped before the unbreakable-token
-# test: ``## <90-char-token>`` cannot be wrapped either.
-_ATX_HEADING_MARKER = re.compile(r"^ {0,3}#{1,6}[ \t]+")
+# markdownlint's MD013 notWrappableRe (``^(?:[#>\s]*\s)?\S*$``): a line is
+# unwrappable only when everything before its final run of non-whitespace is
+# ``#``, ``>``, or whitespace. A list marker (``-``, ``*``, ``+``, ``1.``,
+# ``1)``) does not qualify.
+_NOT_WRAPPABLE = re.compile(r"^(?:[#>\s]*\s)?\S*$")
 
 # Paths excluded from repository-wide Markdown scans, matching the
 # ``exclude:`` pattern registered in ``.pre-commit-config.yaml`` and the
@@ -160,18 +163,15 @@ _DEFAULT_EXCLUDE = re.compile(
 
 
 def _is_unbreakable_token(line: str) -> bool:
-    """Return True when *line*, stripped of markup, has no internal whitespace.
+    """Return True when *line* matches markdownlint's notWrappableRe.
 
     Mirrors markdownlint's MD013 stern-mode exception for a long line
     that cannot be wrapped at any column, such as a bare long URL or
-    anchor reference, after stripping a leading list, numbered-list,
-    blockquote, or ATX heading marker that would not itself be part of
-    the unbreakable token.
+    anchor reference. Only ``#``, ``>``, and whitespace may precede the
+    final run of non-whitespace, so a long token after a list marker
+    (``- <token>``) is still reported, matching markdownlint.
     """
-    stripped = line.strip()
-    core = _LEADING_MARKERS.sub("", stripped)
-    core = _ATX_HEADING_MARKER.sub("", core)
-    return " " not in core and "\t" not in core
+    return bool(_NOT_WRAPPABLE.match(line))
 
 
 def _split_table_row(line: str) -> list[str] | None:
@@ -301,12 +301,16 @@ def find_violations(text: str) -> list[tuple[int, str]]:
     single-token line are also excluded.
 
     The ``markdown_fence`` and ``frontmatter`` imports are deferred to
-    this function body (rather than module scope) so
-    ``scripts/check_gate_invariant.py``'s import scan, which only
-    inspects module-scope imports of a file reached through another
-    module's import chain, does not need to resolve them when this
-    module is loaded as ``scripts.<name>`` by a sibling test file
-    (mirrors ``scripts/check_markdown_atx_headings.py``'s
+    this function body (rather than module scope). They resolve to
+    repository files (``scripts/markdown_fence.py`` and
+    ``scripts/frontmatter.py``), not third-party packages. Since the
+    December 2026 (#854) amendment, ``scripts/check_gate_invariant.py``'s
+    import scan inspects imports at every nesting depth, function bodies
+    included, of a file reached through another module's import chain,
+    so the deferral no longer hides anything from the scan; the
+    ``HELPER_CONSUMERS`` entries keep the test-hook trigger rule
+    precise (mirrors
+    ``scripts/check_markdown_atx_headings.py``'s
     ``find_violations``). The ``check`` body defers its
     ``markdown_scan`` import for the same reason.
     """

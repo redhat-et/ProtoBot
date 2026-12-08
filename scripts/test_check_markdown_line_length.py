@@ -56,6 +56,29 @@ class FindViolationsNegativeTests(unittest.TestCase):
         self.assertGreater(len(line), 80)
         self.assertEqual([(1, line)], checker.find_violations(f"{line}\n"))
 
+    def test_list_marker_unbreakable_token_shapes_are_flagged(self) -> None:
+        # markdownlint's notWrappableRe permits only '#', '>', and
+        # whitespace before the final run of non-whitespace; a list marker
+        # never qualifies, so each of these lines is flagged by
+        # markdownlint's MD013 and must be flagged here too.
+        token = "a" * 92
+        code_span = "`" + "c" * 92 + "`"
+        shapes = [
+            "- " + token,
+            "* " + token,
+            "+ " + token,
+            "1. " + token,
+            "1) " + token,
+            "10. " + token,
+            "  - " + token,
+            "> - " + token,
+            "- " + code_span,
+        ]
+        for line in shapes:
+            with self.subTest(line=line[:12]):
+                self.assertGreater(len(line), 80)
+                self.assertEqual([(1, line)], checker.find_violations(f"{line}\n"))
+
 
 class FindViolationsPositiveTests(unittest.TestCase):
     """Lines that must NOT be flagged."""
@@ -196,9 +219,19 @@ class FindViolationsPositiveTests(unittest.TestCase):
         line = "a" * 95
         self.assertEqual([], checker.find_violations(f"{line}\n"))
 
-    def test_long_unbreakable_token_in_list_item_is_ignored(self) -> None:
-        line = "  - " + "a" * 95
-        self.assertEqual([], checker.find_violations(f"{line}\n"))
+    def test_link_only_list_item_lines_are_ignored(self) -> None:
+        # markdownlint exempts a stand-alone line that is only a link,
+        # including a bare (GFM literal) autolink and an emphasis-wrapped
+        # inline link, after a list marker.
+        url = "https://example.com/" + "b" * 72
+        lines = [
+            "- " + url,
+            "- **[text](" + url + ")**",
+        ]
+        for line in lines:
+            with self.subTest(line=line[:20]):
+                self.assertGreater(len(line), 80)
+                self.assertEqual([], checker.find_violations(f"{line}\n"))
 
     def test_frontmatter_value_is_ignored(self) -> None:
         text = f"---\ndescription: {_LONG_LINE} has spaces in it too\nmode: primary\n---\n\nBody text.\n"

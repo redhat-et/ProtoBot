@@ -1630,6 +1630,7 @@ Affected files are `scripts/check_gate_invariant.py`,
 under `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
 describes the gate invariant's import scanner. Therefore, no
 architecture document changes accompany this amendment.
+
 ## Amendment (December 2026, #819)
 
 **[Amended December 2026, #819]**
@@ -1647,9 +1648,9 @@ before the fix landed, because the offline gate
 `scripts/markdown_scan.py` module's `find_repo_markdown_files` and
 `relative_posix_path` (extracted from a duplicated copy in each Markdown
 checker so the unreachable symlink-cycle guard does not propagate)
-inside function bodies rather than at module scope, for the reason
-given in that amendment, so `scripts/check_gate_invariant.py`'s
-`HELPER_CONSUMERS` gains `scripts/check_markdown_atx_headings.py` and
+inside function bodies rather than at module scope, so
+`scripts/check_gate_invariant.py`'s `HELPER_CONSUMERS` gains
+`scripts/check_markdown_atx_headings.py` and
 `scripts/check_markdown_line_length.py` as declared consumers of
 `scripts/markdown_scan.py`, `scripts/check_markdown_line_length.py` as a
 declared consumer of both `scripts/markdown_fence.py` (alongside
@@ -1670,9 +1671,12 @@ also excludes a leading YAML frontmatter block (matching
 markdownlint's default frontmatter handling), a line that is exactly
 one single-line CommonMark link reference definition (a label, a colon,
 a destination, an optional title, and nothing else), a line consisting
-solely of a Markdown link or autolink, and a line whose content (once
-any leading list, blockquote, or ATX heading marker is stripped) has
-no internal whitespace. The 80-column limit is hard-coded to
+solely of a Markdown link, image, or autolink (including a bare
+`https?://` or `www.` URL, optionally emphasis-wrapped as
+`**[text](url)**`), and a line whose content matches markdownlint's
+`notWrappableRe` (`^(?:[#>\s]*\s)?\S*$`; only `#`, `>`, and
+whitespace may precede the final run of non-whitespace, so a long
+token after a list marker is not exempt). The 80-column limit is hard-coded to
 markdownlint's default and is not read from the configuration; the
 remaining differences from markdownlint are documented in the module
 docstring. Probing this check and `markdownlint-cli2` against the same
