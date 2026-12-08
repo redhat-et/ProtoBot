@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail if AGENTS.md drops a declared governance invariant phrase.
+"""Fail if a declared governance invariant phrase drops from its source file.
 
 Used as the ``agents-governance`` local pre-commit hook (and via
 ``scripts/lint.py``). Each declared phrase names the repo-relative
@@ -20,7 +20,7 @@ grammatical referent) while satisfying every existing check, because
 token count, not the wording inside it. This script adds the missing
 deterministic layer: a declared tuple of short invariant phrases that
 must stay verbatim (after Markdown rewrap and inline-code-backtick
-normalization) in ``AGENTS.md``.
+normalization) in their declared ``source`` file.
 
 ``GOVERNANCE_PHRASES`` is declared data, not a frozen specification. A
 PR that deliberately changes the wording of a rule updates the
@@ -35,8 +35,9 @@ names a different file) is not itself a violation. A phrase may also
 declare a ``diagnostic_source``: a repository script
 whose string literals must independently contain the same phrase. This
 guards diagnostic parity in both directions -- the phrase disappearing
-from ``AGENTS.md``, or the named script's diagnostic message drifting
-away from the wording ``AGENTS.md`` promises. The source is parsed
+from its declared ``source`` file, or the named script's diagnostic
+message drifting away from the wording that ``source`` file promises.
+The source is parsed
 with the ``ast`` module instead of a line-based search, because an
 implicitly concatenated string literal (an f-string followed by a
 plain string, as in ``check_adr_amendments.py``'s mutation diagnostic)
@@ -47,7 +48,7 @@ This check reads only working-tree file contents. Per ADR-0005
 (``docs/decisions/0005-commit-hook-framework.md``), the gate
 configuration holds only hooks that run with no VCS access, so this
 script takes no git ref and inspects no diff; it is a presence check
-against ``AGENTS.md`` and the declared sources as they stand.
+against each phrase's declared ``source`` file as it stands.
 """
 
 from __future__ import annotations
@@ -66,7 +67,7 @@ SPEC_HIERARCHY_SKILL_RELATIVE = Path(".agents/skills/specification-hierarchy/SKI
 
 @dataclass(frozen=True)
 class GovernancePhrase:
-    """One AGENTS.md governance phrase a consolidation must not drop.
+    """One governance phrase a consolidation must not drop.
 
     ``phrase`` is matched after ``_normalize`` collapses Markdown line
     wraps and strips inline-code backticks, so a deliberate rewrap or
@@ -84,9 +85,9 @@ class GovernancePhrase:
 
 
 # Declared governance invariant phrases (issue #761). Keep this table
-# as plain data: an intentional rule change in AGENTS.md updates the
-# matching entry's `phrase` in the same PR instead of treating the
-# table as a permanent freeze. If adding an entry with a
+# as plain data: an intentional rule change in a phrase's declared
+# source updates the matching entry's `phrase` in the same PR instead
+# of treating the table as a permanent freeze. If adding an entry with a
 # `diagnostic_source`, also update the `agents-governance` hook's
 # `files` regex in `.pre-commit-config.yaml` (enforced by
 # `test_check_agents_governance.py`).
@@ -337,7 +338,7 @@ def check(repo_root: Path = REPO_ROOT) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse CLI arguments and check AGENTS.md governance invariants."""
+    """Parse CLI arguments and check the declared governance invariants."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "files",

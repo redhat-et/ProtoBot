@@ -4,13 +4,14 @@ description: >
   Use when creating, reviewing, or modifying a specification document
   under `docs/` or an architecture decision record under
   `docs/decisions/`. Lists every governed `docs/` hierarchy member and
-  states the cross-document coverage, deployment-topology,
-  security-posture, and persistent-state verification rules; the ADR
-  immutability rule and its authorized accepted-to-superseded status
-  transition; and the accepted-risk and verification-table governance
-  rule. A dropped invariant phrase from this file trips the
-  `agents-governance` pre-commit hook the same way a drop from
-  `AGENTS.md` does.
+  states the components, interfaces, and constraints rule; the
+  cross-document coverage and cross-document staleness rules; the
+  deployment-topology, security-posture, and persistent-state
+  verification rules; the ADR immutability rule and its authorized
+  accepted-to-superseded status transition; and the accepted-risk and
+  verification-table governance rule. A dropped invariant phrase from
+  this file trips the `agents-governance` pre-commit hook the same way
+  a drop from `AGENTS.md` does.
 ---
 
 # Specification Document Hierarchy

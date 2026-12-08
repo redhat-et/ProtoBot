@@ -18,7 +18,8 @@ recorded risks") and the number of top-level bullet items under its
 This runs on current working tree content for every enumerated ADR,
 including new ADRs with no baseline, so an unauthorized or unverified
 risk cannot be added to ``Accepted risks`` without also raising the
-preamble count, which requires maintainer sign-off (see AGENTS.md).
+preamble count, which requires maintainer sign-off (see the
+``specification-hierarchy`` skill's Rule 6).
 
 The check fails closed: a baseline with an ambiguous (non-canonical)
 status header fails the run, a path that traverses a symbolic link is
@@ -323,8 +324,9 @@ def _check_accepted_risk_count_parity(adr_path: str, content: str) -> list[str]:
     risks`` must number exactly N. A mismatch fails closed: an
     unauthorized or unverified risk added to the section without a
     matching maintainer-authorized preamble count is a governance
-    violation, not a cosmetic inconsistency (see AGENTS.md's ADR risk
-    acceptance rule). An unparseable or out-of-range count word also
+    violation, not a cosmetic inconsistency (see the
+    ``specification-hierarchy`` skill's Rule 6, the ADR risk acceptance
+    rule). An unparseable or out-of-range count word also
     fails closed with a validation diagnostic. ADRs with no such preamble
     declaration outside fenced code blocks are not checked (empty result).
     *adr_path* is used only to label the returned diagnostic.
