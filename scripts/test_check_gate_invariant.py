@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import fnmatch
 import re
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
+from typing import Any
 
 try:
     from identify import identify
@@ -1850,6 +1852,291 @@ class CheckConfigTests(unittest.TestCase):
         self.assertEqual(1, len(report.diagnostics))
         self.assertIn("at least one hook", report.diagnostics[0])
         self.assertEqual(0, report.hooks_checked)
+
+
+class GateInvariantMutationTests(unittest.TestCase):
+    """Verify unit tests fail when hardened gate-invariant protections are mutated.
+
+    PR #820 (issue #792) hardened ``_case_insensitive_glob``,
+    ``_glob_method_pattern_argument``, and ``_required_trigger_scripts``
+    against case-sensitivity and symlink-traversal defects. During that
+    PR's review, five of those protections were each reverted by hand to
+    confirm the existing unit tests would actually catch the regression;
+    all five mutation probes had to be run manually and the outcomes
+    recorded in the PR description (issue #844). These tests automate
+    that mutation probe: each patches ``check_gate_invariant`` with a
+    reverted implementation and asserts the named existing
+    ``CheckConfigTests`` method(s) fail under it, so a future change that
+    silently defeats one of these protections is caught here instead of
+    requiring another manual review pass.
+    """
+
+    def assert_test_fails_under_mutation(
+        self,
+        test_method_names: str | tuple[str, ...],
+        target_attr: str,
+        mutated_impl: Any,
+    ) -> None:
+        """Assert each named ``CheckConfigTests`` method fails under *mutated_impl*.
+
+        *target_attr* is replaced on the ``check_gate_invariant`` module
+        for the duration of each run, which also redirects any
+        unqualified call to it from elsewhere in the module -- the same
+        way ``CheckConfigTests.run_checker`` reaches it.
+        """
+        names = (
+            (test_method_names,)
+            if isinstance(test_method_names, str)
+            else test_method_names
+        )
+        for name in names:
+            with self.subTest(test=name):
+                test_case = CheckConfigTests(name)
+                with unittest.mock.patch.object(checker, target_attr, mutated_impl):
+                    result = unittest.TestResult()
+                    test_case.run(result)
+                    self.assertTrue(
+                        len(result.failures) + len(result.errors) > 0,
+                        f"{name} unexpectedly passed when {target_attr} was mutated",
+                    )
+
+    def test_case_insensitive_glob_symlink_skip_mutation_fails(self) -> None:
+        """Reverting the ``**`` symlink skip must fail the symlink-skip tests.
+
+        Finding F1 (issue #844): reverting
+        ``entry.is_dir() and not entry.is_symlink()`` to ``entry.is_dir()``
+        during ``**`` expansion let traversal recurse into symlinked
+        directories again, including a self-referencing symlink cycle.
+        """
+
+        def mutated_glob(base: Path, pattern: str) -> list[Path]:
+            candidates = [base]
+            for segment in pattern.split("/"):
+                if segment == "**":
+                    expanded: list[Path] = []
+                    stack = list(candidates)
+                    while stack:
+                        current = stack.pop()
+                        expanded.append(current)
+                        if current.is_dir():
+                            try:
+                                for entry in current.iterdir():
+                                    if entry.is_dir():  # mutation: symlink skip dropped
+                                        stack.append(entry)
+                            except OSError:
+                                continue
+                    candidates = expanded
+                    continue
+                regex = re.compile(fnmatch.translate(segment), re.IGNORECASE)
+                next_candidates: list[Path] = []
+                for candidate in candidates:
+                    if not candidate.is_dir():
+                        continue
+                    try:
+                        entries = list(candidate.iterdir())
+                    except OSError:
+                        continue
+                    next_candidates.extend(
+                        entry for entry in entries if regex.match(entry.name)
+                    )
+                candidates = next_candidates
+            return candidates
+
+        self.assert_test_fails_under_mutation(
+            (
+                "test_case_insensitive_glob_fallback_skips_symlinked_directories",
+                "test_case_insensitive_glob_fallback_handles_symlink_cycle",
+            ),
+            "_case_insensitive_glob",
+            mutated_glob,
+        )
+
+    def test_case_insensitive_glob_literal_symlink_skip_mutation_fails(self) -> None:
+        """Skipping literal symlink candidates must fail the literal-segment test.
+
+        Finding (issue #844, item 2): ``Path.glob``'s
+        ``recurse_symlinks=False`` default applies only to ``**``
+        expansion, not a symlinked directory named literally in the
+        pattern. Adding a symlink skip to literal-segment matching too
+        stops traversal from ever descending into ``link_dir`` for a
+        pattern like ``link_dir/*.PY``.
+        """
+
+        def mutated_glob(base: Path, pattern: str) -> list[Path]:
+            candidates = [base]
+            for segment in pattern.split("/"):
+                if segment == "**":
+                    expanded: list[Path] = []
+                    stack = list(candidates)
+                    while stack:
+                        current = stack.pop()
+                        expanded.append(current)
+                        if current.is_dir():
+                            try:
+                                for entry in current.iterdir():
+                                    if entry.is_dir() and not entry.is_symlink():
+                                        stack.append(entry)
+                            except OSError:
+                                continue
+                    candidates = expanded
+                    continue
+                regex = re.compile(fnmatch.translate(segment), re.IGNORECASE)
+                next_candidates: list[Path] = []
+                for candidate in candidates:
+                    if not candidate.is_dir():
+                        continue
+                    try:
+                        entries = list(candidate.iterdir())
+                    except OSError:
+                        continue
+                    next_candidates.extend(
+                        entry
+                        for entry in entries
+                        if regex.match(entry.name)
+                        # mutation: literal segments now also skip symlinks
+                        and not entry.is_symlink()
+                    )
+                candidates = next_candidates
+            return candidates
+
+        self.assert_test_fails_under_mutation(
+            "test_case_insensitive_glob_fallback_traverses_literal_symlink_segment",
+            "_case_insensitive_glob",
+            mutated_glob,
+        )
+
+    def test_trigger_precision_case_sensitive_drop_mutation_fails(self) -> None:
+        """Dropping case_sensitive from Rule 2's required set must fail the scan-match test.
+
+        Finding (issue #844, item 3): if ``_required_trigger_scripts``
+        passed a constant ``True`` instead of propagating a scan's own
+        ``case_sensitive`` value to ``_glob_scan_files``, a
+        case-insensitive scan's matches would be re-evaluated
+        case-sensitively and dropped from Rule 2's required set.
+        """
+
+        def mutated_required_trigger_scripts(
+            script: str,
+            tree: ast.Module,
+            repo_root: Path,
+        ) -> set[str]:
+            dependencies = checker._scan_entry_imports(script, tree, repo_root).visited
+            required = set(dependencies)
+            for helper, consumers in checker.HELPER_CONSUMERS.items():
+                cluster = {helper, *consumers}
+                if dependencies & cluster:
+                    required |= cluster
+            for (
+                directory,
+                glob_pattern,
+                _case_sensitive,
+            ) in checker._scripts_scan_patterns(tree, script):
+                # mutation: case_sensitive dropped in favor of a constant
+                required |= checker._glob_scan_files(
+                    repo_root, directory, glob_pattern, True
+                )
+            required |= checker._module_covers(tree)
+            for member in list(required):
+                if not checker._is_test_script(member):
+                    required.add(checker._companion_test_script(member))
+            return required
+
+        self.assert_test_fails_under_mutation(
+            "test_trigger_precision_accepts_case_insensitive_scan_match",
+            "_required_trigger_scripts",
+            mutated_required_trigger_scripts,
+        )
+
+    def test_glob_method_non_constant_discard_mutation_fails(self) -> None:
+        """Discarding a non-constant case_sensitive scan must fail the fallback test.
+
+        Finding (issue #844, item 4): returning ``None`` for a
+        non-constant ``case_sensitive`` keyword discards the whole scan
+        instead of falling back to case-sensitive matching, which drops
+        the uppercase-named file match the fallback test asserts on.
+        """
+
+        def mutated_pattern_argument(
+            node: ast.Call,
+        ) -> tuple[ast.expr, bool] | None:
+            if len(node.args) > 1:
+                return None
+            pattern_keywords = [
+                keyword.value for keyword in node.keywords if keyword.arg == "pattern"
+            ]
+            if node.args:
+                if pattern_keywords:
+                    return None
+                pattern_node = node.args[0]
+            else:
+                if len(pattern_keywords) != 1:
+                    return None
+                pattern_node = pattern_keywords[0]
+            case_sensitive = True
+            for keyword in node.keywords:
+                if keyword.arg == "pattern":
+                    continue
+                if keyword.arg not in checker.GLOB_METHOD_SUPPORTED_KEYWORDS:
+                    return None
+                if not (
+                    isinstance(keyword.value, ast.Constant)
+                    and isinstance(keyword.value.value, bool)
+                ):
+                    # mutation: restored discard of the whole scan
+                    return None
+                case_sensitive = keyword.value.value
+            return pattern_node, case_sensitive
+
+        self.assert_test_fails_under_mutation(
+            "test_glob_method_non_constant_case_sensitive_falls_back_to_case_sensitive",
+            "_glob_method_pattern_argument",
+            mutated_pattern_argument,
+        )
+
+    def test_glob_method_fallback_sensitivity_flip_mutation_fails(self) -> None:
+        """Flipping the fallback default to case-insensitive must fail the fallback test.
+
+        Finding (issue #844, item 5): initializing ``case_sensitive``
+        to ``False`` instead of ``True`` makes an omitted or
+        non-constant keyword under-approximate as a case-insensitive
+        scan -- the opposite of ``Path.glob``'s own default.
+        """
+
+        def mutated_pattern_argument(
+            node: ast.Call,
+        ) -> tuple[ast.expr, bool] | None:
+            if len(node.args) > 1:
+                return None
+            pattern_keywords = [
+                keyword.value for keyword in node.keywords if keyword.arg == "pattern"
+            ]
+            if node.args:
+                if pattern_keywords:
+                    return None
+                pattern_node = node.args[0]
+            else:
+                if len(pattern_keywords) != 1:
+                    return None
+                pattern_node = pattern_keywords[0]
+            case_sensitive = False  # mutation: fallback flipped to case-insensitive
+            for keyword in node.keywords:
+                if keyword.arg == "pattern":
+                    continue
+                if keyword.arg not in checker.GLOB_METHOD_SUPPORTED_KEYWORDS:
+                    return None
+                if not (
+                    isinstance(keyword.value, ast.Constant)
+                    and isinstance(keyword.value.value, bool)
+                ):
+                    continue
+                case_sensitive = keyword.value.value
+            return pattern_node, case_sensitive
+
+        self.assert_test_fails_under_mutation(
+            "test_glob_method_non_constant_case_sensitive_falls_back_to_case_sensitive",
+            "_glob_method_pattern_argument",
+            mutated_pattern_argument,
+        )
 
 
 class CheckCliTests(unittest.TestCase):
