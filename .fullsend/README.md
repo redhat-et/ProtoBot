@@ -254,10 +254,10 @@ leaves an implementation detail open, are documented here rather than in
   every harness file (the harness YAML, the agent definition, and the
   pre/post scripts) must exist and match it, or the run fails closed. See
   `scripts/verify_harness_digest.py` for the digest format.
-- **Triggering-event allowlisting** (docs/architecture.md lines ~938-939) is
-  explicitly out of scope: the native caller that would carry the original
-  GitHub event through the fixed `workflow_dispatch` matrix entry does not
-  exist yet (#371), so there is no env var contract to validate against.
+- **Triggering-event authorization** is not done by this script: the fixed
+  `workflow_dispatch` matrix entry carries only the status issue, not the
+  original GitHub event. The native caller's `prepare` job authorizes the
+  triggering actor and fails closed (#371).
 - **Staged-state digest and early exit.** The script computes a digest over
   the material parts of the staged snapshot (not the snapshot's own
   generation timestamp) and looks for a marker comment,
@@ -566,11 +566,31 @@ Store the issue number in the repository variable
 (see "Coordinator preflight" above) and
 `scripts/post-protobot-coordinator.sh` read and enforce it live against the
 GitHub API, failing closed when it is missing, malformed, or does not resolve
-to an open issue in this repository; nothing else reads the repository
-variable yet. The status issue guard reads the same name only from the runner
-environment (see "Status issue guard"). The caller (#371) will also read it
-and pass `status_number` in the dispatch payload. Do not hard-code the number
-in workflows or scripts.
+to an open issue in this repository. The status issue guard reads the same
+name only from the runner environment (see "Status issue guard"). The native
+caller (`.github/workflows/protobot-coordinator.yaml`) also reads it, requires
+an open issue in this repository, and passes `status_number` and
+`event_payload.issue.number` in the dispatch payload. The harness maps the
+runner's `ISSUE_NUMBER` export to `FULLSEND_COORDINATOR_STATUS_ISSUE` under
+`env.runner`, so the scripts read the number the caller validated. Do not
+hard-code the number in workflows or scripts.
+
+### Native caller rollout
+
+The caller runs nothing unless the repository variable
+`PROTOBOT_COORDINATOR_ENABLED` is `true`, so enabling the coordinator is a
+deliberate step taken for the smoke test. The caller triggers on completion
+of `CI Workflow` on main and of the `fullsend` shim (which covers coder runs
+and unmerged pull request closes, same-repository directly and fork pull
+requests through the `fullsend-fork-pr` hand-off), on closed or reopened
+issues, on `assignment-active`, `ready-to-code`, and `needs-replan` label
+changes, and on manual `workflow_dispatch` on main. It has no pull request
+trigger. The
+`prepare` job authorizes the triggering actor (write permission or higher
+through the collaborator permission API, or a trusted Fullsend bot) and fails
+closed; preflight does not check the trigger. Runs are serialized in one
+non-cancelling group: a burst of events does not cancel the running
+coordinator, and a newer pending event replaces an older pending event.
 
 ### Exclusions
 
@@ -580,8 +600,8 @@ in workflows or scripts.
 | Backlog and prioritization | No in-repo guard. Project #35 auto-add cannot exclude a label, so the issue can reappear in the backlog. Treat it as non-delivery. | accepted limitation |
 | `ready-to-code` dispatch | Enforced. The code harness guard skips the issue for a direct label or `/fs-code`. | this configuration |
 | `assignment-active` | Enforced by `scripts/coordinator_admission.py` ("Coordinator admission and red-main repair" above): applied only by admission's `admit_issue` mutation, gated on dependency-cycle and requirement-overlap checks; the excluded coordinator status issue is never a candidate. | this configuration |
-| Source-issue closure | Not enforced; needs reviewer adequacy verification this script does not implement. | #371 |
-| Managed-implementation-issue closure | Partially enforced: `supersede` closure only, gated on live main-HEAD recheck, replacement-issue existence, and settled state (`scripts/post-protobot-coordinator.sh`, #369). Completion closure needs per-issue requirement scope the staged snapshot does not carry yet. | #371 |
+| Source-issue closure | Not enforced; needs reviewer adequacy verification this script does not implement. The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | #375 |
+| Managed-implementation-issue closure | Partially enforced: `supersede` closure only, gated on live main-HEAD recheck, replacement-issue existence, and settled state (`scripts/post-protobot-coordinator.sh`, #369). Completion closure needs per-issue requirement scope the staged snapshot does not carry yet. The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | #375 |
 
 ### Status issue guard
 

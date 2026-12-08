@@ -625,3 +625,39 @@ integration](../architecture.md#repository-owned-coordinator-and-fullsend-integr
 and its mirror in
 [ProtoBot V2 Design, Appendix
 C](../architecture/ProtoBotV2.md#appendix-c-coordinator-execution-contract).
+
+**[Amended December 2026, #371]**
+
+[PR #821](https://github.com/redhat-et/ProtoBot/pull/821) aligned the
+Appendix C coordinator caller pin and all Appendix C link definitions in
+`docs/architecture.md` and `docs/architecture/ProtoBotV2.md` with the
+inspected v0.58.0 commit (`c34159a7bda2872758778b456b6fb9b9e211bd62`). This
+satisfies [Adoption gates](#adoption-gates), item 1. The Context paragraph and
+the Note above record the pre-alignment state, and this amendment supersedes
+their statements that Appendix C still names v0.45.0. The repository-side
+blocker for the missing caller workflow in the #735 amendment is resolved by
+the same pull request.
+
+The same pull request also moved the `fullsend-runner` link definition in
+[Repository-owned coordinator and Fullsend
+integration](../architecture.md#repository-owned-coordinator-and-fullsend-integration)
+to the same v0.58.0 commit, with its line range re-derived for that commit, in
+both architecture documents. That definition sits outside Appendix C, so the
+sentence above about Appendix C link definitions does not cover it.
+
+The new caller `.github/workflows/protobot-coordinator.yaml` requests
+`id-token: write` on its `coordinator` job, which calls the pinned
+`reusable-dispatch.yml` and keeps the permission envelope of the installed
+shim `fullsend.yaml`. Before the pull request, only `fullsend.yaml` and
+`prioritize.yml` requested it. A third workflow now does, which crosses the
+revisit trigger in the Owner and revisit triggers bullet of the #735
+amendment: verification reopens if a workflow other than `fullsend.yaml` and
+`prioritize.yml` requests `id-token: write`. No native job in the caller mints
+or receives an App token; the OIDC token serves Fullsend's own mint inside the
+reusable workflow. The maintainer owns the disposition and has not recorded
+one. The options are to reopen verification, or to record that the accepted
+Mint caller binding in [Accepted risks](#accepted-risks) covers the caller.
+Until the maintainer decides, this amendment adds and rewords no accepted risk
+and leaves [Accepted risks](#accepted-risks) unchanged.
+
+This amendment changes only this record.

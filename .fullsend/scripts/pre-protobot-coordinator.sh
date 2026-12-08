@@ -40,11 +40,10 @@
 #     `harness_digest` pin. There is therefore nothing to pin today;
 #     the check is a documented no-op until an optional `harness_digest`
 #     pin is configured. See scripts/verify_harness_digest.py.
-#   * Triggering-event allowlisting (docs/architecture.md lines ~938-939)
-#     is explicitly out of scope here: the native caller that would carry
-#     the original GitHub event through the fixed `workflow_dispatch`
-#     matrix entry does not exist yet (#371). Nothing here assumes its
-#     env var contract.
+#   * Triggering-event authorization is not done here: the matrix carries
+#     only the status issue, so this script cannot see the original event.
+#     The native caller's `prepare` job authorizes the triggering actor
+#     (.github/workflows/protobot-coordinator.yaml, #371).
 #   * The staged-state digest marker convention
 #     (`<!-- protobot-coordinator:state-digest:sha256:<hex> -->` on a
 #     coordinator status issue comment) is this script's own proposal for
