@@ -1642,10 +1642,11 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
         )
 
     def test_misspelled_agent_reference_surfaces_both_diagnostics(self) -> None:
-        """A misspelled agent: path surfaces both the missing-file and the
-        unreferenced-agent diagnostics (issue #814): the harness's agent:
-        field resolves to a file that does not exist, and the real agent
-        file it meant to name is, separately, unreferenced by any harness.
+        """A misspelled agent: path surfaces missing-file and unreferenced diagnostics.
+
+        The harness's agent: field resolves to a file that does not exist, and
+        the real agent file it meant to name is, separately, unreferenced by any
+        harness (issue #814).
         """
         path = self.harness_dir / "typo.yaml"
         path.write_text(
@@ -1677,32 +1678,6 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
             any("not referenced by any harness" in d for d in agent_diagnostics),
             f"Expected an unreferenced diagnostic on the real agent file, got: {agent_diagnostics}",
         )
-
-    def test_cli_main_rejects_unreferenced_agent_file(self) -> None:
-        """main() rejects an agent file no harness references (validation
-        criterion 2 of issue #814).
-        """
-        harness_path = self.write_based_read_runtime_harness()
-        self.write_agent(
-            "---\nname: x\ndescription: y\ntools: Read, Write\n---\nbody\n",
-            filename="custom-agent.md",
-        )
-        self.write_agent(
-            "---\nname: x\ndescription: y\ntools: Read\n---\nbody\n",
-            filename="test-orphan.md",
-        )
-        _write_empty_lock(self.root, harness_path)
-
-        stderr = io.StringIO()
-        with (
-            patch.object(checker, "REPO_ROOT", self.root),
-            contextlib.redirect_stderr(stderr),
-        ):
-            result = checker.main([])
-
-        self.assertEqual(1, result)
-        self.assertIn("test-orphan.md", stderr.getvalue())
-        self.assertIn("not referenced by any harness", stderr.getvalue())
 
     def test_tools_as_yaml_list_is_accepted(self) -> None:
         """A YAML list form of 'tools' is accepted alongside the comma-separated string form."""
@@ -1836,6 +1811,33 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
             stderr.getvalue(),
         )
 
+    def test_cli_main_rejects_unreferenced_agent_file(self) -> None:
+        """main() rejects an agent file no harness references.
+
+        Validation criterion 2 of issue #814.
+        """
+        harness_path = self.write_based_read_runtime_harness()
+        self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Write\n---\nbody\n",
+            filename="custom-agent.md",
+        )
+        self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read\n---\nbody\n",
+            filename="test-orphan.md",
+        )
+        _write_empty_lock(self.root, harness_path)
+
+        stderr = io.StringIO()
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = checker.main([])
+
+        self.assertEqual(1, result)
+        self.assertIn("test-orphan.md", stderr.getvalue())
+        self.assertIn("not referenced by any harness", stderr.getvalue())
+
     def test_harness_in_subdirectory_discovered_for_agent_privilege(self) -> None:
         """A harness in a subdirectory under harness_root is discovered by rglob."""
         nested_dir = self.harness_dir / "nested"
@@ -1942,6 +1944,18 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
             (
                 "empty-string",
                 "privilege_levels:\n  runtime: ''\n",
+            ),
+            (
+                "boolean-false",
+                "privilege_levels:\n  runtime: false\n",
+            ),
+            (
+                "null-literal",
+                "privilege_levels:\n  runtime: null\n",
+            ),
+            (
+                "tilde-null",
+                "privilege_levels:\n  runtime: ~\n",
             ),
         ):
             with self.subTest(style=name):

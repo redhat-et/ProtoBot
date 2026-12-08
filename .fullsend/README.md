@@ -210,8 +210,8 @@ determined. The other five harness files
 set `base:` and no local `agent:`, so this requirement currently applies
 only to `harness/protobot-coordinator.yaml`, which sets `privilege_levels`
 locally. When the same agent is named by more than one harness, its tools
-are restricted if any naming harness resolves `privilege_levels.runtime:
-read`.
+are restricted if any naming harness resolves
+`privilege_levels.runtime: read`.
 
 ## Coordinator preflight
 

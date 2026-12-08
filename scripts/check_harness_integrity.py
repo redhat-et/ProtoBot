@@ -198,6 +198,8 @@ _REQUIRED_STANDALONE_PRIVILEGE_LEVELS = {
     "runtime": "read",
     "post_script": "write",
 }
+# YAML scalars that represent booleans or nulls without type coercion.
+_YAML_FALSY_SCALARS = frozenset({"false", "null", "~", "none"})
 _AGENT_FIELD_LINE = re.compile(r"^agent:[ \t]*(?P<rest>.*)$")
 # Top-level scalar fields that may name a file relative to `.fullsend/`
 # instead of composing it from a pinned base (issue #721). `policy:` only
@@ -1791,6 +1793,8 @@ def _agent_runtime_privilege(
         runtime = levels.get("runtime")
         if isinstance(runtime, str):
             runtime = runtime.strip()
+            if runtime.lower() in _YAML_FALSY_SCALARS:
+                runtime = ""
         if not runtime:
             diagnostics.append(
                 f"{_display_path(harness_path)}: privilege_levels.runtime cannot be determined"
