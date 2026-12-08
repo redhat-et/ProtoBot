@@ -30,7 +30,9 @@ change. ``GITHUB_EVENT_NAME`` selects the input to use:
 
 ``merge_base``
     A revision whose merge base with ``HEAD`` is the comparison base. Used
-    for every event except a push to the default branch.
+    for every event except a push to the default branch and a
+    ``pull_request`` event whose ``HEAD`` is a merge commit; there the base
+    branch tip ``HEAD^1`` is the comparison base directly.
 ``exact_base``
     The exact comparison revision. Used for a push to the default branch, where
     the previous tip is compared directly, so a history rewrite cannot hide
@@ -319,6 +321,7 @@ def select(environ: dict[str, str], repo: Path) -> Selection:
 
     if event == "pull_request":
         base = _require_event_base(environ, "PULL_REQUEST_BASE_SHA", event)
+        base = _require_sha("PULL_REQUEST_BASE_SHA", base)
         if _is_merge_commit(repo):
             # A synthetic pull request merge commit has the base branch
             # tip as its first parent. Selecting it makes the downstream

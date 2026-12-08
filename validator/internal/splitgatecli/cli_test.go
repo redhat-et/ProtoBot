@@ -237,6 +237,7 @@ func TestRunUsageErrors(t *testing.T) {
 		{name: "missing target", args: []string{"--base", "main"}, want: "--target is required"},
 		{name: "missing base", args: []string{"--target", "."}, want: "--base is required"},
 		{name: "paths with target", args: []string{"--paths", "src/main.go", "--target", "."}, want: "cannot be combined"},
+		{name: "paths with pull-request", args: []string{"--paths", "src/main.go", "--pull-request"}, want: "cannot be combined"},
 		{name: "unexpected argument", args: []string{"extra"}, want: "unexpected argument"},
 		{name: "unknown flag", args: []string{"--unknown"}, want: "flag provided but not defined"},
 	}
