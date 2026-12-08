@@ -967,6 +967,11 @@ class HarnessIntegrityTests(unittest.TestCase):
             f'base: "{base}"\n'
             "pre_script: scripts/pre.sh\n"
             "post_script: scripts/post.sh\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n"
         )
         included = self.harness_dir / "included.yml"
         included.write_text(
@@ -1001,6 +1006,11 @@ class HarnessIntegrityTests(unittest.TestCase):
             f'base: "{base}"\n'
             "pre_script: scripts/pre.sh\n"
             "post_script: scripts/post.sh\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n"
         )
         _write_empty_lock(self.root, self.path)
         stdout = io.StringIO()
@@ -1027,6 +1037,11 @@ class HarnessIntegrityTests(unittest.TestCase):
             f'base: "{base}"\n'
             "pre_script: scripts/pre.sh\n"
             "post_script: scripts/post.sh\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n"
         )
         _write_empty_lock(self.root, self.path)
         stdout = io.StringIO()
@@ -1057,6 +1072,11 @@ class HarnessIntegrityTests(unittest.TestCase):
             f'base: "{base}"\n'
             "pre_script: scripts/pre.sh\n"
             "post_script: scripts/post.sh\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n"
         )
         _write_empty_lock(self.root, self.path)
         fetch_url = base.rsplit("#", maxsplit=1)[0]
@@ -1098,6 +1118,11 @@ class HarnessIntegrityTests(unittest.TestCase):
             f'base: "{base}"\n'
             "pre_script: scripts/pre.sh\n"
             "post_script: scripts/post.sh\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n"
         )
         _write_empty_lock(self.root, self.path)
         fetch_url = base.rsplit("#", maxsplit=1)[0]
@@ -1514,16 +1539,170 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
             checker.check_agent_frontmatter(agent_path, harness_root=self.harness_dir),
         )
 
-    def test_unreferenced_agent_skips_runtime_restriction(self) -> None:
-        """An agent file with no harness naming it is not runtime-restricted."""
+    def test_unreferenced_agent_file_surfaces_diagnostic(self) -> None:
+        """An agent file with no harness naming it is rejected as unreferenced.
+
+        Replaces the earlier fail-open expectation (issue #814): an orphaned
+        agent definition serves no operational purpose and must be rejected
+        outright, even though its tools would otherwise be unrestricted.
+        """
         path = self.write_agent(
             "---\nname: x\ndescription: y\ntools: Read, Write, Edit, Bash\n---\nbody\n",
             filename="orphan.md",
         )
 
-        self.assertEqual(
-            [], checker.check_agent_frontmatter(path, harness_root=self.harness_dir)
+        diagnostics = checker.check_agent_frontmatter(
+            path, harness_root=self.harness_dir
         )
+        self.assertTrue(
+            any(
+                "orphan.md" in d and "not referenced by any harness" in d
+                for d in diagnostics
+            ),
+            f"Expected an unreferenced-agent diagnostic, got: {diagnostics}",
+        )
+
+    def test_agent_harness_without_privilege_levels_fails_closed(self) -> None:
+        """A harness declaring agent: without local privilege_levels fails closed.
+
+        The offline gate makes no network call, so it cannot resolve a
+        base-inherited privilege_levels block (issue #814). A harness that
+        declares a local agent: must declare local privilege_levels
+        alongside it, or the gate reports a diagnostic instead of silently
+        treating the agent's tools as unrestricted.
+        """
+        path = self.harness_dir / "based-agent.yaml"
+        path.write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            "v1.0.0/harness/code.yaml#sha256=" + "a" * 64 + '"\n'
+            "agent: agents/based-agent.md\n",
+            encoding="utf-8",
+        )
+        agent_path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Write, Edit, Bash\n---\nbody\n",
+            filename="based-agent.md",
+        )
+
+        diagnostics = checker.check_agent_frontmatter(
+            agent_path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any(
+                "declares agent: but no local privilege_levels" in d
+                for d in diagnostics
+            ),
+            f"Expected a fail-closed privilege_levels diagnostic, got: {diagnostics}",
+        )
+        # The orphan agent's mutation tools are not independently confirmed
+        # safe -- the gate fails on the missing privilege_levels block
+        # rather than resolving a runtime and evaluating tools against it.
+        self.assertFalse(
+            any("not referenced by any harness" in d for d in diagnostics),
+            f"Expected the agent to be treated as referenced, got: {diagnostics}",
+        )
+
+    def test_agent_named_by_multiple_harnesses_restricts_on_any_read_runtime(
+        self,
+    ) -> None:
+        """Tool restriction applies if any naming harness resolves runtime: read.
+
+        Covers the multi-harness case from issue #814: one agent named by a
+        runtime: write harness and a runtime: read harness is restricted,
+        because at least one naming harness resolves runtime: read.
+        """
+        agent_path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Bash\n---\nbody\n",
+            filename="shared-agent.md",
+        )
+        (self.harness_dir / "writer.yaml").write_text(
+            "role: retro\n"
+            "agent: agents/shared-agent.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: write\n"
+            "  post_script: write\n",
+            encoding="utf-8",
+        )
+        (self.harness_dir / "reader.yaml").write_text(
+            "role: retro\n"
+            "agent: agents/shared-agent.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n",
+            encoding="utf-8",
+        )
+
+        diagnostics = checker.check_agent_frontmatter(
+            agent_path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any("mutation tool(s) bash" in d for d in diagnostics),
+            f"Expected restriction from the read-runtime harness, got: {diagnostics}",
+        )
+
+    def test_misspelled_agent_reference_surfaces_both_diagnostics(self) -> None:
+        """A misspelled agent: path surfaces both the missing-file and the
+        unreferenced-agent diagnostics (issue #814): the harness's agent:
+        field resolves to a file that does not exist, and the real agent
+        file it meant to name is, separately, unreferenced by any harness.
+        """
+        path = self.harness_dir / "typo.yaml"
+        path.write_text(
+            "role: retro\n"
+            "agent: agents/typo-agent.md\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n",
+            encoding="utf-8",
+        )
+        agent_path = self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read\n---\nbody\n",
+            filename="real-agent.md",
+        )
+
+        harness_diagnostics = checker.check_harness_local_file_references(
+            path, harness_root=self.harness_dir
+        )
+        agent_diagnostics = checker.check_agent_frontmatter(
+            agent_path, harness_root=self.harness_dir
+        )
+
+        self.assertTrue(
+            any("agents/typo-agent.md" in d for d in harness_diagnostics),
+            f"Expected a missing-file diagnostic on the harness, got: {harness_diagnostics}",
+        )
+        self.assertTrue(
+            any("not referenced by any harness" in d for d in agent_diagnostics),
+            f"Expected an unreferenced diagnostic on the real agent file, got: {agent_diagnostics}",
+        )
+
+    def test_cli_main_rejects_unreferenced_agent_file(self) -> None:
+        """main() rejects an agent file no harness references (validation
+        criterion 2 of issue #814).
+        """
+        harness_path = self.write_based_read_runtime_harness()
+        self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read, Write\n---\nbody\n",
+            filename="custom-agent.md",
+        )
+        self.write_agent(
+            "---\nname: x\ndescription: y\ntools: Read\n---\nbody\n",
+            filename="test-orphan.md",
+        )
+        _write_empty_lock(self.root, harness_path)
+
+        stderr = io.StringIO()
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = checker.main([])
+
+        self.assertEqual(1, result)
+        self.assertIn("test-orphan.md", stderr.getvalue())
+        self.assertIn("not referenced by any harness", stderr.getvalue())
 
     def test_tools_as_yaml_list_is_accepted(self) -> None:
         """A YAML list form of 'tools' is accepted alongside the comma-separated string form."""

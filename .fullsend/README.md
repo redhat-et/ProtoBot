@@ -189,6 +189,26 @@ online integrity check compares them with the pinned `fullsend-ai/agents`
 release and reports a stale digest, a stale policy hash, or a policy tag that
 differs from the other harness files' `base:` pins.
 
+## Agent definition integrity
+
+Every `.fullsend/agents/*.md` file must be named by at least one harness
+file's top-level `agent:` field under `.fullsend/harness/` (issue #814).
+`scripts/check_harness_integrity.py` rejects an unreferenced agent
+definition outright, since it serves no operational purpose. Today
+`.fullsend/agents/` holds one file, `protobot-coordinator.md`, named by
+`harness/protobot-coordinator.yaml`.
+
+A harness that declares a local `agent:` must also declare a local
+`privilege_levels` block. The offline gate makes no network call, so it
+cannot resolve `privilege_levels` inherited from a pinned `base:`; rather
+than default to an unrestricted runtime when it cannot determine one, the
+gate reports a diagnostic and fails closed. The other five harness files
+set `base:` and no local `agent:`, so this requirement currently applies
+only to `harness/protobot-coordinator.yaml`, which sets `privilege_levels`
+locally. When the same agent is named by more than one harness, its tools
+are restricted if any naming harness resolves `privilege_levels.runtime:
+read`.
+
 ## Coordinator preflight
 
 `harness/protobot-coordinator.yaml` sets `pre_script` to

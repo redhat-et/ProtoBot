@@ -1699,27 +1699,22 @@ def _normalize_agent_tools(value: object) -> list[str] | None:
     return None
 
 
-def _agent_runtime_privilege(
+def _harnesses_naming_agent(
     agent_path: Path,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
-) -> tuple[str | None, list[str]]:
-    """Return ``(runtime, diagnostics)`` for the harness naming this agent.
+) -> list[Path]:
+    """Return harness files whose top-level ``agent:`` field names this agent.
 
-    Returns ``(None, [])`` when no harness file's top-level ``agent:`` field
-    resolves to this agent file, or when the matching harness declares no
-    top-level ``privilege_levels`` (for example, a harness that inherits
-    privilege levels from a pinned ``base:``). When a matching harness's
-    ``privilege_levels`` block fails to parse, returns ``(None, diagnostics)``
-    so the error is surfaced rather than silently failing open.
+    A harness names an agent when its ``agent:`` scalar, resolved relative to
+    ``harness_root.parent``, points at ``agent_path``. An agent file matched
+    by zero harnesses is unreferenced. Results are sorted by harness path.
     """
     try:
         resolved_agent = agent_path.resolve()
     except OSError:
-        return None, []
+        return []
 
-    diagnostics: list[str] = []
-    matched_runtime: str | None = None
-
+    matches: list[Path] = []
     for harness_path in sorted(
         (*harness_root.rglob("*.yaml"), *harness_root.rglob("*.yml"))
     ):
@@ -1734,7 +1729,37 @@ def _agent_runtime_privilege(
             candidate = (harness_root.parent / declared_agent).resolve()
         except OSError:
             continue
-        if candidate != resolved_agent:
+        if candidate == resolved_agent:
+            matches.append(harness_path)
+    return matches
+
+
+def _agent_runtime_privilege(
+    agent_path: Path,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> tuple[str | None, list[str]]:
+    """Return ``(runtime, diagnostics)`` for the harness(es) naming this agent.
+
+    Returns ``(None, [])`` when no harness file's top-level ``agent:`` field
+    resolves to this agent file. When a naming harness declares a top-level
+    ``agent:`` but no top-level ``privilege_levels`` (for example, a harness
+    that leaves privilege levels to a pinned ``base:``), that is reported as
+    a diagnostic rather than silently treated as unrestricted: this offline
+    gate makes no network call, so it cannot resolve a base-inherited
+    ``privilege_levels`` block, and a harness that declares a local ``agent:``
+    is required to declare local ``privilege_levels`` alongside it. When a
+    naming harness's ``privilege_levels`` block fails to parse, that is also
+    reported as a diagnostic. When the same agent is named by several
+    harnesses, the agent's tools are restricted if any naming harness
+    resolves ``runtime: read``.
+    """
+    diagnostics: list[str] = []
+    runtimes: list[str] = []
+
+    for harness_path in _harnesses_naming_agent(agent_path, harness_root=harness_root):
+        try:
+            harness_content = harness_path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
             continue
         levels, parse_diagnostics = _parse_privilege_levels(harness_content)
         if parse_diagnostics:
@@ -1750,12 +1775,18 @@ def _agent_runtime_privilege(
             )
             continue
         if levels is None:
+            diagnostics.append(
+                f"{_display_path(harness_path)}: declares agent: but no local "
+                "privilege_levels; base-inherited privilege levels are not "
+                "resolved by this offline check, so runtime tool restrictions "
+                "cannot be determined"
+            )
             continue
         runtime = levels.get("runtime")
         if runtime:
-            matched_runtime = runtime
-            break
+            runtimes.append(runtime)
 
+    matched_runtime = "read" if "read" in runtimes else next(iter(runtimes), None)
     return matched_runtime, diagnostics
 
 
@@ -1767,10 +1798,13 @@ def check_agent_frontmatter(
 
     Requires valid frontmatter declaring non-empty ``name``, ``description``,
     and ``tools`` keys, with ``tools`` an explicit non-empty string or list
-    (never silently defaulting to the runtime's full tool set). When the
-    harness naming this agent declares ``privilege_levels.runtime: read``,
-    ``tools`` must omit ``bash`` and ``edit`` and contain only tools on the
-    read-runtime allowlist (``read``, ``write``, ``grep``, ``find``, ``ls``).
+    (never silently defaulting to the runtime's full tool set). The file must
+    also be referenced by at least one harness file's top-level ``agent:``
+    field under ``harness_root``; an unreferenced agent file serves no
+    operational purpose and is rejected outright. When the harness naming
+    this agent declares ``privilege_levels.runtime: read``, ``tools`` must
+    omit ``bash`` and ``edit`` and contain only tools on the read-runtime
+    allowlist (``read``, ``write``, ``grep``, ``find``, ``ls``).
     """
     display_path = _display_path(path)
     try:
@@ -1801,6 +1835,11 @@ def check_agent_frontmatter(
         ]
 
     result: list[str] = []
+    if not _harnesses_naming_agent(path, harness_root=harness_root):
+        result.append(
+            f"{display_path}: agent definition is not referenced by any "
+            f"harness under {_display_path(harness_root)}/"
+        )
     runtime, privilege_diagnostics = _agent_runtime_privilege(
         path, harness_root=harness_root
     )
