@@ -1731,3 +1731,94 @@ by PR #882) and this record. No document under `docs/architecture/`,
 `docs/architecture.md`, or `docs/vision.md` describes the gate
 invariant's deferred-import mechanics. Therefore, no architecture
 document changes accompany this amendment.
+
+## Amendment (December 2026, #856)
+
+**[Amended December 2026, #856]**
+
+Issue #856 added `scripts/check_markdown_emphasis_style.py`, an
+offline gate check for the MD049 (emphasis-style) failure mode, and
+its companion test hook. PR #846 introduced single-asterisk emphasis
+(`*proposal*`, `*the*`) in `.fullsend/README.md`; review added a third
+instance (`*and*`); `pre-commit run --files` passed cleanly and
+`scripts/lint.py --files` failed only on the expected network-clone
+error, so neither caught the defect before CI's `markdownlint-cli2`
+hook (`.github/pre-commit-ci.yaml`) blocked the already-approved PR
+with six MD049 errors. This mirrors the `#801` and `#819` amendments
+above: the check imports `scripts/markdown_fence.py`'s
+`fenced_code_mask`, `scripts/frontmatter.py`'s `split_frontmatter`,
+and `scripts/markdown_scan.py`'s `find_repo_markdown_files` and
+`relative_posix_path` inside function bodies rather than at module
+scope, so `scripts/check_gate_invariant.py`'s `HELPER_CONSUMERS` gains
+`scripts/check_markdown_emphasis_style.py` as a declared consumer of
+all three shared helpers, alongside the existing consumers each
+helper already lists. The `check-markdown-emphasis-style` and
+`test-markdown-emphasis-style` hooks' `files:` patterns name the new
+script, its test module, and the shared helpers it reaches.
+
+The check approximates markdownlint's MD049 with `style: underscore`
+(`.github/markdownlint-cli2.yaml`): a CommonMark emphasis span (not a
+strong-emphasis span; `MD050/strong-style` is configured
+`style: asterisk` and is untouched) opened and closed by a single,
+unescaped `*` delimiter is flagged. Detection follows CommonMark's
+left-flanking and right-flanking delimiter-run rules applied to runs
+of exactly one literal `*`, scoped to a single line, with an inline
+code span (matched by backtick run length, mirroring
+`scripts/markdown_fence.py`'s same-length fence matching but scoped to
+one line) and a fenced code block masked out. A span touching a word
+character immediately outside either delimiter is exempted from
+reporting, mirroring markdownlint's own exemption for a
+`style: underscore` target (converting such a span to underscore would
+stop being emphasis in CommonMark). A leading YAML frontmatter block
+is excluded entirely, matching `scripts/check_markdown_line_length.py`.
+Unlike that check, table rows, blockquotes, and headings are not
+masked here, because markdownlint still parses their content as
+inline Markdown. A combined strong+emphasis triple-asterisk run
+(`***text***`) and an emphasis span that opens on one line and closes
+on another are documented, fixture-excluded known differences; the
+remaining differences from markdownlint are documented in the module
+docstring. The fixture corpus gained
+`tests/fixtures/markdownlint_parity/md049.md` and `md049.json`, and
+`scripts/test_markdown_gate_parity.py` registers `MD049` in its
+`_CASES` list, verified against a live `markdownlint-cli2` v0.24.2.
+
+The check itself does not change the rules of this record. It is an
+offline, standard-library-only approximation of markdownlint's MD049
+emphasis-style rule; `markdownlint-cli2` remains in
+`.github/pre-commit-ci.yaml` under this ADR.
+
+Affected files are `scripts/check_gate_invariant.py`,
+`scripts/check_markdown_emphasis_style.py`,
+`scripts/test_check_markdown_emphasis_style.py`,
+`scripts/test_markdown_gate_parity.py`,
+`tests/fixtures/markdownlint_parity/md049.md`,
+`tests/fixtures/markdownlint_parity/md049.json`,
+`tests/fixtures/markdownlint_parity/README.md`,
+`.pre-commit-config.yaml`, `.github/pre-commit-ci.yaml`, and this
+record. No document under `docs/architecture/`, `docs/architecture.md`,
+or `docs/vision.md` describes the gate invariant's hook triggers.
+Therefore, no architecture document changes accompany this amendment.
+
+## Amendment (December 2026)
+
+**[Amended December 2026]**
+
+This corrects the #856 amendment above, which states that `HELPER_CONSUMERS` gains
+`scripts/check_markdown_emphasis_style.py` "as a declared consumer of
+all three shared helpers, alongside the existing consumers each helper
+already lists." The parser `scripts/test_check_gate_invariant.py:2168`
+(`_adr_0005_documented_helper_consumer_pairs`) requires an explicit
+`HELPER_CONSUMERS gains X as declared consumers of Y` clause per helper
+for verification. The collective phrasing above is not parseable for
+the three helper-consumer pairs this amendment documents.
+
+The allowlist `HELPER_CONSUMERS` gains
+`scripts/check_markdown_emphasis_style.py` as declared consumers of
+`scripts/markdown_fence.py`, `HELPER_CONSUMERS` gains
+`scripts/check_markdown_emphasis_style.py` as declared consumers of
+`scripts/frontmatter.py`, and `HELPER_CONSUMERS` gains
+`scripts/check_markdown_emphasis_style.py` as declared consumers of
+`scripts/markdown_scan.py`.
+
+This corrects the documentation added by PR #919. Affected files are
+this record alone.

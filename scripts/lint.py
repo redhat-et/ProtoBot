@@ -400,6 +400,54 @@ def _check_hook_trigger_parity(configs: list[tuple[Path, dict[str, Any]]]) -> in
     return rc
 
 
+def _check_top_level_filter_parity(configs: list[tuple[Path, dict[str, Any]]]) -> int:
+    """Compare each configuration's top-level ``files``/``exclude`` filters.
+
+    Top-level ``files`` and ``exclude`` (``pre_commit.clientlib.CONFIG_SCHEMA``,
+    ``pre_commit.commands.run``) are repository-wide file filters evaluated
+    before any individual hook's own ``files``/``exclude`` regexes. They
+    normalize the same way as a hook's triggers (``_hook_triggers``): an
+    omitted ``files`` key normalizes to the empty string, pre-commit's
+    effective default, so an explicit empty pattern and an omitted key
+    compare equal. An omitted ``exclude`` key instead normalizes to
+    pre-commit's own default, ``r"^$"`` (matches nothing), which is
+    distinct from an explicit ``exclude: ""`` (matches every path); the
+    two are distinguished by key presence, not truthiness. Prints one
+    line per mismatched field and returns 1 when any mismatch is found,
+    else 0. Fewer than two configurations means nothing to compare.
+    """
+    if len(configs) < 2:
+        return 0
+    rc = 0
+    base_path, base_config = configs[0]
+    base_files = base_config.get("files") or ""
+    base_exclude = (
+        (base_config.get("exclude") or "") if "exclude" in base_config else r"^$"
+    )
+    for other_path, other_config in configs[1:]:
+        other_files = other_config.get("files") or ""
+        other_exclude = (
+            (other_config.get("exclude") or "") if "exclude" in other_config else r"^$"
+        )
+        if base_files != other_files:
+            print(
+                f"PARITY CHECK FAILED: top-level files mismatch: "
+                f"{_relative(base_path)} ('{base_files}') != "
+                f"{_relative(other_path)} ('{other_files}')",
+                file=sys.stderr,
+            )
+            rc = 1
+        if base_exclude != other_exclude:
+            print(
+                f"PARITY CHECK FAILED: top-level exclude mismatch: "
+                f"{_relative(base_path)} ('{base_exclude}') != "
+                f"{_relative(other_path)} ('{other_exclude}')",
+                file=sys.stderr,
+            )
+            rc = 1
+    return rc
+
+
 def _check_parity() -> int:
     """Validate every existing configuration without running hooks.
 
@@ -409,10 +457,12 @@ def _check_parity() -> int:
     CI configurations load (``_load_each_config``) so shared hooks'
     execution triggers (``files``, ``exclude``, ``types``,
     ``types_or``, ``exclude_types``, ``always_run``, and ``stages``)
-    can be compared (``_check_hook_trigger_parity``); a divergent
-    trigger fails parity even though both files are independently
-    valid pre-commit configurations. On success one line names every
-    configuration and states that it is valid.
+    can be compared (``_check_hook_trigger_parity``) and each
+    configuration's top-level ``files``/``exclude`` filters can be
+    compared (``_check_top_level_filter_parity``); a divergent hook
+    trigger or top-level filter fails parity even though both files
+    are independently valid pre-commit configurations. On success one
+    line names every configuration and states that it is valid.
     """
     paths = _existing_config_paths()
     first_rc = 0
@@ -425,9 +475,13 @@ def _check_parity() -> int:
             first_rc = rc
     if first_rc != 0:
         return first_rc
-    trigger_rc = _check_hook_trigger_parity(_load_each_config())
+    configs = _load_each_config()
+    trigger_rc = _check_hook_trigger_parity(configs)
     if trigger_rc != 0:
         return trigger_rc
+    filter_rc = _check_top_level_filter_parity(configs)
+    if filter_rc != 0:
+        return filter_rc
     listing = ", ".join(_relative(path) for path in paths)
     print(f"PARITY CHECK PASSED: {listing} valid.")
     return 0
