@@ -8,6 +8,8 @@ text: >-
   different concurrency group from the caller workflow, so that each invocation,
   including preflight, agent, and post-script execution, is serialized.
 applies_to:
+  interfaces:
+    - fullsend-dispatch
   scopes:
     - coordinator
 relationships: []
