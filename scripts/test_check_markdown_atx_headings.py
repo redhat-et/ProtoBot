@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 if __package__:
     from scripts import check_markdown_atx_headings as checker
 else:
@@ -180,23 +182,71 @@ class CheckTests(unittest.TestCase):
             self.assertIn("cannot read file", captured_err.getvalue())
 
     def test_check_with_no_files_ignores_excluded_paths(self) -> None:
+        """All four ``_DEFAULT_EXCLUDE`` locations are skipped by check(None).
+
+        Violating files under ``.agents/``, ``.claude/``,
+        ``.github/pull_request_template.md``, and ``validator/vendor/`` are
+        silently ignored, while a violation in a standard subdirectory is
+        still reported.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            agent_skill_dir = tmp_path / ".agents" / "skills"
-            agent_skill_dir.mkdir(parents=True)
-            (agent_skill_dir / "ignored.md").write_text(
-                "#687 unescaped in excluded dir\n", encoding="utf-8"
-            )
+            excluded_paths = [
+                tmp_path / ".agents" / "skills" / "ignored.md",
+                tmp_path / ".claude" / "ignored.md",
+                tmp_path / ".github" / "pull_request_template.md",
+                tmp_path / "validator" / "vendor" / "ignored.md",
+            ]
+            for excluded_path in excluded_paths:
+                excluded_path.parent.mkdir(parents=True, exist_ok=True)
+                excluded_path.write_text(
+                    "#687 unescaped in excluded path\n", encoding="utf-8"
+                )
+
             (tmp_path / "good.md").write_text(
                 "# Heading\n\nSome text.\n", encoding="utf-8"
             )
+            docs_dir = tmp_path / "docs"
+            docs_dir.mkdir()
+            bad_path = docs_dir / "bad.md"
+            bad_path.write_text("#687 bad line\n", encoding="utf-8")
+
             with (
                 mock.patch.object(checker, "REPO_ROOT", tmp_path),
-                contextlib.redirect_stdout(io.StringIO()) as captured_out,
+                contextlib.redirect_stderr(io.StringIO()) as captured_err,
             ):
                 exit_code = checker.check(None)
-            self.assertEqual(0, exit_code)
-            self.assertIn("1 Markdown file(s) OK.", captured_out.getvalue())
+
+            self.assertEqual(1, exit_code)
+            self.assertIn("docs/bad.md:1:", captured_err.getvalue())
+            for excluded_path in excluded_paths:
+                relative = excluded_path.relative_to(tmp_path).as_posix()
+                self.assertNotIn(relative, captured_err.getvalue())
+
+    def test_default_exclude_matches_pre_commit_config(self) -> None:
+        """``_DEFAULT_EXCLUDE`` must match the hook's ``exclude:`` regex.
+
+        The ``check-markdown-atx-headings`` hook's ``exclude:`` pattern in
+        ``.pre-commit-config.yaml`` and ``_DEFAULT_EXCLUDE`` in
+        ``check_markdown_atx_headings.py`` are two unlinked copies of the
+        same regex. This test keeps them from drifting apart.
+        """
+        config_path = checker.REPO_ROOT / ".pre-commit-config.yaml"
+        with config_path.open("r", encoding="utf-8") as stream:
+            config = yaml.safe_load(stream)
+
+        hook_exclude = None
+        for repo in config.get("repos", []):
+            for hook in repo.get("hooks", []):
+                if hook.get("id") == "check-markdown-atx-headings":
+                    hook_exclude = hook.get("exclude")
+                    break
+
+        self.assertIsNotNone(
+            hook_exclude,
+            "Hook check-markdown-atx-headings not found in pre-commit config",
+        )
+        self.assertEqual(checker._DEFAULT_EXCLUDE.pattern, hook_exclude)
 
     def test_check_with_mixed_violating_and_clean_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

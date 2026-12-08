@@ -119,31 +119,24 @@ def _relative_posix_path(path_str: str) -> str:
 
 
 def _find_repo_markdown_files(root: Path) -> list[Path]:
-    """Return sorted ``*.md`` files under *root*, guarding against symlink cycles.
+    """Return sorted ``*.md`` files under *root*.
 
     Traverses directories starting from *root*. Directory symlinks are not
-    recursed into, and visited directory identities (via ``resolve()``) are
-    tracked to guard against symlink loops, mirroring the guard in
-    ``scripts/check_gate_invariant.py``.
+    recursed into, matching the guard in
+    ``scripts/check_gate_invariant.py``'s ``_case_insensitive_glob``
+    (``if entry.is_dir() and not entry.is_symlink(): stack.append(entry)``,
+    issue #792). Because a symlinked directory is never pushed onto the
+    stack, a visited-directory-identity check is unnecessary here.
     """
     md_files: list[Path] = []
-    seen_dirs: set[Path] = set()
     stack: list[Path] = [root]
     while stack:
         current = stack.pop()
         try:
-            identity = current.resolve() if current.is_dir() else current
-        except (OSError, RuntimeError):
-            identity = current
-        if identity in seen_dirs:
-            continue
-        seen_dirs.add(identity)
-        try:
             for entry in current.iterdir():
                 try:
-                    if entry.is_dir():
-                        if not entry.is_symlink():
-                            stack.append(entry)
+                    if entry.is_dir() and not entry.is_symlink():
+                        stack.append(entry)
                     elif entry.is_file() and entry.name.endswith(".md"):
                         md_files.append(entry)
                 except OSError:
