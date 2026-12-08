@@ -2244,6 +2244,98 @@ class RepositoryConfigTests(unittest.TestCase):
 
         self.assertIn(("scripts", "*.py", True), scans)
 
+    def _assert_harness_integrity_hook_fires(
+        self,
+        hook: dict,
+        data: dict,
+        rel_path: Path,
+        target_path: str,
+        target_tags: set[str],
+    ) -> None:
+        """Assert pre-commit's matching rules fire *hook* on *target_path*.
+
+        A hook only fires on a path when it matches ``files:``, does
+        NOT match ``exclude:`` (hook-level or top-level), and, if
+        ``types:``/``types_or:``/``exclude_types:`` is set (hook-level
+        or top-level), the path's identify tags satisfy it.
+        pre-commit's ``types:`` filter uses AND semantics (every
+        listed tag must match the path), ``types_or:`` uses OR
+        semantics (at least one tag must match), and
+        ``exclude_types:`` disables the hook if any listed tag matches
+        the path.
+
+        ``exclude``/``top_level_exclude`` must be checked for ``is not
+        None`` rather than truthiness: pre-commit and ``re.search``
+        treat an explicit empty string as matching every path, but
+        Python's ``"" or ""`` truthiness treats it the same as an
+        absent key, silently skipping the assertion (issue #896,
+        maintainer observation N1 on PR #874). Omitting
+        ``exclude_types`` left a parallel silent gap: a future edit
+        adding ``exclude_types: [go]`` would disable the hook for
+        ``taxonomy.go`` with nothing here to catch it (issue #896,
+        maintainer observation T1 on PR #874).
+        """
+        files_regex = hook.get("files", "")
+        self.assertTrue(
+            isinstance(files_regex, str) and re.search(files_regex, target_path),
+            f"harness-integrity 'files' regex {files_regex!r} in "
+            f"{rel_path} does not match {target_path}",
+        )
+
+        hook_exclude = hook.get("exclude")
+        if hook_exclude is not None:
+            self.assertFalse(
+                re.search(hook_exclude, target_path),
+                f"harness-integrity 'exclude' regex {hook_exclude!r} in "
+                f"{rel_path} matches {target_path}, which would "
+                "disable the hook for it",
+            )
+
+        top_level_exclude = data.get("exclude")
+        if top_level_exclude is not None:
+            self.assertFalse(
+                re.search(top_level_exclude, target_path),
+                f"top-level 'exclude' regex {top_level_exclude!r} in "
+                f"{rel_path} matches {target_path}, which would "
+                "disable the hook for it",
+            )
+
+        types = hook.get("types") or []
+        if types:
+            self.assertTrue(
+                set(types) <= target_tags,
+                f"harness-integrity 'types' filter {types!r} in "
+                f"{rel_path} requires tags not satisfied by "
+                f"{target_path} (path tags: {sorted(target_tags)})",
+            )
+
+        types_or = hook.get("types_or") or []
+        if types_or:
+            self.assertTrue(
+                bool(set(types_or) & target_tags),
+                f"harness-integrity 'types_or' filter {types_or!r} in "
+                f"{rel_path} shares no tag with {target_path} "
+                f"(path tags: {sorted(target_tags)})",
+            )
+
+        exclude_types = hook.get("exclude_types") or []
+        if exclude_types:
+            self.assertTrue(
+                set(exclude_types).isdisjoint(target_tags),
+                f"harness-integrity 'exclude_types' filter {exclude_types!r} in "
+                f"{rel_path} excludes tags possessed by {target_path} "
+                f"(path tags: {sorted(target_tags)})",
+            )
+
+        top_level_exclude_types = data.get("exclude_types") or []
+        if top_level_exclude_types:
+            self.assertTrue(
+                set(top_level_exclude_types).isdisjoint(target_tags),
+                f"top-level 'exclude_types' filter {top_level_exclude_types!r} "
+                f"in {rel_path} excludes tags possessed by {target_path} "
+                f"(path tags: {sorted(target_tags)})",
+            )
+
     def test_harness_integrity_hook_triggers_on_taxonomy(self) -> None:
         """The harness-integrity hook must fire on taxonomy.go edits.
 
@@ -2256,16 +2348,13 @@ class RepositoryConfigTests(unittest.TestCase):
         configuration fails here instead of silently passing parity
         and gate-invariant checks.
 
-        A hook only fires on a path when it matches ``files:``, does
-        NOT match ``exclude:`` (hook-level or top-level), and, if
-        ``types:``/``types_or:`` is set, the path's identify tags
-        satisfy it. Checking ``files:`` alone leaves a silent failure
-        mode: a future edit adding ``exclude: taxonomy``,
-        ``types: [python]``, or ``types: [go, symlink]`` to this hook
-        would disable it for ``taxonomy.go`` while this test kept
-        passing (issue #825). pre-commit's ``types:`` filter uses AND
-        semantics (every listed tag must match the path), while
-        ``types_or:`` uses OR semantics (at least one tag must match).
+        Checking ``files:`` alone leaves a silent failure mode: a
+        future edit adding ``exclude: taxonomy``, ``types: [python]``,
+        ``types: [go, symlink]``, or ``exclude_types: [go]`` to this
+        hook would disable it for ``taxonomy.go`` while this test kept
+        passing (issues #825, #896). See
+        ``_assert_harness_integrity_hook_fires`` for the full matching
+        semantics this guards.
         """
         target_path = "validator/internal/taxonomy/taxonomy.go"
         target_full_path = checker.REPO_ROOT / target_path
@@ -2298,48 +2387,83 @@ class RepositoryConfigTests(unittest.TestCase):
             )
             hook = hooks[0]
 
-            files_regex = hook.get("files", "")
-            self.assertTrue(
-                isinstance(files_regex, str) and re.search(files_regex, target_path),
-                f"harness-integrity 'files' regex {files_regex!r} in "
-                f"{rel_path} does not match {target_path}",
+            self._assert_harness_integrity_hook_fires(
+                hook, data, rel_path, target_path, target_tags
             )
 
-            hook_exclude = hook.get("exclude") or ""
-            if hook_exclude:
-                self.assertFalse(
-                    re.search(hook_exclude, target_path),
-                    f"harness-integrity 'exclude' regex {hook_exclude!r} in "
-                    f"{rel_path} matches {target_path}, which would "
-                    "disable the hook for it",
-                )
+    def test_harness_integrity_hook_trigger_guard_rejects_empty_exclude(self) -> None:
+        """The trigger guard must reject an explicit ``exclude: ""``.
 
-            top_level_exclude = data.get("exclude") or ""
-            if top_level_exclude:
-                self.assertFalse(
-                    re.search(top_level_exclude, target_path),
-                    f"top-level 'exclude' regex {top_level_exclude!r} in "
-                    f"{rel_path} matches {target_path}, which would "
-                    "disable the hook for it",
-                )
+        Python's ``"" or ""`` truthiness treats an explicit empty
+        exclude the same as an absent one, but pre-commit and
+        ``re.search`` treat an empty pattern as matching every path.
+        A hook-level or top-level ``exclude: ""`` must fail the
+        trigger guard, not pass it silently (issue #896, maintainer
+        observation N1 on PR #874).
+        """
+        target_path = "validator/internal/taxonomy/taxonomy.go"
+        target_tags = {"file", "non-executable", "text", "go"}
+        rel_path = Path(checker.DEFAULT_CONFIG_NAME)
+        base_hook = {"files": r"taxonomy\.go$"}
 
-            types = hook.get("types") or []
-            if types:
-                self.assertTrue(
-                    set(types) <= target_tags,
-                    f"harness-integrity 'types' filter {types!r} in "
-                    f"{rel_path} requires tags not satisfied by "
-                    f"{target_path} (path tags: {sorted(target_tags)})",
-                )
+        with self.assertRaises(AssertionError):
+            self._assert_harness_integrity_hook_fires(
+                {**base_hook, "exclude": ""}, {}, rel_path, target_path, target_tags
+            )
 
-            types_or = hook.get("types_or") or []
-            if types_or:
-                self.assertTrue(
-                    bool(set(types_or) & target_tags),
-                    f"harness-integrity 'types_or' filter {types_or!r} in "
-                    f"{rel_path} shares no tag with {target_path} "
-                    f"(path tags: {sorted(target_tags)})",
-                )
+        with self.assertRaises(AssertionError):
+            self._assert_harness_integrity_hook_fires(
+                base_hook, {"exclude": ""}, rel_path, target_path, target_tags
+            )
+
+        # A merely-absent exclude must not raise.
+        self._assert_harness_integrity_hook_fires(
+            base_hook, {}, rel_path, target_path, target_tags
+        )
+
+    def test_harness_integrity_hook_trigger_guard_rejects_overlapping_exclude_types(
+        self,
+    ) -> None:
+        """The trigger guard must reject an overlapping ``exclude_types``.
+
+        Issue #825 added ``types``/``types_or`` coverage but omitted
+        ``exclude_types``, a pre-commit filter that disables a hook
+        for any path whose identify tags intersect the listed types.
+        A hook-level or top-level ``exclude_types`` entry overlapping
+        the target path's tags (e.g. ``go``) must fail the trigger
+        guard (issue #896, maintainer observation T1 on PR #874).
+        """
+        target_path = "validator/internal/taxonomy/taxonomy.go"
+        target_tags = {"file", "non-executable", "text", "go"}
+        rel_path = Path(checker.DEFAULT_CONFIG_NAME)
+        base_hook = {"files": r"taxonomy\.go$"}
+
+        with self.assertRaises(AssertionError):
+            self._assert_harness_integrity_hook_fires(
+                {**base_hook, "exclude_types": ["go"]},
+                {},
+                rel_path,
+                target_path,
+                target_tags,
+            )
+
+        with self.assertRaises(AssertionError):
+            self._assert_harness_integrity_hook_fires(
+                base_hook,
+                {"exclude_types": ["go"]},
+                rel_path,
+                target_path,
+                target_tags,
+            )
+
+        # A disjoint exclude_types filter must not disable the hook.
+        self._assert_harness_integrity_hook_fires(
+            {**base_hook, "exclude_types": ["python"]},
+            {},
+            rel_path,
+            target_path,
+            target_tags,
+        )
 
     def test_helper_consumers_match_adr_0005_amendments(self) -> None:
         """Every ``HELPER_CONSUMERS`` entry must be documented in ADR-0005.
