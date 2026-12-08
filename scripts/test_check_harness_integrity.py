@@ -1732,6 +1732,22 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
             f"Expected duplicate privilege_levels diagnostic, got: {diagnostics}",
         )
 
+    def _get_harness_integrity_pattern(self, config_name: str) -> str:
+        """Extract the harness-integrity hook's files: pattern from config_name."""
+        config_path = checker.REPO_ROOT / config_name
+        content = config_path.read_text(encoding="utf-8")
+
+        match = re.search(
+            r"id: harness-integrity\n(?:.*\n)*?\s*files: (?P<pattern>\S+)",
+            content,
+        )
+        self.assertIsNotNone(
+            match,
+            f"Expected to find the harness-integrity hook in {config_name}",
+        )
+        assert match is not None
+        return match.group("pattern")
+
     def test_pre_commit_hook_trigger_matches_agent_paths(self) -> None:
         """The harness-integrity hook's files: pattern covers .fullsend/agents/*.md.
 
@@ -1740,18 +1756,7 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
         """
         for config_name in (".pre-commit-config.yaml", ".github/pre-commit-ci.yaml"):
             with self.subTest(config=config_name):
-                config_path = checker.REPO_ROOT / config_name
-                content = config_path.read_text(encoding="utf-8")
-
-                match = re.search(
-                    r"id: harness-integrity\n(?:.*\n)*?\s*files: (?P<pattern>\S+)",
-                    content,
-                )
-                self.assertIsNotNone(
-                    match,
-                    f"Expected to find the harness-integrity hook in {config_name}",
-                )
-                pattern = match.group("pattern")
+                pattern = self._get_harness_integrity_pattern(config_name)
 
                 for sample in (
                     ".fullsend/agents/protobot-coordinator.md",
@@ -1774,18 +1779,7 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
         """
         for config_name in (".pre-commit-config.yaml", ".github/pre-commit-ci.yaml"):
             with self.subTest(config=config_name):
-                config_path = checker.REPO_ROOT / config_name
-                content = config_path.read_text(encoding="utf-8")
-
-                match = re.search(
-                    r"id: harness-integrity\n(?:.*\n)*?\s*files: (?P<pattern>\S+)",
-                    content,
-                )
-                self.assertIsNotNone(
-                    match,
-                    f"Expected to find the harness-integrity hook in {config_name}",
-                )
-                pattern = match.group("pattern")
+                pattern = self._get_harness_integrity_pattern(config_name)
 
                 for script in (
                     ".fullsend/scripts/pre-coordinator-guard.sh",
@@ -1797,6 +1791,15 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
                             f"Expected {script!r} to match files: {pattern!r} "
                             f"in {config_name}",
                         )
+
+    def test_get_harness_integrity_pattern_extracts_expected_regex(self) -> None:
+        """_get_harness_integrity_pattern extracts valid patterns from both gate configs."""
+        for config_name in (".pre-commit-config.yaml", ".github/pre-commit-ci.yaml"):
+            with self.subTest(config=config_name):
+                pattern = self._get_harness_integrity_pattern(config_name)
+                self.assertIsInstance(pattern, str)
+                self.assertTrue(len(pattern) > 0)
+                self.assertIn("agents", pattern)
 
 
 class HarnessLockCoverageTests(unittest.TestCase):
