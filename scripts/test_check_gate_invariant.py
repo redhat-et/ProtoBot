@@ -1996,6 +1996,66 @@ class RepositoryConfigTests(unittest.TestCase):
                 f"{rel_path} does not match {target_path}",
             )
 
+    def test_protected_paths_skill_regex_matches_harness_integrity_hook(self) -> None:
+        """The harness-integrity regex documented in protected-paths SKILL.md
+        must match .pre-commit-config.yaml.
+
+        Issue #842 fixed a staleness defect where the SKILL.md-documented
+        regex fell out of sync with the configured hook's ``files:``
+        pattern (PR #739 added ``pre-coordinator-guard.sh`` to the hook but
+        not to SKILL.md). PR #858 resolved that instance but left the
+        regex-parity check as optional (issue #842, item 3), so nothing
+        guarded against the same drift recurring. This test closes that
+        gap by asserting the documented and configured patterns are
+        identical.
+        """
+        skill_path = (
+            checker.REPO_ROOT / ".agents" / "skills" / "protected-paths" / "SKILL.md"
+        )
+        skill_content = skill_path.read_text(encoding="utf-8")
+
+        match = re.search(
+            r"\*\*Pre-commit hook:\*\*\s*`harness-integrity`.*?matching\s*`(?P<pattern>[^`]+)`",
+            skill_content,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(
+            match,
+            "Could not extract harness-integrity pattern from "
+            ".agents/skills/protected-paths/SKILL.md",
+        )
+        assert match is not None
+        documented_pattern = match.group("pattern")
+
+        config_path = checker.REPO_ROOT / checker.DEFAULT_CONFIG_NAME
+        data, error = checker._load_config(config_path)
+        self.assertIsNone(
+            error, f"Failed to load {checker.DEFAULT_CONFIG_NAME}: {error}"
+        )
+        self.assertIsNotNone(data)
+        assert data is not None
+
+        hooks = [
+            hook
+            for repo in data.get("repos", [])
+            if isinstance(repo, dict)
+            for hook in repo.get("hooks", [])
+            if isinstance(hook, dict) and hook.get("id") == "harness-integrity"
+        ]
+        self.assertEqual(
+            1,
+            len(hooks),
+            f"Expected exactly one harness-integrity hook in {checker.DEFAULT_CONFIG_NAME}",
+        )
+
+        configured_pattern = hooks[0].get("files", "")
+        self.assertEqual(
+            documented_pattern,
+            configured_pattern,
+            "Documented harness-integrity regex in SKILL.md does not match "
+            ".pre-commit-config.yaml",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
