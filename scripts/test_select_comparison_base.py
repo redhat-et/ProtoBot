@@ -74,6 +74,33 @@ class SelectTests(unittest.TestCase):
         )
         self.assertEqual(selector.Selection(merge_base=self.previous), selection)
 
+    def test_pull_request_merge_commit_selects_first_parent(self) -> None:
+        repo = self.repo
+        fork = self.previous
+        # The pull request branch changes only specification text.
+        _git(repo, "checkout", "-q", "-b", "feature-spec", fork)
+        (repo / "spec-req.yaml").write_text("spec\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "specification change")
+        # The base branch advances with an implementation change.
+        _git(repo, "checkout", "-q", "main")
+        (repo / "src-main.go").write_text("package main\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "implementation change on main")
+        base_tip = _git(repo, "rev-parse", "HEAD")
+        # A synthetic pull request merge commit: first parent is the
+        # base branch tip, second parent is the pull request head.
+        _git(repo, "merge", "-q", "--no-edit", "feature-spec")
+        selection = selector.select(
+            {
+                "GITHUB_EVENT_NAME": "pull_request",
+                "PULL_REQUEST_BASE_SHA": fork,
+                "DEFAULT_BRANCH": "main",
+            },
+            repo,
+        )
+        self.assertEqual(selector.Selection(merge_base=base_tip), selection)
+
     def test_merge_group_uses_base_sha(self) -> None:
         selection = selector.select(
             {

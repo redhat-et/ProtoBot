@@ -5,7 +5,10 @@ GitHub Actions supplies event fields that identify the approved base for a
 change. ``GITHUB_EVENT_NAME`` selects the input to use:
 
 ``pull_request``
-    ``PULL_REQUEST_BASE_SHA``.
+    ``PULL_REQUEST_BASE_SHA``. When ``HEAD`` is a merge commit (a
+    synthetic pull request merge commit checked out by CI), the selected
+    ``merge_base`` is ``HEAD^1``, the base branch tip, so the downstream
+    diff covers the pull request changes alone.
 ``merge_group``
     ``MERGE_GROUP_BASE_SHA``.
 ``push``
@@ -36,8 +39,10 @@ change. ``GITHUB_EVENT_NAME`` selects the input to use:
 
 Each event base is validated and reduced to ``git merge-base <base> HEAD``,
 except for the default-branch push, which uses the exact previous tip and
-fails when git cannot provide that commit, and a tag push, which selects its
-comparison commit directly. Any other or missing event fails
+fails when git cannot provide that commit, a tag push, which selects its
+comparison commit directly, and a ``pull_request`` event whose ``HEAD`` is
+a merge commit, which selects ``HEAD^1`` so the diff covers the pull
+request changes alone. Any other or missing event fails
 closed and names ``GITHUB_EVENT_NAME``. A missing required base is an error.
 A selected base that equals ``HEAD`` fails closed for every event, never a
 silent self-comparison.
@@ -173,6 +178,22 @@ def _reject_self_comparison(repo: Path, selection: Selection, label: str) -> Sel
     return selection
 
 
+def _is_merge_commit(repo: Path) -> bool:
+    """Return True when ``HEAD`` has a second parent."""
+    return _git(repo, "rev-parse", "--verify", "--quiet", "HEAD^2").returncode == 0
+
+
+def _first_parent(repo: Path) -> str:
+    """Return the first parent of ``HEAD``, else raise ``SelectionError``."""
+    result = _git(repo, "rev-parse", "--verify", "HEAD^1")
+    sha = result.stdout.strip()
+    if result.returncode != 0 or not SHA_PATTERN.fullmatch(sha):
+        raise SelectionError(
+            "HEAD is a merge commit but its first parent does not resolve to a commit"
+        )
+    return sha
+
+
 def _merge_base(repo: Path, label: str, base: str) -> Selection:
     """Validate *base* and return its merge base with ``HEAD``."""
     base = _require_sha(label, base)
@@ -298,6 +319,14 @@ def select(environ: dict[str, str], repo: Path) -> Selection:
 
     if event == "pull_request":
         base = _require_event_base(environ, "PULL_REQUEST_BASE_SHA", event)
+        if _is_merge_commit(repo):
+            # A synthetic pull request merge commit has the base branch
+            # tip as its first parent. Selecting it makes the downstream
+            # diff cover the pull request changes alone, without changes
+            # that landed on the base branch after the pull request
+            # forked.
+            selection = Selection(merge_base=_first_parent(repo))
+            return _reject_self_comparison(repo, selection, "PULL_REQUEST_BASE_SHA")
         selection = _merge_base(repo, "PULL_REQUEST_BASE_SHA", base)
         return _reject_self_comparison(repo, selection, "PULL_REQUEST_BASE_SHA")
     if event == "merge_group":

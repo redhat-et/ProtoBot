@@ -57,6 +57,21 @@ class TaskError(Exception):
     """A configuration or environment problem that prevents a task."""
 
 
+def _pull_request_first_parent(repo: Path) -> str | None:
+    """Return the first parent of a merge-commit ``HEAD``, else ``None``.
+
+    A pull-request CI checkout is a synthetic merge commit whose first
+    parent is the tip of the base branch, so diffing that parent against
+    ``HEAD`` isolates the pull request changes.
+    """
+    if git_base.resolve_revision_commit(repo, "HEAD^2") is None:
+        return None
+    first_parent = git_base.resolve_revision_commit(repo, "HEAD^1")
+    if first_parent is None:
+        raise TaskError("HEAD is a merge commit but its first parent does not resolve")
+    return first_parent
+
+
 def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool]:
     """Return ``(base, is_head)`` for the split gate, or raise.
 
@@ -65,6 +80,11 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
     default. Nothing resolving is a failure: a silent self-comparison
     would select the implementation profile regardless of the diff.
     In CI a base equal to HEAD is a failure for the same reason.
+
+    For a ``pull_request`` event whose ``HEAD`` is a merge commit (a
+    synthetic pull request merge commit checked out by CI), the base is
+    replaced with ``HEAD^1``, the base branch tip, so the diff covers the
+    pull request changes alone.
 
     ``is_head`` is returned alongside *base* so ``split_gate_command``
     reuses it instead of re-deriving the same equality with its own
@@ -89,6 +109,11 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
         )
     if is_head is None:
         is_head = git_base.is_self_comparison(REPO_ROOT, base)
+    if env.get("GITHUB_EVENT_NAME", "").strip() == "pull_request":
+        first_parent = _pull_request_first_parent(REPO_ROOT)
+        if first_parent is not None:
+            base = first_parent
+            is_head = git_base.is_self_comparison(REPO_ROOT, base)
     try:
         git_base.reject_self_comparison(
             REPO_ROOT,
@@ -102,7 +127,9 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
     return base, is_head
 
 
-def split_gate_command(base: str, is_head: bool) -> list[str]:
+def split_gate_command(
+    base: str, is_head: bool, pull_request: bool = False
+) -> list[str]:
     """Return the split-gate command for *base*."""
     command = [
         "go",
@@ -116,6 +143,8 @@ def split_gate_command(base: str, is_head: bool) -> list[str]:
     ]
     if is_head:
         command.append("--allow-self-comparison")
+    if pull_request:
+        command.append("--pull-request")
     return command
 
 
@@ -125,8 +154,9 @@ def _run_split_gate(
     """Run the split-gate CLI and capture its JSON output."""
     env = dict(environ)
     env["GOWORK"] = "off"
+    pull_request = env.get("GITHUB_EVENT_NAME", "").strip() == "pull_request"
     return subprocess.run(
-        split_gate_command(base, is_head),
+        split_gate_command(base, is_head, pull_request),
         cwd=str(VALIDATOR_MODULE),
         env=env,
         capture_output=True,

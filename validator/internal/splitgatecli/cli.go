@@ -1,13 +1,16 @@
 // Package splitgatecli is the command line of split-gate:
 //
-//	split-gate --target PATH --base REF [--allow-self-comparison]
+//	split-gate --target PATH --base REF [--allow-self-comparison] [--pull-request]
 //	split-gate --paths PATH [--paths PATH ...]
 //	split-gate --help
 //	split-gate -h
 //
 // The process is deterministic and network-free. It either reads the
 // paths that changed between the merge base of --base and HEAD at
-// --target, or classifies the paths given with --paths directly. It
+// --target, or classifies the paths given with --paths directly. With
+// --pull-request on a merge-commit HEAD (a synthetic pull request merge
+// commit), it reads the paths changed by the pull request itself
+// (HEAD^1 against HEAD) instead of the merge-base diff. It
 // classifies them with the shared taxonomy, reports the split gate
 // decision and the selected check profile as one JSON object on
 // standard output, and never contacts a tracker, a network service, or
@@ -34,7 +37,7 @@ const (
 )
 
 const usage = `usage:
-  split-gate --target PATH --base REF [--allow-self-comparison]
+  split-gate --target PATH --base REF [--allow-self-comparison] [--pull-request]
   split-gate --paths PATH [--paths PATH ...]
   split-gate --help
   split-gate -h
@@ -42,6 +45,8 @@ const usage = `usage:
   --target PATH              checkout directory to read changed paths from
   --base REF                 comparison base; the merge base with HEAD is used
   --allow-self-comparison    allow --base to resolve to the target checkout HEAD
+  --pull-request             isolate the pull request diff (HEAD^1 against HEAD)
+                             when HEAD is a merge commit
   --paths PATH               classify PATH directly; repeat for several paths
 `
 
@@ -49,6 +54,7 @@ type options struct {
 	target              string
 	base                string
 	allowSelfComparison bool
+	pullRequest         bool
 	paths               pathList
 }
 
@@ -90,8 +96,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if len(opts.paths) > 0 {
-		if opts.target != "" || opts.base != "" {
-			return usageError(stderr, "--paths cannot be combined with --target or --base")
+		if opts.target != "" || opts.base != "" || opts.pullRequest {
+			return usageError(stderr, "--paths cannot be combined with --target, --base, or --pull-request")
 		}
 		return report(opts.paths, stdout, stderr)
 	}
@@ -106,7 +112,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	paths, err := splitgate.ChangedPaths(
 		opts.target,
 		opts.base,
-		splitgate.Options{AllowSelfComparison: opts.allowSelfComparison},
+		splitgate.Options{
+			AllowSelfComparison: opts.allowSelfComparison,
+			IsPullRequest:       opts.pullRequest,
+		},
 	)
 	if err != nil {
 		return fail(stderr, err.Error())
@@ -121,6 +130,7 @@ func parseArgs(args []string) (options, bool, error) {
 	flags.StringVar(&opts.target, "target", "", "checkout directory")
 	flags.StringVar(&opts.base, "base", "", "comparison base")
 	flags.BoolVar(&opts.allowSelfComparison, "allow-self-comparison", false, "allow base equal to HEAD")
+	flags.BoolVar(&opts.pullRequest, "pull-request", false, "isolate the pull request diff when HEAD is a merge commit")
 	flags.Var(&opts.paths, "paths", "path to classify")
 
 	if err := flags.Parse(args); err != nil {

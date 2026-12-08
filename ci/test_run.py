@@ -100,6 +100,67 @@ class ComparisonBaseTests(unittest.TestCase):
         self.assertEqual("upstream/main", base)
         self.assertFalse(is_head)
 
+    def test_pull_request_merge_commit_replaces_base_with_first_parent(self) -> None:
+        with (
+            patch.object(
+                task_runner, "_pull_request_first_parent", return_value="first-parent"
+            ),
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+        ):
+            base, is_head = task_runner.comparison_base(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    task_runner.GITHUB_BASE_ENV: "fork-point",
+                }
+            )
+        self.assertEqual("first-parent", base)
+        self.assertFalse(is_head)
+
+    def test_pull_request_non_merge_head_keeps_the_base(self) -> None:
+        with (
+            patch.object(task_runner, "_pull_request_first_parent", return_value=None),
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+        ):
+            base, is_head = task_runner.comparison_base(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    task_runner.GITHUB_BASE_ENV: "fork-point",
+                }
+            )
+        self.assertEqual("fork-point", base)
+        self.assertFalse(is_head)
+
+    def test_pull_request_first_parent_reads_a_merge_commit(self) -> None:
+        parents = {"HEAD^2": "second-parent", "HEAD^1": "first-parent"}
+        with patch.object(
+            task_runner.git_base,
+            "resolve_revision_commit",
+            side_effect=lambda _root, ref: parents.get(ref),
+        ):
+            self.assertEqual(
+                "first-parent", task_runner._pull_request_first_parent(REPO_ROOT)
+            )
+
+    def test_pull_request_first_parent_is_none_for_a_non_merge_head(self) -> None:
+        with patch.object(
+            task_runner.git_base, "resolve_revision_commit", return_value=None
+        ):
+            self.assertIsNone(task_runner._pull_request_first_parent(REPO_ROOT))
+
+    def test_pull_request_first_parent_raises_when_first_parent_is_missing(
+        self,
+    ) -> None:
+        parents = {"HEAD^2": "second-parent"}
+        with (
+            patch.object(
+                task_runner.git_base,
+                "resolve_revision_commit",
+                side_effect=lambda _root, ref: parents.get(ref),
+            ),
+            self.assertRaises(task_runner.TaskError),
+        ):
+            task_runner._pull_request_first_parent(REPO_ROOT)
+
     def test_github_base_sha_is_the_second_choice(self) -> None:
         with patch.object(task_runner.git_base, "git_commit_sha", return_value=None):
             base, is_head = task_runner.comparison_base(
@@ -215,6 +276,50 @@ class ProfileTests(unittest.TestCase):
 
         self.assertEqual(0, code)
         self.assertIn("--allow-self-comparison", run.call_args.args[0])
+
+    def test_profile_passes_pull_request_flag_for_pull_request_events(self) -> None:
+        with (
+            patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_result(stdout=_document("specification")),
+            ) as run,
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+            patch.object(
+                task_runner.git_base, "resolve_revision_commit", return_value=None
+            ),
+        ):
+            code = task_runner.main(
+                ["profile"],
+                environ={
+                    task_runner.SPLIT_GATE_BASE_ENV: "upstream/main",
+                    "GITHUB_EVENT_NAME": "pull_request",
+                },
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+        self.assertEqual(0, code)
+        self.assertIn("--pull-request", run.call_args.args[0])
+
+    def test_profile_omits_pull_request_flag_for_other_events(self) -> None:
+        with (
+            patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_result(stdout=_document("specification")),
+            ) as run,
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+        ):
+            code = task_runner.main(
+                ["profile"],
+                environ={task_runner.SPLIT_GATE_BASE_ENV: "upstream/main"},
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+        self.assertEqual(0, code)
+        self.assertNotIn("--pull-request", run.call_args.args[0])
 
     def test_profile_fails_on_a_mixed_diff_without_writing_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

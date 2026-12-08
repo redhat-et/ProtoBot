@@ -50,6 +50,14 @@ type Options struct {
 	// misconfigured comparison base cannot pass by diffing a commit
 	// against itself.
 	AllowSelfComparison bool
+	// IsPullRequest tells ChangedPaths that HEAD may be a synthetic
+	// pull request merge commit, whose first parent is the base branch
+	// tip and whose second parent is the pull request head. When HEAD is
+	// such a merge commit, ChangedPaths diffs HEAD^1 against HEAD, which
+	// isolates the pull request changes and excludes changes that landed
+	// on the base branch after the pull request forked. A non-merge HEAD
+	// keeps the merge-base comparison.
+	IsPullRequest bool
 }
 
 // Decision is the outcome of evaluating one diff's changed paths against
@@ -99,10 +107,14 @@ func Decide(paths []string) Decision {
 // diffs that commit against HEAD, per Appendix B's "on both sides of the
 // merge-base diff": comparing against base's branch tip directly would
 // also report paths that changed upstream of the fork point, which is not
-// the diff the split gate evaluates. ChangedPaths compares committed
-// state only: it does not inspect the index or uncommitted working-tree
-// edits, matching the committed merge-base diff a CI checkout presents.
-// ChangedPaths does not fetch or otherwise use the network.
+// the diff the split gate evaluates. When Options.IsPullRequest is true
+// and HEAD is a merge commit (HEAD^2 resolves), ChangedPaths instead diffs
+// HEAD^1 against HEAD, which isolates the pull request changes from a
+// synthetic pull request merge commit and excludes changes that landed on
+// the base branch after the pull request forked. ChangedPaths compares
+// committed state only: it does not inspect the index or uncommitted
+// working-tree edits, matching the committed merge-base diff a CI checkout
+// presents. ChangedPaths does not fetch or otherwise use the network.
 //
 // Matching revision.Read, a base that resolves to the same commit as HEAD
 // is rejected by default as a self-comparison: a merge base computed from
@@ -113,8 +125,9 @@ func Decide(paths []string) Decision {
 //
 // ChangedPaths returns an error, and never falls back to a default base,
 // when base is blank, when base or HEAD does not resolve to a commit in
-// dir, or when the merge base cannot be computed (for example, unrelated
-// histories or a shallow clone).
+// dir, when HEAD is a merge commit selected for pull request isolation
+// but its first parent cannot be resolved, or when the merge base cannot
+// be computed (for example, unrelated histories or a shallow clone).
 func ChangedPaths(dir, base string, opts Options) ([]string, error) {
 	if strings.TrimSpace(base) == "" {
 		return nil, fmt.Errorf("splitgate: base revision is required")
@@ -133,21 +146,64 @@ func ChangedPaths(dir, base string, opts Options) ([]string, error) {
 	if baseCommit == headCommit && !opts.AllowSelfComparison {
 		return nil, fmt.Errorf("splitgate: comparison base %q resolves to target checkout HEAD commit %s; distinct revision required (self_comparison)", base, headCommit)
 	}
-	mergeBaseOut, err := gitcmd.Output(dir, "merge-base", baseCommit, headCommit)
+	diffBase, isolated, err := resolveDiffBase(dir, base, baseCommit, headCommit, opts)
 	if err != nil {
-		return nil, fmt.Errorf("splitgate: cannot compute merge base of %q and HEAD: %w", base, err)
+		return nil, err
 	}
-	mergeBaseCommit := strings.TrimSpace(string(mergeBaseOut))
-	out, err := gitcmd.Output(dir, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", "--no-ext-diff", "-z", mergeBaseCommit, headCommit)
+	out, err := gitcmd.Output(dir, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", "--no-ext-diff", "-z", diffBase, headCommit)
 	if err != nil {
+		if isolated {
+			return nil, fmt.Errorf("splitgate: cannot diff HEAD first parent against HEAD: %w", err)
+		}
 		return nil, fmt.Errorf("splitgate: cannot diff merge base of %q against HEAD: %w", base, err)
 	}
 	return splitNULTerminated(out), nil
 }
 
+// resolveDiffBase returns the commit to diff headCommit against. With
+// opts.IsPullRequest and a merge-commit HEAD it returns HEAD^1 and true;
+// otherwise it computes the merge base of baseCommit and headCommit and
+// returns false.
+func resolveDiffBase(dir, base, baseCommit, headCommit string, opts Options) (string, bool, error) {
+	if opts.IsPullRequest {
+		firstParent, isMerge, err := pullRequestFirstParent(dir)
+		if err != nil {
+			return "", false, err
+		}
+		if isMerge {
+			return firstParent, true, nil
+		}
+	}
+	mergeBaseOut, err := gitcmd.Output(dir, "merge-base", baseCommit, headCommit)
+	if err != nil {
+		return "", false, fmt.Errorf("splitgate: cannot compute merge base of %q and HEAD: %w", base, err)
+	}
+	return strings.TrimSpace(string(mergeBaseOut)), false, nil
+}
+
+// pullRequestFirstParent reports whether HEAD is a merge commit, and when
+// it is, returns its first parent. A synthetic pull request merge commit
+// has the base branch tip as its first parent, so diffing that parent
+// against HEAD reports only the pull request changes. Any failure to
+// resolve HEAD^2 means a non-merge HEAD; the caller falls back to the
+// merge-base comparison. A merge commit whose first parent cannot be
+// resolved is an error.
+func pullRequestFirstParent(dir string) (string, bool, error) {
+	if _, err := gitcmd.ResolveCommit(dir, "HEAD^2"); err != nil {
+		return "", false, nil
+	}
+	firstParent, err := gitcmd.ResolveCommit(dir, "HEAD^1")
+	if err != nil {
+		return "", true, fmt.Errorf("splitgate: cannot resolve target checkout HEAD first parent: %w", err)
+	}
+	return firstParent, true, nil
+}
+
 // Evaluate is the convenience entry point: it reads the changed paths
 // between the merge base of base and HEAD, and HEAD, at dir (see
-// ChangedPaths) and returns the split gate Decision for them.
+// ChangedPaths; with Options.IsPullRequest on a merge-commit HEAD it
+// reads the paths changed by the pull request itself) and returns the
+// split gate Decision for them.
 func Evaluate(dir, base string, opts Options) (Decision, error) {
 	paths, err := ChangedPaths(dir, base, opts)
 	if err != nil {
