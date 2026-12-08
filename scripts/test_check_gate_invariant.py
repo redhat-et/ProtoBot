@@ -2879,14 +2879,36 @@ class RepositoryConfigTests(unittest.TestCase):
                 ["scripts/check_markdown_line_length.py"]
             ),
             "scripts/markdown_scan.py": frozenset(
-                ["scripts/check_markdown_line_length.py"]
+                [
+                    "scripts/check_markdown_atx_headings.py",
+                    "scripts/check_markdown_line_length.py",
+                ]
             ),
         }
+
+        # Verify the fixture matches the exact set of pairs parsed from the
+        # #819 amendment section so no introduced pair is silently omitted.
+        expected_pairs = {
+            (helper, consumer)
+            for helper, consumers in introduced_819.items()
+            for consumer in consumers
+        }
+        removed_pairs = _adr_0005_documented_helper_consumer_pairs(
+            adr_text
+        ) - _adr_0005_documented_helper_consumer_pairs(without_819)
+        self.assertEqual(expected_pairs, removed_pairs)
 
         with self.assertRaises(AssertionError) as context:
             self._assert_helper_consumers_documented(introduced_819, without_819)
 
         self.assertIn("scripts/check_markdown_line_length.py", str(context.exception))
+
+        for helper, consumer in sorted(expected_pairs):
+            with self.assertRaises(AssertionError) as context:
+                self._assert_helper_consumers_documented(
+                    {helper: frozenset([consumer])}, without_819
+                )
+            self.assertIn(consumer, str(context.exception))
 
     def test_adr_0005_documented_helper_consumer_pairs_supports_collective_phrasing(
         self,
