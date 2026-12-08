@@ -56,6 +56,107 @@ def inner_expression(text: str) -> str:
     return match.group(1).strip()
 
 
+class Null:
+    """A missing context value: falsy, equal to null and the empty string."""
+
+    def __getattr__(self, name: str) -> Null:
+        return self
+
+    def __eq__(self, other: object) -> bool:
+        return other is None or other == "" or isinstance(other, Null)
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __hash__(self) -> int:
+        return 0
+
+    def __str__(self) -> str:
+        return ""
+
+
+class Ctx(dict):
+    """Dotted access over nested dicts; a missing key reads as null."""
+
+    def __getattr__(self, name: str) -> object:
+        if name not in self:
+            return Null()
+        value = self[name]
+        return Ctx(value) if isinstance(value, dict) else value
+
+
+def _contains(haystack: object, needle: object) -> bool:
+    if isinstance(haystack, str):
+        return str(needle).lower() in haystack.lower()
+    return needle in (haystack or [])
+
+
+def _format(template: str, *args: object) -> str:
+    for index, arg in enumerate(args):
+        template = template.replace(f"{{{index}}}", str(arg))
+    return template
+
+
+def evaluate(expression: str, github: dict, variables: dict) -> object:
+    """Evaluate the subset of GitHub expression syntax the caller uses."""
+    source = squash(expression)
+    source = source.replace("&&", " and ").replace("||", " or ")
+    source = source.replace("fromJSON(", "json.loads(")
+    source = source.replace("contains(", "_contains(").replace("format(", "_format(")
+    scope = {
+        "json": json,
+        "_contains": _contains,
+        "_format": _format,
+        "github": Ctx(github),
+        "vars": Ctx(variables),
+    }
+    return eval(
+        source, {"__builtins__": {}}, scope
+    )  # test-only; the input is the repo-owned workflow
+
+
+REPOSITORY_ID = 4242
+STATUS_ISSUE = "705"
+ENABLED = {
+    "PROTOBOT_COORDINATOR_ENABLED": "true",
+    "FULLSEND_COORDINATOR_STATUS_ISSUE": STATUS_ISSUE,
+}
+
+
+def run_event(
+    name: str, event: str, conclusion: str = "success", **extra: object
+) -> dict:
+    return {
+        "event_name": "workflow_run",
+        "run_id": 1,
+        "repository_id": REPOSITORY_ID,
+        "event": {
+            "workflow_run": {
+                "name": name,
+                "event": event,
+                "conclusion": conclusion,
+                "head_repository": {"id": REPOSITORY_ID},
+                **extra,
+            }
+        },
+    }
+
+
+def issue_event(action: str, number: int = 12, label: str | None = None) -> dict:
+    event: dict = {"action": action, "issue": {"number": number}}
+    if label:
+        event["label"] = {"name": label}
+    return {
+        "event_name": "issues",
+        "run_id": 1,
+        "repository_id": REPOSITORY_ID,
+        "event": event,
+    }
+
+
 class CallerWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -131,6 +232,165 @@ class CallerWorkflowTest(unittest.TestCase):
             self.caller["jobs"]["coordinator"]["if"],
             "needs.prepare.outputs.matrix != ''",
         )
+
+    def test_documented_pin_matches_caller(self) -> None:
+        pin = PIN_RE.match(self.caller["jobs"]["coordinator"]["uses"]).group(1)
+        for doc in (
+            REPO_ROOT / "docs" / "architecture.md",
+            REPO_ROOT / "docs" / "architecture" / "ProtoBotV2.md",
+        ):
+            with self.subTest(doc=doc.name):
+                text = doc.read_text(encoding="utf-8")
+                self.assertIn(f"`{pin}`", text)
+                self.assertIn(f"/blob/{pin}/", text)
+
+    def test_trigger_types(self) -> None:
+        on = triggers(self.caller)
+        self.assertEqual(on["workflow_run"]["types"], ["completed"])
+        self.assertEqual(
+            on["issues"]["types"], ["closed", "reopened", "labeled", "unlabeled"]
+        )
+
+    def test_reusable_inputs_and_secrets(self) -> None:
+        job = self.caller["jobs"]["coordinator"]
+        self.assertEqual(
+            set(job["with"]),
+            {"mint_url", "gcp_region", "runner_image", "matrix"},
+        )
+        self.assertEqual(job["with"]["mint_url"], "${{ vars.FULLSEND_MINT_URL }}")
+        self.assertEqual(job["with"]["gcp_region"], "${{ vars.FULLSEND_GCP_REGION }}")
+        self.assertEqual(job["with"]["runner_image"], "ubuntu-24.04")
+        self.assertEqual(
+            set(job["secrets"]),
+            set(self.shim["jobs"]["dispatch"]["secrets"])
+            - {
+                "FULLSEND_JIRA_TOKEN",
+                "FULLSEND_JIRA_EMAIL",
+                "FULLSEND_JIRA_CLIENT_ID",
+                "FULLSEND_JIRA_CLIENT_SECRET",
+            },
+        )
+        for name, value in job["secrets"].items():
+            self.assertEqual(value, "${{ secrets." + name + " }}")
+
+    def test_matrix_output_references_the_matrix_step(self) -> None:
+        prepare = self.caller["jobs"]["prepare"]
+        step_ids = [step.get("id") for step in prepare["steps"]]
+        self.assertIn("matrix", step_ids)
+        self.assertEqual(
+            prepare["outputs"]["matrix"], "${{ steps.matrix.outputs.matrix }}"
+        )
+        self.assertEqual(
+            self.caller["jobs"]["coordinator"]["with"]["matrix"],
+            "${{ needs.prepare.outputs.matrix }}",
+        )
+
+    def gate(self, github: dict, variables: dict | None = None) -> bool:
+        """Evaluate the group and the `if`, and require them to agree."""
+        variables = ENABLED if variables is None else variables
+        group = evaluate(
+            inner_expression(self.caller["concurrency"]["group"]), github, variables
+        )
+        condition = evaluate(
+            inner_expression(self.caller["jobs"]["prepare"]["if"]), github, variables
+        )
+        self.assertEqual(
+            group == "protobot-coordinator", bool(condition), (github, group)
+        )
+        return bool(condition)
+
+    def test_gate_workflow_run_cases(self) -> None:
+        cases = [
+            (
+                "ci push main success",
+                run_event("CI Workflow", "push", head_branch="main"),
+                True,
+            ),
+            (
+                "ci push main failure",
+                run_event("CI Workflow", "push", "failure", head_branch="main"),
+                True,
+            ),
+            (
+                "ci push main skipped",
+                run_event("CI Workflow", "push", "skipped", head_branch="main"),
+                False,
+            ),
+            (
+                "ci push other branch",
+                run_event("CI Workflow", "push", head_branch="topic"),
+                False,
+            ),
+            (
+                "ci pull_request main",
+                run_event("CI Workflow", "pull_request", head_branch="main"),
+                False,
+            ),
+            ("shim issues", run_event("fullsend", "issues"), True),
+            ("shim issue_comment", run_event("fullsend", "issue_comment"), True),
+            ("shim pull_request", run_event("fullsend", "pull_request"), True),
+            (
+                "shim fork close (workflow_run)",
+                run_event("fullsend", "workflow_run"),
+                True,
+            ),
+            ("shim skipped", run_event("fullsend", "pull_request", "skipped"), False),
+            ("shim failure", run_event("fullsend", "pull_request", "failure"), True),
+            ("shim schedule", run_event("fullsend", "schedule"), False),
+            ("other workflow", run_event("lint", "push", head_branch="main"), False),
+        ]
+        for label, github, expected in cases:
+            with self.subTest(label):
+                self.assertIs(self.gate(github), expected)
+        fork = run_event("fullsend", "pull_request")
+        fork["event"]["workflow_run"]["head_repository"]["id"] = 7
+        self.assertIs(self.gate(fork), False)
+
+    def test_gate_issue_cases(self) -> None:
+        cases = [
+            ("closed", issue_event("closed"), True),
+            ("reopened", issue_event("reopened"), True),
+            (
+                "assignment-active",
+                issue_event("labeled", label="assignment-active"),
+                True,
+            ),
+            (
+                "ready-to-code unlabeled",
+                issue_event("unlabeled", label="ready-to-code"),
+                True,
+            ),
+            ("needs-replan", issue_event("labeled", label="needs-replan"), True),
+            ("other label", issue_event("labeled", label="bug"), False),
+            ("opened", issue_event("opened"), False),
+            ("edited", issue_event("edited"), False),
+            (
+                "status issue closed",
+                issue_event("closed", number=int(STATUS_ISSUE)),
+                False,
+            ),
+            (
+                "status issue labeled",
+                issue_event("labeled", int(STATUS_ISSUE), "assignment-active"),
+                False,
+            ),
+        ]
+        for label, github, expected in cases:
+            with self.subTest(label):
+                self.assertIs(self.gate(github), expected)
+
+    def test_gate_dispatch_and_disabled_cases(self) -> None:
+        dispatch = {
+            "event_name": "workflow_dispatch",
+            "ref": "refs/heads/main",
+            "run_id": 1,
+        }
+        self.assertIs(self.gate(dispatch), True)
+        self.assertIs(self.gate({**dispatch, "ref": "refs/heads/topic"}), False)
+        disabled = {"PROTOBOT_COORDINATOR_ENABLED": "false"}
+        self.assertIs(self.gate(dispatch, disabled), False)
+        self.assertIs(self.gate(issue_event("closed"), disabled), False)
+        self.assertIs(self.gate(run_event("fullsend", "issues"), {}), False)
 
     def test_top_level_permissions_are_empty(self) -> None:
         self.assertEqual(self.caller["permissions"], {})

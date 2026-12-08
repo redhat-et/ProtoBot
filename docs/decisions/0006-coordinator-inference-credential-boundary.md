@@ -625,3 +625,15 @@ integration](../architecture.md#repository-owned-coordinator-and-fullsend-integr
 and its mirror in
 [ProtoBot V2 Design, Appendix
 C](../architecture/ProtoBotV2.md#appendix-c-coordinator-execution-contract).
+
+**[Amended December 2026, #371]**
+
+[PR #821](https://github.com/redhat-et/ProtoBot/pull/821) aligned the
+Appendix C coordinator caller pin and all Appendix C link definitions in
+`docs/architecture.md` and `docs/architecture/ProtoBotV2.md` with the
+inspected v0.58.0 commit (`c34159a7bda2872758778b456b6fb9b9e211bd62`). This
+satisfies [Adoption gates](#adoption-gates), item 1. The Context paragraph and
+the Note above record the pre-alignment state, and this amendment supersedes
+their statements that Appendix C still names v0.45.0. The repository-side
+blocker for the missing caller workflow in the #735 amendment is resolved by
+the same pull request. This amendment changes only this record.

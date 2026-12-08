@@ -4,8 +4,7 @@
 #
 # Implements the "Repository-owned coordinator and Fullsend integration"
 # section and Appendix C (Coordinator execution contract) of
-# docs/architecture/ProtoBotV2.md (REQ-COORD-00026, REQ-COORD-00030,
-# REQ-COORD-00035). Issue #371.
+# docs/architecture/ProtoBotV2.md (issue #371).
 #
 # Flow: trigger -> prepare (validate the coordinator status issue, build
 # one fixed matrix entry) -> reusable-dispatch.yml (custom-poller `matrix`

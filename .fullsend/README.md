@@ -599,8 +599,8 @@ coordinator, and a newer pending event replaces an older pending event.
 | Backlog and prioritization | No in-repo guard. Project #35 auto-add cannot exclude a label, so the issue can reappear in the backlog. Treat it as non-delivery. | accepted limitation |
 | `ready-to-code` dispatch | Enforced. The code harness guard skips the issue for a direct label or `/fs-code`. | this configuration |
 | `assignment-active` | Enforced by `scripts/coordinator_admission.py` ("Coordinator admission and red-main repair" above): applied only by admission's `admit_issue` mutation, gated on dependency-cycle and requirement-overlap checks; the excluded coordinator status issue is never a candidate. | this configuration |
-| Source-issue closure | Not enforced; needs reviewer adequacy verification this script does not implement. | #371 |
-| Managed-implementation-issue closure | Partially enforced: `supersede` closure only, gated on live main-HEAD recheck, replacement-issue existence, and settled state (`scripts/post-protobot-coordinator.sh`, #369). Completion closure needs per-issue requirement scope the staged snapshot does not carry yet. | #371 |
+| Source-issue closure | Not enforced; needs reviewer adequacy verification this script does not implement. The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | #375 |
+| Managed-implementation-issue closure | Partially enforced: `supersede` closure only, gated on live main-HEAD recheck, replacement-issue existence, and settled state (`scripts/post-protobot-coordinator.sh`, #369). Completion closure needs per-issue requirement scope the staged snapshot does not carry yet. The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | #375 |
 
 ### Status issue guard
 
