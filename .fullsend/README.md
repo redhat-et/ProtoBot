@@ -245,15 +245,17 @@ leaves an implementation detail open, are documented here rather than in
 - **Harness digest pin.** Appendix C describes a prototype repository
   recording "the digest of the harness version it runs" on its registered
   agent. ProtoBot is this harness's origin, not a prototype pinning someone
-  else's copy, and the registered `protobot-coordinator` agent has no
-  recorded `harness_digest` pin. A registered agent may set an optional
-  `harness_digest: "sha256:<hex>"` field; until one opts in, the check is
-  a documented no-op (`NO_AGENT` / `NO_PIN`) -- the same "nothing pinned to
-  verify" treatment `scripts/check_harness_integrity.py` gives an approved
-  standalone harness that omits `base:` in offline mode. Once a pin is set,
-  every harness file (the harness YAML, the agent definition, and the
-  pre/post scripts) must exist and match it, or the run fails closed. See
-  `scripts/verify_harness_digest.py` for the digest format.
+  else's copy. The registered `protobot-coordinator` agent configures a
+  `harness_digest` pin in `.fullsend/config.yaml`; the check verifies
+  materialized files match the pin and fails closed on mismatch. A
+  registered agent may set an optional `harness_digest: "sha256:<hex>"`
+  field; when absent the check is a documented no-op (`NO_AGENT` /
+  `NO_PIN`) -- the same "nothing pinned to verify" treatment
+  `scripts/check_harness_integrity.py` gives an approved standalone harness
+  that omits `base:` in offline mode. Every harness file (the harness YAML,
+  the agent definition, and the pre/post scripts) must exist and match the
+  pin, or the run fails closed. See `scripts/verify_harness_digest.py` for
+  the digest format.
 - **Triggering-event authorization** is not done by this script: the fixed
   `workflow_dispatch` matrix entry carries only the status issue, not the
   original GitHub event. The native caller's `prepare` job authorizes the

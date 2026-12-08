@@ -34,12 +34,10 @@
 #
 # Documented scope decisions (see .fullsend/README.md "Coordinator
 # preflight" for the long form):
-#   * Harness digest pin: ProtoBot is this harness's origin, not a
-#     prototype repository pinning someone else's copy (Appendix C), and
-#     the registered `protobot-coordinator` agent does not configure a
-#     `harness_digest` pin. There is therefore nothing to pin today;
-#     the check is a documented no-op until an optional `harness_digest`
-#     pin is configured. See scripts/verify_harness_digest.py.
+#   * Harness digest pin: The registered `protobot-coordinator` agent
+#     configures a `harness_digest` pin in `.fullsend/config.yaml`; the
+#     check verifies materialized files match the pin and fails closed on
+#     mismatch. See `scripts/verify_harness_digest.py`.
 #   * Triggering-event authorization is not done here: the matrix carries
 #     only the status issue, so this script cannot see the original event.
 #     The native caller's `prepare` job authorizes the triggering actor
