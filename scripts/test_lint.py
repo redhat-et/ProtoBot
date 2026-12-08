@@ -2491,17 +2491,26 @@ class GateInvariantContractTests(unittest.TestCase):
 
     ``test-lint-wrapper`` already runs on every ``scripts/*.py`` change
     (its hook-level ``files:`` trigger in ``.pre-commit-config.yaml`` is
-    ``^(scripts/[^/]+\\.py|...)$``). Issue #881: PR #860 added an
-    undeclared third-party import to a ``language: system`` entry
-    script, and that violation stayed invisible to
-    ``pre-commit run --files`` because ``scripts/rehearse_gate.py`` --
-    the only caller of ``check_gate_invariant.check_config`` -- only
-    runs when a change touches ``.pre-commit-config.yaml`` or
-    ``scripts/(check_gate_invariant|test_check_gate_invariant)\\.py``
-    (see ``.github/pre-commit-ci.yaml``). Calling ``check_config``
-    directly here closes that gap: any ``scripts/*.py`` edit now
-    re-validates the gate invariant before commit, with no dependency
-    on which script changed.
+    ``^(scripts/[^/]+\\.py|...)$``). Before this test class existed,
+    ADR-0005 gate invariant checks ran only in CI -- via the
+    ``test-check-gate-invariant`` hook (triggered by changes to
+    ``.pre-commit-config.yaml`` or
+    ``scripts/(check_gate_invariant|test_check_gate_invariant)\\.py``,
+    see ``.github/pre-commit-ci.yaml``; an active caller of
+    ``check_gate_invariant.check_config``), and via the
+    ``gate-rehearsal`` CI job -- or locally via
+    ``scripts/rehearse_gate.py`` (which calls
+    ``check_gate_invariant.main()``, not ``check_config``, and which is
+    only mandated when editing ``.pre-commit-config.yaml``). Issue
+    #881: PR #860 added an undeclared third-party import to a
+    ``language: system`` entry script, and that violation stayed
+    invisible to ``pre-commit run --files`` because an ordinary
+    ``scripts/*.py`` diff only ran ``test-lint-wrapper``, which never
+    called ``check_gate_invariant`` at all. Invoking
+    ``check_gate_invariant.check_config(checker.CONFIG_PATH)`` directly
+    here closes that gap: any ``scripts/*.py`` change now validates the
+    gate invariant locally before commit, with no dependency on which
+    script changed.
     """
 
     def test_repository_gate_configuration_satisfies_invariant(self) -> None:
@@ -2512,6 +2521,21 @@ class GateInvariantContractTests(unittest.TestCase):
             f"Gate invariant diagnostics in {checker.CONFIG_PATH}: "
             f"{report.diagnostics}",
         )
+
+    def test_gate_invariant_contract_docstring_has_accurate_callers(self) -> None:
+        # Issue #904: the docstring previously misattributed
+        # check_gate_invariant.check_config's only caller to
+        # scripts/rehearse_gate.py (which calls main(), not
+        # check_config()) and misattributed the .github/pre-commit-ci.yaml
+        # trigger to rehearse_gate.py rather than the
+        # test-check-gate-invariant hook.
+        doc = GateInvariantContractTests.__doc__ or ""
+        # Built with "+" (not adjacent-literal concatenation) so
+        # ruff-format cannot fold this back into the stale phrase
+        # this assertion checks for.
+        stale_phrase = "the only " + "caller"
+        self.assertNotIn(stale_phrase, doc)
+        self.assertIn("check_gate_invariant", doc)
 
 
 class CheckScriptCliCompatibilityTests(unittest.TestCase):
