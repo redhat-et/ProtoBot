@@ -2262,6 +2262,7 @@ class GateInvariantMutationTests(unittest.TestCase):
 _ADR_SCRIPT_NAME = r"(?:scripts/)?[\w./-]+\.py"
 _ADR_WS = r"\s+"
 _ADR_AMENDMENT_HEADING = re.compile(r"^## Amendment\s*\([^)]*\)\s*$", re.MULTILINE)
+_ADR_SECTION_HEADING = re.compile(r"^##\s+", re.MULTILINE)
 _ADR_CLUSTER_LIST = re.compile(
     rf"`({_ADR_SCRIPT_NAME})`\s*\(consumers?:\s*([^)]*)\)", re.DOTALL
 )
@@ -2324,19 +2325,16 @@ def _adr_0005_amendment_sections(adr_text: str) -> list[str]:
 
     Text before the first heading is dropped: ADR-0005 Rule 2 only
     documents ``HELPER_CONSUMERS`` pairs inside amendment sections, so
-    that leading text carries no pairs to recognize.
+    that leading text carries no pairs to recognize. Each section ends
+    at the next level-2 heading (whether an amendment or a non-amendment
+    heading such as ``## Related Documents``) or at the end of the document.
     """
-    headings = list(_ADR_AMENDMENT_HEADING.finditer(adr_text))
-    return [
-        adr_text[
-            heading.end() : (
-                headings[index + 1].start()
-                if index + 1 < len(headings)
-                else len(adr_text)
-            )
-        ]
-        for index, heading in enumerate(headings)
-    ]
+    sections: list[str] = []
+    for heading in _ADR_AMENDMENT_HEADING.finditer(adr_text):
+        next_heading = _ADR_SECTION_HEADING.search(adr_text, heading.end())
+        end = next_heading.start() if next_heading else len(adr_text)
+        sections.append(adr_text[heading.end() : end])
+    return sections
 
 
 def _adr_0005_section_pairs(section: str) -> set[tuple[str, str]]:
@@ -3048,6 +3046,36 @@ class RepositoryConfigTests(unittest.TestCase):
             pairs,
             "an unrelated helper from an earlier sentence with an unmatched "
             "backtick must not be included by collective phrasing",
+        )
+
+    def test_adr_0005_amendment_sections_delimited_by_non_amendment_level2_heading(
+        self,
+    ) -> None:
+        """A non-amendment level-2 heading must terminate the preceding amendment section.
+
+        Level-2 headings such as ``## Related Documents`` exist between
+        amendment headings in ADR-0005. Section-scoped parsing must treat any
+        subsequent level-2 heading as a section boundary rather than folding
+        non-amendment text into the preceding amendment section, so a stray
+        (helper, consumer) pair in a non-amendment section cannot be accepted
+        as documented.
+        """
+        sample_text = (
+            "## Amendment (November 2026, #538)\n\n"
+            "This amendment documents nothing.\n\n"
+            "## Related Documents\n\n"
+            "`scripts/markdown_scan.py` (consumers: `scripts/check_markdown_atx_headings.py`)\n\n"
+            "## Amendment (December 2026, #671)\n\n"
+            "This amendment also documents nothing.\n"
+        )
+
+        pairs = _adr_0005_documented_helper_consumer_pairs(sample_text)
+
+        self.assertEqual(
+            set(),
+            pairs,
+            "pairs appearing under non-amendment level-2 headings such as "
+            "## Related Documents must not be attributed to an amendment",
         )
 
     def test_protected_paths_skill_regex_matches_harness_integrity_hook(self) -> None:
