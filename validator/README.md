@@ -28,34 +28,38 @@ immutability against comparison base, and shared path taxonomy classifier
 accepts the checkout path and comparison base.
 `internal/splitgate` implements the always-running split gate and
 deterministic profile selection from the Check profiles and Appendix
-B: Reference checks sections of ProtoBotV2.md (#377). It computes the
-merge base of a comparison base and `HEAD`, reads the paths that changed
-between that merge base and `HEAD` with rename detection disabled,
-covering both sides of the comparison, classifies them with
-`taxonomy.Evaluate`, and reports a Mixed diff -- one containing both
-Specification-class and Implementation-class paths -- which the caller
-(for example, a CI workflow) must fail the validation job for. Otherwise it
-deterministically selects the specification profile for a diff with any
-Specification-class paths, or the implementation profile for a diff with
-none, including a diff that is process-only (such as docs-only) or
-process plus implementation. Like the validator revision reader, a base
-that resolves to the target checkout `HEAD` commit is rejected by
-default as a self-comparison, naming it the equivalent of
-`revision.self_comparison`; a caller can opt in with
+B: Reference checks sections of ProtoBotV2.md (#377). By default, it
+computes the merge base of a comparison base and `HEAD`, reads the paths
+that changed between that merge base and `HEAD` with rename detection
+disabled, checking both sides (source and destination paths) of the
+comparison, classifies them with `taxonomy.Evaluate`, and reports a Mixed
+diff -- one containing both Specification-class and Implementation-class
+paths -- which the caller (for example, a CI workflow) must fail the
+validation job for. When `Options.IsPullRequest` is true and `HEAD` is a
+merge commit, it instead diffs `HEAD^1` against `HEAD` to isolate the pull
+request changes from base-branch advances. Otherwise it deterministically
+selects the specification profile for a diff with any Specification-class
+paths, or the implementation profile for a diff with none, including a diff
+that is process-only (such as docs-only) or process plus implementation.
+Like the validator revision reader, a base that resolves to the target
+checkout `HEAD` commit is rejected by default as a self-comparison, naming
+it the equivalent of `revision.self_comparison`; a caller can opt in with
 `Options.AllowSelfComparison`.
 
-`cmd/split-gate` exposes the split gate as a CLI. It reads the changed
-paths between the merge base of `--base` and `HEAD` at `--target` (with
-optional `--allow-self-comparison`), or classifies paths given with
-`--paths` directly without combining `--target` or `--base`. It writes one
-JSON object (`mixed`, `profile`, and `paths` grouped by
+`cmd/split-gate` exposes the split gate as a CLI. By default, it reads
+the changed paths between the merge base of `--base` and `HEAD` at
+`--target` (with optional `--allow-self-comparison`). With
+`--pull-request` on a merge-commit `HEAD`, it diffs `HEAD^1` against
+`HEAD` instead. It can also classify paths given with `--paths` directly
+without combining `--target`, `--base`, or `--pull-request`. It writes
+one JSON object (`mixed`, `profile`, and `paths` grouped by
 Specification-class, Process-class, and Implementation-class) on standard
-output and exits with status 0 on a non-mixed diff. A mixed diff writes the
-JSON object, reports the failure on standard error, and exits with status 1.
-Usage and Git-read errors exit with status 2.
+output and exits with status 0 on a non-mixed diff. A mixed diff writes
+the JSON object, reports the failure on standard error, and exits with
+status 1. Usage and Git-read errors exit with status 2.
 
 ```text
-split-gate --target PATH --base REF [--allow-self-comparison]
+split-gate --target PATH --base REF [--allow-self-comparison] [--pull-request]
 split-gate --paths PATH [--paths PATH ...]
 split-gate --help
 split-gate -h
@@ -295,7 +299,10 @@ Continuous integration selects the comparison base with
 `scripts/select_comparison_base.py` and then runs the same check
 through `scripts/check_spec_validator.py`:
 
-- A pull request or merge group uses the base branch.
+- A pull request uses `pull_request.base.sha`; when `HEAD` is a merge
+  commit it uses `HEAD^1` to isolate the pull request changes, otherwise
+  it uses the merge base of the base and `HEAD`. A merge group uses the
+  base branch.
 - A push to the default branch uses the exact previous commit.
 - A push to a non-default branch starts no CI run, so no comparison
   base is selected. Its `pull_request` run and the merge queue
