@@ -9,6 +9,11 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+try:
+    from identify import identify
+except ImportError:  # pragma: no cover
+    identify = None
+
 if __package__:
     from scripts import check_gate_invariant as checker
 else:
@@ -1968,13 +1973,19 @@ class RepositoryConfigTests(unittest.TestCase):
         NOT match ``exclude:`` (hook-level or top-level), and, if
         ``types:``/``types_or:`` is set, the path's identify tags
         satisfy it. Checking ``files:`` alone leaves a silent failure
-        mode: a future edit adding ``exclude: taxonomy`` or
-        ``types: [python]`` to this hook would disable it for
-        ``taxonomy.go`` while this test kept passing (issue #825).
-        pre-commit tags a ``.go`` file ``"go"``, so this also checks
-        for that tag directly rather than importing ``identify``.
+        mode: a future edit adding ``exclude: taxonomy``,
+        ``types: [python]``, or ``types: [go, symlink]`` to this hook
+        would disable it for ``taxonomy.go`` while this test kept
+        passing (issue #825). pre-commit's ``types:`` filter uses AND
+        semantics (every listed tag must match the path), while
+        ``types_or:`` uses OR semantics (at least one tag must match).
         """
         target_path = "validator/internal/taxonomy/taxonomy.go"
+        target_full_path = checker.REPO_ROOT / target_path
+        target_tags: set[str] = {"file", "non-executable", "text", "go"}
+        if identify is not None and target_full_path.exists():
+            target_tags = identify.tags_from_path(str(target_full_path))
+
         config_rel_paths = [
             Path(checker.DEFAULT_CONFIG_NAME),
             Path(".github") / "pre-commit-ci.yaml",
@@ -2027,12 +2038,11 @@ class RepositoryConfigTests(unittest.TestCase):
 
             types = hook.get("types") or []
             if types:
-                self.assertIn(
-                    "go",
-                    types,
+                self.assertTrue(
+                    set(types) <= target_tags,
                     f"harness-integrity 'types' filter {types!r} in "
-                    f"{rel_path} does not include 'go', so it would not "
-                    f"match {target_path}",
+                    f"{rel_path} requires tags not satisfied by "
+                    f"{target_path} (path tags: {sorted(target_tags)})",
                 )
 
             types_or = hook.get("types_or") or []
