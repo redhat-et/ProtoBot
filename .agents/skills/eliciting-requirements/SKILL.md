@@ -4,10 +4,12 @@ description: >
   Turns goals, feature requests, interface descriptions, existing
   requirements, and requirement sets into precise, implementation-independent
   EARS requirements with focused questions, supporting suggestions, complete
-  verification contracts, and consistency findings. Use when eliciting,
-  refining, reviewing, or comparing requirements before implementation. This
-  is a general-purpose capability that can be used independently of ProtoBot
-  or a particular agent harness.
+  verification contracts, and consistency findings, while preserving the
+  user's intended behavior, keeping different kinds of information separate,
+  describing behavior at a named system boundary, and preserving host
+  metadata. Use when eliciting, refining, reviewing, or comparing
+  requirements before implementation. This is a general-purpose capability
+  that can be used independently of ProtoBot or a particular agent harness.
 ---
 
 # Eliciting Requirements
