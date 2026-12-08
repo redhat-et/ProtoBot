@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00001
+type: event-driven
+text: >-
+  When trusted preflight runs, the coordinator shall verify, before inference,
+  that the caller SHA, scripts SHA, checkout HEAD, and latest main resolve to
+  the same commit, aborting or deferring on a mismatch.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

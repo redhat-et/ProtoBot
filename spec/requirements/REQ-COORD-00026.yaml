@@ -1,0 +1,14 @@
+---
+id: REQ-COORD-00026
+type: ubiquitous
+text: >-
+  The coordinator shall configure the caller workflow with one fixed repository
+  concurrency group, keep cancel-in-progress disabled, keep evidence and coder
+  workflows out of that group, and give the reusable workflow it calls a
+  different concurrency group from the caller workflow, so that each invocation,
+  including preflight, agent, and post-script execution, is serialized.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

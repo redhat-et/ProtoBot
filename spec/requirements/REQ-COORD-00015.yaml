@@ -1,0 +1,15 @@
+---
+id: REQ-COORD-00015
+type: event-driven
+text: >-
+  When the latest main evidence report contains failures, the coordinator shall
+  admit the failing requirement IDs not held by a live assignment as a single
+  serialized repair assignment covering one managed issue, dispatch no other
+  implementation work while the latest main evidence report records failures,
+  and pause a live-held failing assignment as needs-replan, adding its ID to the
+  repair issue only after its live run and any open pull request are settled.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

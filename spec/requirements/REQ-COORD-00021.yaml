@@ -1,0 +1,11 @@
+---
+id: REQ-COORD-00021
+type: unwanted-behavior
+text: >-
+  If planning is partial or fails, then the coordinator shall report the
+  unassigned work.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

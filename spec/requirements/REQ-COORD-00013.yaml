@@ -1,0 +1,16 @@
+---
+id: REQ-COORD-00013
+type: event-driven
+text: >-
+  When the coordinator admits or observes work for a managed issue, the
+  coordinator shall keep the issue's requirement scope frozen while a live run
+  or linked pull request exists and until run and pull request state is
+  established after a run ends, record explicit issue, run, and pull request
+  links, including non-closing and partial pull requests, and inspect current
+  main evidence and live activity before continuing, closing, or releasing the
+  assignment.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

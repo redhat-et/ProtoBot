@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00022
+type: state-driven
+text: >-
+  While a managed issue has a still-active scoped requirement that lacks
+  adequate tests that all execute and pass in the ordinary latest-main report,
+  the coordinator shall keep the issue open.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

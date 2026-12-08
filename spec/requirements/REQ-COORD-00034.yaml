@@ -1,0 +1,13 @@
+---
+id: REQ-COORD-00034
+type: event-driven
+text: >-
+  When every approved ask of a source issue is verified as adequately
+  implemented on current main by the independent reviewer, or is covered by a
+  human-approved exclusion verified by trusted preflight, the coordinator shall
+  close the source issue.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

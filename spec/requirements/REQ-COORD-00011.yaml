@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00011
+type: ubiquitous
+text: >-
+  The coordinator shall check dependencies, requirement scope, active assignment
+  labels, live runs, and open pull requests before dispatch and ensure that at
+  most one active assignment holds a requirement ID at a time.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

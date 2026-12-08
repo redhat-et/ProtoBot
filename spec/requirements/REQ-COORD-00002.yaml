@@ -1,0 +1,12 @@
+---
+id: REQ-COORD-00002
+type: event-driven
+text: >-
+  When trusted preflight runs, the coordinator shall identify the latest
+  completed main evidence run, verify its workflow, repository, branch, and SHA,
+  and download and verify the report by artifact ID for SHA and completeness.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

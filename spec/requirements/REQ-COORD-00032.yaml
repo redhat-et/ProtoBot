@@ -1,0 +1,11 @@
+---
+id: REQ-COORD-00032
+type: unwanted-behavior
+text: >-
+  If the result schema is invalid, then the coordinator shall perform no
+  assignment, dispatch, or closure mutation.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active
