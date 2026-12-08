@@ -1963,6 +1963,16 @@ class RepositoryConfigTests(unittest.TestCase):
         future edit that drops the branch from either gate
         configuration fails here instead of silently passing parity
         and gate-invariant checks.
+
+        A hook only fires on a path when it matches ``files:``, does
+        NOT match ``exclude:`` (hook-level or top-level), and, if
+        ``types:``/``types_or:`` is set, the path's identify tags
+        satisfy it. Checking ``files:`` alone leaves a silent failure
+        mode: a future edit adding ``exclude: taxonomy`` or
+        ``types: [python]`` to this hook would disable it for
+        ``taxonomy.go`` while this test kept passing (issue #825).
+        pre-commit tags a ``.go`` file ``"go"``, so this also checks
+        for that tag directly rather than importing ``identify``.
         """
         target_path = "validator/internal/taxonomy/taxonomy.go"
         config_rel_paths = [
@@ -1974,7 +1984,7 @@ class RepositoryConfigTests(unittest.TestCase):
             full_path = checker.REPO_ROOT / rel_path
             data, error = checker._load_config(full_path)
             self.assertIsNone(error, f"Failed to load {rel_path}: {error}")
-            assert data is not None
+            self.assertIsNotNone(data)
 
             hooks = [
                 hook
@@ -1988,13 +1998,52 @@ class RepositoryConfigTests(unittest.TestCase):
                 len(hooks),
                 f"Expected exactly one harness-integrity hook in {rel_path}",
             )
+            hook = hooks[0]
 
-            files_regex = hooks[0].get("files", "")
+            files_regex = hook.get("files", "")
             self.assertTrue(
                 isinstance(files_regex, str) and re.search(files_regex, target_path),
                 f"harness-integrity 'files' regex {files_regex!r} in "
                 f"{rel_path} does not match {target_path}",
             )
+
+            hook_exclude = hook.get("exclude") or ""
+            if hook_exclude:
+                self.assertFalse(
+                    re.search(hook_exclude, target_path),
+                    f"harness-integrity 'exclude' regex {hook_exclude!r} in "
+                    f"{rel_path} matches {target_path}, which would "
+                    "disable the hook for it",
+                )
+
+            top_level_exclude = data.get("exclude") or ""
+            if top_level_exclude:
+                self.assertFalse(
+                    re.search(top_level_exclude, target_path),
+                    f"top-level 'exclude' regex {top_level_exclude!r} in "
+                    f"{rel_path} matches {target_path}, which would "
+                    "disable the hook for it",
+                )
+
+            types = hook.get("types") or []
+            if types:
+                self.assertIn(
+                    "go",
+                    types,
+                    f"harness-integrity 'types' filter {types!r} in "
+                    f"{rel_path} does not include 'go', so it would not "
+                    f"match {target_path}",
+                )
+
+            types_or = hook.get("types_or") or []
+            if types_or:
+                self.assertIn(
+                    "go",
+                    types_or,
+                    f"harness-integrity 'types_or' filter {types_or!r} in "
+                    f"{rel_path} does not include 'go', so it would not "
+                    f"match {target_path}",
+                )
 
     def test_protected_paths_skill_regex_matches_harness_integrity_hook(self) -> None:
         """The harness-integrity regex documented in protected-paths SKILL.md
