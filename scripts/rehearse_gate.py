@@ -88,13 +88,14 @@ sandbox ships. Each of the two runs installs its hook environments from
 PyPI into a fresh ``PRE_COMMIT_HOME``: network access to PyPI is part of
 the gate invariant, and the runs must not share hook environments.
 
-Only Python standard library modules are imported at module scope, so
-the script does not depend on a POSIX utility. The preflight is the
-one run-time exception: it imports ``scripts/check_gate_invariant.py``,
-which imports PyYAML at module scope. The ``test-rehearse-gate`` hook
-declares ``pyyaml==6.0.4`` in its ``additional_dependencies``; a direct
-run of this script needs PyYAML in the ambient environment (or pass
-``--no-invariant`` to skip the preflight).
+Only Python standard library modules are imported at module scope, so the
+script does not depend on a POSIX utility. The preflight is the one run-time
+exception: it imports ``scripts/check_gate_invariant.py``, whose
+``_load_config`` imports PyYAML, deferred to that function body, when parsing
+the gate configuration. The ``test-rehearse-gate`` hook declares
+``pyyaml==6.0.4`` in its ``additional_dependencies``; a direct run of this
+script needs PyYAML in the ambient environment (or pass ``--no-invariant`` to
+skip the preflight).
 
 The script diverges from the inline step in these ways:
 
@@ -1040,14 +1041,15 @@ def resolve_revision(source_root: Path, revision: str, *, hooks_directory: Path)
 def fullsend_pre_commit_version() -> str:
     """Return the pre-commit version the Fullsend sandbox ships.
 
-    ``scripts/lint.py`` owns the pin. The import happens inside the
-    function, branching on ``__package__`` for the same reason
-    ``check_gate_invariant_preflight`` does: a bare import does not
-    resolve when this module is reached as ``scripts.rehearse_gate``, and
-    the gate-invariant checker only resolves module-scope imports
-    (ADR-0005). A branch on ``__package__`` keeps an ``ImportError``
-    raised inside ``scripts/lint`` from being re-reported as "No module
-    named lint".
+    ``scripts/lint.py`` owns the pin. The import happens inside the function,
+    branching on ``__package__`` for the same reason
+    ``check_gate_invariant_preflight`` does: a bare import does not resolve
+    when this module is reached as ``scripts.rehearse_gate``, so the import is
+    deferred to resolve via the entry script's base directory fallback instead,
+    not to hide it from the gate-invariant checker, which scans a reached
+    dependency's imports at every nesting depth (ADR-0005). A branch on
+    ``__package__`` keeps an ``ImportError`` raised inside ``scripts/lint``
+    from being re-reported as "No module named lint".
     """
     if __package__:
         from scripts.lint import FULLSEND_PRE_COMMIT_VERSION
@@ -1613,38 +1615,46 @@ def _rehearse(args: argparse.Namespace, work_root: Path) -> int:
 def check_gate_invariant_preflight(config_path: Path | None = None) -> int:
     """Run the ADR-0005 gate invariant check and return its exit code.
 
-    ``scripts.check_gate_invariant`` is imported here, not at module
-    import time, for the same reason ``fullsend_pre_commit_version``
-    imports ``scripts.lint`` lazily: a bare import does not resolve when
-    this module is reached as ``scripts.rehearse_gate``, and the
-    gate-invariant checker only resolves module-scope imports
-    (ADR-0005). ``check_gate_invariant.main`` already prints one
-    ``ERROR:`` diagnostic per violation to stderr, or a
-    ``GATE INVARIANT PASSED`` line to stdout; this function forwards
-    only the exit code, against the working tree (``REPO_ROOT``), not a
-    rehearsal copy and not the revision named by ``--rev``, since the
-    check must run before any copy exists. *config_path* selects a
-    different gate configuration; the tests use it to run the check
-    against a synthetic violating configuration. If PyYAML is missing
-    from the ambient environment, an ``ERROR:`` message is printed to
-    stderr and 2 is returned without raising an unhandled exception;
+    ``scripts.check_gate_invariant`` is imported here, not at module import
+    time, for the same reason ``fullsend_pre_commit_version`` imports
+    ``scripts.lint`` lazily: a bare import does not resolve when this module is
+    reached as ``scripts.rehearse_gate``, so the import is deferred to resolve
+    via the entry script's base directory fallback instead, not to hide it from
+    the gate-invariant checker, which scans a reached dependency's imports at
+    every nesting depth (ADR-0005). ``check_gate_invariant.main`` already
+    prints one ``ERROR:`` diagnostic per violation to stderr, or a
+    ``GATE INVARIANT PASSED`` line to stdout; this function forwards only the
+    exit code, against the working tree (``REPO_ROOT``), not a rehearsal copy
+    and not the revision named by ``--rev``, since the check must run before
+    any copy exists. *config_path* selects a different gate configuration; the
+    tests use it to run the check against a synthetic violating configuration.
+    If PyYAML is missing from the ambient environment, an ``ERROR:`` message is
+    printed to stderr and 2 is returned without raising an unhandled exception;
     2 matches the configuration-error exit code the rest of this module
     uses, since a missing prerequisite is not a gate invariant failure
     (1).
     """
-    # Branch on ``__package__`` rather than catch package fallback so
-    # that an ambient ``ImportError`` inside ``check_gate_invariant`` is
-    # not re-reported as "No module named check_gate_invariant". Catch
-    # ``ImportError`` here so callers get a clean diagnostic when PyYAML
-    # is missing instead of an unhandled traceback. Narrow the catch to
-    # the PyYAML import itself (``error.name == "yaml"``) so an
-    # unrelated broken import inside ``check_gate_invariant`` or one of
-    # its dependencies is not misreported as a missing PyYAML.
+    # Branch on ``__package__`` rather than catch package fallback so that an
+    # ambient ``ImportError`` inside ``check_gate_invariant`` is not
+    # re-reported as "No module named check_gate_invariant". The call to
+    # ``check_gate_invariant_main`` is inside the same ``try`` as the import,
+    # not only the import statement, because PyYAML is deferred into
+    # ``check_gate_invariant``'s own ``_load_config`` (issue #873): a missing
+    # PyYAML now raises ``ImportError`` when ``main`` parses the gate
+    # configuration, not when the module is imported. Catch ``ImportError``
+    # here so callers get a clean diagnostic when PyYAML is missing instead of
+    # an unhandled traceback. Narrow the catch to the PyYAML import itself
+    # (``error.name == "yaml"``) so an unrelated broken import inside
+    # ``check_gate_invariant`` or one of its dependencies is not misreported as
+    # a missing PyYAML.
     try:
         if __package__:
             from scripts.check_gate_invariant import main as check_gate_invariant_main
         else:  # run directly as ``scripts/rehearse_gate.py``
             from check_gate_invariant import main as check_gate_invariant_main
+        if config_path is None:
+            return check_gate_invariant_main([])
+        return check_gate_invariant_main(["--config", str(config_path)])
     except ImportError as error:
         if getattr(error, "name", None) == "yaml":
             print(
@@ -1654,9 +1664,6 @@ def check_gate_invariant_preflight(config_path: Path | None = None) -> int:
             )
             return 2
         raise
-    if config_path is None:
-        return check_gate_invariant_main([])
-    return check_gate_invariant_main(["--config", str(config_path)])
 
 
 def main(argv: list[str] | None = None) -> int:

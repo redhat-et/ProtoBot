@@ -55,9 +55,10 @@ Rules (ADR-0005):
   other (ADR-0005 item 1). A non-standard-library, non-repository
   import inside a reached repository file is permitted only when the
   file's path and the import's root module name are registered in
-  ``ALLOWED_DEFERRED_IMPORTS`` (``scripts/lint.py`` permits ``yaml``
-  for the deferred PyYAML import in ``_load_config``); any other such
-  import is a violation (ADR-0005 item 1).
+  ``ALLOWED_DEFERRED_IMPORTS`` (``scripts/lint.py`` and
+  ``scripts/check_gate_invariant.py`` each permit ``yaml`` for the deferred
+  PyYAML import in their own ``_load_config``); any other such import is a
+  violation (ADR-0005 item 1).
 * Every ``scripts/check_NAME.py`` gate checker has a companion hook
   that runs ``scripts/test_check_NAME.py``, so its negative fixtures
   run in the rehearsal.
@@ -109,8 +110,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_NAME = ".pre-commit-config.yaml"
 ALLOWED_LANGUAGES = ("python", "pygrep", "system")
@@ -132,15 +131,15 @@ THIRD_PARTY_FIX = (
 # redirection, substitution, and expansion; upgrade to a shell tokenizer
 # if an entry ever needs a quoted operator character.
 SHELL_METACHARACTERS = frozenset("&|;><`$\n\r")
-# ADR-0005 Rule 2 (issue #731, following #687/#690): a shared helper
-# reached only through a function-scoped import -- guarded, per
-# ADR-0005, because the helper resolves differently when the module is
-# reached as ``scripts.<name>`` rather than run directly -- is invisible
-# to the module-scope import scan that `_scan_entry_imports` performs.
-# Each entry names one such helper's repository-relative path and the
-# scripts that import it this way. A test hook whose scan reaches any
-# member of a cluster may legitimately trigger on every other member.
-# Keep this allowlist small; document additions in the ADR-0005
+# ADR-0005 Rule 2 (issue #731, following #687/#690): a shared helper reached
+# only through a function-scoped import -- guarded, per ADR-0005, because the
+# helper resolves differently when the module is reached as ``scripts.<name>``
+# rather than run directly -- is grouped into an explicit cluster here rather
+# than relying solely on `_scan_entry_imports`'s recursive, all-nesting-depth
+# import scan to discover it. Each entry names one such helper's
+# repository-relative path and the scripts that import it this way. A test hook
+# whose scan reaches any member of a cluster may legitimately trigger on every
+# other member. Keep this allowlist small; document additions in the ADR-0005
 # amendment.
 HELPER_CONSUMERS: dict[str, frozenset[str]] = {
     "scripts/ci.py": frozenset(
@@ -164,21 +163,17 @@ HELPER_CONSUMERS: dict[str, frozenset[str]] = {
         }
     ),
 }
-# ADR-0005 item 1 amendment (issue #854): a reached repository file's
-# import is scanned at every nesting depth, including function and
-# method bodies, so a deferred (function- or method-scope) import is
-# no longer invisible to the scan the way a module-scope-only scan
-# would miss it. Each entry names one reached file's repository-
-# relative path and the non-standard-library module names it is
-# vetted to import: either lazily, in a function or method body
-# (``scripts/lint.py``'s ``_load_config``), or unconditionally, when a
-# hook reaches the file only through another module's deferred import
-# of it (``scripts/check_gate_invariant.py`` imports PyYAML at module
-# scope, but a ``language: system`` hook reaches it only through
-# ``scripts/rehearse_gate.py``'s deferred
-# ``check_gate_invariant_preflight`` import, never by calling
-# ``check_gate_invariant.main`` itself). Keep this allowlist small;
-# document additions in the ADR-0005 amendment.
+# ADR-0005 item 1 amendment (issue #854): a reached repository file's import is
+# scanned at every nesting depth, including function and method bodies, so a
+# deferred (function- or method-scope) import is no longer invisible to the
+# scan the way a module-scope-only scan would miss it. Each entry names one
+# reached file's repository-relative path and the non-standard-library module
+# names it is vetted to import lazily, in a function or method body:
+# ``scripts/lint.py``'s ``_load_config`` and
+# ``scripts/check_gate_invariant.py``'s own ``_load_config`` (issue #873) both
+# defer their PyYAML import this way, so neither executes unconditionally at
+# module import time. Keep this allowlist small; document additions in the
+# ADR-0005 amendment.
 ALLOWED_DEFERRED_IMPORTS: dict[str, set[str]] = {
     "scripts/lint.py": {"yaml"},
     "scripts/check_gate_invariant.py": {"yaml"},
@@ -247,6 +242,8 @@ def _display_path(path: Path, repo_root: Path) -> str:
 
 def _load_config(path: Path) -> tuple[dict[str, object] | None, str | None]:
     """Return the parsed gate configuration mapping, or an error."""
+    import yaml
+
     try:
         with open(path, encoding="utf-8") as stream:
             data = yaml.safe_load(stream)
@@ -529,8 +526,8 @@ def _scan_entry_imports(script: str, tree: ast.Module, repo_root: Path) -> ScanS
 
     The entry script is inspected at any nesting depth, so imports
     nested in functions count. Repository files that any import loads
-    are parsed and inspected for their module-scope imports with the
-    same rules. ``state.visited`` holds the entry script and every
+    are parsed and inspected for their imports at every nesting depth
+    with the same rules. ``state.visited`` holds the entry script and every
     repository file an import reaches, so each file is inspected once
     and the recursion stays bounded; the trigger-precision check
     (issue #731) reuses this set to find a test hook's dependencies

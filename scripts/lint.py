@@ -81,10 +81,12 @@ def _ci_is_enabled() -> bool:
     """Return whether the environment explicitly enables online checks.
 
     ``ci_is_enabled`` is imported here, not at module import time, like
-    ``_load_config``'s PyYAML import: the gate-invariant checker only
-    resolves module-scope imports for a reached dependency, and a bare
-    ``import ci`` does not resolve when this module is reached as
-    ``scripts.lint`` rather than run directly (ADR-0005).
+    ``_load_config``'s PyYAML import: deferring it means a bare import of
+    ``ci`` does not have to resolve from this module's own directory when it is
+    reached as ``scripts.lint`` rather than run directly -- it resolves instead
+    via the entry script's base directory fallback (ADR-0005), not because
+    deferring hides the import from the gate-invariant checker's scanner, which
+    inspects a reached dependency's imports at every nesting depth.
     """
     try:
         from ci import ci_is_enabled
