@@ -227,8 +227,12 @@ def count_numbered_rule_items(body_text: str) -> int:
     repository's governed skills and ``AGENTS.md`` use to introduce a
     numbered list of rules, e.g. "## Rules for creating or modifying
     specification documents". Within each such heading's section (up to
-    the next heading at the same or a shallower level, or end of text),
-    counts numbered list items whether or not they use a bold lead (see
+    the next heading at the same or a shallower level, the next heading
+    at any level whose text also matches "rule"/"rules" (so a nested
+    rules heading, e.g. "### Rules for sub-widgets" inside "## Rules for
+    widgets", ends the outer section instead of being subsumed by it and
+    double-counted), or end of text), counts numbered list items
+    whether or not they use a bold lead (see
     ``_NUMBERED_RULE_ITEM_PATTERN``). A heading containing "rule"/"rules"
     with no numbered items below it (for example a bullet-only "Rules for
     the content" section) contributes zero. A numbered list under an
@@ -245,7 +249,10 @@ def count_numbered_rule_items(body_text: str) -> int:
         section_start = heading.end()
         section_end = len(body_text)
         for later_heading in headings[index + 1 :]:
-            if len(later_heading.group(1)) <= level:
+            later_level = len(later_heading.group(1))
+            if later_level <= level or _RULES_HEADING_WORD.search(
+                later_heading.group(2)
+            ):
                 section_end = later_heading.start()
                 break
         section_text = body_text[section_start:section_end]

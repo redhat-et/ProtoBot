@@ -338,6 +338,16 @@ class CountNumberedRuleItemsTests(unittest.TestCase):
         )
         self.assertEqual(2, checker.count_numbered_rule_items(body))
 
+    def test_nested_rule_headings_are_counted_once(self) -> None:
+        body = (
+            "## Rules for widgets\n\n"
+            "1. **First rule.** Text.\n\n"
+            "### Rules for sub-widgets\n\n"
+            "1. **Sub-rule one.** Text.\n"
+            "2. **Sub-rule two.** Text.\n"
+        )
+        self.assertEqual(3, checker.count_numbered_rule_items(body))
+
 
 class RepositorySkillFilesTests(unittest.TestCase):
     """The repository's own skill files pass the check cleanly.
