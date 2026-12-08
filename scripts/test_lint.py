@@ -670,8 +670,8 @@ class MainCheckParityTests(unittest.TestCase):
             check=False,
         )
 
-    def _config(self, hooks: dict[str, dict[str, str]]) -> dict[str, object]:
-        """Build a minimal one-repo configuration from ``id -> {files, exclude}``."""
+    def _config(self, hooks: dict[str, dict[str, object]]) -> dict[str, object]:
+        """Build a minimal one-repo configuration from ``id -> {trigger: value}``."""
         return {
             "repos": [
                 {
@@ -837,6 +837,107 @@ class MainCheckParityTests(unittest.TestCase):
         # be reported as a mismatch.
         gate_config = self._config({"shared-hook": {}})
         ci_config = self._config({"shared-hook": {"files": "", "exclude": ""}})
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(0, rc)
+        self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
+    def test_check_parity_detects_hook_trigger_attribute_mismatch(self) -> None:
+        # Divergence in any execution filter attribute -- not just
+        # files/exclude -- must fail parity (#849): types, types_or,
+        # exclude_types, always_run, and stages are all compared.
+        test_cases: list[tuple[str, dict[str, object], dict[str, object]]] = [
+            ("always_run", {"always_run": True}, {}),
+            ("types", {"types": ["python"]}, {"types": ["yaml"]}),
+            ("types_or", {"types_or": ["python"]}, {}),
+            ("exclude_types", {"exclude_types": ["json"]}, {}),
+            ("stages", {"stages": ["pre-commit"]}, {"stages": ["pre-push"]}),
+        ]
+        for field, gate_attrs, ci_attrs in test_cases:
+            with self.subTest(field=field):
+                gate_config = self._config({"shared-hook": gate_attrs})
+                ci_config = self._config({"shared-hook": ci_attrs})
+
+                def _config_for_path(
+                    path: Path,
+                    gate_config: dict[str, object] = gate_config,
+                    ci_config: dict[str, object] = ci_config,
+                ) -> dict[str, object]:
+                    return gate_config if path == checker.CONFIG_PATH else ci_config
+
+                with (
+                    patch.object(checker, "_load_config", side_effect=_config_for_path),
+                    patch("subprocess.run") as mock_run,
+                ):
+                    mock_run.return_value = subprocess.CompletedProcess(
+                        args=[], returncode=0
+                    )
+                    buf = io.StringIO()
+                    with contextlib.redirect_stderr(buf):
+                        rc = checker.main(["--check-parity"])
+                self.assertEqual(1, rc)
+                message = buf.getvalue()
+                self.assertIn("PARITY CHECK FAILED", message)
+                self.assertIn(f"hook 'shared-hook' {field} mismatch", message)
+
+    def test_check_parity_passes_with_identical_execution_filter_attributes(
+        self,
+    ) -> None:
+        # Identical types/types_or/exclude_types/always_run/stages
+        # pass cleanly, including when list order differs: comparison
+        # sorts before comparing.
+        gate_config = self._config(
+            {
+                "shared-hook": {
+                    "types": ["python", "text"],
+                    "types_or": ["yaml", "json"],
+                    "exclude_types": ["binary"],
+                    "always_run": True,
+                    "stages": ["pre-push", "pre-commit"],
+                }
+            }
+        )
+        ci_config = self._config(
+            {
+                "shared-hook": {
+                    "types": ["text", "python"],
+                    "types_or": ["json", "yaml"],
+                    "exclude_types": ["binary"],
+                    "always_run": True,
+                    "stages": ["pre-commit", "pre-push"],
+                }
+            }
+        )
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(0, rc)
+        self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
+    def test_check_parity_treats_omitted_types_as_pre_commit_default(self) -> None:
+        # An omitted types: key and pre-commit's own default, [file],
+        # are equivalent; they must not be reported as a mismatch.
+        gate_config = self._config({"shared-hook": {}})
+        ci_config = self._config({"shared-hook": {"types": ["file"]}})
 
         def _config_for_path(path: Path) -> dict[str, object]:
             return gate_config if path == checker.CONFIG_PATH else ci_config

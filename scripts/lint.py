@@ -50,7 +50,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = REPO_ROOT / ".pre-commit-config.yaml"
@@ -263,31 +263,70 @@ def _run_each_config(paths: list[Path], scope_args: list[str]) -> int:
     return first_rc
 
 
-def _hook_triggers(config: dict[str, Any]) -> dict[str, tuple[str, str]]:
-    """Map each hook ID in *config* to its normalized ``(files, exclude)``.
+class _HookTriggers(NamedTuple):
+    """One hook's normalized execution-trigger attributes.
 
+    ``files`` and ``exclude`` are strings; pre-commit's own patterns
+    are strings, not lists. ``types``, ``types_or``, ``exclude_types``,
+    and ``stages`` are sorted tuples so comparison and hashing do not
+    depend on YAML list order. ``always_run`` is a bool.
+    """
+
+    files: str
+    exclude: str
+    types: tuple[str, ...]
+    types_or: tuple[str, ...]
+    exclude_types: tuple[str, ...]
+    always_run: bool
+    stages: tuple[str, ...]
+
+
+def _hook_triggers(config: dict[str, Any]) -> dict[str, _HookTriggers]:
+    """Map each hook ID in *config* to its normalized trigger attributes.
+
+    Hook execution is governed by ``files``, ``exclude``, ``types``,
+    ``types_or``, ``exclude_types``, ``always_run``, and ``stages``.
     An omitted ``files`` or ``exclude`` key normalizes to the empty
     string, pre-commit's effective default when the key is absent, so
-    an explicit empty pattern and an omitted key compare equal.
+    an explicit empty pattern and an omitted key compare equal. An
+    omitted ``types`` normalizes to pre-commit's own default,
+    ``("file",)``; omitted ``types_or``/``exclude_types``/``stages``
+    normalize to ``()``; an omitted ``always_run`` normalizes to
+    ``False``. ``types``, ``types_or``, ``exclude_types``, and
+    ``stages`` sort so list order never causes a false mismatch.
     """
-    triggers: dict[str, tuple[str, str]] = {}
+    triggers: dict[str, _HookTriggers] = {}
     for repo in config.get("repos", []):
         for hook in repo.get("hooks", []):
             hook_id = hook.get("id")
             if hook_id is None:
                 continue
-            triggers[hook_id] = (hook.get("files") or "", hook.get("exclude") or "")
+            triggers[hook_id] = _HookTriggers(
+                files=hook.get("files") or "",
+                exclude=hook.get("exclude") or "",
+                types=tuple(sorted(hook.get("types") or ("file",))),
+                types_or=tuple(sorted(hook.get("types_or") or ())),
+                exclude_types=tuple(sorted(hook.get("exclude_types") or ())),
+                always_run=bool(hook.get("always_run") or False),
+                stages=tuple(sorted(hook.get("stages") or ())),
+            )
     return triggers
 
 
 def _check_hook_trigger_parity(configs: list[tuple[Path, dict[str, Any]]]) -> int:
-    """Compare shared hooks' ``files``/``exclude`` triggers across *configs*.
+    """Compare shared hooks' execution triggers across *configs*.
 
     Only hook IDs present in every loaded configuration are compared;
     a hook present in only one configuration is ignored here (it is
-    not shared, so there is nothing to diverge). Prints one line per
-    mismatched field and returns 1 when any mismatch is found, else 0.
-    Fewer than two configurations means nothing to compare.
+    not shared, so there is nothing to diverge). Every field of
+    ``_HookTriggers`` (``files``, ``exclude``, ``types``, ``types_or``,
+    ``exclude_types``, ``always_run``, and ``stages``) is compared, so
+    a hook that diverges only in an execution filter attribute (e.g.
+    ``always_run: true`` in one configuration but not the other) fails
+    parity even though its ``files``/``exclude`` patterns match. Prints
+    one line per mismatched field and returns 1 when any mismatch is
+    found, else 0. Fewer than two configurations means nothing to
+    compare.
     """
     if len(configs) < 2:
         return 0
@@ -297,12 +336,11 @@ def _check_hook_trigger_parity(configs: list[tuple[Path, dict[str, Any]]]) -> in
     for other_path, other_config in configs[1:]:
         other_triggers = _hook_triggers(other_config)
         for hook_id in sorted(set(base_triggers) & set(other_triggers)):
-            base_files, base_exclude = base_triggers[hook_id]
-            other_files, other_exclude = other_triggers[hook_id]
-            for field, base_value, other_value in (
-                ("files", base_files, other_files),
-                ("exclude", base_exclude, other_exclude),
-            ):
+            base_hook = base_triggers[hook_id]
+            other_hook = other_triggers[hook_id]
+            for field in _HookTriggers._fields:
+                base_value = getattr(base_hook, field)
+                other_value = getattr(other_hook, field)
                 if base_value != other_value:
                     print(
                         f"PARITY CHECK FAILED: hook '{hook_id}' {field} "
@@ -322,11 +360,12 @@ def _check_parity() -> int:
     configuration; an absent CI configuration is merge skew and is
     skipped. Once every existing configuration validates, the gate and
     CI configurations load (``_load_each_config``) so shared hooks'
-    ``files``/``exclude`` triggers can be compared
-    (``_check_hook_trigger_parity``); a divergent trigger fails parity
-    even though both files are independently valid pre-commit
-    configurations. On success one line names every configuration and
-    states that it is valid.
+    execution triggers (``files``, ``exclude``, ``types``,
+    ``types_or``, ``exclude_types``, ``always_run``, and ``stages``)
+    can be compared (``_check_hook_trigger_parity``); a divergent
+    trigger fails parity even though both files are independently
+    valid pre-commit configurations. On success one line names every
+    configuration and states that it is valid.
     """
     paths = _existing_config_paths()
     first_rc = 0
@@ -403,8 +442,9 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "validate both pre-commit configurations (.pre-commit-config.yaml "
             "and .github/pre-commit-ci.yaml; a missing CI configuration is "
-            "merge skew and is skipped) and compare shared hooks' files/exclude "
-            "triggers between them, without running any hooks"
+            "merge skew and is skipped) and compare shared hooks' execution "
+            "triggers (files, exclude, types, types_or, exclude_types, "
+            "always_run, stages) between them, without running any hooks"
         ),
     )
     online_group = parser.add_mutually_exclusive_group()
