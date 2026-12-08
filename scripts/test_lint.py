@@ -19,9 +19,10 @@ from unittest.mock import call, patch
 import yaml
 
 if __package__:
-    from scripts import ci
+    from scripts import check_gate_invariant, ci
     from scripts import lint as checker
 else:
+    import check_gate_invariant
     import lint as checker
 
     import ci
@@ -2352,6 +2353,34 @@ class CiWorkflowContractTests(unittest.TestCase):
         # text from its name to the end of the job is scoped correctly.
         step_text = self._step_text(self._EVIDENCE_JOB, "Upload evidence report")
         self.assertIn("if: always()", step_text)
+
+
+class GateInvariantContractTests(unittest.TestCase):
+    """Verify that the repository gate configuration satisfies ADR-0005.
+
+    ``test-lint-wrapper`` already runs on every ``scripts/*.py`` change
+    (its hook-level ``files:`` trigger in ``.pre-commit-config.yaml`` is
+    ``^(scripts/[^/]+\\.py|...)$``). Issue #881: PR #860 added an
+    undeclared third-party import to a ``language: system`` entry
+    script, and that violation stayed invisible to
+    ``pre-commit run --files`` because ``scripts/rehearse_gate.py`` --
+    the only caller of ``check_gate_invariant.check_config`` -- only
+    runs when a change touches ``.pre-commit-config.yaml`` or
+    ``scripts/(check_gate_invariant|test_check_gate_invariant)\\.py``
+    (see ``.github/pre-commit-ci.yaml``). Calling ``check_config``
+    directly here closes that gap: any ``scripts/*.py`` edit now
+    re-validates the gate invariant before commit, with no dependency
+    on which script changed.
+    """
+
+    def test_repository_gate_configuration_satisfies_invariant(self) -> None:
+        report = check_gate_invariant.check_config(checker.CONFIG_PATH)
+        self.assertEqual(
+            [],
+            report.diagnostics,
+            f"Gate invariant diagnostics in {checker.CONFIG_PATH}: "
+            f"{report.diagnostics}",
+        )
 
 
 class CheckScriptCliCompatibilityTests(unittest.TestCase):
