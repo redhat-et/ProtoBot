@@ -125,7 +125,13 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "residual uncertainty",
         "executed-methods-only",
     ),
-    "adr-supersession": ("superseding", "amending"),
+    "adr-supersession": (
+        "superseding",
+        "amending",
+        "subsection",
+        "verification table evidence",
+        "reviewing a supersession clause",
+    ),
     "board-tidy": ("project board", "ready", "stale"),
     "drafting-specifications": ("review checkpoints", "ears candidates"),
     "eliciting-requirements": (
