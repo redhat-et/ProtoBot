@@ -362,6 +362,14 @@ class DirectiveMaskTests(unittest.TestCase):
         text = f"<!-- markdownlint-disable-file MD013 -->\n{over_80}\n"
         self.assertEqual([(2, over_80)], checker.find_violations(text))
 
+    def test_unrecognized_hyphen_suffixed_action_is_inert(self) -> None:
+        # An unrecognized action sharing a prefix with a valid action
+        # (e.g. disable-something) must not match as a generic disable
+        # directive with the suffix leaking into the parameter.
+        over_80 = "a" * 41 + " " + "b" * 41
+        text = f"<!-- markdownlint-disable-something MD013 -->\n{over_80}\n"
+        self.assertEqual([(2, over_80)], checker.find_violations(text))
+
 
 class CheckTests(unittest.TestCase):
     def test_check_reports_violation_and_returns_1(self) -> None:

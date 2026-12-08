@@ -198,7 +198,7 @@ _NOT_WRAPPABLE = re.compile(r"^(?:[#>\s]*\s)?\S*$")
 # ``gi``-flagged regex.
 _INLINE_DIRECTIVE = re.compile(
     r"<!--\s*markdownlint-(disable-next-line|disable-line|disable-file|enable-file"
-    r"|disable|enable|capture|restore|configure-file)\b(.*?)-->",
+    r"|disable|enable|capture|restore|configure-file)(?=\s|-->)(.*?)-->",
     re.IGNORECASE,
 )
 
