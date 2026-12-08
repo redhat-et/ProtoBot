@@ -1882,8 +1882,8 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
             agent_path, harness_root=self.harness_dir
         )
         self.assertTrue(
-            any("privilege_levels" in d for d in diagnostics),
-            f"Expected privilege_levels diagnostic, got: {diagnostics}",
+            any("invalid privilege_levels mapping" in d for d in diagnostics),
+            f"Expected invalid privilege_levels mapping diagnostic, got: {diagnostics}",
         )
 
     def test_duplicate_privilege_levels_surfaces_diagnostic(self) -> None:
@@ -1926,6 +1926,43 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
         )
         assert match is not None
         return match.group("pattern")
+
+    def test_privilege_levels_without_runtime_fails_closed(self) -> None:
+        """A harness declaring privilege_levels without runtime fails closed."""
+        for name, levels_yaml in (
+            ("flow", "privilege_levels: {pre_script: read, post_script: write}\n"),
+            (
+                "block",
+                "privilege_levels:\n  pre_script: read\n  post_script: write\n",
+            ),
+            (
+                "empty-scalar",
+                "privilege_levels:\n  runtime:\n",
+            ),
+        ):
+            with self.subTest(style=name):
+                path = self.harness_dir / f"missing-runtime-{name}.yaml"
+                path.write_text(
+                    "role: retro\n"
+                    f"agent: agents/missing-runtime-{name}-agent.md\n"
+                    f"{levels_yaml}",
+                    encoding="utf-8",
+                )
+                agent_path = self.write_agent(
+                    "---\nname: x\ndescription: y\ntools: Read, Bash\n---\nbody\n",
+                    filename=f"missing-runtime-{name}-agent.md",
+                )
+
+                diagnostics = checker.check_agent_frontmatter(
+                    agent_path, harness_root=self.harness_dir
+                )
+                self.assertTrue(
+                    any(
+                        "privilege_levels.runtime cannot be determined" in d
+                        for d in diagnostics
+                    ),
+                    f"Expected runtime cannot be determined diagnostic for {name}, got: {diagnostics}",
+                )
 
     def test_pre_commit_hook_trigger_matches_agent_paths(self) -> None:
         """The harness-integrity hook's files: pattern covers .fullsend/agents/*.md.

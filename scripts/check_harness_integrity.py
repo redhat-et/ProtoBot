@@ -1737,6 +1737,7 @@ def _harnesses_naming_agent(
 def _agent_runtime_privilege(
     agent_path: Path,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+    naming_harnesses: list[Path] | None = None,
 ) -> tuple[str | None, list[str]]:
     """Return ``(runtime, diagnostics)`` for the harness(es) naming this agent.
 
@@ -1748,15 +1749,20 @@ def _agent_runtime_privilege(
     gate makes no network call, so it cannot resolve a base-inherited
     ``privilege_levels`` block, and a harness that declares a local ``agent:``
     is required to declare local ``privilege_levels`` alongside it. When a
-    naming harness's ``privilege_levels`` block fails to parse, that is also
-    reported as a diagnostic. When the same agent is named by several
-    harnesses, the agent's tools are restricted if any naming harness
-    resolves ``runtime: read``.
+    naming harness's ``privilege_levels`` block fails to parse, or declares
+    no truthy ``runtime``, that is also reported as a diagnostic. When the same
+    agent is named by several harnesses, the agent's tools are restricted if
+    any naming harness resolves ``runtime: read``.
     """
     diagnostics: list[str] = []
     runtimes: list[str] = []
 
-    for harness_path in _harnesses_naming_agent(agent_path, harness_root=harness_root):
+    if naming_harnesses is None:
+        naming_harnesses = _harnesses_naming_agent(
+            agent_path, harness_root=harness_root
+        )
+
+    for harness_path in naming_harnesses:
         try:
             harness_content = harness_path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError):
@@ -1783,8 +1789,14 @@ def _agent_runtime_privilege(
             )
             continue
         runtime = levels.get("runtime")
-        if runtime:
-            runtimes.append(runtime)
+        if isinstance(runtime, str):
+            runtime = runtime.strip()
+        if not runtime:
+            diagnostics.append(
+                f"{_display_path(harness_path)}: privilege_levels.runtime cannot be determined"
+            )
+            continue
+        runtimes.append(runtime)
 
     matched_runtime = "read" if "read" in runtimes else next(iter(runtimes), None)
     return matched_runtime, diagnostics
@@ -1835,13 +1847,16 @@ def check_agent_frontmatter(
         ]
 
     result: list[str] = []
-    if not _harnesses_naming_agent(path, harness_root=harness_root):
+    naming_harnesses = _harnesses_naming_agent(path, harness_root=harness_root)
+    if not naming_harnesses:
         result.append(
             f"{display_path}: agent definition is not referenced by any "
             f"harness under {_display_path(harness_root)}/"
         )
     runtime, privilege_diagnostics = _agent_runtime_privilege(
-        path, harness_root=harness_root
+        path,
+        harness_root=harness_root,
+        naming_harnesses=naming_harnesses,
     )
     result.extend(privilege_diagnostics)
     if runtime == "read":
