@@ -40,9 +40,10 @@
 # The issue is the status issue when its number equals
 # FULLSEND_COORDINATOR_STATUS_ISSUE (when the runner has it) or when it carries
 # the coordinator-status label. The guard fails closed: a label lookup that
-# still fails after bounded retries, an empty labels read contradicted by the
-# issue's label count (code harness only), or a CLI without the pre-script
-# output protocol when the guard must skip, stops the run.
+# still fails after bounded retries, a labels read whose returned names do not
+# account for the issue's reported label count (empty or partial, code harness
+# only), or a CLI without the pre-script output protocol when the guard must
+# skip, stops the run.
 # LABEL_LOOKUP_DELAY (seconds, default 2) sets the pause between retries;
 # it applies to all API reads.
 #
@@ -69,6 +70,13 @@ log_error() {
   else
     echo "error: ${message}" >&2
   fi
+}
+
+# Case-insensitive repository comparison that works on Bash 3.2 (macOS
+# /bin/bash): the guard avoids Bash 4's lowercase expansion of a variable.
+# Branch matching stays case-sensitive.
+repo_matches() {
+  [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ]
 }
 
 # Bounded retry for gh API reads. Fails closed with a clear reason after
@@ -137,7 +145,12 @@ if [ -n "${reason}" ]; then
 fi
 
 work_dir="$(mktemp -d)"
-trap 'rm -rf "${work_dir}"' EXIT
+cleanup() {
+  local status=$?
+  rm -rf "${work_dir}"
+  exit "${status}"
+}
+trap cleanup EXIT
 
 # Assignment scope guard (issue #372): code harness only, and it runs
 # before the pinned upstream script so a stop never reaches the sandbox or
@@ -151,19 +164,22 @@ if [ "${COORDINATOR_GUARD_UPSTREAM}" = "code" ]; then
       break
     fi
   done
-  if [ "${managed}" -eq 0 ] && [ -z "${labels}" ]; then
-    # An empty labels read must cross-check the issue's label count, so an
-    # API quirk cannot silently disable the gate.
-    label_count="$(gh_api_retry "the label count of issue ${number}" \
-      "repos/${repo}/issues/${number}" --jq '.labels | length')"
-    if ! [[ "${label_count}" =~ ^[0-9]+$ ]]; then
-      log_error "Could not read the label count of issue ${number}; refusing to run"
-      exit 1
-    fi
-    if [ "${label_count}" -gt 0 ]; then
-      log_error "The labels read for issue ${number} is empty but the issue reports ${label_count} label(s); refusing to run"
-      exit 1
-    fi
+  # The labels read must account for every label the issue reports, so a
+  # partial read (one that omits every managed label, or omits
+  # needs-replan/superseded) cannot silently disable or weaken the gate.
+  labels_returned=0
+  if [ -n "${labels}" ]; then
+    labels_returned="$(printf '%s\n' "${labels}" | grep -c . || true)"
+  fi
+  label_count="$(gh_api_retry "the label count of issue ${number}" \
+    "repos/${repo}/issues/${number}" --jq '.labels | length')"
+  if ! [[ "${label_count}" =~ ^[0-9]+$ ]]; then
+    log_error "Could not read the label count of issue ${number}; refusing to run"
+    exit 1
+  fi
+  if [ "${label_count}" != "${labels_returned}" ]; then
+    log_error "The labels read for issue ${number} returned ${labels_returned} label(s) but the issue reports ${label_count} label(s); refusing to run"
+    exit 1
   fi
   # An unmanaged issue falls through to the upstream script unchanged.
   if [ "${managed}" -eq 1 ]; then
@@ -239,7 +255,6 @@ if [ "${COORDINATOR_GUARD_UPSTREAM}" = "code" ]; then
     fi
 
     branch_pattern="^(agent|issue)/${number}-"
-    repo_lc="${repo,,}"
     # Only entries whose head repository is this repository describe a real
     # assignment. A fork PR or fork run cannot hold the issue's assignment; a
     # deleted fork has a null head repository and is excluded too. The
@@ -248,7 +263,7 @@ if [ "${COORDINATOR_GUARD_UPSTREAM}" = "code" ]; then
       "repos/${repo}/pulls?state=open&per_page=100" --paginate \
       --jq '.[] | [.head.ref, (.head.repo.full_name // "")] | @tsv')"
     while IFS=$'\t' read -r ref head_repo; do
-      [ "${head_repo,,}" = "${repo_lc}" ] || continue
+      repo_matches "${head_repo}" "${repo}" || continue
       if [ -n "${ref}" ] && [[ "${ref}" =~ ${branch_pattern} ]]; then
         log_error "Issue ${number} has an open pull request on branch ${ref}; refusing to dispatch"
         exit 1
@@ -270,7 +285,7 @@ if [ "${COORDINATOR_GUARD_UPSTREAM}" = "code" ]; then
         if [ "${run_id}" = "${GITHUB_RUN_ID:-}" ]; then
           continue
         fi
-        [ "${head_repo,,}" = "${repo_lc}" ] || continue
+        repo_matches "${head_repo}" "${repo}" || continue
         if [[ "${head_branch}" =~ ${branch_pattern} ]]; then
           log_error "Issue ${number} has a live (${run_status}) workflow run on branch ${head_branch}; refusing to dispatch"
           exit 1

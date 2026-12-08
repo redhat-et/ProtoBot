@@ -6,6 +6,7 @@ import ast
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -165,6 +166,7 @@ class GuardTest(unittest.TestCase):
             "sha256sum",
             "sleep",
             "touch",
+            "tr",
         ):
             (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
         # Mirror the real layout so the guard finds the parser at
@@ -198,6 +200,7 @@ class GuardTest(unittest.TestCase):
         sha: str | None = None,
         cwd: str | None = None,
         guard_path: str | None = None,
+        shell: str | None = None,
         **extra: str,
     ) -> subprocess.CompletedProcess[str]:
         digest = sha or hashlib.sha256(self.upstream.read_bytes()).hexdigest()
@@ -226,7 +229,7 @@ class GuardTest(unittest.TestCase):
         }
         env.update(extra)
         return subprocess.run(
-            [host_tool.require_host_binary("bash"), str(patched)],
+            [shell or host_tool.require_host_binary("bash"), str(patched)],
             env=env,
             cwd=cwd,
             check=False,
@@ -240,6 +243,10 @@ class GuardTest(unittest.TestCase):
     @staticmethod
     def _labels_call() -> str:
         return "api repos/example/repo/issues/42/labels --paginate --jq .[].name"
+
+    @staticmethod
+    def _count_call() -> str:
+        return "api repos/example/repo/issues/42 --jq .labels | length"
 
     @staticmethod
     def _body_call() -> str:
@@ -280,7 +287,10 @@ class GuardTest(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.marker.unlink(missing_ok=True)
                 result = self._run(
-                    kind, GH_LABELS="bug\n", FULLSEND_COORDINATOR_STATUS_ISSUE="7"
+                    kind,
+                    GH_LABELS="bug\n",
+                    GH_LABEL_COUNT="1",
+                    FULLSEND_COORDINATOR_STATUS_ISSUE="7",
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(self.marker.exists())
@@ -293,7 +303,7 @@ class GuardTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 3)
 
     def test_label_lookup_uses_issue_labels_endpoint(self) -> None:
-        self._run(GH_LABELS="bug\n")
+        self._run(GH_LABELS="bug\n", GH_LABEL_COUNT="1")
         self.assertIn(
             "api repos/example/repo/issues/42/labels", self.gh_log.read_text()
         )
@@ -305,7 +315,7 @@ class GuardTest(unittest.TestCase):
         for kind, name in (("code", "pre-code.sh"), ("triage", "pre-triage.sh")):
             with self.subTest(kind=kind):
                 self.curl_log.unlink(missing_ok=True)
-                self._run(kind, GH_LABELS="bug\n")
+                self._run(kind, GH_LABELS="bug\n", GH_LABEL_COUNT="1")
                 logged = self.curl_log.read_text()
                 self.assertIn(
                     f"https://raw.githubusercontent.com/fullsend-ai/agents/{tag}/"
@@ -325,9 +335,9 @@ class GuardTest(unittest.TestCase):
                 self.assertFalse(self.marker.exists())
 
     def test_transient_label_failure_is_retried(self) -> None:
-        result = self._run(GH_FAIL_ONCE="1", GH_LABELS="bug\n")
+        result = self._run(GH_FAIL_ONCE="1", GH_LABELS="bug\n", GH_LABEL_COUNT="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.gh_log.read_text().splitlines()), 2)
+        self.assertEqual(len(self.gh_log.read_text().splitlines()), 3)
         self.assertTrue(self.marker.exists())
 
     def test_missing_output_protocol_fails_closed(self) -> None:
@@ -356,17 +366,25 @@ class GuardTest(unittest.TestCase):
         for kind in ("code", "triage"):
             with self.subTest(kind=kind):
                 self.gh_log.unlink(missing_ok=True)
-                result = self._run(kind, GH_LABELS="bug\n")
+                result = self._run(kind, GH_LABELS="bug\n", GH_LABEL_COUNT="1")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(self.marker.exists())
-                self.assertEqual(self._gh_calls(), [self._labels_call()])
+                expected = [self._labels_call()]
+                if kind == "code":
+                    expected.append(self._count_call())
+                self.assertEqual(self._gh_calls(), expected)
                 self.marker.unlink()
 
     def test_managed_without_assignment_active_stops(self) -> None:
         for labels in ("queued\n", "ready-to-code\n"):
             with self.subTest(labels=labels):
                 self.marker.unlink(missing_ok=True)
-                result = self._run("code", GH_LABELS=labels, GH_ISSUE_BODY=MANAGED_BODY)
+                result = self._run(
+                    "code",
+                    GH_LABELS=labels,
+                    GH_LABEL_COUNT="1",
+                    GH_ISSUE_BODY=MANAGED_BODY,
+                )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("assignment-active", result.stderr)
                 self.assertFalse(self.marker.exists())
@@ -375,6 +393,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nneeds-replan\nqueued\n",
+            GH_LABEL_COUNT="3",
             GH_ISSUE_BODY=MANAGED_BODY,
         )
         self.assertNotEqual(result.returncode, 0)
@@ -385,6 +404,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nsuperseded\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
         )
         self.assertNotEqual(result.returncode, 0)
@@ -395,6 +415,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -403,6 +424,7 @@ class GuardTest(unittest.TestCase):
             self._gh_calls(),
             [
                 self._labels_call(),
+                self._count_call(),
                 self._body_call(),
                 self._pulls_call(),
                 self._runs_call("queued"),
@@ -415,7 +437,10 @@ class GuardTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.marker.unlink(missing_ok=True)
                 result = self._run(
-                    "code", GH_LABELS="assignment-active\nqueued\n", GH_ISSUE_BODY=body
+                    "code",
+                    GH_LABELS="assignment-active\nqueued\n",
+                    GH_LABEL_COUNT="2",
+                    GH_ISSUE_BODY=body,
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Requirements:", result.stderr)
@@ -423,6 +448,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY="Requirements: \n",
         )
         self.assertNotEqual(result.returncode, 0)
@@ -433,6 +459,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY="Requirements: not-an-id\n",
         )
         self.assertNotEqual(result.returncode, 0)
@@ -446,6 +473,7 @@ class GuardTest(unittest.TestCase):
                 result = self._run(
                     "code",
                     GH_LABELS="assignment-active\nqueued\n",
+                    GH_LABEL_COUNT="2",
                     GH_ISSUE_BODY=MANAGED_BODY,
                     GH_PULLS=f"{ref}\texample/repo\n",
                 )
@@ -457,6 +485,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
             GH_PULLS="agent/99-fix\texample/repo\n",
         )
@@ -476,6 +505,7 @@ class GuardTest(unittest.TestCase):
                 result = self._run(
                     "code",
                     GH_LABELS="assignment-active\nqueued\n",
+                    GH_LABEL_COUNT="2",
                     GH_ISSUE_BODY=MANAGED_BODY,
                     **env,
                 )
@@ -490,6 +520,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
             GH_RUN_TRANSITION="123\tagent/42-x\texample/repo\n",
         )
@@ -501,6 +532,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
             GH_RUNS_IN_PROGRESS="125\tagent/99-x\texample/repo\n",
             GH_RUNS_QUEUED="126\tissue/99-x\texample/repo\n",
@@ -511,6 +543,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
             GH_RUNS_IN_PROGRESS="12345\tagent/42-x\texample/repo\n",
             GITHUB_RUN_ID="12345",
@@ -522,6 +555,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
             GH_PULLS="agent/42-x\tsomeone/fork\n",
         )
@@ -538,6 +572,7 @@ class GuardTest(unittest.TestCase):
                 result = self._run(
                     "code",
                     GH_LABELS="assignment-active\nqueued\n",
+                    GH_LABEL_COUNT="2",
                     GH_ISSUE_BODY=MANAGED_BODY,
                     **env,
                 )
@@ -548,6 +583,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
             GH_PULLS="agent/42-x\t\n",
             GH_RUNS_IN_PROGRESS="123\tissue/42-x\t\n",
@@ -560,6 +596,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="queued\n",
+            GH_LABEL_COUNT="1",
             GH_ISSUE_BODY=MANAGED_BODY,
             CODE_FORCE="true",
             COMMENT_BODY="/fs-code --force",
@@ -592,6 +629,7 @@ class GuardTest(unittest.TestCase):
             sha=digest,
             STUB_UPSTREAM=str(skip_stub),
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -602,6 +640,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_FAIL_BODY="1",
         )
         self.assertNotEqual(result.returncode, 0)
@@ -612,6 +651,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
             GH_FAIL_PULLS="1",
         )
@@ -623,6 +663,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
             GH_FAIL_RUNS="1",
         )
@@ -654,6 +695,7 @@ class GuardTest(unittest.TestCase):
             cwd=str(empty_dir),
             GITHUB_WORKSPACE=str(workspace),
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -678,6 +720,7 @@ class GuardTest(unittest.TestCase):
             REPO_DIR=str(repo_dir),
             GITHUB_WORKSPACE=str(workspace),
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -695,6 +738,7 @@ class GuardTest(unittest.TestCase):
             cwd=str(empty_dir),
             GITHUB_WORKSPACE=str(workspace),
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -709,6 +753,7 @@ class GuardTest(unittest.TestCase):
             guard_path=str(copied),
             cwd=str(pwd_dir),
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -723,6 +768,7 @@ class GuardTest(unittest.TestCase):
             guard_path=str(copied),
             cwd=str(empty_dir),
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
         )
         self.assertNotEqual(result.returncode, 0)
@@ -739,7 +785,7 @@ class GuardTest(unittest.TestCase):
             self._gh_calls(),
             [
                 self._labels_call(),
-                "api repos/example/repo/issues/42 --jq .labels | length",
+                self._count_call(),
             ],
         )
 
@@ -761,6 +807,32 @@ class GuardTest(unittest.TestCase):
         self.assertIn("label count", result.stderr)
         self.assertFalse(self.marker.exists())
 
+    def test_partial_non_empty_labels_read_stops(self) -> None:
+        # The returned names account for 1 of the 3 labels the issue
+        # reports, so the read is partial and cannot be trusted.
+        result = self._run("code", GH_LABELS="bug\n", GH_LABEL_COUNT="3")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("returned 1 label(s)", result.stderr)
+        self.assertIn("reports 3 label(s)", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_partial_read_keeping_assignment_active_stops_before_dispatch(self) -> None:
+        # The partial read keeps assignment-active and omits the paused
+        # label the issue actually carries (needs-replan): the count
+        # mismatch stops the run before the paused-label path is reached.
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\n",
+            GH_LABEL_COUNT="2",
+            GH_ISSUE_BODY=MANAGED_BODY,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("returned 1 label(s)", result.stderr)
+        self.assertIn("reports 2 label(s)", result.stderr)
+        self.assertIn(self._count_call(), self.gh_log.read_text())
+        self.assertNotIn("needs-replan", result.stderr)
+        self.assertFalse(self.marker.exists())
+
     def test_multiple_requirements_lines_stop(self) -> None:
         for body in (
             "Intent: x\nRequirements: REQ-FOO-00001\nRequirements: REQ-BAR-00002\n",
@@ -769,7 +841,10 @@ class GuardTest(unittest.TestCase):
             with self.subTest(body=body.splitlines()[1:]):
                 self.marker.unlink(missing_ok=True)
                 result = self._run(
-                    "code", GH_LABELS="assignment-active\nqueued\n", GH_ISSUE_BODY=body
+                    "code",
+                    GH_LABELS="assignment-active\nqueued\n",
+                    GH_LABEL_COUNT="2",
+                    GH_ISSUE_BODY=body,
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Requirements:", result.stderr)
@@ -781,6 +856,7 @@ class GuardTest(unittest.TestCase):
                 result = self._run(
                     "code",
                     GH_LABELS="assignment-active\nqueued\n",
+                    GH_LABEL_COUNT="2",
                     GH_ISSUE_BODY=MANAGED_BODY,
                     GH_PULLS=f"{ref}\texample/repo\n",
                     GH_RUNS_IN_PROGRESS=f"123\t{ref}\texample/repo\n",
@@ -792,6 +868,7 @@ class GuardTest(unittest.TestCase):
         result = self._run(
             "code",
             GH_LABELS="assignment-active\nqueued\n",
+            GH_LABEL_COUNT="2",
             GH_ISSUE_BODY=MANAGED_BODY,
             GH_RUNS_IN_PROGRESS="12345\tagent/42-x\texample/repo\n12346\tagent/42-x\texample/repo\n",
             GITHUB_RUN_ID="12345",
@@ -810,6 +887,7 @@ class GuardTest(unittest.TestCase):
                 result = self._run(
                     "code",
                     GH_LABELS="assignment-active\nqueued\n",
+                    GH_LABEL_COUNT="2",
                     GH_ISSUE_BODY=MANAGED_BODY,
                     **env,
                 )
@@ -926,6 +1004,37 @@ class GuardTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("ISSUE_URL is not an issue URL", result.stderr)
                 self.assertFalse(self.marker.exists())
+
+    def test_guard_has_no_bash4_lowercase_expansion(self) -> None:
+        # macOS /bin/bash is Bash 3.2, where the Bash 4 lowercase
+        # expansion aborts the script; the EXIT trap then masks the
+        # failure as exit 0.
+        self.assertNotRegex(GUARD.read_text(), r"\$\{[^}]*,,")
+
+    def test_exit_trap_preserves_the_original_status(self) -> None:
+        source = GUARD.read_text()
+        self.assertIn("local status=$?", source)
+        self.assertIn('exit "${status}"', source)
+
+    def test_bash_3_2_stop_and_pass_cases(self) -> None:
+        bash_3_2 = shutil.which("bash3.2") or shutil.which("bash-3.2")
+        if bash_3_2 is None:
+            self.skipTest("no Bash 3.2 binary available")
+        for labels, body, expect_zero in (
+            ("queued\n", None, False),
+            ("assignment-active\nqueued\n", MANAGED_BODY, True),
+        ):
+            with self.subTest(labels=labels):
+                self.marker.unlink(missing_ok=True)
+                result = self._run(
+                    "code",
+                    shell=bash_3_2,
+                    GH_LABELS=labels,
+                    GH_LABEL_COUNT=str(len(labels.splitlines())),
+                    **({"GH_ISSUE_BODY": body} if body else {}),
+                )
+                self.assertEqual(result.returncode == 0, expect_zero, result.stderr)
+                self.assertEqual(self.marker.exists(), expect_zero)
 
 
 class PinTest(unittest.TestCase):
