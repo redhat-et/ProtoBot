@@ -199,10 +199,14 @@ definition outright, since it serves no operational purpose. Today
 `harness/protobot-coordinator.yaml`.
 
 A harness that declares a local `agent:` must also declare a local
-`privilege_levels` block. The offline gate makes no network call, so it
+`privilege_levels` block, and that block must contain a truthy `runtime`.
+The offline gate makes no network call, so it
 cannot resolve `privilege_levels` inherited from a pinned `base:`; rather
 than default to an unrestricted runtime when it cannot determine one, the
-gate reports a diagnostic and fails closed. The other five harness files
+gate reports a diagnostic and fails closed. A local block that exists but
+declares no truthy `runtime` (for example, only `pre_script` and
+`post_script`) is likewise rejected, since the runtime cannot be
+determined. The other five harness files
 set `base:` and no local `agent:`, so this requirement currently applies
 only to `harness/protobot-coordinator.yaml`, which sets `privilege_levels`
 locally. When the same agent is named by more than one harness, its tools

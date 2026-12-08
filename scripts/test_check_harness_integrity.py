@@ -1939,6 +1939,10 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
                 "empty-scalar",
                 "privilege_levels:\n  runtime:\n",
             ),
+            (
+                "empty-string",
+                "privilege_levels:\n  runtime: ''\n",
+            ),
         ):
             with self.subTest(style=name):
                 path = self.harness_dir / f"missing-runtime-{name}.yaml"
@@ -1962,6 +1966,13 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
                         for d in diagnostics
                     ),
                     f"Expected runtime cannot be determined diagnostic for {name}, got: {diagnostics}",
+                )
+                # The mutation tool (Bash) is not permitted: the gate fails
+                # closed on the undeterminable runtime, so the agent file
+                # with Bash does not pass cleanly.
+                self.assertTrue(
+                    diagnostics,
+                    f"Expected the gate to fail closed for {name}",
                 )
 
     def test_pre_commit_hook_trigger_matches_agent_paths(self) -> None:
