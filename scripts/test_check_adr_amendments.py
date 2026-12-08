@@ -203,6 +203,29 @@ class HistoricalMutationTests(unittest.TestCase):
         lines = ["alpha", "bravo"]
         self.assertEqual([], checker.historical_mutations(lines, list(lines)))
 
+    def test_whitespace_only_rewrap_is_not_a_mutation(self) -> None:
+        """A re-wrap that keeps the same tokens in order is not a mutation."""
+        old = ["This corrects the #856 amendment above, which states that `HELPER_CONSUMERS` gains", "`scripts/check_markdown_emphasis_style.py` \"as a declared consumer of"]
+        new = ["This corrects the #856 amendment above, which states that `HELPER_CONSUMERS`", "gains `scripts/check_markdown_emphasis_style.py` \"as a declared consumer of"]
+        self.assertEqual([], checker.historical_mutations(old, new))
+
+    def test_whitespace_only_rewrap_with_extra_spaces_is_not_a_mutation(self) -> None:
+        """Collapsing multiple spaces still matches."""
+        old = ["hello   world"]
+        new = ["hello world"]
+        self.assertEqual([], checker.historical_mutations(old, new))
+
+    def test_word_change_is_still_a_mutation(self) -> None:
+        """Changing a word breaks the whitespace-only exemption."""
+        old = ["This corrects the #856 amendment above, which states that `HELPER_CONSUMERS` gains"]
+        new = ["This corrects the #856 amendment above, which states that `HELPER_CONSUMERS` gain"]
+        self.assertEqual([(1, 1, 1, old[0])], checker.historical_mutations(old, new))
+
+    def test_empty_blocks_are_not_a_rewrap(self) -> None:
+        """Empty whitespace blocks are not treated as a re-wrap."""
+        self.assertFalse(checker._is_whitespace_only_rewrap("   ", "   "))
+        self.assertFalse(checker._is_whitespace_only_rewrap("", ""))
+
     def test_inline_pre_code_span_does_not_mask_subsequent_lines(self) -> None:
         """An inline code span containing `<pre>` does not mask later lines."""
         old = ["alpha", "bravo", "Use `<pre>` for code."]

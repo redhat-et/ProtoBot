@@ -5,11 +5,13 @@ Used as the ``adr-amendments`` local pre-commit hook (and via
 ``scripts/lint.py``). Accepted and superseded architecture decision records
 under ``docs/decisions/`` are immutable historical records: they are never
 deleted or renamed, and git diffs may insert dated amendment blocks, but
-must not delete or modify lines from the baseline copy. The sole exception
-is the authorized accepted-to-superseded status-line transition (see
+must not delete or modify lines from the baseline copy. The two exceptions
+are the authorized accepted-to-superseded status-line transition (see
 ``historical_mutations`` and ``_authorized_transition``), which requires a
 dated ``Superseded by ADR-NNNN`` status line plus an appended dated
-amendment block.
+amendment block, and a whitespace-only re-wrap of a replaced block (see
+``_is_whitespace_only_rewrap``), which keeps the same non-whitespace
+tokens in the same order.
 
 The check also validates structural parity between an ADR's declared
 accepted-risk count (a preamble sentence such as "accepted the two
@@ -576,8 +578,19 @@ def _authorized_transition(
     return old_status_idx, new_status_idx
 
 
+def _is_whitespace_only_rewrap(old_block: str, new_block: str) -> bool:
+    """Return True when *old_block* and *new_block* contain the same non-whitespace tokens in the same order, differing only in the amount or placement of whitespace (including newlines). This allows hard-wrapping prose to 80 columns without changing wording.
+
+    Known limit: a Markdown hard break (two trailing spaces) is ordinary whitespace here, so a re-wrap that adds or removes one is allowed.
+    """
+    old_normalized = " ".join(old_block.split())
+    new_normalized = " ".join(new_block.split())
+    return bool(old_normalized) and old_normalized == new_normalized
+
+
 def _replace_or_delete_mutations(
     old_lines: list[str],
+    new_lines: list[str],
     opcodes: list[tuple[str, int, int, int, int]],
     authorized: tuple[int, int] | None,
 ) -> list[_Mutation]:
@@ -585,11 +598,19 @@ def _replace_or_delete_mutations(
 
     An authorized transition exempts the one replaced status line. A
     replace opcode always reports the whole HEAD block, because the
-    pairing of old and new lines is ambiguous.
+    pairing of old and new lines is ambiguous. A replace opcode whose
+    old and new blocks hold the same non-whitespace tokens in the same
+    order is a whitespace-only re-wrap and is not reported. Delete
+    opcodes have no new text, so they are always reported.
     """
     mutations: list[_Mutation] = []
     for tag, i1, i2, j1, j2 in opcodes:
         if tag not in {"replace", "delete"}:
+            continue
+        if tag == "replace" and _is_whitespace_only_rewrap(
+            "\n".join(old_lines[i1:i2]),
+            "\n".join(new_lines[j1:j2]),
+        ):
             continue
         for k in range(i2 - i1):
             old_idx = i1 + k
@@ -751,7 +772,10 @@ def historical_mutations(
     a dated amendment marker. Any delete or replace opcode means
     accepted or superseded decision text was rewritten or replaced in
     place, except for the single authorized accepted-to-superseded
-    status transition (see ``_authorized_transition``). A status field
+    status transition (see ``_authorized_transition``), and except for
+    a whitespace-only re-wrap of a replace block, which keeps the same
+    non-whitespace tokens in the same order (see
+    ``_is_whitespace_only_rewrap``). A status field
     in *new_lines* that no baseline status field and no authorized
     transition accounts for is also reported, with a baseline line of
     ``None``. A baseline status field that the diff moves inside a
@@ -765,7 +789,7 @@ def historical_mutations(
     old_fenced = fenced_code_mask(old_lines)
     new_fenced = fenced_code_mask(new_lines)
     return (
-        _replace_or_delete_mutations(old_lines, opcodes, authorized)
+        _replace_or_delete_mutations(old_lines, new_lines, opcodes, authorized)
         + _unexpected_status_mutations(
             old_lines, new_lines, old_fenced, new_fenced, authorized
         )
