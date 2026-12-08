@@ -1798,3 +1798,27 @@ Affected files are `scripts/check_gate_invariant.py`,
 record. No document under `docs/architecture/`, `docs/architecture.md`,
 or `docs/vision.md` describes the gate invariant's hook triggers.
 Therefore, no architecture document changes accompany this amendment.
+
+## Amendment (December 2026)
+
+**[Amended December 2026]**
+
+This corrects the #856 amendment above, which states that `HELPER_CONSUMERS` gains
+`scripts/check_markdown_emphasis_style.py` "as a declared consumer of
+all three shared helpers, alongside the existing consumers each helper
+already lists." The parser `scripts/test_check_gate_invariant.py:2168`
+(`_adr_0005_documented_helper_consumer_pairs`) requires an explicit
+`HELPER_CONSUMERS gains X as declared consumers of Y` clause per helper
+for verification. The collective phrasing above is not parseable for
+the three helper-consumer pairs this amendment documents.
+
+The allowlist `HELPER_CONSUMERS` gains
+`scripts/check_markdown_emphasis_style.py` as declared consumers of
+`scripts/markdown_fence.py`, `HELPER_CONSUMERS` gains
+`scripts/check_markdown_emphasis_style.py` as declared consumers of
+`scripts/frontmatter.py`, and `HELPER_CONSUMERS` gains
+`scripts/check_markdown_emphasis_style.py` as declared consumers of
+`scripts/markdown_scan.py`.
+
+This corrects the documentation added by PR #919. Affected files are
+this record alone.
