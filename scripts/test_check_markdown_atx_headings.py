@@ -234,13 +234,13 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(config_path.is_file(), f"{config_path} does not exist")
         text = config_path.read_text(encoding="utf-8")
         match = re.search(
-            r"- id:\s*check-markdown-atx-headings\s*\n(?:[ \t]+[^\n]+\n)*?[ \t]+exclude:\s*(.+)$",
+            r"- id:\s*check-markdown-atx-headings\s*\n(?:(?!\s*- id:)[ \t]+[^\n]+\n)*?[ \t]+exclude:\s*(.+)$",
             text,
             re.MULTILINE,
         )
         self.assertIsNotNone(
             match,
-            "Hook check-markdown-atx-headings not found in pre-commit config",
+            "Hook check-markdown-atx-headings or its exclude pattern not found in pre-commit config",
         )
         assert match is not None
         hook_exclude = match.group(1).strip().strip("'\"")
