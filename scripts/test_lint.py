@@ -1034,6 +1034,56 @@ class MainCheckParityTests(unittest.TestCase):
         self.assertEqual(0, rc)
         self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
 
+    def test_check_parity_inherits_default_stages_with_omitted_stages_first_and_explicit_empty_second(
+        self,
+    ) -> None:
+        # Symmetrically to explicit empty stages on the gate config,
+        # an omitted stages key in gate_config and explicit stages: []
+        # in ci_config inherit matching default_stages and pass parity.
+        gate_config = self._config({"shared-hook": {}})
+        gate_config["default_stages"] = ["pre-commit"]
+        ci_config = self._config({"shared-hook": {"stages": []}})
+        ci_config["default_stages"] = ["pre-commit"]
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(0, rc)
+        self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
+    def test_check_parity_inherits_default_stages_when_both_configs_use_explicit_empty_stages(
+        self,
+    ) -> None:
+        # When both configurations define explicit stages: [], both
+        # inherit their respective top-level default_stages and pass
+        # parity when those default_stages match.
+        gate_config = self._config({"shared-hook": {"stages": []}})
+        gate_config["default_stages"] = ["pre-commit"]
+        ci_config = self._config({"shared-hook": {"stages": []}})
+        ci_config["default_stages"] = ["pre-commit"]
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(0, rc)
+        self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
+
     def test_check_parity_detects_default_stages_mismatch_with_explicit_empty_stages(
         self,
     ) -> None:
