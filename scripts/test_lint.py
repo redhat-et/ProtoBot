@@ -953,6 +953,59 @@ class MainCheckParityTests(unittest.TestCase):
         self.assertEqual(0, rc)
         self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
 
+    def test_check_parity_detects_default_stages_mismatch_on_inherited_hooks(
+        self,
+    ) -> None:
+        # A shared hook that omits stages: inherits the configuration's
+        # top-level default_stages (#868); when the two configurations
+        # set different top-level default_stages, the inherited stages
+        # diverge even though neither hook names stages explicitly.
+        gate_config = self._config({"shared-hook": {}})
+        gate_config["default_stages"] = ["pre-commit"]
+        ci_config = self._config({"shared-hook": {}})
+        ci_config["default_stages"] = ["pre-push"]
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(1, rc)
+        message = buf.getvalue()
+        self.assertIn("PARITY CHECK FAILED", message)
+        self.assertIn("hook 'shared-hook' stages mismatch", message)
+
+    def test_check_parity_detects_explicit_empty_types_vs_omitted_types(
+        self,
+    ) -> None:
+        # An explicit types: [] normalizes to () while an omitted
+        # types: key normalizes to pre-commit's own default, ("file",)
+        # (#868); the two must not be treated as equivalent.
+        gate_config = self._config({"shared-hook": {"types": []}})
+        ci_config = self._config({"shared-hook": {}})
+
+        def _config_for_path(path: Path) -> dict[str, object]:
+            return gate_config if path == checker.CONFIG_PATH else ci_config
+
+        with (
+            patch.object(checker, "_load_config", side_effect=_config_for_path),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc = checker.main(["--check-parity"])
+        self.assertEqual(1, rc)
+        message = buf.getvalue()
+        self.assertIn("PARITY CHECK FAILED", message)
+        self.assertIn("hook 'shared-hook' types mismatch", message)
+
     def test_missing_pre_commit_binary_fails_with_the_pinned_version(self) -> None:
         # A missing pre-commit binary must not raise a traceback; the
         # error names the pinned version to install.
