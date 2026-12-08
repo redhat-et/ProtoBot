@@ -278,15 +278,18 @@ def diagnostic_drift_errors(
                 f"{relative_source.as_posix()} no longer emits a string "
                 f'literal containing "{governance_phrase.phrase}"; update '
                 "GOVERNANCE_PHRASES in scripts/check_agents_governance.py "
-                "and AGENTS.md together"
+                f"and {governance_phrase.source.as_posix()} together"
             )
     return errors
 
 
-def missing_phrase_errors(repo_root: Path) -> list[str]:
+def missing_phrase_errors(
+    repo_root: Path,
+    phrases: tuple[GovernancePhrase, ...] = GOVERNANCE_PHRASES,
+) -> list[str]:
     """Return one diagnostic for each declared phrase missing from its source."""
     sources: list[Path] = []
-    for governance_phrase in GOVERNANCE_PHRASES:
+    for governance_phrase in phrases:
         if governance_phrase.source not in sources:
             sources.append(governance_phrase.source)
 
@@ -300,7 +303,7 @@ def missing_phrase_errors(repo_root: Path) -> list[str]:
             errors.append(f"ERROR: cannot read {source_path}: {exc}")
             continue
         for governance_phrase in missing_phrases_in_text(
-            source_text, phrases_for_source(source)
+            source_text, phrases_for_source(source, phrases=phrases)
         ):
             errors.append(
                 "ERROR: governance invariant phrase missing: "

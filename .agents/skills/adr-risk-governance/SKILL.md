@@ -16,11 +16,12 @@ description: >
 
 # ADR Risk Governance
 
-`AGENTS.md`'s specification-document rules require that an ADR's
-`### Accepted risks` section list only risks a maintainer has actually
-accepted, and that its verification table claim only methods that were
-actually executed. This skill gives the exact format and the
-deterministic check that enforces the first requirement.
+The specification-hierarchy skill
+(`.agents/skills/specification-hierarchy/SKILL.md` Rule 6) requires
+that an ADR's `### Accepted risks` section list only risks a maintainer
+has actually accepted, and that its verification table claim only
+methods that were actually executed. This skill gives the exact format
+and the deterministic check that enforces the first requirement.
 
 ## Accepted risks require maintainer authorization
 

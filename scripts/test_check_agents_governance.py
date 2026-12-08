@@ -163,6 +163,35 @@ class MissingInSpecHierarchySkillTests(unittest.TestCase):
         self.assertEqual(["executed methods only"], [p.phrase for p in missing])
 
 
+class MissingPhraseErrorsTests(unittest.TestCase):
+    def test_custom_phrases_supported(self) -> None:
+        """missing_phrase_errors accepts custom phrases and filters per source."""
+        custom_source_1 = Path("source1.txt")
+        custom_source_2 = Path("source2.txt")
+        phrases = (
+            checker.GovernancePhrase(
+                phrase="alpha phrase",
+                rationale="test source 1",
+                source=custom_source_1,
+            ),
+            checker.GovernancePhrase(
+                phrase="beta phrase",
+                rationale="test source 2",
+                source=custom_source_2,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp)
+            (repo_root / custom_source_1).write_text(
+                "alpha phrase is here", encoding="utf-8"
+            )
+            (repo_root / custom_source_2).write_text("nothing here", encoding="utf-8")
+            errors = checker.missing_phrase_errors(repo_root, phrases=phrases)
+        self.assertEqual(1, len(errors))
+        self.assertIn("beta phrase", errors[0])
+        self.assertIn("source2.txt", errors[0])
+
+
 class PythonStringLiteralsTests(unittest.TestCase):
     def test_implicit_concatenation_spanning_lines_is_merged(self) -> None:
         """An f-string plus a plain literal on the next line is one literal.
@@ -246,6 +275,25 @@ class DiagnosticDriftTests(unittest.TestCase):
         self.assertEqual(1, len(errors))
         self.assertIn("diagnostic parity", errors[0])
         self.assertIn("rewritten or replaced in place", errors[0])
+        self.assertIn(
+            f"and {checker.SPEC_HIERARCHY_SKILL_RELATIVE.as_posix()} together",
+            errors[0],
+        )
+
+    def test_drifted_diagnostic_for_agents_md_source(self) -> None:
+        """A drifted diagnostic for an AGENTS.md-sourced phrase names AGENTS.md."""
+        phrase = checker.GovernancePhrase(
+            phrase="some agents invariant",
+            rationale="test AGENTS.md dynamic source",
+            source=checker.AGENTS_MD_RELATIVE,
+            diagnostic_source=Path("scripts") / "check_adr_amendments.py",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = _write_fixture_repo(Path(tmp))
+            errors = checker.diagnostic_drift_errors(repo_root, phrases=(phrase,))
+        self.assertEqual(1, len(errors))
+        self.assertIn("diagnostic parity", errors[0])
+        self.assertIn("and AGENTS.md together", errors[0])
 
     def test_docstring_phrase_does_not_satisfy_diagnostic_parity(self) -> None:
         """An invariant phrase appearing only in a docstring must trigger a diagnostic drift error."""
