@@ -45,6 +45,11 @@ def _evaluate(environ: dict[str, str]) -> tuple[int, str]:
     return aggregate.evaluate(environ, stdout=stdout), stdout.getvalue()
 
 
+def _error_lines(stdout: str) -> list[str]:
+    """Return all lines starting with ::error:: from evaluator stdout."""
+    return [line for line in stdout.splitlines() if line.startswith("::error::")]
+
+
 class AggregateTests(unittest.TestCase):
     def test_specification_profile_allows_expected_skips(self) -> None:
         skipped = {job: "skipped" for job in aggregate.IMPLEMENTATION_ONLY}
@@ -60,8 +65,7 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(_environ("specification", **skipped))
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn("validator was skipped", stdout)
+        self.assertEqual(["::error::validator was skipped"], _error_lines(stdout))
 
     def test_specification_profile_rejects_skipped_scm_or_wms(self) -> None:
         for job in ("scm", "wms"):
@@ -71,8 +75,7 @@ class AggregateTests(unittest.TestCase):
                 code, stdout = _evaluate(_environ("specification", **skipped))
 
                 self.assertEqual(1, code)
-                self.assertIn("::error::", stdout)
-                self.assertIn(f"{job} was skipped", stdout)
+                self.assertEqual([f"::error::{job} was skipped"], _error_lines(stdout))
 
     def test_implementation_profile_requires_all_jobs(self) -> None:
         code, stdout = _evaluate(_environ("implementation"))
@@ -84,8 +87,7 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(_environ("implementation", scm="failure"))
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn("scm was failure", stdout)
+        self.assertEqual(["::error::scm was failure"], _error_lines(stdout))
 
     def test_tag_push_allows_skipped_split_gate(self) -> None:
         environ = _environ("", **{"split-gate": "skipped"})
@@ -118,8 +120,7 @@ class AggregateTests(unittest.TestCase):
                 code, stdout = _evaluate(environ)
 
                 self.assertEqual(1, code)
-                self.assertIn("::error::", stdout)
-                self.assertIn(f"{job} was skipped", stdout)
+                self.assertEqual([f"::error::{job} was skipped"], _error_lines(stdout))
                 self.assertIn("split-gate: skipped (expected)", stdout)
 
     def test_workflow_dispatch_on_tag_rejects_skipped_gate_jobs(self) -> None:
@@ -130,8 +131,16 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn("validator was skipped", stdout)
+        self.assertEqual(
+            [
+                (
+                    "::error::pre-commit was skipped; "
+                    "validator was skipped; "
+                    "split-gate was skipped"
+                )
+            ],
+            _error_lines(stdout),
+        )
 
     def test_new_non_default_branch_push_allows_skipped_gate_jobs(self) -> None:
         gate_skips = {job: "skipped" for job in aggregate.GATE_JOBS}
@@ -154,8 +163,16 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn("split-gate was skipped", stdout)
+        self.assertEqual(
+            [
+                (
+                    "::error::pre-commit was skipped; "
+                    "validator was skipped; "
+                    "split-gate was skipped"
+                )
+            ],
+            _error_lines(stdout),
+        )
 
     def test_tag_push_rejects_a_skipped_build_job(self) -> None:
         skips = {"split-gate": "skipped", "evidence": "skipped"}
@@ -165,8 +182,7 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn("evidence was skipped", stdout)
+        self.assertEqual(["::error::evidence was skipped"], _error_lines(stdout))
 
     def test_tag_push_rejects_a_failed_gate_job(self) -> None:
         environ = _environ("", **{"split-gate": "failure"})
@@ -175,8 +191,7 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn("split-gate was failure", stdout)
+        self.assertEqual(["::error::split-gate was failure"], _error_lines(stdout))
 
     def test_default_branch_rejects_a_skipped_implementation_job(self) -> None:
         environ = _environ("specification", evidence="skipped")
@@ -184,7 +199,7 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        self.assertIn("evidence was skipped", stdout)
+        self.assertEqual(["::error::evidence was skipped"], _error_lines(stdout))
 
     def test_unknown_or_missing_profile_is_an_error(self) -> None:
         for profile in ("", "other"):
@@ -214,7 +229,7 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(_environ("implementation", wms="cancelled"))
 
         self.assertEqual(1, code)
-        self.assertIn("wms was cancelled", stdout)
+        self.assertEqual(["::error::wms was cancelled"], _error_lines(stdout))
 
     def test_unrecognized_member_failure_fails_and_is_named(self) -> None:
         environ = _environ("implementation")
@@ -222,8 +237,10 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn("newcomer was failure", stdout)
+        self.assertEqual(
+            ["::error::newcomer was failure (not in trusted membership)"],
+            _error_lines(stdout),
+        )
 
     def test_unrecognized_member_cancelled_fails_and_is_named(self) -> None:
         environ = _environ("implementation")
@@ -231,8 +248,10 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn("newcomer was cancelled", stdout)
+        self.assertEqual(
+            ["::error::newcomer was cancelled (not in trusted membership)"],
+            _error_lines(stdout),
+        )
 
     def test_unrecognized_member_success_is_accepted(self) -> None:
         environ = _environ("implementation")
@@ -249,8 +268,10 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn("newcomer was skipped", stdout)
+        self.assertEqual(
+            ["::error::newcomer was skipped (not in trusted membership)"],
+            _error_lines(stdout),
+        )
 
     def test_unrecognized_member_skipped_is_rejected_in_implementation(self) -> None:
         environ = _environ("implementation")
@@ -258,8 +279,10 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn("newcomer was skipped", stdout)
+        self.assertEqual(
+            ["::error::newcomer was skipped (not in trusted membership)"],
+            _error_lines(stdout),
+        )
 
     def test_unrecognized_member_skipped_is_rejected_for_a_tag_push(self) -> None:
         environ = _environ("")
@@ -269,8 +292,10 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn("newcomer was skipped", stdout)
+        self.assertEqual(
+            ["::error::newcomer was skipped (not in trusted membership)"],
+            _error_lines(stdout),
+        )
 
     def test_unrecognized_member_skipped_is_rejected_on_the_default_branch(
         self,
@@ -281,8 +306,10 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        self.assertIn("::error::", stdout)
-        self.assertIn("newcomer was skipped", stdout)
+        self.assertEqual(
+            ["::error::newcomer was skipped (not in trusted membership)"],
+            _error_lines(stdout),
+        )
 
     def test_unrecognized_member_without_a_string_result_is_an_error(self) -> None:
         for extra in (
@@ -323,11 +350,9 @@ class AggregateTests(unittest.TestCase):
 
         self.assertEqual(1, code)
         self.assertIn("job-a: success (not in trusted membership)", stdout)
-        error_lines = [
-            line for line in stdout.splitlines() if line.startswith("::error::")
-        ]
         self.assertEqual(
-            ["::error::job-b was failure (not in trusted membership)"], error_lines
+            ["::error::job-b was failure (not in trusted membership)"],
+            _error_lines(stdout),
         )
 
     def test_multiple_unrecognized_members_all_failing(self) -> None:
@@ -341,9 +366,6 @@ class AggregateTests(unittest.TestCase):
         code, stdout = _evaluate(environ)
 
         self.assertEqual(1, code)
-        error_lines = [
-            line for line in stdout.splitlines() if line.startswith("::error::")
-        ]
         self.assertEqual(
             [
                 (
@@ -351,7 +373,7 @@ class AggregateTests(unittest.TestCase):
                     "job-b was failure (not in trusted membership)"
                 )
             ],
-            error_lines,
+            _error_lines(stdout),
         )
 
 
