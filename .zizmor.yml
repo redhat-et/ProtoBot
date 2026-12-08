@@ -7,5 +7,6 @@ rules:
       # Native coordinator caller (issue #371). It never checks out PR code
       # and never reads the triggering run's branch, artifacts, or logs: a
       # workflow_run only starts a coordinator run, which reads trusted
-      # state itself. It has no pull_request trigger.
+      # state itself. Its prepare job authorizes the triggering actor and
+      # fails closed. It has no pull_request trigger.
       - "protobot-coordinator.yaml"

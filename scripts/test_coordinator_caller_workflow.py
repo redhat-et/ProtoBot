@@ -117,6 +117,21 @@ class CallerWorkflowTest(unittest.TestCase):
             self.assertEqual(expression.count("("), expression.count(")"), expression)
         self.assertIn("vars.PROTOBOT_COORDINATOR_ENABLED == 'true'", condition)
 
+    def test_fork_pull_request_close_path_is_accepted(self) -> None:
+        # A fork close reaches the shim through `fullsend-fork-pr`, so the
+        # shim run's own event is `workflow_run`. Both gates must accept it.
+        group = squash(self.caller["concurrency"]["group"])
+        condition = inner_expression(self.caller["jobs"]["prepare"]["if"])
+        allowlist = """["issues","issue_comment","pull_request","workflow_run"]"""
+        for expression in (group, condition):
+            self.assertIn(allowlist, expression)
+
+    def test_coordinator_runs_only_with_a_matrix(self) -> None:
+        self.assertEqual(
+            self.caller["jobs"]["coordinator"]["if"],
+            "needs.prepare.outputs.matrix != ''",
+        )
+
     def test_top_level_permissions_are_empty(self) -> None:
         self.assertEqual(self.caller["permissions"], {})
 
@@ -128,7 +143,8 @@ class CallerWorkflowTest(unittest.TestCase):
 
     def test_prepare_job_is_read_only(self) -> None:
         self.assertEqual(
-            self.caller["jobs"]["prepare"]["permissions"], {"issues": "read"}
+            self.caller["jobs"]["prepare"]["permissions"],
+            {"contents": "read", "issues": "read"},
         )
 
     def test_coordinator_passes_matrix_and_no_event_routing(self) -> None:
@@ -167,8 +183,11 @@ class PrepareStepTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        steps = load(CALLER)["jobs"]["prepare"]["steps"]
-        cls.script = steps[0]["run"]
+        steps = {s["id"]: s for s in load(CALLER)["jobs"]["prepare"]["steps"]}
+        cls.script = steps["matrix"]["run"]
+        cls.auth_script = steps["authorize"]["run"]
+        cls.auth_step = steps["authorize"]
+        cls.matrix_step = steps["matrix"]
         # The gate rehearsal runs under a minimal PATH, so resolve host tools
         # explicitly and fail loudly rather than skip when one is missing.
         cls.bash = host_tool.require_host_binary("bash")
@@ -183,7 +202,13 @@ class PrepareStepTest(unittest.TestCase):
             payload = tmp_path / "issue.json"
             payload.write_text(json.dumps(issue or {}), encoding="utf-8")
             fake_gh = bin_dir / "gh"
-            fake_gh.write_text(f'#!/bin/sh\ncat "{payload}"\n', encoding="utf-8")
+            # Answer only the expected endpoint; anything else fails.
+            fake_gh.write_text(
+                "#!/bin/sh\n"
+                f'[ "$1 $2" = "api repos/{REPO_SLUG}/issues/{status_issue}" ] || exit 9\n'
+                f'cat "{payload}"\n',
+                encoding="utf-8",
+            )
             fake_gh.chmod(0o755)
             (bin_dir / "jq").symlink_to(self.jq)
             (bin_dir / "cat").symlink_to(self.cat)
@@ -244,6 +269,16 @@ class PrepareStepTest(unittest.TestCase):
         )
         self.assertNotIn("token", line.lower())
 
+    def test_rejects_missing_or_wrong_html_url(self) -> None:
+        for url in (None, "", f"https://github.com/{REPO_SLUG}/issues/7"):
+            with self.subTest(url=url):
+                issue = self.issue(html_url=url)
+                if url is None:
+                    del issue["html_url"]
+                code, output = self.run_step("705", issue)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(output, "")
+
     def test_rejects_non_integer_status_issue(self) -> None:
         for bad in ("", "0", "07", "abc", "7 05", "-1"):
             with self.subTest(value=bad):
@@ -266,6 +301,96 @@ class PrepareStepTest(unittest.TestCase):
         code, output = self.run_step("705", other)
         self.assertNotEqual(code, 0)
         self.assertEqual(output, "")
+
+
+class AuthorizeStepTest(unittest.TestCase):
+    """Runs the `authorize` step against a fake permission API."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        steps = {s["id"]: s for s in load(CALLER)["jobs"]["prepare"]["steps"]}
+        cls.step = steps["authorize"]
+        cls.matrix_step = steps["matrix"]
+        cls.bash = host_tool.require_host_binary("bash")
+        cls.jq = host_tool.require_host_binary("jq")
+
+    def run_step(self, actor: str, role: str | None) -> tuple[int, str, str]:
+        """`role` None makes the permission API call fail."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            fake_gh = bin_dir / "gh"
+            body = json.dumps({"role_name": role, "user": {"permissions": {}}})
+            if role is None:
+                fake_gh.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            else:
+                fake_gh.write_text(
+                    "#!/bin/sh\n"
+                    f'[ "$1 $2" = "api repos/{REPO_SLUG}/collaborators/{actor}/permission" ] || exit 9\n'
+                    f"printf '%s' '{body}' | {self.jq} -r \"$4\"\n",
+                    encoding="utf-8",
+                )
+            fake_gh.chmod(0o755)
+            output = tmp_path / "github_output"
+            output.touch()
+            env = {
+                "PATH": str(bin_dir),
+                "GH_TOKEN": "unused",
+                "REPO": REPO_SLUG,
+                "ACTOR": actor,
+                "GITHUB_OUTPUT": str(output),
+            }
+            result = subprocess.run(
+                [self.bash, "-c", self.step["run"]],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return (
+                result.returncode,
+                output.read_text(encoding="utf-8").strip(),
+                result.stdout + result.stderr,
+            )
+
+    def test_write_roles_are_authorized(self) -> None:
+        for role in ("admin", "maintain", "write"):
+            with self.subTest(role=role):
+                code, output, _ = self.run_step("alice", role)
+                self.assertEqual((code, output), (0, "authorized=true"))
+
+    def test_lower_roles_are_not_authorized(self) -> None:
+        for role in ("triage", "read", "none"):
+            with self.subTest(role=role):
+                code, output, _ = self.run_step("mallory", role)
+                self.assertEqual((code, output), (0, "authorized=false"))
+
+    def test_failed_permission_lookup_fails_closed(self) -> None:
+        code, output, log = self.run_step("mallory", None)
+        self.assertEqual((code, output), (0, "authorized=false"))
+        self.assertIn("failing closed", log)
+
+    def test_trusted_fullsend_bots_are_authorized_without_lookup(self) -> None:
+        for bot in (
+            "fullsend-ai-retro[bot]",
+            "fullsend-ai-coder[bot]",
+            "fullsend-ai[bot]",
+        ):
+            with self.subTest(bot=bot):
+                code, output, _ = self.run_step(bot, None)
+                self.assertEqual((code, output), (0, "authorized=true"))
+
+    def test_other_bots_and_malformed_logins_are_not_authorized(self) -> None:
+        for actor in ("dependabot[bot]", "fullsend-ai-evil[bot]", "", "a/b", "x y"):
+            with self.subTest(actor=actor):
+                code, output, _ = self.run_step(actor, "write")
+                self.assertEqual((code, output), (0, "authorized=false"))
+
+    def test_matrix_step_runs_only_when_authorized(self) -> None:
+        self.assertEqual(
+            self.matrix_step["if"], "steps.authorize.outputs.authorized == 'true'"
+        )
 
 
 if __name__ == "__main__":

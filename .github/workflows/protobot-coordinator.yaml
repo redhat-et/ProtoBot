@@ -28,13 +28,23 @@
 #
 # Triggers carry no pull_request or pull_request_target event. An unmerged
 # pull request close arrives as the completion of the `fullsend` shim run
-# that handles `pull_request: closed`. The trigger cannot tell whether the
-# pull request is linked to a live assignment; the coordinator decides that
-# from trusted state after it starts. Nothing in a triggering run (branch,
-# artifacts, logs) is read or trusted.
+# that handles `pull_request: closed`: a same-repository close reaches the
+# shim directly (run event `pull_request`), a fork close through the
+# `fullsend-fork-pr` hand-off (run event `workflow_run`). The trigger cannot
+# tell whether the pull request is linked to a live assignment; the
+# coordinator decides that from trusted state after it starts. The caller
+# screens on run metadata only and reads no checkout, artifact, or log from
+# a triggering run.
 #
-# Trigger allowlisting beyond this coarse screen belongs to the preflight
-# (#367). The manual /fs-triage and /fs-code guard is #710.
+# Trigger authorization is owned here, in the `prepare` job: the triggering
+# actor must hold admin, maintain, or write permission (collaborator
+# permission API, as in fullsend.yaml) or be a trusted Fullsend bot, and the
+# check fails closed. The preflight cannot see the original event (the
+# matrix carries only the status issue), so it does not check the trigger.
+# A pull request author without write access who closes their own pull
+# request therefore starts no coordinator work; the next authorized event or
+# a manual dispatch recovers the assignment. The manual /fs-triage and
+# /fs-code guard is #710.
 name: ProtoBot Coordinator
 
 on:  # yamllint disable-line rule:truthy
@@ -60,7 +70,7 @@ concurrency:
             && github.event.workflow_run.event == 'push'
             && github.event.workflow_run.head_branch == 'main')
           || (github.event.workflow_run.name == 'fullsend'
-            && contains(fromJSON('["issues","issue_comment","pull_request"]'), github.event.workflow_run.event))))
+            && contains(fromJSON('["issues","issue_comment","pull_request","workflow_run"]'), github.event.workflow_run.event))))
       || (github.event_name == 'issues'
         && format('{0}', github.event.issue.number) != vars.FULLSEND_COORDINATOR_STATUS_ISSUE
         && (github.event.action == 'closed'
@@ -82,7 +92,7 @@ jobs:
               && github.event.workflow_run.event == 'push'
               && github.event.workflow_run.head_branch == 'main')
             || (github.event.workflow_run.name == 'fullsend'
-              && contains(fromJSON('["issues","issue_comment","pull_request"]'), github.event.workflow_run.event))))
+              && contains(fromJSON('["issues","issue_comment","pull_request","workflow_run"]'), github.event.workflow_run.event))))
         || (github.event_name == 'issues'
           && format('{0}', github.event.issue.number) != vars.FULLSEND_COORDINATOR_STATUS_ISSUE
           && (github.event.action == 'closed'
@@ -91,12 +101,53 @@ jobs:
       }}
     runs-on: ubuntu-24.04
     permissions:
+      contents: read
       issues: read
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
+      - name: Authorize the triggering actor
+        id: authorize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.event.workflow_run.triggering_actor.login || github.event.sender.login || github.actor }}
+        run: |
+          set -euo pipefail
+          authorized=false
+          case "${ACTOR}" in
+            "fullsend-ai-retro[bot]"|"fullsend-ai-coder[bot]"|"fullsend-ai[bot]")
+              authorized=true ;;
+            ""|*[!A-Za-z0-9._-]*)
+              echo "::warning::Triggering actor login is empty or malformed" ;;
+            *)
+              # $p is a jq variable; the single quotes are intentional.
+              # shellcheck disable=SC2016
+              if role="$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" \
+                --jq '.user.permissions as $p
+                  | if (.role_name | type) != "string" or .role_name == "" then "none"
+                    elif (.role_name | IN("admin", "maintain", "write", "triage", "read")) then .role_name
+                    elif ($p | type) == "object" then
+                      if $p.admin == true then "admin"
+                      elif $p.maintain == true then "maintain"
+                      elif $p.push == true then "write"
+                      else "none" end
+                    else "none" end')"; then
+                case "${role}" in
+                  admin|maintain|write) authorized=true ;;
+                esac
+              else
+                echo "::warning::Permission lookup failed for ${ACTOR}; failing closed"
+              fi ;;
+          esac
+          if [[ "${authorized}" != "true" ]]; then
+            echo "::notice::Triggering actor ${ACTOR} is not authorized to start the coordinator"
+          fi
+          echo "authorized=${authorized}" >> "${GITHUB_OUTPUT}"
+
       - name: Validate status issue and build the fixed matrix
         id: matrix
+        if: steps.authorize.outputs.authorized == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           STATUS_ISSUE: ${{ vars.FULLSEND_COORDINATOR_STATUS_ISSUE }}
@@ -121,7 +172,11 @@ jobs:
             echo "::error::Coordinator status issue #${STATUS_ISSUE} does not belong to ${REPO}"
             exit 1
           fi
-          html_url="$(jq -r '.html_url' <<<"${issue_json}")"
+          html_url="$(jq -r '.html_url // empty' <<<"${issue_json}")"
+          if [[ "${html_url}" != */issues/"${STATUS_ISSUE}" ]]; then
+            echo "::error::Coordinator status issue #${STATUS_ISSUE} has no matching html_url"
+            exit 1
+          fi
           matrix="$(jq -nc \
             --arg repo "${REPO}" \
             --arg number "${STATUS_ISSUE}" \
@@ -140,6 +195,7 @@ jobs:
   coordinator:
     name: Coordinator
     needs: prepare
+    if: needs.prepare.outputs.matrix != ''
     # Fullsend validates the called jobs' permissions against this job even
     # when it skips them, so this keeps the installed shim's envelope.
     # id-token is for Fullsend's own mint; no native job holds an App token.

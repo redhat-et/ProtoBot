@@ -254,11 +254,10 @@ leaves an implementation detail open, are documented here rather than in
   every harness file (the harness YAML, the agent definition, and the
   pre/post scripts) must exist and match it, or the run fails closed. See
   `scripts/verify_harness_digest.py` for the digest format.
-- **Triggering-event allowlisting** (docs/architecture.md lines ~938-939) is
-  explicitly out of scope: the native caller (#371) now exists, but its
-  fixed `workflow_dispatch` matrix entry carries only the status issue, not
-  the original GitHub event, so there is still no env var contract to
-  validate against.
+- **Triggering-event authorization** is not done by this script: the fixed
+  `workflow_dispatch` matrix entry carries only the status issue, not the
+  original GitHub event. The native caller's `prepare` job authorizes the
+  triggering actor and fails closed (#371).
 - **Staged-state digest and early exit.** The script computes a digest over
   the material parts of the staged snapshot (not the snapshot's own
   generation timestamp) and looks for a marker comment,
@@ -582,11 +581,15 @@ The caller runs nothing unless the repository variable
 `PROTOBOT_COORDINATOR_ENABLED` is `true`, so enabling the coordinator is a
 deliberate step taken for the smoke test. The caller triggers on completion
 of `CI Workflow` on main and of the `fullsend` shim (which covers coder runs
-and unmerged pull request closes), on closed or reopened issues, on
+and unmerged pull request closes, same-repository directly and fork pull
+requests through the `fullsend-fork-pr` hand-off), on closed or reopened issues, on
 `assignment-active`, `ready-to-code`, and `needs-replan` label changes, and
-on manual `workflow_dispatch` on main. It has no pull request trigger. Runs
-are serialized in one non-cancelling group, so a burst of events queues
-instead of cancelling a run.
+on manual `workflow_dispatch` on main. It has no pull request trigger. The
+`prepare` job authorizes the triggering actor (write permission or higher
+through the collaborator permission API, or a trusted Fullsend bot) and fails
+closed; preflight does not check the trigger. Runs are serialized in one
+non-cancelling group: a burst of events does not cancel the running
+coordinator, and a newer pending event replaces an older pending event.
 
 ### Exclusions
 

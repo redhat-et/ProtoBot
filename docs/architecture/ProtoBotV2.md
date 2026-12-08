@@ -807,10 +807,17 @@ ADR-0006 amendment records that disposition.
    `workflow_dispatch` on main remains the fallback for ambiguous dispatch
    and anything the event set does not cover. The caller has no pull request
    event trigger: an unmerged pull request close arrives as the completion
-   of the `fullsend` shim run that handles it, so the caller cannot tell
-   whether that pull request is linked to a live assignment, and the
-   coordinator decides that from trusted state. The caller reads nothing
-   from the triggering run. Rollout is gated by the repository variable
+   of the `fullsend` shim run that handles it (directly for a same-repository
+   pull request, through the `fullsend-fork-pr` hand-off for a fork pull
+   request), so the caller cannot tell whether that pull request is linked
+   to a live assignment, and the coordinator decides that from trusted
+   state. The caller screens on run metadata only and reads no checkout,
+   artifact, or log from the triggering run. Its `prepare` job authorizes
+   the triggering actor (write permission or higher through the collaborator
+   permission API, or a trusted Fullsend bot) and fails closed; a pull
+   request author without write access who closes their own pull request
+   starts no coordinator work, and the next authorized event or a manual
+   dispatch recovers the assignment. Rollout is gated by the repository variable
    `PROTOBOT_COORDINATOR_ENABLED`: nothing runs unless it is `true`.
    Install the caller on main
    through a human-authenticated PR: existing minted credentials cannot
@@ -827,8 +834,9 @@ ADR-0006 amendment records that disposition.
    Exact inputs and credential boundaries are in [Appendix C: Coordinator
    execution contract](#appendix-c-coordinator-execution-contract).
 4. Trusted preflight verifies the caller and scripts SHA, checkout, and latest
-   main agree, then verifies the triggering event is an allowed one. Whatever
-   the trigger, it identifies the latest completed main evidence run and
+   main agree. The caller, not preflight, authorizes the trigger: the matrix
+   carries only the status issue, so preflight cannot see the original event.
+   Whatever the trigger, preflight identifies the latest completed main evidence run and
    verifies that run's workflow, repository, branch, and run SHA. It downloads
    the report by artifact ID from that verified run, checking report SHA and
    completeness. Preflight defers
