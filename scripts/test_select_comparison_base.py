@@ -928,10 +928,13 @@ class WorkflowBindingTests(unittest.TestCase):
 
 
 class WorkflowTriggerTests(unittest.TestCase):
-    """The CI workflow runs on the agreed trigger set (issue #626).
+    """The CI workflow runs on the agreed trigger set (issues #626, #767).
 
-    A push run on an agent branch duplicates the pull-request run,
-    and it fails when the default branch moves ahead.
+    A push run on a non-default branch duplicates the pull-request
+    run. It fails when the previous tip is unreachable after a
+    force-push. The push trigger therefore uses a positive branch
+    list, so a new bot prefix such as `renovate/**` or
+    `dependabot/**` cannot reintroduce the failure.
     """
 
     WORKFLOW = (
@@ -943,19 +946,17 @@ class WorkflowTriggerTests(unittest.TestCase):
         # YAML 1.1 parses the bare `on:` key as the boolean True.
         self.triggers = self.workflow[True]
 
-    def test_push_ignores_merge_queue_and_agent_branches(self) -> None:
-        self.assertCountEqual(
-            ["gh-readonly-queue/**", "agent/**"],
-            self.triggers["push"]["branches-ignore"],
-        )
-
-    def test_push_sets_no_branches_filter(self) -> None:
-        # GitHub rejects a push filter that sets both branches and
-        # branches-ignore.
-        self.assertNotIn("branches", self.triggers["push"])
-
-    def test_push_runs_for_tags(self) -> None:
+    def test_push_runs_on_default_branch_and_tags(self) -> None:
+        # A positive list stops a new bot prefix such as `renovate/**`
+        # or `dependabot/**` from reintroducing the force-push failure.
+        self.assertEqual(["main"], self.triggers["push"]["branches"])
         self.assertEqual(["*"], self.triggers["push"]["tags"])
+
+    def test_push_sets_no_branches_ignore(self) -> None:
+        # GitHub rejects a `push` filter that sets both `branches` and
+        # `branches-ignore`. The positive `branches` list already covers
+        # every non-default branch.
+        self.assertNotIn("branches-ignore", self.triggers["push"])
 
     def test_pull_requests_target_main(self) -> None:
         # Agent branches stay validated through their pull requests.

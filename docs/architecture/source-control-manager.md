@@ -344,9 +344,9 @@ approval, which is the merge of the pull request.
   cannot ship configuration. Hosted, the SCM runs Git with its own
   global configuration and no system configuration, so none of them
   exists ([Hosted isolation](#hosted-isolation)). CI still runs the
-  project's own checks on every push, except on the
-  `gh-readonly-queue/**` and `agent/**` branches that merge-group and
-  pull-request runs already cover.
+  project's own checks on every push to the default branch and on
+  every tag push that matches the workflow tag filter. A non-default
+  branch is covered by its pull-request run and by the merge queue.
 - **Stateless.** The SCM keeps no store. Every operation reads Git, the
   host, and `ears-manager` again, so a retry after a lost response is
   safe ([Security posture and persistent state][scm-state]).

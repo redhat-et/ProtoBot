@@ -660,13 +660,13 @@ report is a view of the Finding Ledger.
   - Merge groups.
   - `workflow_dispatch` runs, including a dispatch on a tag ref, because
     the operator supplies the required `base_sha`.
-  - Pushes, including tag pushes, except pushes to `gh-readonly-queue/**`,
-    `agent/**`, and a push that creates a non-default branch.
+  - Pushes to the default branch, and tag pushes whose names match the
+    `tags: ["*"]` filter. A push to a non-default branch starts no CI
+    run. The branch is covered by its `pull_request` run into `main` and
+    by the merge queue.
 - The `split-gate` job runs on the same events except tag pushes. It
   skips a tag push because a release-to-release diff is a mixed diff by
   construction, and the split gate cannot classify it.
-- An `agent/**` branch exists to back a pull request, and CI validates
-  that pull request, so a push run on `agent/**` is redundant.
 - The `V2 specification validator` job (`validator`) selects the
   comparison base from the event in a separate step. It runs
   `scripts/check_spec_validator.py`, which fails closed when no CI base
@@ -685,20 +685,15 @@ report is a view of the Finding Ledger.
     previous tip, so a history rewrite cannot hide approved text. The
     validator compares against this exact tip. The baseline ratchet
     reduces `push.before` to its merge base with `HEAD`.
-  - A push to another branch uses `push.before`, reduced to its merge
-    base with `HEAD`. For a fast-forward push, a later push cannot
-    revise text introduced in an earlier push. A force-push can replace
-    the previous tip with divergent history, so the comparison may not
-    include the replaced tip's text. The pull request run compares
-    against the approved base and allows revisions before merge.
+  - A push to a non-default branch starts no CI run, so no comparison
+    base is selected for that event. If `scripts/select_comparison_base.py`
+    is ever asked to resolve an unreachable non-default `push.before`,
+    it fails closed.
   - A `workflow_dispatch` run uses the required `base_sha` input,
     reduced to its merge base with `HEAD`. A dispatched run has no
     event payload, so the operator must supply the base. The operator
     must supply a base that differs from the checked-out commit. A
     self-comparison fails closed.
-  - A push that creates a non-default branch has `push.before` set to
-    the zero SHA, so it has no previous tip. The comparison-based gate
-    does not run. The pull request run validates the branch.
   - On a tag push, CI runs the comparison-based gate (`pre-commit` and
     `validator`), along with the build, `evidence`, and `gate-rehearsal`
     jobs. The `split-gate` job still skips a tag push because a
@@ -804,17 +799,20 @@ cancelled unrecognized member fails the gate. A newly required
 individual check can leave in-flight pull requests pending because they
 do not run that check.
 
-The aggregate gate runs on every pull request that targets `main`,
-every merge-group run, and every default-branch run, regardless of the
-selected check profile. The workflow binds the `pull_request` trigger to
-`main`. A project whose default branch has another name needs a
-reviewed workflow change. It requires every member job to report
-`success`, except for skips that the selected check profile requires. In
-the specification profile, it accepts skips only for
-`discover-go-modules`, `go-module-checks`, and `evidence`. In the
-implementation profile and on default-branch runs, it requires every
-member job to report `success`. A failed, cancelled, or unexpectedly
-skipped member job fails the aggregate gate.
+The aggregate gate runs on every pull request that targets `main`, every
+merge-group run, every `workflow_dispatch` run, every default-branch push,
+and every tag push whose name matches the `tags: ["*"]` filter, regardless
+of the selected check profile. The workflow
+binds the `pull_request` trigger to `main`. A project whose default branch
+has another name needs a reviewed workflow change. It requires every member
+job to report `success`, except for skips that the selected check profile
+requires. On a tag push it also accepts the `split-gate` skip, because a
+release-to-release diff is mixed by construction.
+In the specification profile, it accepts skips only for `discover-go-modules`,
+`go-module-checks`, and `evidence`. In the implementation profile and on
+default-branch runs, it requires every member job to report `success`.
+A failed, cancelled, or unexpectedly skipped member job fails the
+aggregate gate.
 
 The `ci-success` job checks out a trusted revision into a separate path
 and runs the aggregate task from that checkout. It resolves the trusted
@@ -1064,7 +1062,7 @@ fail-open gap ([File-source arguments][fail-open]).
 | --- | --- | --- |
 | Harness tool permission rules (optional, [#33](agent-harness/adapter-contract.md#what-the-harness-layer-stops)) | The agent's own tool call | File-writing-tool calls to registered paths and direct shell calls covered by the binding or the guard's targeted protected-path checks |
 | Pre-stage digest comparison | The Drafting Table, in the SCM's `commit`, before staging | A registered artifact or structured store whose content no longer matches its governed digest |
-| `ears-manager check` | Branch push and merge gate in CI | Malformed records, artifact or store digest mismatches, registered artifact path/canonical-content deltas without a matching proposed `artifact_operations[]` entry against the comparison base, unregistration of an artifact registered on the comparison base, dangling references, symmetry and cycle violations |
+| `ears-manager check` | Comparison-based gate in CI | Malformed records, artifact or store digest mismatches, registered artifact path/canonical-content deltas without a matching proposed `artifact_operations[]` entry against the comparison base, unregistration of an artifact registered on the comparison base, dangling references, symmetry and cycle violations |
 | Path ownership in CI | Merge gate | A change that edits files outside the owning component's paths |
 
 ### The pre-stage digest comparison

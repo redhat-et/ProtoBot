@@ -94,13 +94,15 @@ an unrecognized `NEEDS_JSON` job to report `success`. A skipped, failed,
 or cancelled unrecognized member fails the gate, and any missing named
 member causes an error.
 
-A `push` that creates a non-default branch has no comparison base. The
-`pre-commit`, `validator`, and `split-gate` jobs skip on that push. The
-`aggregate` task accepts those skips and requires every other job. A failed
-gate job still fails. A `workflow_dispatch` run, including a dispatch on a tag
-ref, always runs the comparison-based gate, because the operator supplies
-`base_sha`. The selected check profile then decides which implementation-only
-jobs run, and the default branch requires every job.
+A `push` to a non-default branch starts no CI run. Its `pull_request` run and
+the merge queue validate the branch. The `pre-commit`, `validator`, and
+`split-gate` skip conditions for a new non-default-branch push remain in the
+job `if:` conditions as defense in depth. The `aggregate` task accepts those
+skips and requires every other job. A failed gate job still fails. A
+`workflow_dispatch` run, including a dispatch on a tag ref, always runs the
+comparison-based gate, because the operator supplies `base_sha`. The selected
+check profile then decides which implementation-only jobs run, and the default
+branch requires every job.
 
 A `push` to a tag runs the comparison-based gate (`pre-commit` and
 `validator`), plus the build, `evidence`, and `gate-rehearsal` jobs. The

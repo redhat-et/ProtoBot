@@ -29,9 +29,11 @@ A tag push runs the comparison-based gate: ``pre-commit`` and
 diff is mixed by construction), and the implementation-only jobs must
 run. A new non-default branch push has no previous tip. The
 ``pre-commit``, ``validator``, and ``split-gate`` jobs skip on that
-event. The aggregate accepts those skips. A failed gate job
-still fails. A skipped or failed build or evidence job still fails. An
-empty profile is valid on those events.
+event. The aggregate accepts those skips. The workflow no longer
+triggers a push on a non-default branch. The aggregate keeps those skips
+as defense in depth. A failed gate job still fails. A skipped or failed
+build or evidence job still fails. An empty profile is valid on those
+events.
 
 ``NEEDS_JSON`` is the JSON object from ``${{ toJSON(needs) }}``. Each
 job entry carries a ``result`` field.
