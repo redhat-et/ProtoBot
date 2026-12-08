@@ -1537,3 +1537,96 @@ Updated documents are `docs/architecture/git-integration.md`,
 `docs/architecture/components.md`,
 `docs/architecture/source-control-manager.md`, `ci/README.md`, and
 `validator/README.md`.
+
+## Amendment (December 2026, #854)
+
+**[Amended December 2026, #854]**
+
+The December 2026 (#830) amendment above added
+`check_gate_invariant_preflight` to `scripts/rehearse_gate.py` and
+deferred its `scripts/check_gate_invariant.py` import to function
+scope specifically because, in its own words, "a function-scope import
+is not scanned for a repository file this script only reaches." A
+later pull request (#841, issue #830's own follow-up) applied that
+same property to a different end: it moved an import into function
+scope in a reached module specifically so the module-scope-only scan
+would never see the third-party `yaml` import that import led to.
+Human review on PR #841 flagged this as blocking finding B1: a
+developer running `pre-commit run --files` without PyYAML in the
+ambient `python3` failed with `ModuleNotFoundError`, which the gate
+invariant exists to prevent (Decision item 1). Issue #854 tracks the
+gap: the AST scanner's exemption for function and method bodies in a
+reached repository file, not just the entry script, was a blind spot
+that any future change could exploit the same way, not a defect
+unique to PR #841.
+
+`_scan_repository_file` now scans a reached file's imports at every
+nesting depth -- function and method bodies included -- the same way
+`_scan_entry_imports` always scanned the entry script itself; the
+module-scope-only exemption for reached files is removed.
+Unconditionally scanning every depth would reject the lazy-sibling-import
+pattern several reached modules already relied on specifically because
+module-scope-only scanning could not see it: `scripts/lint.py`'s
+`_load_config` imports PyYAML inside the function body (the original
+reason the module-scope exemption existed, per this record's earlier
+amendments), and `scripts/ci.py`, `scripts/lint.py`,
+`scripts/check_validator_spec_parity.py`, and
+`scripts/check_markdown_atx_headings.py` each guard a bare sibling
+import (for example `scripts/ci.py`'s `try: import git_base` /
+`except ImportError: from scripts import git_base`) inside a function
+body for the same documented reason. A new `ALLOWED_DEFERRED_IMPORTS`
+dict, keyed by repository-relative file path to the non-standard-library
+module names that file may import lazily, follows the
+`HELPER_CONSUMERS` pattern (December 2026, #731 amendment) to keep
+`scripts/lint.py`'s PyYAML import legitimate. A second entry,
+`scripts/check_gate_invariant.py: {"yaml"}`, is required for the same
+reason the #830 amendment's own exemption existed: once function
+bodies are scanned, `check_gate_invariant_preflight`'s deferred import
+correctly recurses into `scripts/check_gate_invariant.py`, whose
+module-scope `import yaml` (Decision item 2's rehearsal dependency,
+used only in CI) is now visible to any `language: system` hook that
+transitively reaches `scripts/rehearse_gate.py`. Any import not
+registered in `ALLOWED_DEFERRED_IMPORTS` is a Decision item 1
+violation like any other, regardless of nesting depth or a `try`
+handler that only swallows `ImportError` (already a violation per the
+August 2026 scanner rules this record's earlier amendments describe).
+
+Scanning every depth also requires resolving the lazy-sibling-import
+pattern's bare branch correctly instead of merely tolerating it
+through an allowlist, because the bare import genuinely resolves to a
+repository file, not a third-party package; allowlisting it would hide
+the target module from the scanner the same way the original loophole
+did. The interpreter sets `sys.path[0]` once, to the entry script's
+own directory, for the life of the process, because every gate hook
+entry runs `python3` directly against one script under `scripts/` (or
+`scripts/tools/`) (Decision item 1); a reached file's bare import can
+therefore still resolve against the entry script's own base at
+runtime even when the reached file's own base (the directory its
+package was imported from) does not satisfy it. `_resolve_bare_import`
+retries a reached file's unresolved bare import against the entry
+script's base before treating it as third-party, which is what lets
+`scripts/ci.py`'s `import git_base` branch resolve when `ci.py` itself
+is reached through a `scripts.`-prefixed import.
+
+The positive and negative fixtures are in
+`scripts/test_check_gate_invariant.py`'s `CheckConfigTests`:
+`test_repository_module_function_nested_import_fails` and
+`test_repository_module_method_nested_import_fails` reject an
+unallowlisted deferred import in a reached module, while
+`test_repository_module_function_nested_import_allowlisted_passes`
+accepts one registered in `ALLOWED_DEFERRED_IMPORTS`.
+`test_reached_module_bare_sibling_import_falls_back_to_entry_base` and
+`test_reached_module_bare_import_without_entry_base_match_fails` cover
+the entry-base fallback without masking a genuine third-party import.
+`test_function_scoped_import_recurses_into_the_reached_module` and its
+allowlisted counterpart prove a deferred import still recurses into
+the module it reaches, closing the exact two-hop path PR #841 used.
+`RepositoryConfigTests.test_repository_gate_configuration_satisfies_the_invariant`
+checks `main`'s actual `.pre-commit-config.yaml` and continues to pass
+with no diagnostics.
+
+Affected files are `scripts/check_gate_invariant.py`,
+`scripts/test_check_gate_invariant.py`, and this record. No document
+under `docs/architecture/`, `docs/architecture.md`, or `docs/vision.md`
+describes the gate invariant's import scanner. Therefore, no
+architecture document changes accompany this amendment.
