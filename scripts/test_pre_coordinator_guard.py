@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
+import json
 import re
 import subprocess
 import tempfile
@@ -18,7 +20,74 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 GUARD = REPO_ROOT / ".fullsend" / "scripts" / "pre-coordinator-guard.sh"
 HARNESS_DIR = REPO_ROOT / ".fullsend" / "harness"
 
+
+def _module_assignments(path: Path) -> dict[str, ast.AST]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    assignments: dict[str, ast.AST] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assignments[target.id] = node.value
+    return assignments
+
+
+def _admission_predicate_from_source() -> set[str]:
+    """Return COORDINATION_LABELS | {ASSIGNMENT_ACTIVE_LABEL} from source."""
+    assignments = _module_assignments(
+        REPO_ROOT / "scripts" / "coordinator_admission.py"
+    )
+    value = assignments.get("COORDINATION_LABELS")
+    if not (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id == "frozenset"
+        and len(value.args) == 1
+        and isinstance(value.args[0], ast.Set)
+        and all(
+            isinstance(element, ast.Constant) and isinstance(element.value, str)
+            for element in value.args[0].elts
+        )
+    ):
+        raise TypeError(
+            "COORDINATION_LABELS in scripts/coordinator_admission.py "
+            "is not a frozenset of string literals"
+        )
+    labels = {element.value for element in value.args[0].elts}
+    active = assignments.get("ASSIGNMENT_ACTIVE_LABEL")
+    if not (isinstance(active, ast.Constant) and isinstance(active.value, str)):
+        raise TypeError(
+            "ASSIGNMENT_ACTIVE_LABEL in scripts/coordinator_admission.py "
+            "is not a string constant"
+        )
+    return labels | {active.value}
+
+
+def _linked_branch_pattern_from_source() -> re.Pattern[str]:
+    """Return the re.compile(...) constant named _LINKED_BRANCH_PATTERN."""
+    assignments = _module_assignments(
+        REPO_ROOT / "scripts" / "coordinator_mutations.py"
+    )
+    value = assignments.get("_LINKED_BRANCH_PATTERN")
+    if not (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Attribute)
+        and value.func.attr == "compile"
+        and isinstance(value.func.value, ast.Name)
+        and value.func.value.id == "re"
+        and len(value.args) == 1
+        and isinstance(value.args[0], ast.Constant)
+        and isinstance(value.args[0].value, str)
+    ):
+        raise TypeError(
+            "_LINKED_BRANCH_PATTERN in scripts/coordinator_mutations.py "
+            "is not re.compile(<string constant>)"
+        )
+    return re.compile(value.args[0].value)
+
+
 ISSUE_URL = "https://github.com/example/repo/issues/42"
+MANAGED_BODY = "Intent: x\nRequirements: REQ-FOO-00001\nDependencies: none\n"
 STUB_UPSTREAM = '#!/usr/bin/env bash\necho ran > "${MARKER}"\nexit "${STUB_EXIT:-0}"\n'
 FAKE_GH = (
     "#!/usr/bin/env bash\n"
@@ -27,7 +96,33 @@ FAKE_GH = (
     '  touch "${GH_LOG}.failed"; exit 1\n'
     "fi\n"
     'if [ -n "${GH_FAIL:-}" ]; then exit 1; fi\n'
-    'printf "%s" "${GH_LABELS:-}"\n'
+    'api=""\n'
+    'for arg in "$@"; do\n'
+    '  case "${arg}" in repos/*) api="${arg}";; esac\n'
+    "done\n"
+    'case "${api}" in\n'
+    "  repos/*/issues/*/labels)\n"
+    '    if [ -n "${GH_FAIL_LABELS:-}" ]; then exit 1; fi\n'
+    '    printf "%s" "${GH_LABELS:-}" ;;\n'
+    "  repos/*/issues/*)\n"
+    '    if [[ "$*" == *".labels | length"* ]]; then\n'
+    '      if [ -n "${GH_FAIL_LABEL_COUNT:-}" ]; then exit 1; fi\n'
+    '      printf "%s" "${GH_LABEL_COUNT:-0}"\n'
+    "    else\n"
+    '      if [ -n "${GH_FAIL_BODY:-}" ]; then exit 1; fi\n'
+    '      printf "%s" "${GH_ISSUE_BODY:-}"\n'
+    "    fi ;;\n"
+    "  repos/*/pulls*)\n"
+    '    if [ -n "${GH_FAIL_PULLS:-}" ]; then exit 1; fi\n'
+    '    printf "%s" "${GH_PULLS:-}" ;;\n'
+    "  repos/*/actions/runs*in_progress*)\n"
+    '    if [ -n "${GH_FAIL_RUNS:-}" ]; then exit 1; fi\n'
+    '    printf "%s" "${GH_RUNS_IN_PROGRESS:-}" ;;\n'
+    "  repos/*/actions/runs*queued*)\n"
+    '    if [ -n "${GH_FAIL_RUNS:-}" ]; then exit 1; fi\n'
+    '    printf "%s" "${GH_RUNS_QUEUED:-}" ;;\n'
+    '  *) echo "fake gh: unhandled api path ${api}" >&2; exit 1 ;;\n'
+    "esac\n"
 )
 FAKE_CURL = (
     "#!/usr/bin/env bash\n"
@@ -50,14 +145,29 @@ class GuardTest(unittest.TestCase):
             "bash",
             "cat",
             "cp",
+            "dirname",
             "grep",
             "mktemp",
+            "python3",
             "rm",
             "sha256sum",
             "sleep",
             "touch",
         ):
             (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
+        # Mirror the real layout so the guard finds the parser at
+        # <tmp>/scripts/parse_managed_issue_scope.py.
+        scripts_dir = root / "scripts"
+        scripts_dir.mkdir()
+        for name in (
+            "parse_managed_issue_scope.py",
+            "validate_coordinator_proposal.py",
+        ):
+            (scripts_dir / name).write_text(
+                (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8")
+            )
+        guard_dir = root / ".fullsend" / "scripts"
+        guard_dir.mkdir(parents=True)
         for name, body in (("gh", FAKE_GH), ("curl", FAKE_CURL)):
             path = bin_dir / name
             path.write_text(body)
@@ -71,7 +181,12 @@ class GuardTest(unittest.TestCase):
         self.bin_dir = bin_dir
 
     def _run(
-        self, kind: str = "code", sha: str | None = None, **extra: str
+        self,
+        kind: str = "code",
+        sha: str | None = None,
+        cwd: str | None = None,
+        guard_path: str | None = None,
+        **extra: str,
     ) -> subprocess.CompletedProcess[str]:
         digest = sha or hashlib.sha256(self.upstream.read_bytes()).hexdigest()
         script = GUARD.read_text()
@@ -79,7 +194,12 @@ class GuardTest(unittest.TestCase):
         script = re.sub(
             rf'^{key}="[0-9a-f]+"', f'{key}="{digest}"', script, flags=re.MULTILINE
         )
-        patched = Path(self.tmp.name) / "guard.sh"
+        patched = (
+            Path(guard_path)
+            if guard_path is not None
+            else Path(self.tmp.name) / ".fullsend" / "scripts" / "guard.sh"
+        )
+        patched.parent.mkdir(parents=True, exist_ok=True)
         patched.write_text(script)
         env = {
             "PATH": str(self.bin_dir),
@@ -96,9 +216,36 @@ class GuardTest(unittest.TestCase):
         return subprocess.run(
             [host_tool.require_host_binary("bash"), str(patched)],
             env=env,
+            cwd=cwd,
             check=False,
             capture_output=True,
             text=True,
+        )
+
+    def _gh_calls(self) -> list[str]:
+        return self.gh_log.read_text().splitlines()
+
+    @staticmethod
+    def _labels_call() -> str:
+        return "api repos/example/repo/issues/42/labels --paginate --jq .[].name"
+
+    @staticmethod
+    def _body_call() -> str:
+        return 'api repos/example/repo/issues/42 --jq .body // ""'
+
+    @staticmethod
+    def _pulls_call() -> str:
+        return (
+            "api repos/example/repo/pulls?state=open&per_page=100 --paginate "
+            '--jq .[] | [.head.ref, (.head.repo.full_name // "")] | @tsv'
+        )
+
+    @staticmethod
+    def _runs_call(status: str) -> str:
+        return (
+            f"api repos/example/repo/actions/runs?status={status}&per_page=100 "
+            "--paginate --jq .workflow_runs[] | "
+            '[.id, .head_branch, (.head_repository.full_name // "")] | @tsv'
         )
 
     def test_status_label_skips_without_running_upstream(self) -> None:
@@ -193,6 +340,535 @@ class GuardTest(unittest.TestCase):
             "reason=issue 42 is the coordinator status issue", self.output.read_text()
         )
 
+    def test_unmanaged_issue_makes_no_assignment_calls(self) -> None:
+        for kind in ("code", "triage"):
+            with self.subTest(kind=kind):
+                self.gh_log.unlink(missing_ok=True)
+                result = self._run(kind, GH_LABELS="bug\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(self.marker.exists())
+                self.assertEqual(self._gh_calls(), [self._labels_call()])
+                self.marker.unlink()
+
+    def test_managed_without_assignment_active_stops(self) -> None:
+        for labels in ("queued\n", "ready-to-code\n"):
+            with self.subTest(labels=labels):
+                self.marker.unlink(missing_ok=True)
+                result = self._run("code", GH_LABELS=labels, GH_ISSUE_BODY=MANAGED_BODY)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("assignment-active", result.stderr)
+                self.assertFalse(self.marker.exists())
+
+    def test_managed_needs_replan_with_assignment_active_stops(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nneeds-replan\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("needs-replan", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_managed_superseded_with_assignment_active_stops(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nsuperseded\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("superseded", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_managed_with_valid_scope_passes(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(
+            self._gh_calls(),
+            [
+                self._labels_call(),
+                self._body_call(),
+                self._pulls_call(),
+                self._runs_call("in_progress"),
+                self._runs_call("queued"),
+            ],
+        )
+
+    def test_managed_with_missing_requirements_stops(self) -> None:
+        for body in ("", "Intent: no scope line\n"):
+            with self.subTest(body=body):
+                self.marker.unlink(missing_ok=True)
+                result = self._run(
+                    "code", GH_LABELS="assignment-active\nqueued\n", GH_ISSUE_BODY=body
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Requirements:", result.stderr)
+                self.assertFalse(self.marker.exists())
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY="Requirements: \n",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requirement scope", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_managed_with_invalid_requirement_id_stops(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY="Requirements: not-an-id\n",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requirement scope", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_open_pr_on_issue_branch_stops(self) -> None:
+        for ref in ("agent/42-fix", "issue/42-fix"):
+            with self.subTest(ref=ref):
+                self.marker.unlink(missing_ok=True)
+                result = self._run(
+                    "code",
+                    GH_LABELS="assignment-active\nqueued\n",
+                    GH_ISSUE_BODY=MANAGED_BODY,
+                    GH_PULLS=f"{ref}\texample/repo\n",
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("open pull request", result.stderr)
+                self.assertFalse(self.marker.exists())
+
+    def test_open_pr_on_unrelated_branch_passes(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+            GH_PULLS="agent/99-fix\texample/repo\n",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_live_push_run_on_agent_branch_stops(self) -> None:
+        # Models a push/CI run that carries the head branch of the
+        # assignment, not the issue-triggered coder run (whose head_branch
+        # is main); detection is branch-only, see .fullsend/README.md.
+        for env in (
+            {"GH_RUNS_IN_PROGRESS": "123\tagent/42-x\texample/repo\n"},
+            {"GH_RUNS_QUEUED": "124\tagent/42-x\texample/repo\n"},
+        ):
+            with self.subTest(env=env):
+                self.marker.unlink(missing_ok=True)
+                result = self._run(
+                    "code",
+                    GH_LABELS="assignment-active\nqueued\n",
+                    GH_ISSUE_BODY=MANAGED_BODY,
+                    **env,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("live", result.stderr)
+                self.assertFalse(self.marker.exists())
+
+    def test_live_run_on_unrelated_branch_passes(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+            GH_RUNS_IN_PROGRESS="125\tagent/99-x\texample/repo\n",
+            GH_RUNS_QUEUED="126\tissue/99-x\texample/repo\n",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_current_run_is_ignored(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+            GH_RUNS_IN_PROGRESS="12345\tagent/42-x\texample/repo\n",
+            GITHUB_RUN_ID="12345",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_fork_pr_on_issue_branch_does_not_stop(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+            GH_PULLS="agent/42-x\tsomeone/fork\n",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_fork_run_on_issue_branch_does_not_stop(self) -> None:
+        for env in (
+            {"GH_RUNS_IN_PROGRESS": "123\tissue/42-x\tsomeone/fork\n"},
+            {"GH_RUNS_QUEUED": "124\tissue/42-x\tsomeone/fork\n"},
+        ):
+            with self.subTest(env=env):
+                self.marker.unlink(missing_ok=True)
+                result = self._run(
+                    "code",
+                    GH_LABELS="assignment-active\nqueued\n",
+                    GH_ISSUE_BODY=MANAGED_BODY,
+                    **env,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(self.marker.exists())
+
+    def test_same_repo_pr_and_run_without_head_repo_do_not_stop(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+            GH_PULLS="agent/42-x\t\n",
+            GH_RUNS_IN_PROGRESS="123\tissue/42-x\t\n",
+            GH_RUNS_QUEUED="124\tagent/42-y\t\n",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_force_does_not_bypass_assignment_checks(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="queued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+            CODE_FORCE="true",
+            COMMENT_BODY="/fs-code --force",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("assignment-active", result.stderr)
+        self.assertFalse(self.marker.exists())
+        # The guard must have no force path at all, independent of this run.
+        guard_source = GUARD.read_text()
+        self.assertNotIn("CODE_FORCE", guard_source)
+        self.assertNotIn("COMMENT_BODY", guard_source)
+
+    def test_triage_harness_runs_upstream_without_assignment_checks(self) -> None:
+        result = self._run("triage", GH_LABELS="queued\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_upstream_skip_after_assignment_pass_still_exits_zero(self) -> None:
+        skip_stub = Path(self.tmp.name) / "skip-upstream.sh"
+        skip_stub.write_text(
+            "#!/usr/bin/env bash\n"
+            'echo ran > "${MARKER}"\n'
+            'printf "skipped=true\\nreason=upstream skipped\\n"'
+            ' >> "${FULLSEND_PRESCRIPT_OUTPUT}"\n'
+            "exit 0\n"
+        )
+        digest = hashlib.sha256(skip_stub.read_bytes()).hexdigest()
+        result = self._run(
+            "code",
+            sha=digest,
+            STUB_UPSTREAM=str(skip_stub),
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+        self.assertIn("skipped=true", self.output.read_text())
+
+    def test_body_lookup_failure_fails_closed(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_FAIL_BODY="1",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("after 3 attempts", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_pulls_lookup_failure_fails_closed(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+            GH_FAIL_PULLS="1",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("after 3 attempts", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_runs_lookup_failure_fails_closed(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+            GH_FAIL_RUNS="1",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("after 3 attempts", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def _stage_parser(self, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        for name in (
+            "parse_managed_issue_scope.py",
+            "validate_coordinator_proposal.py",
+        ):
+            (target.parent / name).write_text(
+                (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8")
+            )
+
+    def test_parser_resolved_from_target_repo_checkout(self) -> None:
+        workspace = Path(self.tmp.name) / "workspace"
+        self._stage_parser(
+            workspace / "target-repo" / "scripts" / "parse_managed_issue_scope.py"
+        )
+        copied = workspace / ".fullsend" / "scripts" / "guard.sh"
+        empty_dir = Path(self.tmp.name) / "empty"
+        empty_dir.mkdir()
+        result = self._run(
+            "code",
+            guard_path=str(copied),
+            cwd=str(empty_dir),
+            GITHUB_WORKSPACE=str(workspace),
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_parser_resolved_from_repo_dir(self) -> None:
+        workspace = Path(self.tmp.name) / "workspace"
+        # A broken target-repo parser proves REPO_DIR wins candidate order:
+        # if the target-repo candidate were used, parsing would fail.
+        broken = workspace / "target-repo" / "scripts" / "parse_managed_issue_scope.py"
+        broken.parent.mkdir(parents=True)
+        broken.write_text("this is not python\n")
+        repo_dir = Path(self.tmp.name) / "repo-dir"
+        self._stage_parser(repo_dir / "scripts" / "parse_managed_issue_scope.py")
+        empty_dir = Path(self.tmp.name) / "empty"
+        empty_dir.mkdir()
+        copied = Path(self.tmp.name) / "a" / "b" / "guard.sh"
+        result = self._run(
+            "code",
+            guard_path=str(copied),
+            cwd=str(empty_dir),
+            REPO_DIR=str(repo_dir),
+            GITHUB_WORKSPACE=str(workspace),
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_parser_resolved_from_workspace_scripts(self) -> None:
+        workspace = Path(self.tmp.name) / "workspace"
+        self._stage_parser(workspace / "scripts" / "parse_managed_issue_scope.py")
+        empty_dir = Path(self.tmp.name) / "empty"
+        empty_dir.mkdir()
+        copied = Path(self.tmp.name) / "a" / "b" / "guard.sh"
+        result = self._run(
+            "code",
+            guard_path=str(copied),
+            cwd=str(empty_dir),
+            GITHUB_WORKSPACE=str(workspace),
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_parser_resolved_from_pwd(self) -> None:
+        pwd_dir = Path(self.tmp.name) / "pwd-cwd"
+        self._stage_parser(pwd_dir / "scripts" / "parse_managed_issue_scope.py")
+        copied = Path(self.tmp.name) / "a" / "b" / "guard.sh"
+        result = self._run(
+            "code",
+            guard_path=str(copied),
+            cwd=str(pwd_dir),
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_parser_missing_everywhere_fails_closed(self) -> None:
+        copied = Path(self.tmp.name) / "a" / "b" / "c" / "guard.sh"
+        empty_dir = Path(self.tmp.name) / "empty"
+        empty_dir.mkdir()
+        result = self._run(
+            "code",
+            guard_path=str(copied),
+            cwd=str(empty_dir),
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "Could not locate scripts/parse_managed_issue_scope.py", result.stderr
+        )
+        self.assertFalse(self.marker.exists())
+
+    def test_empty_labels_with_zero_count_is_unmanaged(self) -> None:
+        result = self._run("code", GH_LABELS="", GH_LABEL_COUNT="0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(
+            self._gh_calls(),
+            [
+                self._labels_call(),
+                "api repos/example/repo/issues/42 --jq .labels | length",
+            ],
+        )
+
+    def test_empty_labels_with_positive_count_fails_closed(self) -> None:
+        result = self._run("code", GH_LABELS="", GH_LABEL_COUNT="2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("label", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_empty_labels_with_failed_count_read_fails_closed(self) -> None:
+        result = self._run("code", GH_LABELS="", GH_FAIL_LABEL_COUNT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("after 3 attempts", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_empty_labels_with_non_numeric_count_fails_closed(self) -> None:
+        result = self._run("code", GH_LABELS="", GH_LABEL_COUNT="two")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("label count", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_multiple_requirements_lines_stop(self) -> None:
+        for body in (
+            "Intent: x\nRequirements: REQ-FOO-00001\nRequirements: REQ-BAR-00002\n",
+            "Intent: x\nRequirements: REQ-FOO-00001\nRequirements: bogus\n",
+        ):
+            with self.subTest(body=body.splitlines()[1:]):
+                self.marker.unlink(missing_ok=True)
+                result = self._run(
+                    "code", GH_LABELS="assignment-active\nqueued\n", GH_ISSUE_BODY=body
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Requirements:", result.stderr)
+                self.assertFalse(self.marker.exists())
+
+    def test_branch_boundaries_do_not_link(self) -> None:
+        for ref in ("agent/42", "agent/420-x"):
+            with self.subTest(ref=ref):
+                result = self._run(
+                    "code",
+                    GH_LABELS="assignment-active\nqueued\n",
+                    GH_ISSUE_BODY=MANAGED_BODY,
+                    GH_PULLS=f"{ref}\texample/repo\n",
+                    GH_RUNS_IN_PROGRESS=f"123\t{ref}\texample/repo\n",
+                    GH_RUNS_QUEUED=f"124\t{ref}\texample/repo\n",
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_second_live_run_still_stops_when_one_run_is_ignored(self) -> None:
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+            GH_RUNS_IN_PROGRESS="12345\tagent/42-x\texample/repo\n12346\tagent/42-x\texample/repo\n",
+            GITHUB_RUN_ID="12345",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("live", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_same_repo_comparison_is_case_insensitive(self) -> None:
+        for env in (
+            {"GH_PULLS": "agent/42-x\tEXAMPLE/REPO\n"},
+            {"GH_RUNS_IN_PROGRESS": "123\tissue/42-x\tExample/Repo\n"},
+        ):
+            with self.subTest(env=env):
+                self.marker.unlink(missing_ok=True)
+                result = self._run(
+                    "code",
+                    GH_LABELS="assignment-active\nqueued\n",
+                    GH_ISSUE_BODY=MANAGED_BODY,
+                    **env,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.marker.exists())
+
+    def test_managed_labels_match_coordinator_admission(self) -> None:
+        match = re.search(
+            r"^MANAGED_LABELS=\(([^)]+)\)", GUARD.read_text(), re.MULTILINE
+        )
+        self.assertIsNotNone(match)
+        guard_labels = set(match.group(1).split())
+        self.assertEqual(guard_labels, _admission_predicate_from_source())
+
+    def test_branch_pattern_matches_linked_branch_pattern(self) -> None:
+        match = re.search(r'branch_pattern="([^"]+)"', GUARD.read_text())
+        self.assertIsNotNone(match)
+        bash_pattern = match.group(1).replace("${number}", "42")
+        linked = _linked_branch_pattern_from_source()
+        # A branch links issue 42 exactly when the coordinator's pattern
+        # extracts 42. The last two branches do not link on purpose:
+        # Agent/ is not case-insensitive and 042- is not 42-.
+        expected = {
+            "agent/42-x": True,
+            "issue/42-x": True,
+            "agent/420-x": False,
+            "agent/42": False,
+            "Agent/42-x": False,
+            "agent/042-x": False,
+        }
+        for branch, expected_match in expected.items():
+            extraction = linked.match(branch)
+            links_to_42 = bool(extraction) and extraction.group(1) == "42"
+            self.assertEqual(links_to_42, expected_match, branch)
+            self.assertEqual(
+                bool(re.match(bash_pattern, branch)), expected_match, branch
+            )
+
+    def test_jq_programs_select_same_repo_entries(self) -> None:
+        jq = host_tool.require_host_binary("jq")
+        text = GUARD.read_text()
+        programs = re.findall(r"--jq '([^']+)'", text)
+        pull_jq = next(p for p in programs if ".head.ref" in p)
+        run_jq = next(p for p in programs if "head_branch" in p)
+        pulls = json.dumps(
+            [
+                {"head": {"ref": "agent/42-x", "repo": {"full_name": "example/repo"}}},
+                {"head": {"ref": "agent/42-y", "repo": {"full_name": "someone/fork"}}},
+            ]
+        )
+        out = subprocess.run(
+            [jq, "-r", pull_jq], input=pulls, capture_output=True, text=True, check=True
+        ).stdout
+        self.assertEqual(out, "agent/42-x\texample/repo\nagent/42-y\tsomeone/fork\n")
+        runs = json.dumps(
+            {
+                "workflow_runs": [
+                    {
+                        "id": 123,
+                        "head_branch": "issue/42-x",
+                        "head_repository": {"full_name": "example/repo"},
+                    },
+                    {
+                        "id": 124,
+                        "head_branch": "issue/42-y",
+                        "head_repository": {"full_name": "someone/fork"},
+                    },
+                    {"id": 125, "head_branch": "agent/42-z", "head_repository": None},
+                ]
+            }
+        )
+        out = subprocess.run(
+            [jq, "-r", run_jq], input=runs, capture_output=True, text=True, check=True
+        ).stdout
+        self.assertEqual(
+            out,
+            "123\tissue/42-x\texample/repo\n"
+            "124\tissue/42-y\tsomeone/fork\n"
+            "125\tagent/42-z\t\n",
+        )
+        self.assertIn("pulls?state=open&per_page=100", text)
+        self.assertIn("actions/runs?status=${run_status}&per_page=100", text)
+        self.assertIn("for run_status in in_progress queued", text)
+        self.assertGreaterEqual(text.count("--paginate"), 3)
+
     def test_hash_mismatch_stops_run(self) -> None:
         for kind in ("code", "triage"):
             with self.subTest(kind=kind):
@@ -204,6 +880,18 @@ class GuardTest(unittest.TestCase):
     def test_bad_selector_or_url_fails(self) -> None:
         self.assertNotEqual(self._run(kind="other").returncode, 0)
         self.assertNotEqual(self._run(ISSUE_URL="not-a-url").returncode, 0)
+
+    def test_leading_zero_issue_url_fails_before_any_api_call(self) -> None:
+        for kind in ("code", "triage"):
+            with self.subTest(kind=kind):
+                self.gh_log.unlink(missing_ok=True)
+                result = self._run(
+                    kind, ISSUE_URL="https://github.com/example/repo/issues/042"
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ISSUE_URL is not an issue URL", result.stderr)
+                self.assertFalse(self.gh_log.exists())
+                self.assertFalse(self.marker.exists())
 
     def test_unset_issue_url_fails_closed(self) -> None:
         for kind in ("code", "triage"):

@@ -37,11 +37,25 @@ requirement record uses (`scripts/validate_coordinator_proposal.py`'s
 whose scope cannot be parsed must never be treated as holding *no*
 requirements -- that is how overlapping work was admitted before (issue
 #370 review, B2).
+
+Command line interface (used by `.fullsend/scripts/pre-coordinator-guard.sh`
+to reuse this parser from bash):
+
+    python3 scripts/parse_managed_issue_scope.py [--status] [BODY_FILE]
+
+With no `BODY_FILE` the body is read from stdin. The default prints the
+`parse_scope()` result as deterministic JSON (sorted keys); `--status`
+prints only the `status` string. The exit code is 0 for a readable body
+and 2 for an unreadable `BODY_FILE` (including non-UTF-8 bytes); the
+body itself is never logged.
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import re
+import sys
 
 try:
     from validate_coordinator_proposal import REQUIREMENT_ID_PATTERN
@@ -112,3 +126,40 @@ def parse_scope(body: str | None) -> dict:
         "dependencies": dependencies,
         "status": status,
     }
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command line interface; see the module docstring."""
+    parser = argparse.ArgumentParser(
+        description="Parse the requirement/dependency scope of a managed issue body."
+    )
+    parser.add_argument(
+        "--status",
+        action="store_true",
+        help="print only the status string instead of the full JSON result",
+    )
+    parser.add_argument(
+        "body_file",
+        nargs="?",
+        help="file holding the issue body (default: read stdin)",
+    )
+    args = parser.parse_args(argv)
+    if args.body_file is None:
+        body = sys.stdin.read()
+    else:
+        try:
+            with open(args.body_file, encoding="utf-8") as handle:
+                body = handle.read()
+        except (OSError, UnicodeDecodeError):
+            print("error: cannot read the body file", file=sys.stderr)
+            return 2
+    parsed = parse_scope(body)
+    if args.status:
+        print(parsed["status"])
+    else:
+        print(json.dumps(parsed, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
