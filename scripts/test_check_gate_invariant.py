@@ -2139,6 +2139,100 @@ class GateInvariantMutationTests(unittest.TestCase):
         )
 
 
+# ADR-0005 Rule 2 documents a ``HELPER_CONSUMERS`` (helper, consumer)
+# relationship through one of a handful of recurring phrasings; each
+# pattern below is anchored to the literal sentence structure an
+# amendment used, keyed to the issue that added it, so a pair is only
+# recognized when the ADR text actually asserts the relationship
+# rather than merely mentioning both names somewhere nearby (issue
+# #916). A future amendment that documents a new pair in a phrasing
+# not covered here needs a new pattern, not a relaxation of these.
+_ADR_SCRIPT_NAME = r"(?:scripts/)?[\w./-]+\.py"
+_ADR_WS = r"\s+"
+
+
+def _adr_0005_names(span: str) -> list[str]:
+    """Return each backtick-quoted ``scripts/*.py`` name in *span*.
+
+    A bare basename (no ``scripts/`` prefix, the form the #731
+    amendment's cluster list uses for consumers) is normalized to a
+    repository-relative path so it compares equal to
+    ``HELPER_CONSUMERS``'s own keys and values.
+    """
+    names = re.findall(rf"`({_ADR_SCRIPT_NAME})`", span)
+    return [
+        name if name.startswith("scripts/") else f"scripts/{name}" for name in names
+    ]
+
+
+def _adr_0005_documented_helper_consumer_pairs(adr_text: str) -> set[tuple[str, str]]:
+    """Return every (helper, consumer) pair ADR-0005's text documents.
+
+    Four phrasings cover every ``HELPER_CONSUMERS`` entry on ``main``
+    today:
+
+    * The #731 amendment's initial cluster list: a helper followed by
+      a parenthetical ``(consumer: ...)``/``(consumers: ...)`` naming
+      its consumers.
+    * The #801 amendment's "declares `<consumer>` as a `<helper>`
+      consumer in `HELPER_CONSUMERS`" sentence.
+    * The #819 amendment's "`HELPER_CONSUMERS` gains `<c1>` and
+      `<c2>` as declared consumers of `<helper>`" sentence.
+    * The #819 amendment's "`<consumer>` as a declared consumer of
+      both `<helper1>` (alongside ...) and `<helper2>`" sentence. The
+      "alongside" parenthetical restates the helper's other,
+      already-documented consumers for context; it is deliberately not
+      parsed for new pairs so a passing restatement cannot stand in
+      for that pair's own amendment.
+    """
+    pairs: set[tuple[str, str]] = set()
+
+    for match in re.finditer(
+        rf"`(scripts/{_ADR_SCRIPT_NAME})`\s*\(consumers?:\s*([^)]*)\)",
+        adr_text,
+        re.DOTALL,
+    ):
+        helper = _adr_0005_names(f"`{match.group(1)}`")[0]
+        for consumer in _adr_0005_names(match.group(2)):
+            pairs.add((helper, consumer))
+
+    for match in re.finditer(
+        rf"declares{_ADR_WS}`({_ADR_SCRIPT_NAME})`{_ADR_WS}as{_ADR_WS}an?{_ADR_WS}"
+        rf"`({_ADR_SCRIPT_NAME})`{_ADR_WS}consumer{_ADR_WS}in{_ADR_WS}`HELPER_CONSUMERS`",
+        adr_text,
+        re.DOTALL,
+    ):
+        consumer = _adr_0005_names(f"`{match.group(1)}`")[0]
+        helper = _adr_0005_names(f"`{match.group(2)}`")[0]
+        pairs.add((helper, consumer))
+
+    for match in re.finditer(
+        rf"`HELPER_CONSUMERS`{_ADR_WS}gains{_ADR_WS}(.*?){_ADR_WS}as{_ADR_WS}declared"
+        rf"{_ADR_WS}consumers?{_ADR_WS}of{_ADR_WS}`({_ADR_SCRIPT_NAME})`",
+        adr_text,
+        re.DOTALL,
+    ):
+        helper = _adr_0005_names(f"`{match.group(2)}`")[0]
+        for consumer in _adr_0005_names(match.group(1)):
+            pairs.add((helper, consumer))
+
+    for match in re.finditer(
+        rf"`({_ADR_SCRIPT_NAME})`{_ADR_WS}as{_ADR_WS}a{_ADR_WS}declared{_ADR_WS}consumer"
+        rf"{_ADR_WS}of{_ADR_WS}both{_ADR_WS}`({_ADR_SCRIPT_NAME})`\s*\([^)]*\)\s*and"
+        rf"{_ADR_WS}`({_ADR_SCRIPT_NAME})`",
+        adr_text,
+        re.DOTALL,
+    ):
+        consumer = _adr_0005_names(f"`{match.group(1)}`")[0]
+        for helper in (
+            _adr_0005_names(f"`{match.group(2)}`")[0],
+            _adr_0005_names(f"`{match.group(3)}`")[0],
+        ):
+            pairs.add((helper, consumer))
+
+    return pairs
+
+
 class CheckCliTests(unittest.TestCase):
     """Tests for the command-line entry point."""
 
@@ -2465,6 +2559,31 @@ class RepositoryConfigTests(unittest.TestCase):
             target_tags,
         )
 
+    def _assert_helper_consumers_documented(
+        self, helper_consumers: dict[str, frozenset[str]], adr_text: str
+    ) -> None:
+        """Assert every (helper, consumer) pair in *helper_consumers* is
+        documented as a pair in *adr_text* per ADR-0005 Rule 2.
+
+        Unlike independently testing whether the helper and the
+        consumer each appear somewhere in the document, this requires
+        both names to co-occur in a recognized documentation sentence,
+        so pairing an existing consumer with an unrelated helper does
+        not pass merely because each name independently appears
+        elsewhere in the document (issue #916).
+        """
+        documented = _adr_0005_documented_helper_consumer_pairs(adr_text)
+        for helper, consumers in helper_consumers.items():
+            for consumer in sorted(consumers):
+                self.assertIn(
+                    (helper, consumer),
+                    documented,
+                    f'HELPER_CONSUMERS pair ("{helper}", "{consumer}") is not '
+                    "documented in docs/decisions/0005-commit-hook-framework.md; "
+                    "append an amendment block naming both the helper and the "
+                    "consumer together per ADR-0005 Rule 2.",
+                )
+
     def test_helper_consumers_match_adr_0005_amendments(self) -> None:
         """Every ``HELPER_CONSUMERS`` entry must be documented in ADR-0005.
 
@@ -2473,33 +2592,112 @@ class RepositoryConfigTests(unittest.TestCase):
         allowlist stays small and that a new entry needs an ADR-0005
         amendment. Nothing previously enforced that: PR #818 added a
         ``HELPER_CONSUMERS`` entry without an amendment, and review
-        agents missed the gap (issue #838). This test turns that
-        governance requirement into a deterministic, offline check so a
-        future ``HELPER_CONSUMERS`` addition without a matching
-        ADR-0005 amendment fails here instead of only on human review.
+        agents missed the gap (issue #838). A first fix (PR #903) tested
+        the helper and the consumer's presence in the document
+        independently, so pairing an existing consumer with an unrelated
+        helper passed silently whenever both names happened to appear
+        anywhere in the 1,700-line document (issue #916). This test
+        requires the specific pair to be documented together, turning
+        the governance requirement into a deterministic, offline check
+        so a future ``HELPER_CONSUMERS`` addition -- or an existing
+        entry re-paired with an unamended helper -- fails here instead
+        of only on human review.
         """
         adr_path = (
             checker.REPO_ROOT / "docs" / "decisions" / "0005-commit-hook-framework.md"
         )
         adr_text = adr_path.read_text(encoding="utf-8")
 
-        for helper, consumers in checker.HELPER_CONSUMERS.items():
-            helper_name = Path(helper).name
-            self.assertTrue(
-                helper in adr_text or helper_name in adr_text,
-                f'HELPER_CONSUMERS helper "{helper}" is not documented in '
-                "docs/decisions/0005-commit-hook-framework.md; append an "
-                "amendment block per ADR-0005 Rule 2.",
+        self._assert_helper_consumers_documented(checker.HELPER_CONSUMERS, adr_text)
+
+    def test_helper_consumers_rejects_unamended_pairing_with_unrelated_helper(
+        self,
+    ) -> None:
+        """An unamended (helper, consumer) pairing must fail, naming both.
+
+        Review Agent 2 on PR #903 (issue #916) demonstrated the
+        whole-document substring search's vulnerability by pairing the
+        existing consumer ``scripts/check_markdown_atx_headings.py``
+        with the unrelated, unamended helper ``scripts/git_base.py`` in
+        ``HELPER_CONSUMERS``: both names already appear independently
+        elsewhere in ADR-0005, so the old check passed silently. This
+        reproduces that exact pairing and requires it to fail.
+        """
+        adr_path = (
+            checker.REPO_ROOT / "docs" / "decisions" / "0005-commit-hook-framework.md"
+        )
+        adr_text = adr_path.read_text(encoding="utf-8")
+        mutated = dict(checker.HELPER_CONSUMERS)
+        mutated["scripts/git_base.py"] = mutated["scripts/git_base.py"] | frozenset(
+            {"scripts/check_markdown_atx_headings.py"}
+        )
+
+        with self.assertRaises(AssertionError) as context:
+            self._assert_helper_consumers_documented(mutated, adr_text)
+
+        self.assertIn("scripts/git_base.py", str(context.exception))
+        self.assertIn("scripts/check_markdown_atx_headings.py", str(context.exception))
+
+    def test_helper_consumers_rejects_pairing_that_only_shares_an_unrelated_paragraph(
+        self,
+    ) -> None:
+        """An unamended pairing sharing an unrelated paragraph must fail.
+
+        The #854 amendment's ``ALLOWED_DEFERRED_IMPORTS`` paragraph
+        mentions ``scripts/ci.py`` and
+        ``scripts/check_markdown_atx_headings.py`` together while also
+        mentioning ``HELPER_CONSUMERS`` in passing, but it does not
+        document a consumer relationship between them. A paragraph- or
+        block-scoped co-occurrence check would pass this pairing
+        incorrectly; only a check anchored to an actual documentation
+        sentence catches it.
+        """
+        adr_path = (
+            checker.REPO_ROOT / "docs" / "decisions" / "0005-commit-hook-framework.md"
+        )
+        adr_text = adr_path.read_text(encoding="utf-8")
+        mutated = dict(checker.HELPER_CONSUMERS)
+        mutated["scripts/ci.py"] = mutated["scripts/ci.py"] | frozenset(
+            {"scripts/check_markdown_atx_headings.py"}
+        )
+
+        with self.assertRaises(AssertionError) as context:
+            self._assert_helper_consumers_documented(mutated, adr_text)
+
+        self.assertIn("scripts/ci.py", str(context.exception))
+        self.assertIn("scripts/check_markdown_atx_headings.py", str(context.exception))
+
+    def test_helper_consumers_amendment_removal_breaks_its_introduced_pairs(
+        self,
+    ) -> None:
+        """Removing an amendment block must fail for the pairs it introduced.
+
+        PR #903's development notes (issue #916) observed that
+        temporarily removing the ``[Amended December 2026, #801]`` block
+        did not fail the prior, whole-document-search test. Removing the
+        #819 amendment section here must fail for the four
+        ``HELPER_CONSUMERS`` pairs that section documents.
+        """
+        adr_path = (
+            checker.REPO_ROOT / "docs" / "decisions" / "0005-commit-hook-framework.md"
+        )
+        adr_text = adr_path.read_text(encoding="utf-8")
+        without_819 = re.sub(
+            r"## Amendment \(December 2026, #819\).*?(?=\n## Amendment)",
+            "",
+            adr_text,
+            flags=re.DOTALL,
+        )
+        self.assertNotEqual(
+            adr_text, without_819, "the #819 amendment section was not found to remove"
+        )
+
+        with self.assertRaises(AssertionError) as context:
+            self._assert_helper_consumers_documented(
+                checker.HELPER_CONSUMERS, without_819
             )
-            for consumer in sorted(consumers):
-                consumer_name = Path(consumer).name
-                self.assertTrue(
-                    consumer in adr_text or consumer_name in adr_text,
-                    f'HELPER_CONSUMERS consumer "{consumer}" for helper '
-                    f'"{helper}" is not documented in '
-                    "docs/decisions/0005-commit-hook-framework.md; append an "
-                    "amendment block per ADR-0005 Rule 2.",
-                )
+
+        self.assertIn("scripts/check_markdown_line_length.py", str(context.exception))
 
     def test_protected_paths_skill_regex_matches_harness_integrity_hook(self) -> None:
         """The harness-integrity regex documented in protected-paths SKILL.md
