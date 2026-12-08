@@ -636,4 +636,28 @@ satisfies [Adoption gates](#adoption-gates), item 1. The Context paragraph and
 the Note above record the pre-alignment state, and this amendment supersedes
 their statements that Appendix C still names v0.45.0. The repository-side
 blocker for the missing caller workflow in the #735 amendment is resolved by
-the same pull request. This amendment changes only this record.
+the same pull request.
+
+The same pull request also moved the `fullsend-runner` link definition in
+[Repository-owned coordinator and Fullsend
+integration](../architecture.md#repository-owned-coordinator-and-fullsend-integration)
+to the same v0.58.0 commit, with its line range re-derived for that commit, in
+both architecture documents. That definition sits outside Appendix C, so the
+sentence above about Appendix C link definitions does not cover it.
+
+The new caller `.github/workflows/protobot-coordinator.yaml` requests
+`id-token: write` on its `coordinator` job, which calls the pinned
+`reusable-dispatch.yml` and keeps the permission envelope of the installed
+shim `fullsend.yaml`. Before the pull request, only `fullsend.yaml` and
+`prioritize.yml` requested it. A third workflow now does, which crosses the
+revisit trigger in the Owner and revisit triggers bullet of the #735
+amendment: verification reopens if a workflow other than `fullsend.yaml` and
+`prioritize.yml` requests `id-token: write`. No native job in the caller mints
+or receives an App token; the OIDC token serves Fullsend's own mint inside the
+reusable workflow. The maintainer owns the disposition and has not recorded
+one. The options are to reopen verification, or to record that the accepted
+Mint caller binding in [Accepted risks](#accepted-risks) covers the caller.
+Until the maintainer decides, this amendment adds and rewords no accepted risk
+and leaves [Accepted risks](#accepted-risks) unchanged.
+
+This amendment changes only this record.

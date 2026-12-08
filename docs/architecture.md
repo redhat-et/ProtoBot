@@ -954,10 +954,10 @@ ADR-0006 amendment records that disposition.
 4. Trusted preflight verifies the caller and scripts SHA, checkout, and latest
    main agree. The caller, not preflight, authorizes the trigger: the matrix
    carries only the status issue, so preflight cannot see the original event.
-   Whatever the trigger, preflight identifies the latest completed main evidence run and
-   verifies that run's workflow, repository, branch, and run SHA. It downloads
-   the report by artifact ID from that verified run, checking report SHA and
-   completeness. Preflight defers
+   Whatever the trigger, preflight identifies the latest completed main
+   evidence run and verifies that run's workflow, repository, branch, and
+   run SHA. It downloads the report by artifact ID from that verified run,
+   checking report SHA and completeness. Preflight defers
    without inference when nothing material changed since the last processed
    run. It detects this by comparing a digest of the staged state against the
    digest recorded by the last run that mutated coordination state. Artifacts

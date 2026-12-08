@@ -582,9 +582,10 @@ The caller runs nothing unless the repository variable
 deliberate step taken for the smoke test. The caller triggers on completion
 of `CI Workflow` on main and of the `fullsend` shim (which covers coder runs
 and unmerged pull request closes, same-repository directly and fork pull
-requests through the `fullsend-fork-pr` hand-off), on closed or reopened issues, on
-`assignment-active`, `ready-to-code`, and `needs-replan` label changes, and
-on manual `workflow_dispatch` on main. It has no pull request trigger. The
+requests through the `fullsend-fork-pr` hand-off), on closed or reopened
+issues, on `assignment-active`, `ready-to-code`, and `needs-replan` label
+changes, and on manual `workflow_dispatch` on main. It has no pull request
+trigger. The
 `prepare` job authorizes the triggering actor (write permission or higher
 through the collaborator permission API, or a trusted Fullsend bot) and fails
 closed; preflight does not check the trigger. Runs are serialized in one
