@@ -117,9 +117,21 @@ FAKE_GH = (
     '    printf "%s" "${GH_PULLS:-}" ;;\n'
     "  repos/*/actions/runs*in_progress*)\n"
     '    if [ -n "${GH_FAIL_RUNS:-}" ]; then exit 1; fi\n'
+    '    if [ -n "${GH_RUN_TRANSITION:-}" ]; then\n'
+    '      n=$(cat "${GH_LOG}.state" 2>/dev/null || echo 0); n=$((n + 1))\n'
+    '      printf "%s" "${n}" > "${GH_LOG}.state"\n'
+    '      if [ "${n}" = "2" ]; then printf "%s" "${GH_RUN_TRANSITION}"; fi\n'
+    "      exit 0\n"
+    "    fi\n"
     '    printf "%s" "${GH_RUNS_IN_PROGRESS:-}" ;;\n'
     "  repos/*/actions/runs*queued*)\n"
     '    if [ -n "${GH_FAIL_RUNS:-}" ]; then exit 1; fi\n'
+    '    if [ -n "${GH_RUN_TRANSITION:-}" ]; then\n'
+    '      n=$(cat "${GH_LOG}.state" 2>/dev/null || echo 0); n=$((n + 1))\n'
+    '      printf "%s" "${n}" > "${GH_LOG}.state"\n'
+    '      if [ "${n}" = "1" ]; then printf "%s" "${GH_RUN_TRANSITION}"; fi\n'
+    "      exit 0\n"
+    "    fi\n"
     '    printf "%s" "${GH_RUNS_QUEUED:-}" ;;\n'
     '  *) echo "fake gh: unhandled api path ${api}" >&2; exit 1 ;;\n'
     "esac\n"
@@ -393,8 +405,8 @@ class GuardTest(unittest.TestCase):
                 self._labels_call(),
                 self._body_call(),
                 self._pulls_call(),
-                self._runs_call("in_progress"),
                 self._runs_call("queued"),
+                self._runs_call("in_progress"),
             ],
         )
 
@@ -470,6 +482,20 @@ class GuardTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("live", result.stderr)
                 self.assertFalse(self.marker.exists())
+
+    def test_run_transitioning_from_queued_to_in_progress_stops(self) -> None:
+        # The run is queued during the first runs query and has started by
+        # the second, so each fixed-status query alone would omit it. The
+        # guard queries queued before in_progress so the run is seen.
+        result = self._run(
+            "code",
+            GH_LABELS="assignment-active\nqueued\n",
+            GH_ISSUE_BODY=MANAGED_BODY,
+            GH_RUN_TRANSITION="123\tagent/42-x\texample/repo\n",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("live", result.stderr)
+        self.assertFalse(self.marker.exists())
 
     def test_live_run_on_unrelated_branch_passes(self) -> None:
         result = self._run(
@@ -866,7 +892,7 @@ class GuardTest(unittest.TestCase):
         )
         self.assertIn("pulls?state=open&per_page=100", text)
         self.assertIn("actions/runs?status=${run_status}&per_page=100", text)
-        self.assertIn("for run_status in in_progress queued", text)
+        self.assertIn("for run_status in queued in_progress", text)
         self.assertGreaterEqual(text.count("--paginate"), 3)
 
     def test_hash_mismatch_stops_run(self) -> None:

@@ -255,7 +255,10 @@ if [ "${COORDINATOR_GUARD_UPSTREAM}" = "code" ]; then
       fi
     done <<<"${pulls}"
 
-    for run_status in in_progress queued; do
+    # Query queued before in_progress: runs only move queued -> in_progress,
+    # so checking the earlier state first closes the gap where a run is
+    # queued during one query and has started before the other.
+    for run_status in queued in_progress; do
       runs="$(gh_api_retry "the ${run_status} workflow runs of ${repo}" \
         "repos/${repo}/actions/runs?status=${run_status}&per_page=100" \
         --paginate --jq '.workflow_runs[] | [.id, .head_branch, (.head_repository.full_name // "")] | @tsv')"
