@@ -579,9 +579,15 @@ def _authorized_transition(
 
 
 def _is_whitespace_only_rewrap(old_block: str, new_block: str) -> bool:
-    """Return True when *old_block* and *new_block* contain the same non-whitespace tokens in the same order, differing only in the amount or placement of whitespace (including newlines). This allows hard-wrapping prose to 80 columns without changing wording.
+    """Return True when *old_block* and *new_block* differ only in whitespace.
 
-    Known limit: a Markdown hard break (two trailing spaces) is ordinary whitespace here, so a re-wrap that adds or removes one is allowed.
+    The two blocks contain the same non-whitespace tokens in the same
+    order and differ only in the amount or placement of whitespace
+    (including newlines). This allows hard-wrapping prose to 80 columns
+    without changing wording.
+
+    Known limit: a Markdown hard break (two trailing spaces) is ordinary
+    whitespace here, so a re-wrap that adds or removes one is allowed.
     """
     old_normalized = " ".join(old_block.split())
     new_normalized = " ".join(new_block.split())
@@ -601,25 +607,32 @@ def _replace_or_delete_mutations(
     pairing of old and new lines is ambiguous. A replace opcode whose
     old and new blocks hold the same non-whitespace tokens in the same
     order is a whitespace-only re-wrap and is not reported. Delete
-    opcodes have no new text, so they are always reported.
+    opcodes have no new text, so they are always reported. A re-wrap
+    confined to a fenced code block is reported, because fenced text is
+    semantically significant.
     """
+    old_fenced = fenced_code_mask(old_lines)
+    new_fenced = fenced_code_mask(new_lines)
     mutations: list[_Mutation] = []
     for tag, i1, i2, j1, j2 in opcodes:
         if tag not in {"replace", "delete"}:
             continue
-        if tag == "replace" and _is_whitespace_only_rewrap(
-            "\n".join(old_lines[i1:i2]),
-            "\n".join(new_lines[j1:j2]),
+        if (
+            tag == "replace"
+            and not any(old_fenced[i1:i2])
+            and not any(new_fenced[j1:j2])
+            and _is_whitespace_only_rewrap(
+                "\n".join(old_lines[i1:i2]),
+                "\n".join(new_lines[j1:j2]),
+            )
         ):
             # A status field must not be hidden inside prose by a re-wrap.
             # The status-line checks only handle status fields on their own
             # line; a merge into prose would otherwise become silent.
-            if any(
+            if not any(
                 _is_status_field(line) or _is_status_line(line)
                 for line in old_lines[i1:i2]
             ):
-                pass
-            else:
                 continue
         for k in range(i2 - i1):
             old_idx = i1 + k

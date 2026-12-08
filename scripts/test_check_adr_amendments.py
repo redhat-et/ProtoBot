@@ -205,8 +205,14 @@ class HistoricalMutationTests(unittest.TestCase):
 
     def test_whitespace_only_rewrap_is_not_a_mutation(self) -> None:
         """A re-wrap that keeps the same tokens in order is not a mutation."""
-        old = ["This corrects the #856 amendment above, which states that `HELPER_CONSUMERS` gains", "`scripts/check_markdown_emphasis_style.py` \"as a declared consumer of"]
-        new = ["This corrects the #856 amendment above, which states that `HELPER_CONSUMERS`", "gains `scripts/check_markdown_emphasis_style.py` \"as a declared consumer of"]
+        old = [
+            "This corrects the #856 amendment above, which states that `HELPER_CONSUMERS` gains",
+            '`scripts/check_markdown_emphasis_style.py` "as a declared consumer of',
+        ]
+        new = [
+            "This corrects the #856 amendment above, which states that `HELPER_CONSUMERS`",
+            'gains `scripts/check_markdown_emphasis_style.py` "as a declared consumer of',
+        ]
         self.assertEqual([], checker.historical_mutations(old, new))
 
     def test_whitespace_only_rewrap_with_extra_spaces_is_not_a_mutation(self) -> None:
@@ -217,9 +223,50 @@ class HistoricalMutationTests(unittest.TestCase):
 
     def test_word_change_is_still_a_mutation(self) -> None:
         """Changing a word breaks the whitespace-only exemption."""
-        old = ["This corrects the #856 amendment above, which states that `HELPER_CONSUMERS` gains"]
-        new = ["This corrects the #856 amendment above, which states that `HELPER_CONSUMERS` gain"]
+        old = [
+            "This corrects the #856 amendment above, which states that `HELPER_CONSUMERS` gains"
+        ]
+        new = [
+            "This corrects the #856 amendment above, which states that `HELPER_CONSUMERS` gain"
+        ]
         self.assertEqual([(1, 1, 1, old[0])], checker.historical_mutations(old, new))
+
+    def test_status_field_rewrap_into_prose_is_still_a_mutation(self) -> None:
+        """A status field merged into prose by a re-wrap is still reported.
+
+        Both blocks hold the same non-whitespace tokens in the same
+        order, so the whitespace-only exemption would apply, but a
+        status field must not hide inside prose.
+        """
+        old = [
+            "Some prose line",
+            "> Status: **Accepted** — September 2026",
+        ]
+        new = [
+            "Some prose line > Status: **Accepted** — September",
+            "2026",
+        ]
+        mutations = checker.historical_mutations(old, new)
+        self.assertEqual(
+            [
+                (1, 1, 2, "Some prose line"),
+                (2, 1, 2, "> Status: **Accepted** — September 2026"),
+            ],
+            mutations,
+        )
+
+    def test_fenced_rewrap_is_still_a_mutation(self) -> None:
+        """A whitespace-only re-wrap inside a fenced block is reported.
+
+        Fenced text is semantically significant, so the re-wrap
+        exemption must not apply there.
+        """
+        old = ["```yaml", "key:    value", "```"]
+        new = ["```yaml", "key: value", "```"]
+        self.assertEqual(
+            [(2, 2, 2, "key:    value")],
+            checker.historical_mutations(old, new),
+        )
 
     def test_empty_blocks_are_not_a_rewrap(self) -> None:
         """Empty whitespace blocks are not treated as a re-wrap."""
