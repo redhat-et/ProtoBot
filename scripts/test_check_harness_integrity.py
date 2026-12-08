@@ -2035,12 +2035,30 @@ class AgentFrontmatterIntegrityTests(unittest.TestCase):
 
     def test_get_harness_integrity_pattern_extracts_expected_regex(self) -> None:
         """_get_harness_integrity_pattern extracts valid patterns from both gate configs."""
+        sample_agent_path = ".fullsend/agents/protobot-coordinator.md"
+        sample_unrelated_path = "docs/overview.md"
+
         for config_name in (".pre-commit-config.yaml", ".github/pre-commit-ci.yaml"):
             with self.subTest(config=config_name):
                 pattern = self._get_harness_integrity_pattern(config_name)
                 self.assertIsInstance(pattern, str)
                 self.assertTrue(len(pattern) > 0)
-                self.assertIn("agents", pattern)
+
+                try:
+                    compiled = re.compile(pattern)
+                except re.error as err:
+                    self.fail(f"Invalid regex {pattern!r} in {config_name}: {err}")
+
+                self.assertIsNotNone(
+                    compiled.match(sample_agent_path),
+                    f"Expected {sample_agent_path!r} to match files: "
+                    f"{pattern!r} in {config_name}",
+                )
+                self.assertIsNone(
+                    compiled.match(sample_unrelated_path),
+                    f"Expected {sample_unrelated_path!r} not to match files: "
+                    f"{pattern!r} in {config_name}",
+                )
 
 
 class HarnessLockCoverageTests(unittest.TestCase):
