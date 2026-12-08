@@ -199,7 +199,11 @@ _REQUIRED_STANDALONE_PRIVILEGE_LEVELS = {
     "post_script": "write",
 }
 # YAML scalars that represent booleans or nulls without type coercion.
-_YAML_FALSY_SCALARS = frozenset({"false", "null", "~", "none"})
+_YAML_FALSY_SCALARS = frozenset({"false", "null", "~", "none", "no", "off"})
+# The only privilege_levels.runtime values the gate recognizes; anything
+# else (unrecognized strings, typos, or non-canonical case) fails closed
+# instead of silently bypassing tool restrictions.
+_VALID_RUNTIME_PRIVILEGE_LEVELS = frozenset({"read", "write"})
 _AGENT_FIELD_LINE = re.compile(r"^agent:[ \t]*(?P<rest>.*)$")
 # Top-level scalar fields that may name a file relative to `.fullsend/`
 # instead of composing it from a pinned base (issue #721). `policy:` only
@@ -1751,10 +1755,14 @@ def _agent_runtime_privilege(
     gate makes no network call, so it cannot resolve a base-inherited
     ``privilege_levels`` block, and a harness that declares a local ``agent:``
     is required to declare local ``privilege_levels`` alongside it. When a
-    naming harness's ``privilege_levels`` block fails to parse, or declares
-    no truthy ``runtime``, that is also reported as a diagnostic. When the same
-    agent is named by several harnesses, the agent's tools are restricted if
-    any naming harness resolves ``runtime: read``.
+    naming harness's ``privilege_levels`` block fails to parse, declares
+    no truthy ``runtime``, or declares a ``runtime`` that is not ``read`` or
+    ``write`` (case-insensitively, after stripping whitespace) -- including
+    YAML falsy/boolean/null literals, typos, or other unrecognized strings
+    -- that is also reported as a diagnostic instead of silently skipping
+    tool restrictions. When the same agent is named by several harnesses,
+    the agent's tools are restricted if any naming harness resolves
+    ``runtime: read``.
     """
     diagnostics: list[str] = []
     runtimes: list[str] = []
@@ -1793,14 +1801,19 @@ def _agent_runtime_privilege(
         runtime = levels.get("runtime")
         if isinstance(runtime, str):
             runtime = runtime.strip()
-            if runtime.lower() in _YAML_FALSY_SCALARS:
-                runtime = ""
-        if not runtime:
+        normalized_runtime = "" if runtime is None else str(runtime).strip().lower()
+        if not runtime or normalized_runtime in _YAML_FALSY_SCALARS:
             diagnostics.append(
                 f"{_display_path(harness_path)}: privilege_levels.runtime cannot be determined"
             )
             continue
-        runtimes.append(runtime)
+        if normalized_runtime not in _VALID_RUNTIME_PRIVILEGE_LEVELS:
+            diagnostics.append(
+                f"{_display_path(harness_path)}: invalid privilege_levels.runtime "
+                f"'{runtime}' (expected 'read' or 'write')"
+            )
+            continue
+        runtimes.append(normalized_runtime)
 
     matched_runtime = "read" if "read" in runtimes else next(iter(runtimes), None)
     return matched_runtime, diagnostics
