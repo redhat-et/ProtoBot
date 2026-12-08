@@ -2114,6 +2114,50 @@ class RepositoryConfigTests(unittest.TestCase):
             ".pre-commit-config.yaml",
         )
 
+    def test_check_gate_invariant_ci_hook_triggers_on_protected_paths_skill(
+        self,
+    ) -> None:
+        """The CI test-check-gate-invariant hook must trigger on SKILL.md.
+
+        ``test_protected_paths_skill_regex_matches_harness_integrity_hook``
+        guards drift between the harness-integrity regex documented in
+        ``.agents/skills/protected-paths/SKILL.md`` and the regex configured
+        in ``.pre-commit-config.yaml``, but that guard only runs if pre-commit
+        actually invokes it. Issue #892 found that the
+        ``test-check-gate-invariant`` hook in ``.github/pre-commit-ci.yaml``
+        omitted SKILL.md from its ``files:`` trigger, so a PR editing only
+        SKILL.md skipped the hook ("no files to check") and the invariant
+        test never ran in CI. This asserts the trigger covers SKILL.md
+        directly, so a future edit that drops it fails here.
+        """
+        ci_config_path = checker.REPO_ROOT / ".github" / "pre-commit-ci.yaml"
+        data, error = checker._load_config(ci_config_path)
+        self.assertIsNone(error, f"Failed to load {ci_config_path}: {error}")
+        self.assertIsNotNone(data)
+        assert data is not None
+
+        target_path = ".agents/skills/protected-paths/SKILL.md"
+        hooks = [
+            hook
+            for repo in data.get("repos", [])
+            if isinstance(repo, dict)
+            for hook in repo.get("hooks", [])
+            if isinstance(hook, dict) and hook.get("id") == "test-check-gate-invariant"
+        ]
+        self.assertEqual(
+            1,
+            len(hooks),
+            "Expected exactly one test-check-gate-invariant hook in "
+            ".github/pre-commit-ci.yaml",
+        )
+
+        files_regex = hooks[0].get("files", "")
+        self.assertTrue(
+            isinstance(files_regex, str) and re.search(files_regex, target_path),
+            f"test-check-gate-invariant 'files' regex {files_regex!r} does "
+            f"not match {target_path}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
