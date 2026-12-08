@@ -2165,6 +2165,12 @@ class RepositoryConfigTests(unittest.TestCase):
         SKILL.md skipped the hook ("no files to check") and the invariant
         test never ran in CI. This asserts the trigger covers SKILL.md
         directly, so a future edit that drops it fails here.
+
+        Following the ``test_harness_integrity_hook_triggers_on_taxonomy``
+        pattern (issue #825), checking ``files:`` alone leaves a silent
+        failure mode: we also verify that hook-level and top-level
+        ``exclude:`` and any ``types:``/``types_or:`` filters do not
+        exclude the target path.
         """
         ci_config_path = checker.REPO_ROOT / ".github" / "pre-commit-ci.yaml"
         data, error = checker._load_config(ci_config_path)
@@ -2173,6 +2179,11 @@ class RepositoryConfigTests(unittest.TestCase):
         assert data is not None
 
         target_path = ".agents/skills/protected-paths/SKILL.md"
+        target_full_path = checker.REPO_ROOT / target_path
+        target_tags: set[str] = {"file", "non-executable", "text", "markdown"}
+        if identify is not None and target_full_path.exists():
+            target_tags = identify.tags_from_path(str(target_full_path))
+
         hooks = [
             hook
             for repo in data.get("repos", [])
@@ -2186,13 +2197,50 @@ class RepositoryConfigTests(unittest.TestCase):
             "Expected exactly one test-check-gate-invariant hook in "
             ".github/pre-commit-ci.yaml",
         )
+        hook = hooks[0]
 
-        files_regex = hooks[0].get("files", "")
+        files_regex = hook.get("files", "")
         self.assertTrue(
             isinstance(files_regex, str) and re.search(files_regex, target_path),
             f"test-check-gate-invariant 'files' regex {files_regex!r} does "
             f"not match {target_path}",
         )
+
+        hook_exclude = hook.get("exclude") or ""
+        if hook_exclude:
+            self.assertFalse(
+                re.search(hook_exclude, target_path),
+                f"test-check-gate-invariant 'exclude' regex {hook_exclude!r} in "
+                f"{ci_config_path} matches {target_path}, which would "
+                "disable the hook for it",
+            )
+
+        top_level_exclude = data.get("exclude") or ""
+        if top_level_exclude:
+            self.assertFalse(
+                re.search(top_level_exclude, target_path),
+                f"top-level 'exclude' regex {top_level_exclude!r} in "
+                f"{ci_config_path} matches {target_path}, which would "
+                "disable the hook for it",
+            )
+
+        types = hook.get("types") or []
+        if types:
+            self.assertTrue(
+                set(types) <= target_tags,
+                f"test-check-gate-invariant 'types' filter {types!r} in "
+                f"{ci_config_path} requires tags not satisfied by "
+                f"{target_path} (path tags: {sorted(target_tags)})",
+            )
+
+        types_or = hook.get("types_or") or []
+        if types_or:
+            self.assertTrue(
+                bool(set(types_or) & target_tags),
+                f"test-check-gate-invariant 'types_or' filter {types_or!r} in "
+                f"{ci_config_path} shares no tag with {target_path} "
+                f"(path tags: {sorted(target_tags)})",
+            )
 
 
 if __name__ == "__main__":
