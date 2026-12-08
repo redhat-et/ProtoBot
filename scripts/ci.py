@@ -30,10 +30,13 @@ def _stripped_event_base_vars() -> frozenset[str]:
     """Return every CI event-base variable name ``clean_env`` strips.
 
     ``git_base`` is imported here, not at module import time, like
-    ``lint._ci_is_enabled``'s ``ci`` import: the gate-invariant checker
-    only resolves module-scope imports for a reached dependency, and a
-    bare ``import git_base`` does not resolve when this module is
-    reached as ``scripts.ci`` rather than run directly (ADR-0005).
+    ``lint._ci_is_enabled``'s ``ci`` import: deferring it means a bare import
+    of ``git_base`` does not have to resolve from this module's own directory
+    when it is reached as ``scripts.ci`` rather than run directly -- it
+    resolves instead via the entry script's base directory fallback (ADR-0005).
+    The gate-invariant checker's scanner inspects a reached dependency's
+    imports at every nesting depth, so deferring the import does not hide it
+    from the scanner.
 
     Includes every value in ``git_base.EVENT_BASE_ENV_VARS``
     (``PULL_REQUEST_BASE_SHA``, ``MERGE_GROUP_BASE_SHA``,

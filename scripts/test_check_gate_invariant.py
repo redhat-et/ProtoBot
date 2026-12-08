@@ -1905,6 +1905,40 @@ class RepositoryConfigTests(unittest.TestCase):
 
         self.assertEqual([], report.diagnostics)
 
+    def test_check_gate_invariant_does_not_import_yaml_at_module_scope(self) -> None:
+        """Importing ``scripts.check_gate_invariant`` must not eagerly load yaml.
+
+        PyYAML is deferred into ``_load_config`` (issue #873) precisely so
+        that ``ALLOWED_DEFERRED_IMPORTS``'s own entry for this module names a
+        genuinely deferred import, not one that runs unconditionally at
+        module import time. Running in a subprocess proves the claim without
+        depending on whether an earlier test in this process already imported
+        this module (and thus ``yaml``) into ``sys.modules``.
+        """
+        command = [
+            sys.executable,
+            "-c",
+            (
+                "import sys, scripts.check_gate_invariant; "
+                "sys.exit(0 if 'yaml' not in sys.modules else 1)"
+            ),
+        ]
+        result = subprocess.run(command, cwd=REPO_ROOT, check=False)
+        self.assertEqual(0, result.returncode, "yaml was imported at module scope")
+
+    def test_allowed_deferred_imports_keys_are_documented(self) -> None:
+        """Every ``ALLOWED_DEFERRED_IMPORTS`` key must be named in the docstring.
+
+        The module docstring is the only place a maintainer reading the
+        module top-to-bottom learns which files are vetted to defer a
+        non-standard-library import; an entry missing from it is
+        undocumented, the gap issue #873 fixed for
+        ``scripts/check_gate_invariant.py`` itself.
+        """
+        docstring = checker.__doc__ or ""
+        for path in checker.ALLOWED_DEFERRED_IMPORTS:
+            self.assertIn(path, docstring, f"{path} missing from module docstring")
+
     def test_repository_lint_wrapper_scan_is_detected(self) -> None:
         """The gate's own directory scan must be visible to the invariant.
 

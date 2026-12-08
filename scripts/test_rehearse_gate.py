@@ -148,16 +148,15 @@ def _simulate_missing_modules(*names: str) -> Iterator[None]:
 def _evicted_from_cache(*names: str) -> Iterator[None]:
     """Pop *names* out of ``sys.modules`` so the next import runs fresh.
 
-    Unlike ``_simulate_missing_modules``, an evicted name is not
-    replaced with ``None``, so it resolves normally on its next import
-    instead of raising. This is what lets a checker module's own
-    module-level import (``check_gate_invariant``'s ``import yaml``)
-    actually execute and discover a name masked elsewhere by
-    ``_simulate_missing_modules``, rather than failing on the checker
-    module's own name before its body ever runs: masking the checker
-    module itself, rather than evicting it, is indistinguishable from
-    an unrelated broken import (see
-    ``test_preflight_non_yaml_import_error_is_reraised``).
+    Unlike ``_simulate_missing_modules``, an evicted name is not replaced with
+    ``None``, so it resolves normally on its next import instead of raising.
+    This is what lets a checker module's own deferred import
+    (``check_gate_invariant``'s ``_load_config``'s ``import yaml``) actually
+    execute and discover a name masked elsewhere by
+    ``_simulate_missing_modules``, rather than failing on the checker module's
+    own name before its body ever runs: masking the checker module itself,
+    rather than evicting it, is indistinguishable from an unrelated broken
+    import (see ``test_preflight_non_yaml_import_error_is_reraised``).
     """
     saved = {name: sys.modules.pop(name, None) for name in names}
     try:

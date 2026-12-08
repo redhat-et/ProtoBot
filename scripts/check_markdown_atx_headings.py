@@ -79,13 +79,14 @@ def find_violations(text: str) -> list[tuple[int, str]]:
     Lines inside a fenced code block (CommonMark backtick or tilde
     fences, via ``fenced_code_mask``) are skipped.
 
-    The ``markdown_fence`` import is deferred to this function body
-    (rather than module scope) so ``scripts/check_gate_invariant.py``'s
-    import scan, which only inspects module-scope imports of a file
-    reached through another module's import chain, does not need to
-    resolve it when this module is loaded as ``scripts.<name>`` by a
-    sibling test file (mirrors
-    ``scripts/check_validator_spec_parity.py``'s ``_unfenced_matches``).
+    The ``markdown_fence`` import is deferred to this function body (rather
+    than module scope) because a bare import of it does not resolve when this
+    module is reached as ``scripts.<name>`` by a sibling test file; deferring
+    it lets the import resolve via the entry script's base directory instead
+    (mirrors ``scripts/check_validator_spec_parity.py``'s
+    ``_unfenced_matches``). This is not an attempt to hide the import from
+    ``scripts/check_gate_invariant.py``'s scanner, which inspects a reached
+    file's imports at every nesting depth, not only module scope.
     """
     try:
         from markdown_fence import fenced_code_mask
