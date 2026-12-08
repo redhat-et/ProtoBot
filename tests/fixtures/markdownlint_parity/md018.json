@@ -1,0 +1,13 @@
+{
+  "rule": "MD018",
+  "fixture": "md018.md",
+  "oracle": "markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)",
+  "flagged_lines": [
+    4,
+    7,
+    10,
+    13,
+    16,
+    56
+  ]
+}

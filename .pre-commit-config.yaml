@@ -324,9 +324,10 @@ repos:
         language: system
         files: \.md$
         # Match the markdownlint-cli2 ignores in .github/pre-commit-ci.yaml
-        # and .github/markdownlint-cli2.yaml so the offline gate does not
-        # fail on files CI never lints.
-        exclude: ^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/)
+        # and .github/markdownlint-cli2.yaml, plus the intentionally
+        # non-compliant parity fixture corpus, so the offline gate does
+        # not fail on files CI never lints.
+        exclude: ^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/|tests/fixtures/markdownlint_parity/)
       - id: test-markdown-atx-headings
         name: test-markdown-atx-headings
         entry: python3 scripts/test_check_markdown_atx_headings.py
@@ -515,9 +516,10 @@ repos:
         language: system
         files: \.md$
         # Match the markdownlint-cli2 ignores in .github/pre-commit-ci.yaml
-        # and .github/markdownlint-cli2.yaml so the offline gate does not
-        # fail on files CI never lints.
-        exclude: ^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/)
+        # and .github/markdownlint-cli2.yaml, plus the intentionally
+        # non-compliant parity fixture corpus, so the offline gate does
+        # not fail on files CI never lints.
+        exclude: ^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/|tests/fixtures/markdownlint_parity/)
       - id: test-check-markdown-line-length
         name: test-check-markdown-line-length
         entry: python3 scripts/test_check_markdown_line_length.py

@@ -19,7 +19,8 @@ repos:
           (?x)^(
                 .github/pull_request_template\.md |
                 .agents/skills/ |
-                validator/vendor/.*
+                validator/vendor/.* |
+                tests/fixtures/markdownlint_parity/.*
             )$
 
   - repo: https://github.com/hadolint/hadolint
@@ -174,3 +175,18 @@ repos:
         language: system
         pass_filenames: false
         files: ^ci/(aggregate|test_aggregate)\.py$
+      # Behavioral parity between the offline Markdown checks and
+      # markdownlint-cli2 (issue #884). The hook installs the same
+      # markdownlint-cli2 version frozen above, so CI is the
+      # authoritative oracle; offline runs compare against the JSON
+      # recordings under tests/fixtures/markdownlint_parity/. Needs
+      # Node.js and npm access, so it lives in this configuration
+      # under ADR-0005.
+      - id: test-markdown-gate-parity
+        name: test-markdown-gate-parity
+        entry: python3 scripts/test_markdown_gate_parity.py --online-if-ci
+        language: node
+        additional_dependencies:
+          - markdownlint-cli2@0.24.2
+        pass_filenames: false
+        files: ^(scripts/(check_markdown_line_length|check_markdown_atx_headings|test_markdown_gate_parity|markdown_fence|markdown_scan|frontmatter)\.py|tests/fixtures/markdownlint_parity/.+)$
