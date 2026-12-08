@@ -1,0 +1,7 @@
+---
+name: github-issue-labels
+kind: github-api
+description: >-
+  The GitHub issue and label surface the coordinator mutates for managed
+  implementation issues: the assignment-active, ready-to-code,
+  needs-replan, superseded, and queued coordination labels.

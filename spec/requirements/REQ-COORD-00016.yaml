@@ -9,6 +9,8 @@ text: >-
   current evidence, queued-only rewrites, and dispatch preconditions
   deterministically before applying the plan.
 applies_to:
+  interfaces:
+    - github-issue-labels
   scopes:
     - coordinator
 relationships: []

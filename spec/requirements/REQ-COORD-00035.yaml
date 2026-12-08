@@ -6,6 +6,8 @@ text: >-
   recovery cannot replace with arbitrary entries or roles, mint or receive no
   App token, and receive no token through outputs or artifacts.
 applies_to:
+  interfaces:
+    - fullsend-dispatch
   scopes:
     - coordinator
 relationships: []

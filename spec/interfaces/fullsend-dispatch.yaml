@@ -1,0 +1,7 @@
+---
+name: fullsend-dispatch
+kind: workflow-dispatch
+description: >-
+  The pinned Fullsend reusable-dispatch workflow the coordinator caller
+  invokes: the one fixed custom-poller matrix entry it constructs and
+  the workflow inputs that entry carries.
