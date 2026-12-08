@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -115,6 +116,56 @@ class TemporaryDirectoryTestCase(unittest.TestCase):
 def _remove_tree(path: Path) -> None:
     """Remove *path* and its contents; a missing path is already clean."""
     shutil.rmtree(path, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def _simulate_missing_modules(*names: str) -> Iterator[None]:
+    """Mask *names* out of ``sys.modules`` for the body of the block.
+
+    Setting an entry to ``None`` makes the next ``import`` of that name
+    raise ``ImportError`` instead of resolving it from ``sys.modules``,
+    which is how the preflight tests simulate an ambient environment
+    without PyYAML. An entry that had no prior value is popped, rather
+    than restored to ``None``, so a module that was never imported
+    before the test can resolve fresh afterward. Restoration happens in
+    a ``finally`` block so a failed assertion inside the ``with`` still
+    leaves ``sys.modules`` as it found it.
+    """
+    saved = {name: sys.modules.get(name) for name in names}
+    try:
+        for name in names:
+            sys.modules[name] = None  # type: ignore[assignment]
+        yield
+    finally:
+        for name, original in saved.items():
+            if original is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = original
+
+
+@contextlib.contextmanager
+def _evicted_from_cache(*names: str) -> Iterator[None]:
+    """Pop *names* out of ``sys.modules`` so the next import runs fresh.
+
+    Unlike ``_simulate_missing_modules``, an evicted name is not
+    replaced with ``None``, so it resolves normally on its next import
+    instead of raising. This is what lets a checker module's own
+    module-level import (``check_gate_invariant``'s ``import yaml``)
+    actually execute and discover a name masked elsewhere by
+    ``_simulate_missing_modules``, rather than failing on the checker
+    module's own name before its body ever runs: masking the checker
+    module itself, rather than evicting it, is indistinguishable from
+    an unrelated broken import (see
+    ``test_preflight_non_yaml_import_error_is_reraised``).
+    """
+    saved = {name: sys.modules.pop(name, None) for name in names}
+    try:
+        yield
+    finally:
+        for name, original in saved.items():
+            if original is not None:
+                sys.modules[name] = original
 
 
 class SanitizerTests(unittest.TestCase):
@@ -1797,32 +1848,34 @@ class GateInvariantPreflightTests(TemporaryDirectoryTestCase):
         self.assertIn("ERROR:", stderr.getvalue())
 
     def test_preflight_fails_gracefully_when_pyyaml_is_missing(self) -> None:
-        saved_modules = {
-            k: sys.modules.get(k)
-            for k in ("yaml", "scripts.check_gate_invariant", "check_gate_invariant")
-        }
         stderr = io.StringIO()
-        try:
-            sys.modules["yaml"] = None
-            sys.modules.pop("scripts.check_gate_invariant", None)
-            sys.modules.pop("check_gate_invariant", None)
-            with (
-                contextlib.redirect_stderr(stderr),
-                contextlib.redirect_stdout(io.StringIO()),
-            ):
-                exit_code = rehearsal.check_gate_invariant_preflight()
-        finally:
-            for k, v in saved_modules.items():
-                if v is None:
-                    sys.modules.pop(k, None)
-                else:
-                    sys.modules[k] = v
-        self.assertEqual(1, exit_code)
+        with (
+            _evicted_from_cache("scripts.check_gate_invariant", "check_gate_invariant"),
+            _simulate_missing_modules("yaml"),
+            contextlib.redirect_stderr(stderr),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            exit_code = rehearsal.check_gate_invariant_preflight()
+        self.assertEqual(2, exit_code)
         self.assertIn(
             "ERROR: PyYAML is required to run the gate invariant preflight",
             stderr.getvalue(),
         )
         self.assertIn("--no-invariant", stderr.getvalue())
+
+    def test_preflight_non_yaml_import_error_is_reraised(self) -> None:
+        # Masking the checker module (not ``yaml``) simulates a broken
+        # import inside ``check_gate_invariant`` or one of its
+        # dependencies. The preflight must not misreport this as a
+        # missing PyYAML (Item 2).
+        with (
+            _simulate_missing_modules(
+                "scripts.check_gate_invariant", "check_gate_invariant"
+            ),
+            self.assertRaises(ImportError) as raised,
+        ):
+            rehearsal.check_gate_invariant_preflight()
+        self.assertNotEqual("yaml", getattr(raised.exception, "name", None))
 
 
 class RehearsePreflightTests(TemporaryDirectoryTestCase):
@@ -1881,35 +1934,25 @@ class RehearsePreflightTests(TemporaryDirectoryTestCase):
         rehearse.assert_called_once()
 
     def test_preflight_missing_pyyaml_halts_main_before_temporary_copy(self) -> None:
-        saved_modules = {
-            k: sys.modules.get(k)
-            for k in ("yaml", "scripts.check_gate_invariant", "check_gate_invariant")
-        }
         stdout = io.StringIO()
         stderr = io.StringIO()
-        try:
-            sys.modules["yaml"] = None
-            sys.modules.pop("scripts.check_gate_invariant", None)
-            sys.modules.pop("check_gate_invariant", None)
-            with (
-                mock.patch.object(rehearsal.tempfile, "mkdtemp") as mkdtemp,
-                contextlib.redirect_stdout(stdout),
-                contextlib.redirect_stderr(stderr),
-            ):
-                exit_code = rehearsal.main([])
-        finally:
-            for k, v in saved_modules.items():
-                if v is None:
-                    sys.modules.pop(k, None)
-                else:
-                    sys.modules[k] = v
-        self.assertEqual(1, exit_code)
+        with (
+            _evicted_from_cache("scripts.check_gate_invariant", "check_gate_invariant"),
+            _simulate_missing_modules("yaml"),
+            mock.patch.object(rehearsal.tempfile, "mkdtemp") as mkdtemp,
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            exit_code = rehearsal.main([])
+        # A missing PyYAML is a prerequisite error (2), not a gate
+        # invariant failure (1): it must not be reported as one.
+        self.assertEqual(2, exit_code)
         mkdtemp.assert_not_called()
         self.assertIn(
             "ERROR: PyYAML is required to run the gate invariant preflight",
             stderr.getvalue(),
         )
-        self.assertIn("gate invariant check failed", stderr.getvalue())
+        self.assertNotIn("gate invariant check failed", stderr.getvalue())
         self.assertIn("::error::", stdout.getvalue())
 
 

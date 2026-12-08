@@ -1627,32 +1627,48 @@ def check_gate_invariant_preflight(config_path: Path | None = None) -> int:
     different gate configuration; the tests use it to run the check
     against a synthetic violating configuration. If PyYAML is missing
     from the ambient environment, an ``ERROR:`` message is printed to
-    stderr and 1 is returned without raising an unhandled exception.
+    stderr and 2 is returned without raising an unhandled exception;
+    2 matches the configuration-error exit code the rest of this module
+    uses, since a missing prerequisite is not a gate invariant failure
+    (1).
     """
     # Branch on ``__package__`` rather than catch package fallback so
     # that an ambient ``ImportError`` inside ``check_gate_invariant`` is
     # not re-reported as "No module named check_gate_invariant". Catch
     # ``ImportError`` here so callers get a clean diagnostic when PyYAML
-    # is missing instead of an unhandled traceback.
+    # is missing instead of an unhandled traceback. Narrow the catch to
+    # the PyYAML import itself (``error.name == "yaml"``) so an
+    # unrelated broken import inside ``check_gate_invariant`` or one of
+    # its dependencies is not misreported as a missing PyYAML.
     try:
         if __package__:
             from scripts.check_gate_invariant import main as check_gate_invariant_main
         else:  # run directly as ``scripts/rehearse_gate.py``
             from check_gate_invariant import main as check_gate_invariant_main
-    except ImportError:
-        print(
-            "ERROR: PyYAML is required to run the gate invariant preflight; "
-            "install it or pass --no-invariant",
-            file=sys.stderr,
-        )
-        return 1
+    except ImportError as error:
+        if getattr(error, "name", None) == "yaml":
+            print(
+                "ERROR: PyYAML is required to run the gate invariant preflight; "
+                "install it or pass --no-invariant",
+                file=sys.stderr,
+            )
+            return 2
+        raise
     if config_path is None:
         return check_gate_invariant_main([])
     return check_gate_invariant_main(["--config", str(config_path)])
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Rehearse the gate and return the process exit code."""
+    """Rehearse the gate and return the process exit code.
+
+    Returns 0 on a passing rehearsal, 1 when the gate invariant
+    preflight finds a violation or the rehearsal itself fails, and 2
+    for a configuration or invocation error, including a missing
+    ``check_gate_invariant_preflight`` prerequisite (e.g. PyYAML absent
+    from the ambient ``python3``) so that case is distinguishable from
+    a genuine gate invariant failure.
+    """
     args = _parse_args(argv)
     try:
         _validate_arguments(args)
@@ -1663,6 +1679,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.no_invariant:
         invariant_exit_code = check_gate_invariant_preflight()
+        if invariant_exit_code == 2:
+            error_annotation("gate invariant preflight prerequisite missing")
+            return 2
         if invariant_exit_code != 0:
             error_annotation("gate invariant check failed; see the diagnostics above")
             print(
