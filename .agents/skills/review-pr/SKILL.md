@@ -18,16 +18,15 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
   base branch, and the merge base. Every line number in the review refers to
   the head SHA.
 - Check CI status on the PR head with `gh pr checks`. A successful
-  `V2 specification validator` check associated with that head is
-  corroborating freshness evidence, not a substitute for the local check. If
-  the check is pending or missing, wait for it or rerun it; do not report an
-  author-actionable finding solely for that state. A completed failure
-  belongs in the review verdict, with the local check used to identify the
-  actual diagnostic.
+  `V2 specification validator` check is corroborating freshness evidence,
+  not a substitute for the local check. If the check is pending or missing,
+  wait for it or rerun it; do not report an author-actionable finding
+  solely for that state. A completed failure belongs in the review
+  verdict, with the local check used to identify the actual diagnostic.
 - Before detailed specification analysis, refresh the recorded PR base and run
   the validator on a clean checkout or a fresh worktree of the recorded PR
-  head, with no uncommitted changes, so the result describes the recorded PR
-  head ([#547](https://github.com/redhat-et/ProtoBot/issues/547)). Run
+  head, with no uncommitted changes
+  ([#547](https://github.com/redhat-et/ProtoBot/issues/547)). Run
   `git fetch <remote> <base-branch>` first, because `gh pr view` does not
   update local refs, then run
   `PROTOBOT_VALIDATOR_BASE="$(git merge-base FETCH_HEAD HEAD)" python3 scripts/check_spec_validator.py`.
@@ -37,7 +36,9 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
   freshness pass.
 - For a diff touching `docs/decisions/`, run
   `python3 scripts/check_adr_amendments.py <path-to-adr>` against the
-  merge base (see adr-supersession); a non-zero exit blocks, not advises.
+  local merge base, per the
+  [supersession skill](../adr-supersession/SKILL.md); a non-zero exit
+  is a blocking finding, never advisory.
 - Read the full diff. Then read every file the diff cites or depends on. For
   design documents, read the sibling documents end to end. Contradictions
   live in the parts that nobody cites.

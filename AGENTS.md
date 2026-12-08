@@ -51,34 +51,33 @@
 
 ## Context budget and prompt efficiency
 
-The `agents-md` warn limit in `.skillsaw.yaml` triggers
+The `.skillsaw.yaml` `agents-md` warn limit triggers
 `context-budget`;
 [scripts/check_baseline_ratchet.py](scripts/check_baseline_ratchet.py)
 rejects ceiling increases.
 
 1. **Respect the prompt context budget.** Never raise or delete a
-   `.skillsaw-baseline.json` ceiling row; after a genuine shrink, lower
+   `.skillsaw-baseline.json` ceiling row; after shrinking, lower
    the `agents-md` warn limit and run `skillsaw baseline`.
-2. **Consolidate or extract when adding prose.** Offset new rules by
-   consolidating prose or moving detail into an on-demand `.agents/skills/`
-   skill.
+2. **Consolidate or extract when adding prose.** Offset additions by
+   consolidating prose or moving detail into an on-demand
+   `.agents/skills/` skill.
 3. **Review agents must recognize budget consolidation.** Treat
    consolidation offsetting an `AGENTS.md` addition as budget compliance,
-   not scope creep, if it omits no governance requirement, defined
-   keyword, or diagnostic name and introduces no undeclared alias or
-   terminology drift. Consolidation exempts no entry from
-   sibling-entry or intra-entry terminology rules.
+   not scope creep, if omitting no governance requirement, defined
+   keyword, or diagnostic name and introducing no undeclared alias or
+   terminology drift. No entry is exempt from sibling-entry or
+   intra-entry terminology rules.
 
 ## Rules for creating or modifying sibling entries
 
 A governed scope's list or collection defines the sibling set.
 A **module README** is a directory's top-level `README.md` with `go.mod`.
 
-When creating or modifying a numbered `AGENTS.md` rule, `docs/`
-specification document, `.agents/skills/` file, module README, or
-future governed-scope entry, these rules apply.
-Review agents enforce them reflexively on `AGENTS.md` PRs creating,
-modifying, or consolidating entries.
+When creating, modifying, or consolidating a numbered `AGENTS.md`
+rule, `docs/` specification document, `.agents/skills/` file, module
+README, or future governed-scope entry, these rules apply; review
+agents enforce them reflexively.
 
 1. **Read all sibling entries first.** Read every sibling entry
    before drafting or revising one.
@@ -113,8 +112,9 @@ defines membership. See the
 for the document listing, the cross-document coverage and
 deployment/security/persistent-state verification rules, the ADR
 immutability rule and its accepted-to-superseded status transition,
-the accepted-risk/verification-table governance rule, and
-adr-supersession's pre-PR `check_adr_amendments.py` check.
+the accepted-risk and verification-table governance rule, and
+the [adr-supersession skill](.agents/skills/adr-supersession/SKILL.md)'s
+pre-PR `check_adr_amendments.py` check.
 
 [agent-harness-doc]: docs/architecture/agent-harness/
 [ears-and-review-doc]: .agents/skills/eliciting-requirements/references/ears-and-review.md
