@@ -468,6 +468,79 @@ class HistoricalMutationTests(unittest.TestCase):
         ]
         self.assertEqual([], checker.historical_mutations(old, new))
 
+    def test_token_identical_rewrap_of_multiline_blockquote_is_permitted(self) -> None:
+        """Rewrapping prose within a multi-line blockquote is permitted.
+
+        When a multi-line blockquote repeating the '>' marker on every
+        line is rewrapped without altering any word, code identifier,
+        or marker depth, the rewrap is permitted.
+        """
+        old = [
+            "> This is a long quote that spans across multiple lines and",
+            "> needs reformatting to satisfy line length constraints.",
+        ]
+        new = [
+            "> This is a long quote that spans",
+            "> across multiple lines and needs",
+            "> reformatting to satisfy line length",
+            "> constraints.",
+        ]
+        self.assertEqual([], checker.historical_mutations(old, new))
+
+    def test_token_identical_rewrap_merging_blockquote_with_body_fails(self) -> None:
+        """Merging a blockquote line with body text still reports a mutation.
+
+        Blockquote boundaries cannot be crossed; merging a blockquote
+        line with following unquoted body text even with identical tokens
+        is not a permitted rewrap.
+        """
+        old = [
+            "> Blockquote line.",
+            "Body text line.",
+        ]
+        new = [
+            "> Blockquote line. Body text line.",
+        ]
+        mutations = checker.historical_mutations(old, new)
+        self.assertTrue(mutations)
+
+    def test_token_identical_rewrap_changing_blockquote_depth_fails(self) -> None:
+        """Changing blockquote nesting depth still reports a mutation.
+
+        Altering the leading blockquote depth (for example from '>' to
+        '>>') changes Markdown block structure and is not a permitted rewrap.
+        """
+        old = [
+            "> First quote line.",
+            "> Second quote line.",
+        ]
+        new = [
+            ">> First quote line.",
+            ">> Second quote line.",
+        ]
+        mutations = checker.historical_mutations(old, new)
+        self.assertTrue(mutations)
+
+    def test_token_identical_rewrap_merging_blockquote_paragraphs_across_empty_quote_fails(
+        self,
+    ) -> None:
+        """Merging blockquote paragraphs across an empty quote line fails.
+
+        An empty blockquote line ('>') acts as a paragraph break within a
+        blockquote; merging across it alters block structure and is not a
+        permitted rewrap.
+        """
+        old = [
+            "> First paragraph.",
+            ">",
+            "> Second paragraph.",
+        ]
+        new = [
+            "> First paragraph. Second paragraph.",
+        ]
+        mutations = checker.historical_mutations(old, new)
+        self.assertTrue(mutations)
+
     def test_inline_pre_code_span_does_not_mask_subsequent_lines(self) -> None:
         """An inline code span containing `<pre>` does not mask later lines."""
         old = ["alpha", "bravo", "Use `<pre>` for code."]

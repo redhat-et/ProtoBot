@@ -214,6 +214,7 @@ _ATX_HEADING = re.compile(r"^[ \t]*#{1,6}(?:[ \t]+|$)")
 _TOP_LEVEL_RISK_BULLET = re.compile(r"^- \*\*")
 _LIST_ITEM_LINE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]+|$)")
 _BLOCKQUOTE_LINE = re.compile(r"^[ \t]*>")
+_BLOCKQUOTE_PREFIX = re.compile(r"^[ \t]*(?:>[ \t]*)+")
 
 # A reported mutation: baseline line number, HEAD line range start and
 # end (1-based; equal for a single line), and the baseline line text.
@@ -598,6 +599,22 @@ def _is_whitespace_only_rewrap(old_block: str, new_block: str) -> bool:
     return bool(old_normalized) and old_normalized == new_normalized
 
 
+def _line_blockquote_depth(line: str) -> int:
+    """Return the number of leading '>' blockquote markers on *line*."""
+    m = _BLOCKQUOTE_PREFIX.match(line)
+    if m is not None:
+        return m.group(0).count(">")
+    return 0
+
+
+def _strip_blockquote_prefix(line: str) -> str:
+    """Return *line* with leading blockquote markers and spaces removed."""
+    m = _BLOCKQUOTE_PREFIX.match(line)
+    if m is not None:
+        return line[m.end() :]
+    return line
+
+
 def _is_status_or_amendment_line(line: str) -> bool:
     """Return True when *line* is a status field or dated amendment marker.
 
@@ -632,13 +649,14 @@ def _is_token_identical_rewrap(
        strictly validated against in-place modification.
     3. Markdown block structure is strictly preserved: neither range
        contains blank lines (paragraph breaks) or ATX headings, neither
-       range contains more than one list item or blockquote start, and
-       the list item and blockquote start status matches between
-       baseline and HEAD line ranges.
+       range contains more than one list item start, neither range
+       mixes blockquoted lines with non-blockquoted lines, and per-line
+       blockquote marker depth is identical across both ranges.
     4. The whitespace-split tokens of the baseline range, joined, equal
        the whitespace-split tokens of the HEAD range, joined -- the
        same words, code identifiers, and punctuation, in the same
-       order, only rewrapped across different line breaks.
+       order, only rewrapped across different line breaks (with
+       uniform leading blockquote markers stripped before comparison).
 
     Any structural merge, block boundary crossing, token addition,
     deletion, or modification fails this check and falls through to the
@@ -656,16 +674,38 @@ def _is_token_identical_rewrap(
         return False
     if any(not new_lines[idx].strip() for idx in range(j1, j2)):
         return False
+    if any(
+        not _strip_blockquote_prefix(old_lines[idx]).strip() for idx in range(i1, i2)
+    ):
+        return False
+    if any(
+        not _strip_blockquote_prefix(new_lines[idx]).strip() for idx in range(j1, j2)
+    ):
+        return False
     if any(_ATX_HEADING.match(old_lines[idx]) for idx in range(i1, i2)):
         return False
     if any(_ATX_HEADING.match(new_lines[idx]) for idx in range(j1, j2)):
         return False
 
+    old_depths = [_line_blockquote_depth(old_lines[idx]) for idx in range(i1, i2)]
+    new_depths = [_line_blockquote_depth(new_lines[idx]) for idx in range(j1, j2)]
+    old_depth_set = set(old_depths)
+    new_depth_set = set(new_depths)
+    if len(old_depth_set) != 1 or len(new_depth_set) != 1:
+        return False
+    if old_depth_set != new_depth_set:
+        return False
+    bq_depth = old_depths[0]
+
     old_list_starts = [
-        idx for idx in range(i1, i2) if _LIST_ITEM_LINE.match(old_lines[idx])
+        idx
+        for idx in range(i1, i2)
+        if _LIST_ITEM_LINE.match(_strip_blockquote_prefix(old_lines[idx]))
     ]
     new_list_starts = [
-        idx for idx in range(j1, j2) if _LIST_ITEM_LINE.match(new_lines[idx])
+        idx
+        for idx in range(j1, j2)
+        if _LIST_ITEM_LINE.match(_strip_blockquote_prefix(new_lines[idx]))
     ]
     if len(old_list_starts) != len(new_list_starts):
         return False
@@ -674,21 +714,19 @@ def _is_token_identical_rewrap(
     if any(idx > j1 for idx in new_list_starts):
         return False
 
-    old_bq_starts = [
-        idx for idx in range(i1, i2) if _BLOCKQUOTE_LINE.match(old_lines[idx])
-    ]
-    new_bq_starts = [
-        idx for idx in range(j1, j2) if _BLOCKQUOTE_LINE.match(new_lines[idx])
-    ]
-    if len(old_bq_starts) != len(new_bq_starts):
-        return False
-    if any(idx > i1 for idx in old_bq_starts):
-        return False
-    if any(idx > j1 for idx in new_bq_starts):
-        return False
+    if bq_depth > 0:
+        old_text = " ".join(
+            _strip_blockquote_prefix(old_lines[idx]) for idx in range(i1, i2)
+        )
+        new_text = " ".join(
+            _strip_blockquote_prefix(new_lines[idx]) for idx in range(j1, j2)
+        )
+    else:
+        old_text = " ".join(old_lines[i1:i2])
+        new_text = " ".join(new_lines[j1:j2])
 
-    old_tokens = " ".join(old_lines[i1:i2]).split()
-    new_tokens = " ".join(new_lines[j1:j2]).split()
+    old_tokens = old_text.split()
+    new_tokens = new_text.split()
     return bool(old_tokens) and old_tokens == new_tokens
 
 
