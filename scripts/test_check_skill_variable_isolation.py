@@ -157,6 +157,40 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         )
         self.assertEqual([], checker.check_skill_markdown(content))
 
+    def test_quoted_prose_containing_separator_does_not_mask_leak(self) -> None:
+        # Quoted strings containing ')' or ';' (e.g. echo or printf prose)
+        # must not be treated as real definitions that could mask a later
+        # genuine leak of the same variable name across blocks.
+        content = (
+            "```bash\n"
+            "LEAKED_VAR=initial_value\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            'echo "(see docs) LEAKED_VAR=example is just an illustration"\n'
+            "printf '(note) ; LEAKED_VAR=example\\n'\n"
+            'echo "$LEAKED_VAR"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("LEAKED_VAR", violations[0])
+
+    def test_quoted_prose_containing_separator_not_treated_as_definition(self) -> None:
+        # Incidental prose inside quotes shaped like `) VAR=value` or
+        # `; VAR=value` is not treated as a variable definition, so a later
+        # reference is treated as an externally supplied variable, not a leak.
+        content = (
+            "```bash\n"
+            'echo "(see docs) PR_NUMBER=123 is just an example"\n'
+            "```\n"
+            "\n"
+            "```bash\n"
+            'echo "$PR_NUMBER"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
     def test_name_collision_across_blocks_is_flagged(self) -> None:
         # A later block's "${VAR:-}" default-empty guard still counts as a
         # reference, even though it never crashes on an unset variable.
@@ -397,6 +431,31 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
         self.assertIn("widget-triage/SKILL.md", stderr.getvalue())
         self.assertIn("FULLSEND_GOOS", stderr.getvalue())
         self.assertIn("FULLSEND_GOARCH", stderr.getvalue())
+
+    def test_quoted_prose_fixture_flags_unrepaired_leak(self) -> None:
+        self._write_skill(
+            "widget-triage",
+            (
+                "# Widget Triage\n"
+                "\n"
+                "```bash\n"
+                "LEAKED_VAR=initial_value\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                'echo "(see docs) LEAKED_VAR=example"\n'
+                'echo "$LEAKED_VAR"\n'
+                "```\n"
+            ),
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = checker.check(None)
+        self.assertEqual(1, exit_code)
+        self.assertIn("widget-triage/SKILL.md", stderr.getvalue())
+        self.assertIn("LEAKED_VAR", stderr.getvalue())
 
     def test_nested_reference_file_is_checked(self) -> None:
         self._write_skill(

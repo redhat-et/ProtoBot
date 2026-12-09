@@ -147,6 +147,22 @@ _ASSIGNMENT_RE = re.compile(
     re.MULTILINE,
 )
 
+# Single-quoted strings ('...') and double-quoted strings ("..."), including
+# escape sequences inside double quotes (\", \\). Used to mask quoted string
+# contents before scanning for assignments so prose or command arguments
+# containing ';' or ')' (e.g. `echo "(see docs) PR_NUMBER=123"`) are not
+# mistaken for command separators or case-arm patterns.
+_QUOTED_STR_RE = re.compile(
+    r"(?:'[^']*'|\"(?:[^\"\\]|\\.)*\")",
+    re.DOTALL,
+)
+
+
+def _mask_quoted_strings(text: str) -> str:
+    """Mask contents of single- and double-quoted strings in *text*."""
+    return _QUOTED_STR_RE.sub('""', text)
+
+
 # A `for VAR in ...` loop header binds VAR for the rest of the block.
 _FOR_LOOP_RE = re.compile(r"^\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b", re.MULTILINE)
 
@@ -168,9 +184,10 @@ _SOURCE_RE = re.compile(r"^\s*(?:source|\.)\s+\S", re.MULTILINE)
 
 def _local_definitions(block_text: str) -> set[str]:
     """Return variable names *block_text* defines (assignments, loops, reads)."""
-    names = {match.group(1) for match in _ASSIGNMENT_RE.finditer(block_text)}
-    names.update(match.group(1) for match in _FOR_LOOP_RE.finditer(block_text))
-    for match in _READ_RE.finditer(block_text):
+    masked = _mask_quoted_strings(block_text)
+    names = {match.group(1) for match in _ASSIGNMENT_RE.finditer(masked)}
+    names.update(match.group(1) for match in _FOR_LOOP_RE.finditer(masked))
+    for match in _READ_RE.finditer(masked):
         for token in match.group(1).split():
             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token):
                 names.add(token)
