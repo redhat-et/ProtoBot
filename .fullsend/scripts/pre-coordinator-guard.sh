@@ -41,9 +41,8 @@
 # FULLSEND_COORDINATOR_STATUS_ISSUE (when the runner has it) or when it carries
 # the coordinator-status label. The guard fails closed: a label lookup that
 # still fails after bounded retries, a labels read whose returned names do not
-# account for the issue's reported label count (empty or partial, code harness
-# only), or a CLI without the pre-script output protocol when the guard must
-# skip, stops the run.
+# match the issue's own label list (code harness only), or a CLI without the
+# pre-script output protocol when the guard must skip, stops the run.
 # LABEL_LOOKUP_DELAY (seconds, default 2) sets the pause between retries;
 # it applies to all API reads.
 #
@@ -61,10 +60,36 @@ STATUS_LABEL="coordinator-status"
 GH_API_ATTEMPTS=3
 MANAGED_LABELS=(queued ready-to-code needs-replan superseded assignment-active)
 
+# Sanitize untrusted text before it reaches the log: an attacker-controlled
+# value (branch, label, URL) must not forge a workflow command. Fold CR/LF
+# to spaces, strip ANSI OSC/CSI sequences and control bytes (NUL-BS, VT-US,
+# DEL; HT stays), escape '%' to '%25' FIRST and then '::' to '%3A%3A', and
+# cap the result at max_len bytes.
+sanitize_log_text() {
+  local text="${1-}" max_len="${2:-512}"
+  local esc bel
+  esc=$'\x1b'
+  bel=$'\a'
+  text="${text//$'\r'/ }"
+  text="${text//$'\n'/ }"
+  # OSC sequences (ESC ] ... BEL or ST) and CSI sequences (ESC [ params
+  # intermediates final-byte) are dropped whole; a lone ESC is caught by the
+  # control-byte strip below.
+  # LC_ALL=C keeps the bracket ranges byte-based; in a UTF-8 locale the
+  # collation order makes [@-~] fail to match printable ASCII.
+  text="$(printf '%s' "${text}" | LC_ALL=C sed \
+    -e "s/${esc}][^${bel}${esc}]*${bel}//g" \
+    -e "s/${esc}][^${esc}]*${esc}\\\\//g" \
+    -e "s/${esc}\\[[0-9:;<=>?]*[ -/]*[@-~]//g")"
+  text="$(printf '%s' "${text}" | LC_ALL=C tr -d '\000-\010\013-\037\177')"
+  text="${text//%/%25}"
+  text="${text//::/%3A%3A}"
+  printf '%s' "${text:0:${max_len}}"
+}
+
 log_error() {
-  local message="$*"
-  message="${message//$'\r'/ }"
-  message="${message//$'\n'/ }"
+  local message
+  message="$(sanitize_log_text "$*")"
   if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
     echo "::error::${message}" >&2
   else
@@ -159,36 +184,30 @@ trap cleanup EXIT
 if [ "${COORDINATOR_GUARD_UPSTREAM}" = "code" ]; then
   managed=0
   for label in "${MANAGED_LABELS[@]}"; do
-    if grep -qxF "${label}" <<<"${labels}"; then
+    if grep -qixF "${label}" <<<"${labels}"; then
       managed=1
       break
     fi
   done
-  # The labels read must account for every label the issue reports, so a
-  # partial read (one that omits every managed label, or omits
-  # needs-replan/superseded) cannot silently disable or weaken the gate.
-  labels_returned=0
-  if [ -n "${labels}" ]; then
-    labels_returned="$(printf '%s\n' "${labels}" | grep -c . || true)"
-  fi
-  label_count="$(gh_api_retry "the label count of issue ${number}" \
-    "repos/${repo}/issues/${number}" --jq '.labels | length')"
-  if ! [[ "${label_count}" =~ ^[0-9]+$ ]]; then
-    log_error "Could not read the label count of issue ${number}; refusing to run"
-    exit 1
-  fi
-  if [ "${label_count}" != "${labels_returned}" ]; then
-    log_error "The labels read for issue ${number} returned ${labels_returned} label(s) but the issue reports ${label_count} label(s); refusing to run"
+  # The labels read must match the issue's own label list (a second,
+  # independent read of the same issue endpoint), so a partial read (one
+  # that omits every managed label, or omits needs-replan/superseded)
+  # cannot silently disable or weaken the gate. The comparison is exact;
+  # GitHub returns canonical label names. Both empty means unmanaged.
+  authoritative_labels="$(gh_api_retry "the labels of issue ${number}" \
+    "repos/${repo}/issues/${number}" --jq '.labels[].name')"
+  if [ "$(printf '%s\n' "${labels}" | LC_ALL=C sort)" != "$(printf '%s\n' "${authoritative_labels}" | LC_ALL=C sort)" ]; then
+    log_error "The labels read for issue ${number} does not match the issue's own label list; refusing to run"
     exit 1
   fi
   # An unmanaged issue falls through to the upstream script unchanged.
   if [ "${managed}" -eq 1 ]; then
-    if ! grep -qxF "assignment-active" <<<"${labels}"; then
+    if ! grep -qixF "assignment-active" <<<"${labels}"; then
       log_error "Issue ${number} is managed but lacks the assignment-active label; refusing to dispatch"
       exit 1
     fi
     for label in needs-replan superseded; do
-      if grep -qxF "${label}" <<<"${labels}"; then
+      if grep -qixF "${label}" <<<"${labels}"; then
         log_error "Issue ${number} carries ${label}; refusing to dispatch"
         exit 1
       fi
