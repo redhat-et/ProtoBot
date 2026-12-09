@@ -1458,6 +1458,241 @@ class LocalFileReferenceIntegrityTests(unittest.TestCase):
         self.assertIn("policies/missing.yaml", diagnostics[0])
 
 
+class StandaloneHostFilesIntegrityTests(unittest.TestCase):
+    """Tests for standalone harness host_files validation (issue #961)."""
+
+    def setUp(self) -> None:
+        """Create an isolated .fullsend/ directory for each test."""
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name)
+        self.harness_dir = self.root / ".fullsend" / "harness"
+        self.harness_dir.mkdir(parents=True)
+
+    def write_harness(
+        self, content: str, filename: str = "protobot-coordinator.yaml"
+    ) -> Path:
+        """Write one harness entry and return its path."""
+        target_path = self.harness_dir / filename
+        target_path.write_text(content, encoding="utf-8")
+        return target_path
+
+    def write_local_file(self, relative_path: str) -> Path:
+        """Create one file relative to .fullsend/ and return its path."""
+        target_path = self.harness_dir.parent / relative_path
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text("", encoding="utf-8")
+        return target_path
+
+    def test_missing_host_file_is_rejected(self) -> None:
+        """Reject a standalone harness naming a non-optional host_files src that is absent."""
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "host_files:\n"
+            "  - src: env/missing.env\n"
+            "    dest: /sandbox/workspace/.env.d/missing.env\n"
+        )
+
+        diagnostics = checker.check_standalone_host_files(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("host_files[0].src", diagnostics[0])
+        self.assertIn("references a file that does not exist", diagnostics[0])
+        self.assertIn("env/missing.env", diagnostics[0])
+
+    def test_existing_host_file_passes(self) -> None:
+        """Accept a standalone harness naming a host_files src that exists."""
+        self.write_local_file("env/gcp-vertex.env")
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "host_files:\n"
+            "  - src: env/gcp-vertex.env\n"
+            "    dest: /sandbox/workspace/.env.d/gcp-vertex.env\n"
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_standalone_host_files(path, harness_root=self.harness_dir),
+        )
+
+    def test_optional_missing_host_file_is_skipped(self) -> None:
+        """Skip missing host_files entries that declare optional: true."""
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "host_files:\n"
+            "  - src: env/optional.env\n"
+            "    dest: /sandbox/workspace/.env.d/optional.env\n"
+            "    optional: true\n"
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_standalone_host_files(path, harness_root=self.harness_dir),
+        )
+
+    def test_var_expansion_host_file_is_skipped(self) -> None:
+        """Skip host_files entries that use ${VAR} runner expansion."""
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "host_files:\n"
+            "  - src: ${GOOGLE_APPLICATION_CREDENTIALS}\n"
+            "    dest: /tmp/.gcp-credentials.json\n"
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_standalone_host_files(path, harness_root=self.harness_dir),
+        )
+
+    def test_harness_with_base_is_skipped(self) -> None:
+        """Harnesses declaring a top-level base compose host_files from upstream and are skipped."""
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/harness/retro.yaml#sha256=3e384fb6fbf87663e673472bad43486082b6ff1e7379904e1e9229deb5a2aa5e"\n'
+            "host_files:\n"
+            "  - src: env/missing.env\n"
+            "    dest: /sandbox/workspace/.env.d/missing.env\n",
+            filename="retro.yaml",
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_standalone_host_files(path, harness_root=self.harness_dir),
+        )
+
+    def test_absolute_host_file_path_is_rejected(self) -> None:
+        """Reject host_files src referencing an absolute path outside .fullsend."""
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "host_files:\n"
+            "  - src: /etc/shadow\n"
+            "    dest: /sandbox/workspace/.env.d/shadow\n"
+        )
+
+        diagnostics = checker.check_standalone_host_files(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("host_files[0].src", diagnostics[0])
+        self.assertIn("references a path outside", diagnostics[0])
+
+    def test_traversal_host_file_path_is_rejected(self) -> None:
+        """Reject host_files src escaping .fullsend via parent directory traversal."""
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "host_files:\n"
+            "  - src: ../../escaped.env\n"
+            "    dest: /sandbox/workspace/.env.d/escaped.env\n"
+        )
+
+        diagnostics = checker.check_standalone_host_files(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("host_files[0].src", diagnostics[0])
+        self.assertIn("references a path outside", diagnostics[0])
+
+    def test_malformed_host_files_diagnostics(self) -> None:
+        """Report diagnostics when host_files or its entries are malformed."""
+        not_a_list = self.write_harness(
+            "role: retro\nhost_files: 'not-a-list'\n", filename="bad1.yaml"
+        )
+        self.assertTrue(
+            any(
+                "host_files must be a list" in d
+                for d in checker.check_standalone_host_files(
+                    not_a_list, harness_root=self.harness_dir
+                )
+            )
+        )
+
+        not_a_mapping = self.write_harness(
+            "role: retro\nhost_files:\n  - 'not-a-mapping'\n", filename="bad2.yaml"
+        )
+        self.assertTrue(
+            any(
+                "host_files[0] must be a mapping" in d
+                for d in checker.check_standalone_host_files(
+                    not_a_mapping, harness_root=self.harness_dir
+                )
+            )
+        )
+
+        missing_src = self.write_harness(
+            "role: retro\nhost_files:\n  - dest: /tmp/foo\n", filename="bad3.yaml"
+        )
+        self.assertTrue(
+            any(
+                "host_files[0] missing required src" in d
+                for d in checker.check_standalone_host_files(
+                    missing_src, harness_root=self.harness_dir
+                )
+            )
+        )
+
+        empty_src = self.write_harness(
+            "role: retro\nhost_files:\n  - src: '   '\n", filename="bad4.yaml"
+        )
+        self.assertTrue(
+            any(
+                "host_files[0] missing required src" in d
+                for d in checker.check_standalone_host_files(
+                    empty_src, harness_root=self.harness_dir
+                )
+            )
+        )
+
+        non_string_src = self.write_harness(
+            "role: retro\nhost_files:\n  - src: 12345\n", filename="bad5.yaml"
+        )
+        self.assertTrue(
+            any(
+                "host_files[0].src must be a string" in d
+                for d in checker.check_standalone_host_files(
+                    non_string_src, harness_root=self.harness_dir
+                )
+            )
+        )
+
+    def test_check_harness_file_surfaces_host_files_diagnostic(self) -> None:
+        """check_harness_file includes check_standalone_host_files diagnostics."""
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "pre_script: scripts/pre-protobot-coordinator.sh\n"
+            "post_script: scripts/post-protobot-coordinator.sh\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n"
+            "host_files:\n"
+            "  - src: env/missing.env\n"
+            "    dest: /sandbox/workspace/.env.d/missing.env\n"
+        )
+        self.write_local_file("agents/protobot-coordinator.md")
+        self.write_local_file("scripts/pre-protobot-coordinator.sh")
+        self.write_local_file("scripts/post-protobot-coordinator.sh")
+
+        diagnostics = checker.check_harness_file(path, harness_root=self.harness_dir)
+
+        self.assertTrue(
+            any(
+                "host_files[0].src references a file that does not exist" in d
+                for d in diagnostics
+            ),
+            f"Expected host_files diagnostic, got: {diagnostics}",
+        )
+
+
 class AgentFrontmatterIntegrityTests(unittest.TestCase):
     """Tests for .fullsend/agents/*.md frontmatter validation (issue #748)."""
 
