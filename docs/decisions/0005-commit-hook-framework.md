@@ -1803,14 +1803,14 @@ Therefore, no architecture document changes accompany this amendment.
 
 **[Amended December 2026]**
 
-This corrects the #856 amendment above, which states that `HELPER_CONSUMERS` gains
-`scripts/check_markdown_emphasis_style.py` "as a declared consumer of
-all three shared helpers, alongside the existing consumers each helper
-already lists." The parser `scripts/test_check_gate_invariant.py:2168`
+This corrects the #856 amendment above, which states that `HELPER_CONSUMERS`
+gains `scripts/check_markdown_emphasis_style.py` "as a declared consumer of all
+three shared helpers, alongside the existing consumers each helper already
+lists." The parser `scripts/test_check_gate_invariant.py:2168`
 (`_adr_0005_documented_helper_consumer_pairs`) requires an explicit
-`HELPER_CONSUMERS gains X as declared consumers of Y` clause per helper
-for verification. The collective phrasing above is not parseable for
-the three helper-consumer pairs this amendment documents.
+`HELPER_CONSUMERS gains X as declared consumers of Y` clause per helper for
+verification. The collective phrasing above is not parseable for the three
+helper-consumer pairs this amendment documents.
 
 The allowlist `HELPER_CONSUMERS` gains
 `scripts/check_markdown_emphasis_style.py` as declared consumers of

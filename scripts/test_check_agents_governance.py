@@ -17,8 +17,10 @@ else:
     import check_agents_governance as checker
 
 # Only the one declared phrase whose ``source`` is AGENTS.md (the Rule
-# 4 grammatical referent) needs to live here; the other four declared
-# phrases moved to the specification-hierarchy skill (issue #840).
+# 4 grammatical referent) needs to live here; the other five declared
+# phrases live in the specification-hierarchy skill (four moved there
+# by issue #840; a fifth, 'Accepted risks require authorization', was
+# added there directly by issue #843).
 _VALID_AGENTS_MD = """# AGENTS
 
 4. **Review agents must check for a linked issue or
@@ -27,8 +29,10 @@ _VALID_AGENTS_MD = """# AGENTS
    reject comments.
 """
 
-# The four declared phrases whose ``source`` is the specification-hierarchy
-# skill (moved out of AGENTS.md by issue #840).
+# The five declared phrases whose ``source`` is the specification-hierarchy
+# skill (four moved out of AGENTS.md by issue #840; a fifth,
+# 'Accepted risks require authorization', was added there directly by
+# issue #843).
 _VALID_SPEC_HIERARCHY_SKILL = """---
 name: "specification-hierarchy"
 description: test fixture
@@ -161,6 +165,17 @@ class MissingInSpecHierarchySkillTests(unittest.TestCase):
         )
         missing = self._missing(corrupted)
         self.assertEqual(["executed methods only"], [p.phrase for p in missing])
+
+    def test_dropped_accepted_risks_require_authorization_is_detected(self) -> None:
+        """Dropping 'Accepted risks require authorization' from Rule 6 is issue #843."""
+        corrupted = _VALID_SPEC_HIERARCHY_SKILL.replace(
+            "Accepted risks require authorization;",
+            "Risks require authorization;",
+        )
+        missing = self._missing(corrupted)
+        self.assertEqual(
+            ["Accepted risks require authorization"], [p.phrase for p in missing]
+        )
 
 
 class MissingPhraseErrorsTests(unittest.TestCase):
@@ -490,7 +505,7 @@ class CheckTests(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 result = checker.check(repo_root=repo_root)
         self.assertEqual(0, result)
-        self.assertIn("Validated 5", stdout.getvalue())
+        self.assertIn("Validated 6", stdout.getvalue())
 
     def test_missing_phrase_fails_with_actionable_diagnostic(self) -> None:
         corrupted = _VALID_SPEC_HIERARCHY_SKILL.replace(
