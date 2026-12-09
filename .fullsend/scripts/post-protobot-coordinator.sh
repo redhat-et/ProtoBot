@@ -12,10 +12,10 @@
 #      (`FULLSEND_COORDINATOR_STATUS_ISSUE`) directly, live, independent of
 #      what the pre-script already staged (2026-12-03 comment on #367;
 #      .fullsend/README.md "Coordinator status issue").
-#   2. Validates the coordinator agent's proposal
-#      ($FULLSEND_OUTPUT_DIR/agent-result.json) against its strict schema
-#      (scripts/validate_coordinator_proposal.py). A schema failure applies
-#      zero *proposal-driven* mutations (docs/architecture.md,
+#   2. Validates the coordinator agent's proposal (`agent-result.json`,
+#      located per the three-step resolution below) against its strict
+#      schema (scripts/validate_coordinator_proposal.py). A schema failure
+#      applies zero *proposal-driven* mutations (docs/architecture.md,
 #      "Repository-owned coordinator and Fullsend integration", item 5);
 #      admission mutations from step 3 are unaffected. This runs before
 #      admission so admission's proposal-derived skip list is read only
@@ -133,15 +133,51 @@ if [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ]; then
 fi
 
 # --- Locate the coordinator agent's proposal and the staged snapshot -------
+# `FULLSEND_OUTPUT_DIR` is exported only inside the sandbox (fullsend's
+# bootstrapEnv); on the host, where this post-script runs, it is never set
+# (issue #971). Resolve the proposal location in three steps instead of
+# hard-requiring that variable:
+#   1. `FULLSEND_OUTPUT_DIR`, if set (back-compat with any caller that does
+#      set it).
+#   2. Otherwise `FULLSEND_VALIDATED_ITERATION_DIR`, if set (harnesses with a
+#      `validation_loop`; the coordinator harness has none today, but this
+#      keeps parity with the upstream `post-retro.sh` resolution).
+#   3. Otherwise the newest `iteration-*/output` directory under this
+#      script's cwd that contains an `agent-result.json` (fullsend extracts
+#      the agent's output to `iteration-N/output` under the run directory,
+#      and this post-script's cwd is that run directory).
+# A step-1 or step-2 variable that is set but whose `agent-result.json` does
+# not exist fails closed immediately rather than falling through to a later
+# step -- a misconfigured or stale environment variable must not be silently
+# masked by an unrelated iteration directory.
 output_dir="${FULLSEND_OUTPUT_DIR:-}"
+proposal_source="FULLSEND_OUTPUT_DIR"
 if [ -z "${output_dir}" ]; then
-  log_error "FULLSEND_OUTPUT_DIR is not set; cannot locate the coordinator proposal"
-  exit 1
+  output_dir="${FULLSEND_VALIDATED_ITERATION_DIR:-}"
+  proposal_source="FULLSEND_VALIDATED_ITERATION_DIR"
 fi
-proposal_path="${output_dir}/agent-result.json"
-if [ ! -f "${proposal_path}" ]; then
-  log_error "No coordinator proposal found at ${proposal_path}"
-  exit 1
+
+if [ -n "${output_dir}" ]; then
+  proposal_path="${output_dir}/agent-result.json"
+  if [ ! -f "${proposal_path}" ]; then
+    log_error "No coordinator proposal found at ${proposal_path} (from ${proposal_source})"
+    exit 1
+  fi
+else
+  proposal_path=""
+  shopt -s nullglob
+  for candidate in ./iteration-*/output/agent-result.json; do
+    if [ -z "${proposal_path}" ] || [ "${candidate}" -nt "${proposal_path}" ]; then
+      proposal_path="${candidate}"
+    fi
+  done
+  shopt -u nullglob
+
+  if [ -z "${proposal_path}" ]; then
+    log_error "cannot locate the coordinator proposal: searched FULLSEND_OUTPUT_DIR (unset), FULLSEND_VALIDATED_ITERATION_DIR (unset), and iteration-*/output/agent-result.json under $(pwd)"
+    exit 1
+  fi
+  output_dir="${proposal_path%/agent-result.json}"
 fi
 
 snapshot_dir="${target_repo}/.fullsend-coordinator-snapshot"
