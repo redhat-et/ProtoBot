@@ -11,6 +11,8 @@ text: >-
   and not reapply ready-to-code to a same-issue retrigger without first
   establishing that state.
 applies_to:
+  interfaces:
+    - github-issue-labels
   scopes:
     - coordinator
 relationships: []

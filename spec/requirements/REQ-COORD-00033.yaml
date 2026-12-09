@@ -5,6 +5,8 @@ text: >-
   While a live run or open pull request exists for a managed issue, the
   coordinator shall neither close the issue nor release assignment-active.
 applies_to:
+  interfaces:
+    - github-issue-labels
   scopes:
     - coordinator
 relationships: []

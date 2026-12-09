@@ -6,6 +6,8 @@ text: >-
   source issue for each review-intent-gap finding and mark the managed issue
   needs-replan and replan for each review-bad-plan finding.
 applies_to:
+  interfaces:
+    - github-issue-labels
   scopes:
     - coordinator
 relationships: []

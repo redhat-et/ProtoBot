@@ -7,6 +7,8 @@ text: >-
   variable rather than mint settings and validate that the status issue belongs
   to the current repository.
 applies_to:
+  interfaces:
+    - fullsend-dispatch
   scopes:
     - coordinator
 relationships: []

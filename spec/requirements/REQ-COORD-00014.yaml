@@ -6,6 +6,8 @@ text: >-
   shall block new dispatch, mark the involved managed issues needs-replan, and
   report the cycle for human replanning.
 applies_to:
+  interfaces:
+    - github-issue-labels
   scopes:
     - coordinator
 relationships: []

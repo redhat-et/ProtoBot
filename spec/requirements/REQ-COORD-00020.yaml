@@ -9,6 +9,8 @@ text: >-
   treat any replacement ID as uncovered until tests demonstrate it, and not
   transfer old evidence, assignment, or test tags to the replacement ID.
 applies_to:
+  interfaces:
+    - github-issue-labels
   scopes:
     - coordinator
 relationships: []

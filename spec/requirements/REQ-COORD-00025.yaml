@@ -7,6 +7,8 @@ text: >-
   closure, and not treat a merged linked pull request as closing a source or
   managed issue.
 applies_to:
+  interfaces:
+    - github-issue-labels
   scopes:
     - coordinator
 relationships: []
