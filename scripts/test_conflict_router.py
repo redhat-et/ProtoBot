@@ -154,6 +154,12 @@ with open(path, "w", encoding="utf-8") as fh:
       echo "fake gh: unsupported label subcommand: ${sub}" >&2
       exit 1
     fi
+    if [ -f "${FAKE_GH_DIR}/label_create_fail_once" ]; then
+      python3 -c 'import os, sys; os.remove(sys.argv[1])' \
+        "${FAKE_GH_DIR}/label_create_fail_once"
+      echo "api error: 500 Internal Server Error" >&2
+      exit 1
+    fi
     if [ -f "${FAKE_GH_DIR}/label_create_fail" ]; then
       cat "${FAKE_GH_DIR}/label_create_fail" >&2
       exit 1
@@ -480,6 +486,27 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertNotIn("--remove-label", self._log())
         self.assertEqual(self._labels(7), ["merge-conflict"])
 
+    def test_closed_fork_pull_request_keeps_label(self) -> None:
+        """A closed fork pull request keeps its `merge-conflict` label."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix", head_repo="fork/r")])
+        self._detail(
+            7,
+            mergeable="MERGEABLE",
+            labels=("merge-conflict",),
+            head_ref="agent/7-fix",
+            is_cross_repository=True,
+            state="CLOSED",
+        )
+        self._seed_labels(7, ("merge-conflict",))
+
+        result = self._run(
+            EVENT_NAME="pull_request", EVENT_ACTION="closed", EVENT_PR="7"
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--remove-label", self._log())
+        self.assertEqual(self._labels(7), ["merge-conflict"])
+
     def test_user_marker_comment_does_not_suppress_router_comment(self) -> None:
         """Only a router-authored comment with the marker deduplicates."""
         self._open_prs([self._pr_summary(7, "agent/7-fix")])
@@ -655,6 +682,29 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertNotIn("pulls/7/commits", self._log())
         self.assertEqual(sorted(self._labels(7)), ["merge-conflict", "needs-human"])
         self.assertEqual(len(self._comments(7)), 1)
+
+    def test_label_create_is_retried_after_transient_failure(self) -> None:
+        """A failed label create is retried for the next actionable pull request."""
+        self._open_prs(
+            [self._pr_summary(7, "agent/7-fix"), self._pr_summary(9, "agent/9-fix")]
+        )
+        self._detail(7, mergeable="CONFLICTING")
+        self._detail(9, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._commits(9, [_regular_commit()])
+        self._write_comments(7, [])
+        self._write_comments(9, [])
+        (self.fixtures / "label_create_fail_once").write_text("", encoding="utf-8")
+
+        result = self._run()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pull request #7:", result.stderr)
+        self.assertEqual(self._labels(7), [])
+        self.assertEqual(sorted(self._labels(9)), ["merge-conflict", "needs-human"])
+        self.assertEqual(len(self._comments(9)), 1)
+        create_calls = len(re.findall(r"^label create ", self._log(), re.MULTILINE))
+        self.assertEqual(create_calls, 2)
 
     def test_label_create_already_exists_is_tolerated(self) -> None:
         """Label creation that fails only because the label exists continues."""

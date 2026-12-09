@@ -86,22 +86,25 @@ nothing, and fails the run. The error names the conflicting governed files. A
 human resolves a governed-path conflict with the `rebase-pr` procedure.
 
 A conflict that touches only non-governed paths hands off to the sandbox fix
-agent. The wrapper aborts the local rebase, restores `HEAD`, and checks the
-handoff cap. It then runs the pinned upstream `pre-fix.sh` so the sandbox
-checkout has the base branch. Before recording a handoff, the wrapper requires
-the forge to report the pull request `CONFLICTING`. If the forge reports
-`MERGEABLE` or `UNKNOWN`, the wrapper stops and points to `rebase-pr` without
-recording an attempt. This covers a rebase that conflicts on an intermediate
-commit while the tips merge cleanly. After `pre-fix.sh` succeeds and the forge
-reports `CONFLICTING`, the wrapper adds the `needs-human` label, posts one
-handoff comment, and exits 0. The wrapper rechecks and reclassifies whenever
-the upstream script moves the base, whether the first rebase succeeded or
-handed off. A governed conflict stops the run. A non-governed conflict aborts
-that rebase, restores `HEAD`, checks the handoff cap, and records the handoff
-without a second `pre-fix.sh` run. A clean rebase follows the normal publish
-path. The sandbox starts with `FIX_CONFLICT_UPDATE_STRATEGY: rebase`. The agent
-rebases and resolves the conflict, and the post-script publishes the result. No
-handoff creates a merge commit.
+agent. On a first-rebase conflict, the wrapper aborts the local rebase,
+restores `HEAD`, and checks the forge state and handoff cap before running
+`pre-fix.sh`. The wrapper requires the forge to report the pull request
+`CONFLICTING`. If the forge reports `MERGEABLE` or `UNKNOWN`, the wrapper
+stops and points to `rebase-pr` without running `pre-fix.sh` or recording an
+attempt. This covers a rebase that conflicts on an intermediate commit while
+the tips merge cleanly. The wrapper then runs the pinned upstream
+`pre-fix.sh` so the sandbox checkout has the base branch. After `pre-fix.sh`
+succeeds, the wrapper rechecks the base. If the base did not move, the wrapper
+rechecks the forge state and handoff cap, adds the `needs-human` label, posts
+one handoff comment, and exits 0. Whenever the upstream script moves the base,
+whether the first rebase succeeded or handed off, the wrapper rechecks and
+reclassifies the second rebase. A governed conflict stops the run. A
+non-governed conflict aborts that rebase and restores `HEAD`. The wrapper
+rechecks the forge state and handoff cap, and records the handoff without a
+second `pre-fix.sh` run. A clean rebase follows the normal publish path. The
+sandbox starts with `FIX_CONFLICT_UPDATE_STRATEGY: rebase`. The agent rebases
+and resolves the conflict, and the post-script publishes the result. No handoff
+creates a merge commit.
 
 The handoff cap is three attempts per pull request. One
 `<!-- protobot:fix-handoff -->` comment counts as one attempt. The wrapper

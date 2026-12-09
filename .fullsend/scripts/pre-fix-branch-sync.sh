@@ -197,7 +197,7 @@ gh_authed() {
 # count the lines here.
 count_handoff_comments() {
   local output line count=0
-  if ! output="$(gh_authed api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments?per_page=100" --jq '.[] | select(.body | contains("<!-- protobot:fix-handoff -->")) | .id')"; then
+  if ! output="$(gh_authed api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments?per_page=100" --jq '.[] | select(.body | startswith("<!-- protobot:fix-handoff -->")) | .id')"; then
     return 1
   fi
   if [ -n "${output}" ]; then
@@ -209,16 +209,16 @@ count_handoff_comments() {
   printf '%s' "${count}"
 }
 
-# Read the forge mergeable state for the pull request. Return non-zero on
-# failure so callers fail closed.
-forge_mergeable_state() {
-  gh_authed pr view "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --json mergeable --jq .mergeable
+# Read the forge mergeable state and the base ref name for the pull
+# request. Return non-zero on failure so callers fail closed.
+forge_pr_state() {
+  gh_authed pr view "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --json mergeable,baseRefName --jq '"\(.mergeable) \(.baseRefName)"'
 }
 
 # Check the handoff prerequisites and the cap before the upstream script
 # runs. Set handoff_attempt and handoff_cap_value on success.
 prepare_handoff() {
-  local missing="" cap count mergeable
+  local missing="" cap count forge_view mergeable base_ref_name
   [ -z "${PR_NUMBER:-}" ] && missing="${missing} PR_NUMBER"
   [ -z "${REPO_FULL_NAME:-}" ] && missing="${missing} REPO_FULL_NAME"
   if [ -z "${PUSH_TOKEN:-}" ] && [ -z "${GH_TOKEN:-}" ]; then
@@ -228,12 +228,18 @@ prepare_handoff() {
     log_error "Cannot hand off the conflict to the fix agent: missing${missing}. Nothing was pushed."
     return 1
   fi
-  if ! mergeable="$(forge_mergeable_state)"; then
-    log_error "Cannot read the forge mergeable state for PR ${PR_NUMBER}; the conflict is treated as governed. Nothing was pushed."
+  if ! forge_view="$(forge_pr_state)"; then
+    log_error "Cannot read the forge pr state for PR ${PR_NUMBER}; the conflict is treated as governed. Nothing was pushed."
     return 1
   fi
+  mergeable="${forge_view%% *}"
+  base_ref_name="${forge_view#* }"
   if [ "${mergeable}" != "CONFLICTING" ]; then
     log_error "The forge reports ${mergeable} for PR ${PR_NUMBER}, not CONFLICTING; the conflict is not reconciled here. Rebase by hand with the rebase-pr procedure. Nothing was pushed."
+    return 1
+  fi
+  if [ "${base_ref_name}" != "${base_branch}" ]; then
+    log_error "The forge reports base branch ${base_ref_name} for PR ${PR_NUMBER}, but this run targets ${base_branch}; the pull request was retargeted. Rebase by hand with the rebase-pr procedure. Nothing was pushed."
     return 1
   fi
   cap="$(handoff_cap)"
@@ -547,15 +553,14 @@ rebase_onto_base || exit 1
 synced_base_sha="$(git_repo rev-parse --verify "${base_ref}")"
 
 # --- 5. Sync, then run the pinned upstream pre-script; hand off on conflict -
-# A first-conflict handoff prepares the cap check before the upstream script
-# runs. The upstream script must run only once. When it moves origin/<base>
-# after a conflict, the second rebase decides the outcome.
-handoff_prepared=false
+# A first-conflict handoff checks the forge state and the cap before the
+# upstream script runs. The upstream script runs only once. Before every
+# recorded handoff the same check runs again, so a base that moved under the
+# run is reclassified with a fresh forge state.
 if [ "${handoff}" = "true" ]; then
   if ! prepare_handoff; then
     exit 1
   fi
-  handoff_prepared=true
 fi
 
 # Run the pinned upstream pre-script on the synced tree. It resolves
@@ -585,13 +590,11 @@ if [ "$(git_repo rev-parse --verify "${base_ref}")" != "${synced_base_sha}" ]; t
   if [ "${handoff}" = "true" ]; then
     # The second sync conflicted only in paths outside the governed set.
     # Put the checkout back first. A failed restore cannot record a handoff.
-    # Check the cap. Record the handoff. Do not run the upstream script
-    # again.
+    # Check the cap and the forge state again. Record the handoff. Do not
+    # run the upstream script again.
     restore_original_head || exit 1
-    if [ "${handoff_prepared}" != "true" ]; then
-      if ! prepare_handoff; then
-        exit 1
-      fi
+    if ! prepare_handoff; then
+      exit 1
     fi
     if ! record_handoff; then
       exit 1
@@ -599,7 +602,11 @@ if [ "$(git_repo rev-parse --verify "${base_ref}")" != "${synced_base_sha}" ]; t
     exit 0
   fi
 elif [ "${handoff}" = "true" ]; then
-  # The base did not move. Record the handoff and stop.
+  # The base did not move. Check the cap and the forge state again. Record
+  # the handoff and stop.
+  if ! prepare_handoff; then
+    exit 1
+  fi
   if ! record_handoff; then
     exit 1
   fi

@@ -145,7 +145,7 @@ case "${1:-}" in
       n=0
       while IFS= read -r line || [ -n "${line}" ]; do
         case "${line}" in
-          *"${marker}"*)
+          "${marker}"*)
             n=$((n + 1))
             printf '%s\\n' "${n}"
             ;;
@@ -209,12 +209,40 @@ case "${1:-}" in
         touch "${state_dir}/.labels-seeded"
       fi
       case "${json}" in
-        mergeable)
+        mergeable,baseRefName | mergeable)
+          mergeable="${GH_MERGEABLE:-CONFLICTING}"
+          if [ -n "${GH_MERGEABLE_SEQUENCE:-}" ]; then
+            idx_file="${state_dir}/mergeable-index"
+            idx=0
+            if [ -f "${idx_file}" ]; then idx="$(< "${idx_file}")"; fi
+            case "${idx}" in
+              ''|*[!0-9]*) idx=0 ;;
+            esac
+            pos=$((idx + 1))
+            i=0
+            answer=""
+            last=""
+            for item in ${GH_MERGEABLE_SEQUENCE}; do
+              i=$((i + 1))
+              last="${item}"
+              if [ "${i}" -eq "${pos}" ]; then
+                answer="${item}"
+                break
+              fi
+            done
+            [ -z "${answer}" ] && answer="${last:-CONFLICTING}"
+            printf '%s\n' "${pos}" > "${idx_file}"
+            mergeable="${answer}"
+          fi
           if [ "${FAKE_GH_FAIL_MERGEABLE:-0}" = "1" ]; then
             echo "fake gh: mergeable call failed" >&2
             exit 1
           fi
-          printf '%s\\n' "${GH_MERGEABLE:-CONFLICTING}"
+          if [ "${json}" = "mergeable" ]; then
+            printf '%s\\n' "${mergeable}"
+          else
+            printf '%s %s\\n' "${mergeable}" "${GH_BASE_REF_NAME:-main}"
+          fi
           ;;
         labels)
           if [ "${FAKE_GH_FAIL_LABELS:-0}" = "1" ]; then
@@ -418,6 +446,7 @@ class BranchSyncTests(unittest.TestCase):
             "GITHUB_SIGNED_COMMITS",
             "FULLSEND_FORGE",
             "GH_TOKEN",
+            "FIX_HANDOFF_CAP",
         ):
             self.env.pop(name, None)
 
@@ -480,7 +509,7 @@ class BranchSyncTests(unittest.TestCase):
         return [
             line
             for line in path.read_text().splitlines()
-            if "<!-- protobot:fix-handoff -->" in line
+            if line.startswith("<!-- protobot:fix-handoff -->")
         ]
 
     def _handoff_labels(self) -> list[str]:
@@ -644,8 +673,8 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(self._handoff_comments(), [])
         self.assertEqual(self._handoff_labels(), [])
 
-    def test_first_conflict_handoff_reuses_the_prepared_attempt(self) -> None:
-        """The second sync reuses the attempt prepared before upstream ran."""
+    def test_first_conflict_handoff_recovers_to_attempt_one(self) -> None:
+        """The record-time recheck still yields attempt 1 of 3, once."""
         self._make_conflict("feature.txt")
         stub_log = Path(self._tmp.name) / "stub-log"
         result = self._run(
@@ -659,6 +688,43 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(len(comments), 1)
         self.assertIn("attempt 1 of 3", comments[0])
         self.assertEqual(self._handoff_labels(), ["needs-human"])
+
+    def test_forge_state_rechecked_before_recording_handoff(self) -> None:
+        """A forge MERGEABLE at record time stops the handoff."""
+        self._make_conflict("feature.txt")
+        stub_log = Path(self._tmp.name) / "stub-log"
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(
+            STUB_ADVANCE_CONFLICT=str(self.other),
+            STUB_ADVANCE_CONFLICT_FILE="feature.txt",
+            STUB_LOG=str(stub_log),
+            GH_MERGEABLE_SEQUENCE="CONFLICTING MERGEABLE",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("MERGEABLE", result.stderr)
+        self.assertIn("rebase-pr", result.stderr)
+        self.assertEqual(stub_log.read_text().splitlines(), ["run"])
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_forge_base_ref_mismatch_stops_the_handoff(self) -> None:
+        """A retargeted pull request is not reconciled by this run."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(GH_BASE_REF_NAME="develop")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("develop", result.stderr)
+        self.assertIn("main", result.stderr)
+        self.assertIn("rebase-pr", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
 
     def test_upstream_moved_base_conflicts_on_a_governed_path(self) -> None:
         """A governed conflict after upstream moved the base stops the run."""
@@ -758,6 +824,7 @@ class BranchSyncTests(unittest.TestCase):
         self._make_conflict("feature.txt")
         (self.gh_state / "comments").write_text(
             "an unrelated comment\n"
+            "quoted: <!-- protobot:fix-handoff --> not a handoff\n"
             "<!-- protobot:fix-handoff --> attempt 1\n"
             "<!-- protobot:fix-handoff --> attempt 2\n"
         )
@@ -1104,7 +1171,7 @@ class BranchSyncTests(unittest.TestCase):
         before_remote = _git(self.origin, "rev-parse", "feature")
         result = self._run(FAKE_GH_FAIL_MERGEABLE="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("mergeable state", result.stderr)
+        self.assertIn("forge pr state", result.stderr)
         self.assertFalse(self.marker.exists(), "upstream script must not run")
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
         self.assertEqual(self._handoff_comments(), [])

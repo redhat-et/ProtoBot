@@ -116,8 +116,10 @@ class _LabelEnsurer:
     def ensure(self, repo: str) -> None:
         if self._attempted:
             return
-        self._attempted = True
+        # Cache only a success. A failure raises and is retried by the next
+        # pull request that needs the label.
         _ensure_merge_conflict_label(repo)
+        self._attempted = True
 
 
 def _redact(text: str) -> str:
