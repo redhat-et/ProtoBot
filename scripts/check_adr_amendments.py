@@ -10,8 +10,9 @@ are the authorized accepted-to-superseded status-line transition (see
 ``historical_mutations`` and ``_authorized_transition``), which requires a
 dated ``Superseded by ADR-NNNN`` status line plus an appended dated
 amendment block, and a whitespace-only re-wrap of a replaced block (see
-``_is_whitespace_only_rewrap``), which keeps the same non-whitespace
-tokens in the same order.
+``_is_whitespace_only_rewrap`` and ``_is_token_identical_rewrap``), which
+keeps the same non-whitespace tokens in the same order and never includes
+a status field or dated amendment marker.
 
 The check also validates structural parity between an ADR's declared
 accepted-risk count (a preamble sentence such as "accepted the two
@@ -209,7 +210,10 @@ _RESIDUAL_UNCERTAINTY_HEADING = re.compile(
     re.IGNORECASE,
 )
 _HEADING_LINE = re.compile(r"^#{1,6}[ \t]+")
+_ATX_HEADING = re.compile(r"^[ \t]*#{1,6}(?:[ \t]+|$)")
 _TOP_LEVEL_RISK_BULLET = re.compile(r"^- \*\*")
+_LIST_ITEM_LINE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]+|$)")
+_BLOCKQUOTE_PREFIX = re.compile(r"^[ \t]*(?:>[ \t]*)+")
 
 # A reported mutation: baseline line number, HEAD line range start and
 # end (1-based; equal for a single line), and the baseline line text.
@@ -594,11 +598,150 @@ def _is_whitespace_only_rewrap(old_block: str, new_block: str) -> bool:
     return bool(old_normalized) and old_normalized == new_normalized
 
 
+def _line_blockquote_depth(line: str) -> int:
+    """Return the number of leading '>' blockquote markers on *line*."""
+    m = _BLOCKQUOTE_PREFIX.match(line)
+    if m is not None:
+        return m.group(0).count(">")
+    return 0
+
+
+def _strip_blockquote_prefix(line: str) -> str:
+    """Return *line* with leading blockquote markers and spaces removed."""
+    m = _BLOCKQUOTE_PREFIX.match(line)
+    if m is not None:
+        return line[m.end() :]
+    return line
+
+
+def _is_status_or_amendment_line(line: str) -> bool:
+    """Return True when *line* is a status field or dated amendment marker.
+
+    Both must stay strictly validated against in-place modification, so
+    a ``replace`` opcode touching either is never eligible for the
+    token-identical rewrap allowance in ``_is_token_identical_rewrap``.
+    """
+    return bool(_is_status_field(line) or _DATED_AMENDMENT_LINE.match(line))
+
+
+def _is_token_identical_rewrap(
+    old_lines: list[str],
+    new_lines: list[str],
+    i1: int,
+    i2: int,
+    j1: int,
+    j2: int,
+    old_fenced: list[bool],
+    new_fenced: list[bool],
+) -> bool:
+    """Return True when a ``replace`` opcode is a pure whitespace rewrap.
+
+    A ``replace`` opcode is permitted as a non-semantic formatting
+    rewrap -- rather than flagged as an illegal in-place mutation --
+    only when every condition below holds:
+
+    1. No line in the baseline range (``old_lines[i1:i2]``) or the HEAD
+       range (``new_lines[j1:j2]``) sits inside a fenced code block
+       (``fenced_code_mask``); fenced text is never eligible.
+    2. No line in either range is a status field or dated amendment
+       marker (``_is_status_or_amendment_line``); both must stay
+       strictly validated against in-place modification.
+    3. Markdown block structure is strictly preserved: neither range
+       contains blank lines (paragraph breaks) or ATX headings, neither
+       range contains more than one list item start, neither range
+       mixes blockquoted lines with non-blockquoted lines, and per-line
+       blockquote marker depth is identical across both ranges.
+    4. The whitespace-split tokens of the baseline range, joined, equal
+       the whitespace-split tokens of the HEAD range, joined -- the
+       same words, code identifiers, and punctuation, in the same
+       order, only rewrapped across different line breaks (with
+       uniform leading blockquote markers stripped before comparison).
+
+    Any structural merge, block boundary crossing, token addition,
+    deletion, or modification fails this check and falls through to the
+    normal replace-mutation report.
+    """
+    if any(old_fenced[idx] for idx in range(i1, i2)):
+        return False
+    if any(new_fenced[idx] for idx in range(j1, j2)):
+        return False
+    if any(_is_status_or_amendment_line(old_lines[idx]) for idx in range(i1, i2)):
+        return False
+    if any(_is_status_or_amendment_line(new_lines[idx]) for idx in range(j1, j2)):
+        return False
+    if any(not old_lines[idx].strip() for idx in range(i1, i2)):
+        return False
+    if any(not new_lines[idx].strip() for idx in range(j1, j2)):
+        return False
+    if any(
+        not _strip_blockquote_prefix(old_lines[idx]).strip() for idx in range(i1, i2)
+    ):
+        return False
+    if any(
+        not _strip_blockquote_prefix(new_lines[idx]).strip() for idx in range(j1, j2)
+    ):
+        return False
+    if any(
+        _ATX_HEADING.match(_strip_blockquote_prefix(old_lines[idx]))
+        for idx in range(i1, i2)
+    ):
+        return False
+    if any(
+        _ATX_HEADING.match(_strip_blockquote_prefix(new_lines[idx]))
+        for idx in range(j1, j2)
+    ):
+        return False
+
+    old_depths = [_line_blockquote_depth(old_lines[idx]) for idx in range(i1, i2)]
+    new_depths = [_line_blockquote_depth(new_lines[idx]) for idx in range(j1, j2)]
+    old_depth_set = set(old_depths)
+    new_depth_set = set(new_depths)
+    if len(old_depth_set) != 1 or len(new_depth_set) != 1:
+        return False
+    if old_depth_set != new_depth_set:
+        return False
+    bq_depth = old_depths[0]
+
+    old_list_starts = [
+        idx
+        for idx in range(i1, i2)
+        if _LIST_ITEM_LINE.match(_strip_blockquote_prefix(old_lines[idx]))
+    ]
+    new_list_starts = [
+        idx
+        for idx in range(j1, j2)
+        if _LIST_ITEM_LINE.match(_strip_blockquote_prefix(new_lines[idx]))
+    ]
+    if len(old_list_starts) != len(new_list_starts):
+        return False
+    if any(idx > i1 for idx in old_list_starts):
+        return False
+    if any(idx > j1 for idx in new_list_starts):
+        return False
+
+    if bq_depth > 0:
+        old_text = " ".join(
+            _strip_blockquote_prefix(old_lines[idx]) for idx in range(i1, i2)
+        )
+        new_text = " ".join(
+            _strip_blockquote_prefix(new_lines[idx]) for idx in range(j1, j2)
+        )
+    else:
+        old_text = " ".join(old_lines[i1:i2])
+        new_text = " ".join(new_lines[j1:j2])
+
+    old_tokens = old_text.split()
+    new_tokens = new_text.split()
+    return bool(old_tokens) and old_tokens == new_tokens
+
+
 def _replace_or_delete_mutations(
     old_lines: list[str],
     new_lines: list[str],
     opcodes: list[tuple[str, int, int, int, int]],
     authorized: tuple[int, int] | None,
+    old_fenced: list[bool] | None = None,
+    new_fenced: list[bool] | None = None,
 ) -> list[_Mutation]:
     """Return mutations for replace and delete opcodes.
 
@@ -611,27 +754,16 @@ def _replace_or_delete_mutations(
     confined to a fenced code block is reported, because fenced text is
     semantically significant.
     """
-    old_fenced = fenced_code_mask(old_lines)
-    new_fenced = fenced_code_mask(new_lines)
+    if old_fenced is None:
+        old_fenced = fenced_code_mask(old_lines)
+    if new_fenced is None:
+        new_fenced = fenced_code_mask(new_lines)
     mutations: list[_Mutation] = []
     for tag, i1, i2, j1, j2 in opcodes:
         if tag not in {"replace", "delete"}:
             continue
-        # A status field must not be hidden inside prose by a re-wrap.
-        # The status-line checks only handle status fields on their own
-        # line; a merge into prose would otherwise become silent.
-        if (
-            tag == "replace"
-            and not any(old_fenced[i1:i2])
-            and not any(new_fenced[j1:j2])
-            and _is_whitespace_only_rewrap(
-                "\n".join(old_lines[i1:i2]),
-                "\n".join(new_lines[j1:j2]),
-            )
-            and not any(
-                _is_status_field(line) or _is_status_line(line)
-                for line in old_lines[i1:i2]
-            )
+        if tag == "replace" and _is_token_identical_rewrap(
+            old_lines, new_lines, i1, i2, j1, j2, old_fenced, new_fenced
         ):
             continue
         for k in range(i2 - i1):
@@ -794,13 +926,13 @@ def historical_mutations(
     a dated amendment marker. Any delete or replace opcode means
     accepted or superseded decision text was rewritten or replaced in
     place, except for the single authorized accepted-to-superseded
-    status transition (see ``_authorized_transition``), and except for
-    a whitespace-only re-wrap of a replace block, which keeps the same
+    status transition (see ``_authorized_transition``) and a
+    whitespace-only re-wrap of a replace block, which keeps the same
     non-whitespace tokens in the same order (see
-    ``_is_whitespace_only_rewrap``). A status field
-    in *new_lines* that no baseline status field and no authorized
-    transition accounts for is also reported, with a baseline line of
-    ``None``. A baseline status field that the diff moves inside a
+    ``_is_whitespace_only_rewrap`` and ``_is_token_identical_rewrap``). A
+    status field in *new_lines* that no baseline status field and no
+    authorized transition accounts for is also reported, with a baseline
+    line of ``None``. A baseline status field that the diff moves inside a
     fenced code block is reported with its baseline and HEAD lines.
 
     Line numbers may be ``None``: a deleted line has no HEAD line, and
@@ -811,7 +943,9 @@ def historical_mutations(
     old_fenced = fenced_code_mask(old_lines)
     new_fenced = fenced_code_mask(new_lines)
     return (
-        _replace_or_delete_mutations(old_lines, new_lines, opcodes, authorized)
+        _replace_or_delete_mutations(
+            old_lines, new_lines, opcodes, authorized, old_fenced, new_fenced
+        )
         + _unexpected_status_mutations(
             old_lines, new_lines, old_fenced, new_fenced, authorized
         )
