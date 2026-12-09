@@ -17,9 +17,8 @@
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
   there; never add them under `.claude/` directly.
 - Do not claim merge-time-only checks passed after a gate pass;
-  they commonly need network/Go toolchain access; gate- and CI-configuration
-  runs cover only hooks that ran: report counts from
-  `python3 scripts/lint.py --files FILE [FILE ...]`, not
+  gate- and CI-configuration runs cover only hooks that ran: report
+  counts from `python3 scripts/lint.py --files FILE [FILE ...]`, not
   "all hooks passed". If a gate check fails, do not hand-format files.
   If `pre-commit run --files` cannot run, do not claim gate
   checks passed; if [scripts/lint.py](scripts/lint.py) cannot
@@ -32,7 +31,9 @@
 1. **Workflow file restrictions.** Fullsend agents in GitHub
    workflows must not create or modify `.github/workflows/` files;
    local coding agents may, except per Rule 2, when required and
-   user-authorized.
+   user-authorized. Other `.github/` files, e.g.
+   [`.github/pre-commit-ci.yaml`](.github/pre-commit-ci.yaml), are exempt;
+   `REVIEW_PROTECTED_PATHS` governs them.
 
 2. **New Go modules receive shared checks.** When
    introducing a new Go module, implement code, local tests, and
@@ -52,13 +53,13 @@
 ## Context budget and prompt efficiency
 
 The `.skillsaw.yaml` `agents-md` warn limit triggers
-`context-budget`;
-[scripts/check_baseline_ratchet.py](scripts/check_baseline_ratchet.py)
-rejects ceiling increases.
+`context-budget`.
 
 1. **Respect the prompt context budget.** Never raise or delete a
-   `.skillsaw-baseline.json` ceiling row; after shrinking, lower
-   the `agents-md` warn limit and run `skillsaw baseline`.
+   `.skillsaw-baseline.json` ceiling row;
+   [scripts/check_baseline_ratchet.py](scripts/check_baseline_ratchet.py)
+   rejects increases. After shrinking, lower the `agents-md` warn limit
+   and run `skillsaw baseline`.
 2. **Consolidate or extract when adding prose.** Offset additions by
    consolidating prose or moving detail into an on-demand
    `.agents/skills/` skill.
@@ -77,10 +78,10 @@ A **module README** is a directory's top-level `README.md` with `go.mod`.
 When creating, modifying, or consolidating a numbered `AGENTS.md`
 rule, `docs/` specification document, `.agents/skills/` file, module
 README, or future governed-scope entry, these rules apply; review
-agents enforce them reflexively.
+agents enforce them.
 
-1. **Read all sibling entries first.** Read every sibling entry
-   before drafting or revising one.
+1. **Read all sibling entries first.** Read every one
+   before drafting or revising.
 
 2. **Reuse established terminology.** Match sibling entries' terms for
    the same concepts. An undeclared alias for a term used in the
@@ -109,10 +110,10 @@ agents enforce them reflexively.
 Every `docs/` Markdown file is a governed hierarchy member; prefix
 defines membership. See the
 [specification-hierarchy skill](.agents/skills/specification-hierarchy/SKILL.md)
-for the document listing, the cross-document coverage and
-deployment/security/persistent-state verification rules, the ADR
-immutability rule and its accepted-to-superseded status transition,
-the accepted-risk and verification-table governance rule, and
+for the document listing, cross-document coverage,
+deployment/security/persistent-state verification, ADR
+immutability and its accepted-to-superseded status transition,
+accepted-risk and verification-table governance, and
 the [adr-supersession skill](.agents/skills/adr-supersession/SKILL.md)'s
 pre-PR `check_adr_amendments.py` check.
 
@@ -134,9 +135,9 @@ For `.agents/skills/` skill files:
 
 2. **Link a GitHub issue or justify why none is needed.**
    When reversing or correcting a business rule, link an issue
-   describing incorrect prior behavior and impact, or justify why none was filed
-   in the PR description with that substance; comments do not qualify;
-   omitting both or a vacuous justification is a defect.
+   describing incorrect prior behavior and impact, or justify why none
+   was filed in the PR description with that substance; comments do not
+   qualify; omitting both or a vacuous justification is a defect.
    Gating-condition or gated-action diffs are in scope; other edits are
    not (default in-scope if uncertain).
 
@@ -148,7 +149,7 @@ For `.agents/skills/` skill files:
    justification.** When reviewing a PR creating or modifying a skill
    file, verify the PR meets Rule 2's issue-or-justification requirement;
    reject comments, vacuous justifications, and
-   non-substantive issues (default in-scope if uncertain). Findings
+   non-substantive issues. Findings
    must include missing or inadequate issues and justifications, not
    only formatting and specification-hierarchy checks.
 
