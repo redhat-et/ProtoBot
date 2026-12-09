@@ -189,4 +189,4 @@ repos:
         additional_dependencies:
           - markdownlint-cli2@0.24.2
         pass_filenames: false
-        files: ^(scripts/(check_markdown_line_length|check_markdown_atx_headings|check_markdown_emphasis_style|test_markdown_gate_parity|markdown_fence|markdown_scan|frontmatter)\.py|tests/fixtures/markdownlint_parity/.+)$
+        files: ^(scripts/(check_markdown_line_length|check_markdown_atx_headings|check_markdown_emphasis_style|test_markdown_gate_parity|markdown_fence|markdown_scan|frontmatter)\.py|\.github/markdownlint-cli2\.yaml|tests/fixtures/markdownlint_parity/.+)$
