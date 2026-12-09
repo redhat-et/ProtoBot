@@ -213,7 +213,6 @@ _HEADING_LINE = re.compile(r"^#{1,6}[ \t]+")
 _ATX_HEADING = re.compile(r"^[ \t]*#{1,6}(?:[ \t]+|$)")
 _TOP_LEVEL_RISK_BULLET = re.compile(r"^- \*\*")
 _LIST_ITEM_LINE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]+|$)")
-_BLOCKQUOTE_LINE = re.compile(r"^[ \t]*>")
 _BLOCKQUOTE_PREFIX = re.compile(r"^[ \t]*(?:>[ \t]*)+")
 
 # A reported mutation: baseline line number, HEAD line range start and
@@ -682,9 +681,15 @@ def _is_token_identical_rewrap(
         not _strip_blockquote_prefix(new_lines[idx]).strip() for idx in range(j1, j2)
     ):
         return False
-    if any(_ATX_HEADING.match(old_lines[idx]) for idx in range(i1, i2)):
+    if any(
+        _ATX_HEADING.match(_strip_blockquote_prefix(old_lines[idx]))
+        for idx in range(i1, i2)
+    ):
         return False
-    if any(_ATX_HEADING.match(new_lines[idx]) for idx in range(j1, j2)):
+    if any(
+        _ATX_HEADING.match(_strip_blockquote_prefix(new_lines[idx]))
+        for idx in range(j1, j2)
+    ):
         return False
 
     old_depths = [_line_blockquote_depth(old_lines[idx]) for idx in range(i1, i2)]

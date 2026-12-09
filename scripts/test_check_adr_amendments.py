@@ -541,6 +541,26 @@ class HistoricalMutationTests(unittest.TestCase):
         mutations = checker.historical_mutations(old, new)
         self.assertTrue(mutations)
 
+    def test_token_identical_rewrap_merging_blockquote_heading_with_body_fails(
+        self,
+    ) -> None:
+        """Merging a blockquoted heading with body text reports a mutation.
+
+        ATX headings inside blockquotes cannot span multiple lines or be
+        merged into body text, and merging a blockquoted heading with
+        following blockquoted body text even with identical tokens
+        is not a permitted rewrap.
+        """
+        old = [
+            "> ## Context",
+            "> This is the context description.",
+        ]
+        new = [
+            "> ## Context This is the context description.",
+        ]
+        mutations = checker.historical_mutations(old, new)
+        self.assertTrue(mutations)
+
     def test_inline_pre_code_span_does_not_mask_subsequent_lines(self) -> None:
         """An inline code span containing `<pre>` does not mask later lines."""
         old = ["alpha", "bravo", "Use `<pre>` for code."]
