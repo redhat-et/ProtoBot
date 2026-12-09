@@ -136,6 +136,152 @@ class FullsendPinUpdaterTests(unittest.TestCase):
         standalone.write_text(standalone_body, encoding="utf-8")
         return standalone
 
+    def _write_wrapper(self, tag: str = "v0.9.0", sha: str = "a" * 64) -> Path:
+        wrapper = self.root / ".fullsend" / "scripts" / "pre-fix-branch-sync.sh"
+        wrapper.parent.mkdir(parents=True, exist_ok=True)
+        wrapper.write_text(
+            "#!/usr/bin/env bash\n"
+            f'UPSTREAM_TAG="{tag}"\n'
+            f'UPSTREAM_SHA256="{sha}" # pragma: allowlist secret\n'
+            "echo body\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        return wrapper
+
+    def _run_wrapper_fixture(
+        self, *extra: str, reset: bool = True
+    ) -> tuple[int, str, str]:
+        if reset:
+            self.harness.write_text(_BASE_HARNESS_STALE, encoding="utf-8")
+            self.workflow.write_text(_WORKFLOW_STALE, encoding="utf-8")
+        pre_fix = b"upstream pre-fix script\n"
+
+        def fetch(url: str, timeout: float) -> bytes:
+            if url.endswith("/scripts/pre-fix.sh"):
+                return pre_fix
+            return _BASE_HARNESS_BODY
+
+        with (
+            patch.object(updater, "fetch_bytes", side_effect=fetch),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            result = updater.main(
+                ["--version", "1.2.3", "--root", str(self.root), *extra]
+            )
+        return result, out.getvalue(), err.getvalue()
+
+    def test_branch_sync_wrapper_dry_run_and_check_do_not_write(self) -> None:
+        wrapper = self._write_wrapper()
+        original = wrapper.read_bytes()
+        digest = hashlib.sha256(b"upstream pre-fix script\n").hexdigest()
+
+        result, out, _ = self._run_wrapper_fixture()
+        self.assertEqual(0, result)
+        self.assertIn("pre-fix-branch-sync.sh: v0.9.0 -> v1.2.3", out)
+        self.assertIn(f"{'a' * 64} -> {digest}", out)
+
+        result, _, err = self._run_wrapper_fixture("--check")
+        self.assertEqual(1, result)
+        self.assertIn("Fullsend pins are stale.", err)
+        self.assertEqual(original, wrapper.read_bytes())
+
+    def test_branch_sync_wrapper_write_updates_pins_and_keeps_mode(self) -> None:
+        wrapper = self._write_wrapper()
+        digest = hashlib.sha256(b"upstream pre-fix script\n").hexdigest()
+
+        result, _, _ = self._run_wrapper_fixture("--write", "--skip-lock-refresh")
+
+        self.assertEqual(0, result)
+        self.assertEqual(
+            "#!/usr/bin/env bash\n"
+            'UPSTREAM_TAG="v1.2.3"\n'
+            f'UPSTREAM_SHA256="{digest}" # pragma: allowlist secret\n'
+            "echo body\n",
+            wrapper.read_text(encoding="utf-8"),
+        )
+        self.assertEqual(0o755, wrapper.stat().st_mode & 0o777)
+        result, _, _ = self._run_wrapper_fixture("--check", reset=False)
+        self.assertEqual(0, result)
+
+    def test_branch_sync_wrapper_current_pins_report_all_match(self) -> None:
+        digest = hashlib.sha256(b"upstream pre-fix script\n").hexdigest()
+        self._write_wrapper(tag="v1.2.3", sha=digest)
+        self.harness.write_text(
+            _BASE_HARNESS_STALE.replace("v0.9.0", "v1.2.3").replace(
+                "a" * 64, hashlib.sha256(_BASE_HARNESS_BODY).hexdigest()
+            ),
+            encoding="utf-8",
+        )
+        self.workflow.write_text(
+            _WORKFLOW_STALE.replace("b" * 40, "c" * 40).replace("v0.9.0", "v1.2.3"),
+            encoding="utf-8",
+        )
+        with (
+            patch.object(
+                updater,
+                "fetch_bytes",
+                side_effect=lambda u, t: (
+                    b"upstream pre-fix script\n"
+                    if u.endswith("/scripts/pre-fix.sh")
+                    else _BASE_HARNESS_BODY
+                ),
+            ),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                ["--version", "1.2.3", "--root", str(self.root), "--check"]
+            )
+        self.assertEqual(0, result)
+
+    def test_branch_sync_wrapper_absent_is_skipped(self) -> None:
+        result, out, err = self._run_wrapper_fixture("--check")
+        self.assertEqual(1, result)  # harness and workflow pins are still stale
+        self.assertNotIn("pre-fix-branch-sync.sh", out)
+        self.assertNotIn("ERROR", err)
+
+    def test_branch_sync_wrapper_without_pins_returns_error(self) -> None:
+        wrapper = self.root / ".fullsend" / "scripts" / "pre-fix-branch-sync.sh"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        result, _, err = self._run_wrapper_fixture()
+        self.assertEqual(2, result)
+        self.assertIn("ERROR:", err)
+        self.assertIn("UPSTREAM_TAG", err)
+
+    def test_written_branch_sync_wrapper_passes_integrity_check(self) -> None:
+        fix = self.root / ".fullsend" / "harness" / "fix.yaml"
+        fix.write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v0.9.0/harness/fix.yaml#sha256={"a" * 64}"\n',
+            encoding="utf-8",
+        )
+        wrapper = self._write_wrapper()
+        self.workflow.write_text(_WORKFLOW_STALE, encoding="utf-8")
+        with (
+            patch.object(updater, "fetch_bytes", return_value=b"body\n"),
+            patch.object(updater, "resolve_workflow_sha", return_value="c" * 40),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = updater.main(
+                [
+                    "--version",
+                    "1.2.3",
+                    "--root",
+                    str(self.root),
+                    "--write",
+                    "--skip-lock-refresh",
+                ]
+            )
+        self.assertEqual(0, result)
+        self.assertEqual([], checker.check_branch_sync_pin(self.root, online=False))
+        self.assertIn(
+            hashlib.sha256(b"body\n").hexdigest(), wrapper.read_text(encoding="utf-8")
+        )
+
     def test_dry_run_and_check_report_transformed_pins_without_writing(self) -> None:
         harness_original = (
             'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'

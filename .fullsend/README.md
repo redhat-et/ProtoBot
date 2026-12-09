@@ -42,8 +42,8 @@ else happens. An upstream failure, such as the iteration cap, stops the run
 before the push and restores the original `HEAD`. The `#sha256=` fragment on
 the harness `base:` covers the harness YAML only, so this hash is what pins
 the script content for the `fix` harness. The `upgrade-fullsend` skill updates
-the harness `base:` pin. It does not update the wrapper's `UPSTREAM_TAG` and
-`UPSTREAM_SHA256`; update those by hand. Pinning the inherited script for
+the harness `base:` pin and the wrapper's `UPSTREAM_TAG` and
+`UPSTREAM_SHA256` in the same run (issue #725). Pinning the inherited script for
 other harnesses uses the lock file described in the next section (issue #646).
 
 Upstream `docs/fix.md` reserves rebasing for a human `/fs-fix rebase` request
@@ -99,8 +99,9 @@ uses. It limits the upstream download to HTTPS, including redirects. It
 passes `PUSH_TOKEN` to git through `GIT_CONFIG_*` environment variables, so
 the token never reaches `.git/config` in the checkout that the sandbox mounts.
 
-When the `base:` tag in `harness/fix.yaml` changes, update `UPSTREAM_TAG` and
-`UPSTREAM_SHA256` in the wrapper. `scripts/test_pre_fix_branch_sync.py` fails
+When the `base:` tag in `harness/fix.yaml` changes, `upgrade-fullsend` updates
+`UPSTREAM_TAG` and `UPSTREAM_SHA256` in the wrapper; update them by hand only
+for a manual `base:` edit. `scripts/test_pre_fix_branch_sync.py` fails
 when the tags differ. The rebase and push behavior needs one live `/fs-fix`
 run on a stale branch, which the local tests cannot cover.
 

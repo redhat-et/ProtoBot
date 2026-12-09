@@ -198,6 +198,10 @@ Prepare a structured PR description that includes:
   identity, not behavioral compatibility.
 - **Workflow synchronization:** the generated workflow changes and each
   reviewed downstream addition retained.
+- **Branch-sync wrapper:** when `.fullsend/scripts/pre-fix-branch-sync.sh`
+  exists, confirmation that the pin updater's `--check` reports no stale
+  `UPSTREAM_TAG` or `UPSTREAM_SHA256` and that both changed in the same
+  commit as `.fullsend/harness/fix.yaml`.
 - **Doc synchronization:** confirmation that the pin updater's `--check`
   reports no stale Fullsend commit SHA or release tag references in `docs/`,
   and confirmation that documentation was manually checked for parameter-level

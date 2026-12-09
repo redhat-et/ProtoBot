@@ -4,7 +4,7 @@ description: >
   Use when an interactive contributor upgrades the Fullsend CLI and repository
   pins. Resolves a release, checks the CLI, previews setup, and applies
   approved repository settings. Dry-runs and writes harness `base:`, standalone
-  harness `image:` and `policy:`, and workflow pins. Updates architecture docs
+  harness `image:` and `policy:`, workflow pins, and branch-sync wrapper pins. Updates architecture docs
   and the integrity test when either pin changes, recomputes `harness_digest`,
   and aligns `FULLSEND_PRE_COMMIT_VERSION` with `PRECOMMIT_VERSION`. Refreshes
   `.fullsend/lock.yaml` via `fullsend lock`, and validates offline, online, and
@@ -191,8 +191,7 @@ presence/update metadata only. Stop on a failed write.
 
 ## Step 5: Update repository pins
 
-Run the updater with Step 3's paths (`--write` required; default is a
-dry-run):
+Run the updater with Step 3's paths (default is a dry-run):
 
 ```bash
 source .git/upgrade-fullsend-state.sh
@@ -200,7 +199,7 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT"
 ```
 
-Review, then apply:
+Review, then apply with `--write`:
 
 ```bash
 source .git/upgrade-fullsend-state.sh
@@ -210,12 +209,11 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
 
 When `.fullsend` exists, `--write` also runs `fullsend lock --all --update`,
 re-pinning inherited base scripts (issue #646). If `fullsend` is missing, times
-out, or fails, the updater exits `2` without rolling back pin files.
-Fix `fullsend` and rerun, or pass `--lock-timeout <seconds>`,
-`--fullsend-bin`, or `--skip-lock-refresh` (only when no `base:`
-changed).
+out, or fails, the updater exits `2` without rolling back pin files. Fix it and
+rerun, or pass `--lock-timeout <seconds>`, `--fullsend-bin`, or
+`--skip-lock-refresh` (only when no `base:` changed).
 
-Use `--check` to flag stale pins without writing:
+`--check` flags stale pins without writing:
 
 ```bash
 source .git/upgrade-fullsend-state.sh
@@ -225,35 +223,33 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
 
 `docs/` pins resync too; `--check` covers them.
 
+The updater also rewrites `UPSTREAM_TAG` and `UPSTREAM_SHA256` in
+`.fullsend/scripts/pre-fix-branch-sync.sh` when present (exit `2` if missing).
+
 Pass `--harness-file`, `--workflow-file`, or `--doc-file` only for
-non-default paths. Default discovery confines files to `--root` and rejects
-symlink escapes. Invalid releases, read errors, and resolution failures exit
-`2` before writes. Writes replace each file atomically, not as one
-transaction.
+non-default paths. Discovery stays within `--root`, rejecting symlink escapes. Invalid releases, read errors, and resolution failures exit `2`
+before writes. Writes are atomic per file, not one transaction.
 
 Reusable-workflow pins match when both the 40-character SHA and release tag
-match. Quoted references retain quotes; the tag comment stays outside the
-scalar, preserving any separator or adding ` # `.
+match. Quoted references retain quotes; the tag comment stays outside them.
 
 The same `--write` run rewrites standalone harness `image:` digests and
 `policy:` pins from `harness/<role>.yaml` and `policies/base.yaml` at the
 target release, exiting `2` if `role:` or the upstream `image:` pin is missing.
-On ProtoBot, because `docs/architecture.md` Appendix C,
-`docs/architecture/ProtoBotV2.md`, and `scripts/test_check_harness_integrity.py`
+On ProtoBot, `docs/architecture.md` Appendix C, `docs/architecture/ProtoBotV2.md`,
+and `scripts/test_check_harness_integrity.py`
 (`test_real_protobot_coordinator_yaml`) embed the `policy:` and `image:` pins
-verbatim, update all three files when a release bump changes them. On another
-target, update its embedded pins. When a registered agent sets a
-`harness_digest`, recompute it after `--write` because the rewrite changes the
-harness file bytes.
+verbatim; update all three when a bump changes them (on another target, its
+embedded pins). Recompute any registered `harness_digest` after `--write`,
+since the rewrite changes the harness file bytes.
 
-Also compare `FULLSEND_PRE_COMMIT_VERSION` in `scripts/lint.py` with
-`PRECOMMIT_VERSION` in the target `images/sandbox/Containerfile`; update
-when they differ.
+Update `FULLSEND_PRE_COMMIT_VERSION` in `scripts/lint.py` when it differs
+from `PRECOMMIT_VERSION` in the target `images/sandbox/Containerfile`.
 
 ## Step 6: Verify and document the upgrade
 
 Read [the verification reference](references/verification.md) and run its
 checks: the release-specific config audit, inherited-value check, applicable
 repository checks, manual workflow parameter audit, and Step 5's `--check`
-(`--check` verifies commit and tag pins only; fix reported stale references
-via `--write`). Do not report the upgrade complete until every check passes.
+(commit, tag, digest, and wrapper pins only; fix stale references via
+`--write`). Do not report the upgrade complete until every check passes.
