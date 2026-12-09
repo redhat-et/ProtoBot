@@ -7,9 +7,11 @@ description: >
   states the components, interfaces, and constraints rule; the
   cross-document coverage and cross-document staleness rules; the
   deployment-topology, security-posture, and persistent-state
-  verification rules; the ADR immutability rule and its authorized
-  accepted-to-superseded status transition; and the accepted-risk and
-  verification-table governance rule. A dropped invariant phrase from
+  verification rules; the ADR immutability rule, its authorized
+  accepted-to-superseded status transition, and the required
+  `check_adr_amendments.py` review-agent verification; and the
+  accepted-risk and verification-table governance rule. A dropped
+  invariant phrase from
   this file trips the `agents-governance` pre-commit hook the same way
   a drop from `AGENTS.md` does.
 ---
@@ -107,7 +109,12 @@ For `docs/` documents:
    verify no in-place rewrite or replacement, deletion, or rename, and
    amendments and transitions match it, including an amendment's
    supersession-clause subsection citations and verification table
-   evidence supersession per the supersession skill.
+   evidence supersession per the supersession skill. Review agents verify
+   this by running `python3 scripts/check_adr_amendments.py <path-to-adr>`
+   against the local merge base, per the [supersession
+   skill](../adr-supersession/SKILL.md); a non-zero exit is a blocking
+   ADR-immutability finding citing the script's mutation diagnostic, not a
+   generic advisory comment.
 
 6. **Accepted risks require authorization; verification tables state
    executed methods only.** Flag an unauthorized risk or unverified
