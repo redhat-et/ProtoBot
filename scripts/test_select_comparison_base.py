@@ -101,6 +101,31 @@ class SelectTests(unittest.TestCase):
         )
         self.assertEqual(selector.Selection(merge_base=base_tip), selection)
 
+    def test_pull_request_merge_commit_selects_first_parent_when_base_is_equal(
+        self,
+    ) -> None:
+        repo = self.repo
+        fork = self.previous
+        _git(repo, "checkout", "-q", "-b", "feature-spec", fork)
+        (repo / "spec-req.yaml").write_text("spec\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "specification change")
+        _git(repo, "checkout", "-q", "main")
+        _git(
+            repo, "commit", "-q", "--allow-empty", "-m", "implementation change on main"
+        )
+        _git(repo, "merge", "-q", "--no-edit", "feature-spec")
+        first_parent = _git(repo, "rev-parse", "HEAD^1")
+        selection = selector.select(
+            {
+                "GITHUB_EVENT_NAME": "pull_request",
+                "PULL_REQUEST_BASE_SHA": first_parent,
+                "DEFAULT_BRANCH": "main",
+            },
+            repo,
+        )
+        self.assertEqual(selector.Selection(merge_base=first_parent), selection)
+
     def test_merge_group_uses_base_sha(self) -> None:
         selection = selector.select(
             {

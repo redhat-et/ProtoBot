@@ -301,8 +301,9 @@ through `scripts/check_spec_validator.py`:
 
 - A pull request uses `pull_request.base.sha`; when `HEAD` is a merge
   commit it uses `HEAD^1` to isolate the pull request changes, otherwise
-  it uses the merge base of the base and `HEAD`. A merge group uses the
-  base branch.
+  it uses the merge base of the base and `HEAD`.
+- A merge group uses `merge_group.base_sha`, reduced to its merge base
+  with `HEAD`.
 - A push to the default branch uses the exact previous commit.
 - A push to a non-default branch starts no CI run, so no comparison
   base is selected. Its `pull_request` run and the merge queue

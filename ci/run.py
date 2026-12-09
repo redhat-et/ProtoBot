@@ -72,8 +72,10 @@ def _pull_request_first_parent(repo: Path) -> str | None:
     return first_parent
 
 
-def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool]:
-    """Return ``(base, is_head)`` for the split gate, or raise.
+def comparison_base(
+    environ: Mapping[str, str] | None = None,
+) -> tuple[str, bool, bool]:
+    """Return ``(base, is_head, pull_request)`` for the split gate, or raise.
 
     The explicit split-gate override wins, then the workflow's
     ``GITHUB_BASE_SHA``. Outside CI the shared resolver supplies a
@@ -86,14 +88,17 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
     replaced with ``HEAD^1``, the base branch tip, so the diff covers the
     pull request changes alone. The event base must be an ancestor of
     (or equal to) that first parent, else the task fails closed instead
-    of selecting a base the pull request branch cannot account for. The
-    explicit ``PROTOBOT_SPLIT_GATE_BASE`` override is not replaced this
-    way and does not receive ``--pull-request``: pull request isolation
-    applies only to the workflow-provided base.
+    of selecting a base the pull request branch cannot account for.
+    When the explicit ``PROTOBOT_SPLIT_GATE_BASE`` override already
+    equals that first parent, the override is kept as given and pull
+    request isolation is still applied to the split gate; a different
+    explicit override is left unisolated.
 
     ``is_head`` is returned alongside *base* so ``split_gate_command``
     reuses it instead of re-deriving the same equality with its own
-    ``git_commit_sha`` calls.
+    ``git_commit_sha`` calls. ``pull_request`` is True only when pull
+    request isolation was applied: either the base was replaced with the
+    first parent, or the explicit override already equals it.
     """
     env = os.environ if environ is None else environ
     base = ""
@@ -116,20 +121,27 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
         )
     if is_head is None:
         is_head = git_base.is_self_comparison(REPO_ROOT, base)
-    if (
-        not base_is_explicit
-        and env.get("GITHUB_EVENT_NAME", "").strip() == "pull_request"
-    ):
+    pull_request = False
+    if env.get("GITHUB_EVENT_NAME", "").strip() == "pull_request":
         first_parent = _pull_request_first_parent(REPO_ROOT)
         if first_parent is not None:
-            if not git_base.is_ancestor(REPO_ROOT, base, first_parent):
-                raise TaskError(
-                    f"comparison base {base} is not an ancestor of the "
-                    f"first parent of HEAD ({first_parent}); "
-                    "refusing to isolate the pull request diff"
-                )
-            base = first_parent
-            is_head = git_base.is_self_comparison(REPO_ROOT, base)
+            if base_is_explicit:
+                # Isolation is still applied when the explicit override
+                # already names the first parent (the workflow binds
+                # PROTOBOT_SPLIT_GATE_BASE to the selector's HEAD^1),
+                # but the override itself is kept as given.
+                resolved = git_base.resolve_revision_commit(REPO_ROOT, base)
+                pull_request = resolved == first_parent
+            else:
+                if not git_base.is_ancestor(REPO_ROOT, base, first_parent):
+                    raise TaskError(
+                        f"comparison base {base} is not an ancestor of the "
+                        f"first parent of HEAD ({first_parent}); "
+                        "refusing to isolate the pull request diff"
+                    )
+                base = first_parent
+                is_head = git_base.is_self_comparison(REPO_ROOT, base)
+                pull_request = True
     try:
         git_base.reject_self_comparison(
             REPO_ROOT,
@@ -140,7 +152,7 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
         )
     except git_base.SelfComparisonError as error:
         raise TaskError(str(error)) from error
-    return base, is_head
+    return base, is_head, pull_request
 
 
 def split_gate_command(
@@ -164,20 +176,17 @@ def split_gate_command(
     return command
 
 
-def _run_split_gate(
-    base: str, is_head: bool, environ: Mapping[str, str]
-) -> subprocess.CompletedProcess[str]:
+def _run_split_gate(environ: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
     """Run the split-gate CLI and capture its JSON output."""
     env = dict(environ)
     env["GOWORK"] = "off"
-    # Mirror comparison_base: an explicit split-gate override is not
-    # isolated, so it must not receive --pull-request either. Only a
-    # workflow-provided base (GITHUB_BASE_SHA) enters pull request
-    # isolation mode.
-    pull_request = (
-        env.get("GITHUB_EVENT_NAME", "").strip() == "pull_request"
-        and not env.get(SPLIT_GATE_BASE_ENV, "").strip()
-    )
+    # The isolation decision comes from comparison_base, which derives
+    # it from the event and the resolved base; this function does not
+    # re-derive it from the environment. (The workflow binds
+    # PROTOBOT_SPLIT_GATE_BASE to the selector's HEAD^1, so the
+    # explicit-override check there is what keeps --pull-request set
+    # on pull-request runs.)
+    base, is_head, pull_request = comparison_base(environ)
     return subprocess.run(
         split_gate_command(base, is_head, pull_request),
         cwd=str(VALIDATOR_MODULE),
@@ -253,8 +262,7 @@ def format_classification(document: Mapping) -> str:
 
 def classify(environ, stdout, stderr) -> int:
     """Print the changed paths grouped by taxonomy class."""
-    base, is_head = comparison_base(environ)
-    result = _run_split_gate(base, is_head, environ)
+    result = _run_split_gate(environ)
     _forward_diagnostics(stderr, result)
     document = _decode(result)
     stdout.write(format_classification(document))
@@ -267,8 +275,7 @@ def classify(environ, stdout, stderr) -> int:
 
 def profile(environ, stdout, stderr) -> int:
     """Print and publish the selected check profile."""
-    base, is_head = comparison_base(environ)
-    result = _run_split_gate(base, is_head, environ)
+    result = _run_split_gate(environ)
     _forward_diagnostics(stderr, result)
     document = _decode(result)
     if document.get("mixed"):

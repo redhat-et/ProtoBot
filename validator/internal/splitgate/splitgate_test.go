@@ -381,8 +381,8 @@ func TestChangedPathsIsolationFailsClosedWhenBaseIsNotAncestorOfFirstParent(t *t
 	if err == nil {
 		t.Fatal("ChangedPaths with IsPullRequest: expected fail-closed error, got nil")
 	}
-	if !strings.Contains(err.Error(), "not descendant of comparison base") {
-		t.Fatalf("ChangedPaths error = %v, want %q", err, "not descendant of comparison base")
+	if !strings.Contains(err.Error(), "not a descendant of comparison base") {
+		t.Fatalf("ChangedPaths error = %v, want %q", err, "not a descendant of comparison base")
 	}
 }
 

@@ -19,7 +19,9 @@ package splitgate
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 
 	"github.com/redhat-et/protobot/validator/internal/gitcmd"
@@ -191,7 +193,11 @@ func resolveDiffBase(dir, base, baseCommit, headCommit string, opts Options) (st
 			// ancestor of it (or equal). Otherwise fail closed
 			// instead of diffing against an unverified commit.
 			if _, err := gitcmd.Output(dir, "merge-base", "--is-ancestor", baseCommit, firstParent); err != nil {
-				return "", false, fmt.Errorf("splitgate: first parent %s is not descendant of comparison base %s: %w", firstParent, base, err)
+				var exitErr *exec.ExitError
+				if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+					return "", false, fmt.Errorf("splitgate: first parent %s is not a descendant of comparison base %q", firstParent, base)
+				}
+				return "", false, fmt.Errorf("splitgate: cannot check whether first parent %s is a descendant of comparison base %q: %w", firstParent, base, err)
 			}
 			return firstParent, true, nil
 		}
@@ -219,7 +225,7 @@ func pullRequestFirstParent(dir, headCommit string) (string, bool, error) {
 	}
 	firstParent, err := gitcmd.ResolveCommit(dir, headCommit+"^1")
 	if err != nil {
-		return "", true, fmt.Errorf("splitgate: cannot resolve first parent of %s: %w", headCommit, err)
+		return "", false, fmt.Errorf("splitgate: cannot resolve first parent of %s: %w", headCommit, err)
 	}
 	return firstParent, true, nil
 }
