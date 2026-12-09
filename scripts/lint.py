@@ -10,13 +10,17 @@ denied. The CI configuration, ``.github/pre-commit-ci.yaml``, holds
 every hook that needs a VCS clone, the Go toolchain, or a
 default-branch ref. This script runs both, one ``pre-commit run
 --config <path>`` invocation per existing configuration, and adds only
-two behaviours of its own:
+three behaviours of its own:
 
 * It exports ``ZIZMOR_NO_ONLINE_AUDITS=true`` while offline, so the
   ``zizmor`` hook skips audits that require network access.
 * It replicates the previous script's default file-selection
   behaviour (changed files vs ``HEAD``, including unstaged edits)
   instead of ``pre-commit run``'s own default (staged files only).
+* It forwards each configuration's output unchanged, then prints one
+  ``[<config>] <N> passed, <M> skipped, <F> failed`` line counted from
+  the hook status lines, because ``pre-commit run`` prints no totals
+  and miscounting 50+ lines by hand is error-prone.
 
 A missing ``.github/pre-commit-ci.yaml`` is merge skew — a branch that
 predates the cutover — and counts as an empty configuration, so such a
@@ -47,8 +51,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
+import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -203,17 +210,93 @@ def _pre_commit_run_command(path: Path, scope_args: list[str]) -> list[str]:
     return ["pre-commit", "run", "--config", str(path), *scope_args]
 
 
-def _run_pre_commit(argv: list[str]) -> int | None:
+# A hook status line ends in its terminal state: ``<hook>....Passed``,
+# ``<hook>....(no files to check)Skipped``, ``<hook>....Failed``.
+# ANSI colour codes are stripped before matching.
+_ANSI_PATTERN = re.compile(r"\x1b\[[0-9;]*m")
+_STATUS_LINE_PATTERN = re.compile(r"^\S.*?\.{2,}(?:\(.*\))?(Passed|Skipped|Failed)$")
+
+
+class _HookCounts:
+    """Running totals of hook terminal states in ``pre-commit run`` output."""
+
+    def __init__(self) -> None:
+        self.passed = 0
+        self.skipped = 0
+        self.failed = 0
+
+    def add_line(self, line: str) -> None:
+        """Count *line* when it is a hook status line; ignore it otherwise."""
+        match = _STATUS_LINE_PATTERN.match(_ANSI_PATTERN.sub("", line).rstrip())
+        if match is None:
+            return
+        state = match.group(1).lower()
+        setattr(self, state, getattr(self, state) + 1)
+
+    def summary(self, path: Path) -> str:
+        """Return the aggregate line for the configuration at *path*."""
+        return (
+            f"[{_relative(path)}] {self.passed} passed, "
+            f"{self.skipped} skipped, {self.failed} failed"
+        )
+
+
+def _child_env() -> dict[str, str]:
+    """Return the environment for a ``pre-commit`` child whose stdout is a pipe.
+
+    A piped child would drop colour and fall back to 80 columns. When
+    this process writes to a terminal, ask for colour and pass the
+    terminal's width, unless the caller already set either.
+    """
+    env = dict(os.environ)
+    if sys.stdout.isatty():
+        env.setdefault("PRE_COMMIT_COLOR", "always")
+        env.setdefault("COLUMNS", str(shutil.get_terminal_size().columns))
+    return env
+
+
+def _forward_and_count(read_fd: int, counts: _HookCounts) -> None:
+    """Forward each line from *read_fd* to stdout as it arrives and tally it."""
+    with os.fdopen(read_fd, "r", errors="replace") as reader:
+        for line in reader:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            counts.add_line(line)
+
+
+def _run_pre_commit(argv: list[str], counts: _HookCounts | None = None) -> int | None:
     """Run one ``pre-commit`` command and return its exit code.
 
     Returns None when the ``pre-commit`` binary cannot run — for
     example it is not installed (``OSError``). The caller reports
     that failure once per wrapper run, not once per configuration.
+    Without *counts*, the child inherits this process's streams. With
+    *counts*, the child's stdout goes through a pipe that a reader
+    thread forwards line by line as it arrives, so long runs still
+    show live progress, and tallies into *counts*; stderr stays
+    inherited and the exit code is unchanged.
     """
+    if counts is None:
+        try:
+            return subprocess.run(argv, cwd=str(REPO_ROOT), check=False).returncode
+        except OSError:
+            return None
+    read_fd, write_fd = os.pipe()
+    reader = threading.Thread(target=_forward_and_count, args=(read_fd, counts))
+    reader.start()
     try:
-        return subprocess.run(argv, cwd=str(REPO_ROOT), check=False).returncode
+        return subprocess.run(
+            argv,
+            cwd=str(REPO_ROOT),
+            check=False,
+            stdout=write_fd,
+            env=_child_env(),
+        ).returncode
     except OSError:
         return None
+    finally:
+        os.close(write_fd)
+        reader.join()
 
 
 def _report_missing_pre_commit() -> None:
@@ -231,9 +314,11 @@ def _run_each_config(paths: list[Path], scope_args: list[str]) -> int:
 
     Every configuration runs even when an earlier one fails or could
     not launch, so one failing configuration cannot hide another's
-    findings. When any configuration fails, one stderr line names
-    every failing configuration — launch failures included — because
-    the exit code alone cannot say which one failed. Returns 1 when
+    findings. After each configuration that launched, one stdout line
+    gives its passed, skipped, and failed hook counts. When any
+    configuration fails, one stderr line names every failing
+    configuration — launch failures included — because the exit code
+    alone cannot say which one failed. Returns 1 when
     any configuration could not launch, the first non-zero exit code
     when hooks failed, or 0 when every configuration passes.
     """
@@ -242,7 +327,10 @@ def _run_each_config(paths: list[Path], scope_args: list[str]) -> int:
     launch_error_reported = False
     failed: list[Path] = []
     for path in paths:
-        rc = _run_pre_commit(_pre_commit_run_command(path, scope_args))
+        counts = _HookCounts()
+        rc = _run_pre_commit(_pre_commit_run_command(path, scope_args), counts)
+        if rc is not None:
+            print(counts.summary(path), flush=True)
         if rc is None:
             # The binary could not launch. Report that once, record
             # the configuration as failed, and keep going so the
