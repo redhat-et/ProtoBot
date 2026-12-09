@@ -50,7 +50,7 @@ WIDGET_CHECKER_HOOK_WITH_FLAG = (
     "        language: system\n"
 )
 WIDGET_COMPANION_HOOK = (
-    "      - id: test-check-widget\n"
+    "      - id: test-widget\n"
     "        entry: python3 scripts/test_check_widget.py\n"
     "        language: system\n"
 )
@@ -60,7 +60,7 @@ TOOLS_CHECKER_HOOK = (
     "        language: system\n"
 )
 TOOLS_COMPANION_HOOK = (
-    "      - id: test-check-widget\n"
+    "      - id: test-widget\n"
     "        entry: python3 scripts/tools/test_check_widget.py\n"
     "        language: system\n"
 )
@@ -1225,6 +1225,65 @@ class CheckConfigTests(unittest.TestCase):
         self.assertIn("check-widget", diagnostics[0])
         self.assertIn("scripts/test_check_widget.py", diagnostics[0])
 
+    def test_checker_with_uncanonical_companion_test_hook_id_fails(self) -> None:
+        """Reject a companion test hook whose id does not match test-<subject>."""
+        uncanonical_companion = (
+            "      - id: test-check-widget\n"
+            "        entry: python3 scripts/test_check_widget.py\n"
+            "        language: system\n"
+        )
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, uncanonical_companion))
+        self.write_widget_scripts(STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("check-widget", diagnostics[0])
+        self.assertIn(
+            'companion test hook has id "test-check-widget", expected "test-widget"',
+            diagnostics[0],
+        )
+
+    def test_checker_with_arbitrary_companion_test_hook_id_fails(self) -> None:
+        """Reject a companion test hook whose id is an unrelated string."""
+        wrong_name_companion = (
+            "      - id: wrong-name\n"
+            "        entry: python3 scripts/test_check_widget.py\n"
+            "        language: system\n"
+        )
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, wrong_name_companion))
+        self.write_widget_scripts(STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("check-widget", diagnostics[0])
+        self.assertIn(
+            'companion test hook has id "wrong-name", expected "test-widget"',
+            diagnostics[0],
+        )
+
+    def test_checker_with_canonical_companion_test_hook_id_passes(self) -> None:
+        """Accept a companion test hook whose id matches test-<subject>."""
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts(STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_checker_with_companion_hook_missing_id_reports_once(self) -> None:
+        """Report missing id on companion hook once without companion-id mismatch."""
+        companion_missing_id = (
+            "      - entry: python3 scripts/test_check_widget.py\n"
+            "        language: system\n"
+        )
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, companion_missing_id))
+        self.write_widget_scripts(STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn('must set an "id"', diagnostics[0])
+
     def test_hook_files_pattern_must_cover_globbed_scripts(self) -> None:
         """Reject a files regex that misses a script the entry globs."""
         self.write_config(gate_config(scanner_hook(r"^scripts/foo\.py$")))
@@ -1895,8 +1954,15 @@ class GateInvariantMutationTests(unittest.TestCase):
                 with unittest.mock.patch.object(checker, target_attr, mutated_impl):
                     result = unittest.TestResult()
                     test_case.run(result)
+                    if result.skipped:
+                        self.skipTest(f"{name} skipped: {result.skipped[0][1]}")
+                    if result.errors:
+                        self.fail(
+                            f"{name} encountered an unexpected runtime error when "
+                            f"{target_attr} was mutated: {result.errors[0][1]}"
+                        )
                     self.assertTrue(
-                        len(result.failures) + len(result.errors) > 0,
+                        len(result.failures) > 0,
                         f"{name} unexpectedly passed when {target_attr} was mutated",
                     )
 
@@ -2138,6 +2204,43 @@ class GateInvariantMutationTests(unittest.TestCase):
             mutated_pattern_argument,
         )
 
+    def test_assert_test_fails_under_mutation_surfaces_runtime_error(self) -> None:
+        """Exceptions raised by mutated_impl must fail with unexpected runtime error."""
+        case = GateInvariantMutationTests()
+
+        def raising_impl(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("simulated mutation runtime failure")
+
+        with self.assertRaises(AssertionError) as cm:
+            case.assert_test_fails_under_mutation(
+                "test_glob_method_non_constant_case_sensitive_falls_back_to_case_sensitive",
+                "_glob_method_pattern_argument",
+                raising_impl,
+            )
+
+        self.assertIn(
+            "encountered an unexpected runtime error when "
+            "_glob_method_pattern_argument was mutated",
+            str(cm.exception),
+        )
+        self.assertIn("simulated mutation runtime failure", str(cm.exception))
+
+    def test_assert_test_fails_under_mutation_propagates_skip(self) -> None:
+        """Target tests that skip must propagate the skip via self.skipTest."""
+        case = GateInvariantMutationTests()
+
+        def skipping_impl(*_args: Any, **_kwargs: Any) -> Any:
+            raise unittest.SkipTest("simulated skip condition")
+
+        with self.assertRaises(unittest.SkipTest) as cm:
+            case.assert_test_fails_under_mutation(
+                "test_glob_method_non_constant_case_sensitive_falls_back_to_case_sensitive",
+                "_glob_method_pattern_argument",
+                skipping_impl,
+            )
+
+        self.assertIn("simulated skip condition", str(cm.exception))
+
 
 # ADR-0005 Rule 2 documents a ``HELPER_CONSUMERS`` (helper, consumer)
 # relationship through one of a handful of recurring phrasings; each
@@ -2338,13 +2441,14 @@ class RepositoryConfigTests(unittest.TestCase):
 
         self.assertIn(("scripts", "*.py", True), scans)
 
-    def _assert_harness_integrity_hook_fires(
+    def _assert_hook_fires(
         self,
         hook: dict,
         data: dict,
         rel_path: Path,
         target_path: str,
         target_tags: set[str],
+        hook_id: str | None = None,
     ) -> None:
         """Assert pre-commit's matching rules fire *hook* on *target_path*.
 
@@ -2368,11 +2472,18 @@ class RepositoryConfigTests(unittest.TestCase):
         adding ``exclude_types: [go]`` would disable the hook for
         ``taxonomy.go`` with nothing here to catch it (issue #896,
         maintainer observation T1 on PR #874).
+
+        *hook_id* names the hook in failure messages; if omitted, the
+        hook's own ``id`` field is used (falling back to ``"hook"``),
+        so this helper is shared across callers checking different
+        hooks (issue #921).
         """
+        effective_id = hook_id or hook.get("id", "hook")
+
         files_regex = hook.get("files", "")
         self.assertTrue(
             isinstance(files_regex, str) and re.search(files_regex, target_path),
-            f"harness-integrity 'files' regex {files_regex!r} in "
+            f"{effective_id} 'files' regex {files_regex!r} in "
             f"{rel_path} does not match {target_path}",
         )
 
@@ -2380,7 +2491,7 @@ class RepositoryConfigTests(unittest.TestCase):
         if hook_exclude is not None:
             self.assertFalse(
                 re.search(hook_exclude, target_path),
-                f"harness-integrity 'exclude' regex {hook_exclude!r} in "
+                f"{effective_id} 'exclude' regex {hook_exclude!r} in "
                 f"{rel_path} matches {target_path}, which would "
                 "disable the hook for it",
             )
@@ -2398,7 +2509,7 @@ class RepositoryConfigTests(unittest.TestCase):
         if types:
             self.assertTrue(
                 set(types) <= target_tags,
-                f"harness-integrity 'types' filter {types!r} in "
+                f"{effective_id} 'types' filter {types!r} in "
                 f"{rel_path} requires tags not satisfied by "
                 f"{target_path} (path tags: {sorted(target_tags)})",
             )
@@ -2407,7 +2518,7 @@ class RepositoryConfigTests(unittest.TestCase):
         if types_or:
             self.assertTrue(
                 bool(set(types_or) & target_tags),
-                f"harness-integrity 'types_or' filter {types_or!r} in "
+                f"{effective_id} 'types_or' filter {types_or!r} in "
                 f"{rel_path} shares no tag with {target_path} "
                 f"(path tags: {sorted(target_tags)})",
             )
@@ -2416,7 +2527,7 @@ class RepositoryConfigTests(unittest.TestCase):
         if exclude_types:
             self.assertTrue(
                 set(exclude_types).isdisjoint(target_tags),
-                f"harness-integrity 'exclude_types' filter {exclude_types!r} in "
+                f"{effective_id} 'exclude_types' filter {exclude_types!r} in "
                 f"{rel_path} excludes tags possessed by {target_path} "
                 f"(path tags: {sorted(target_tags)})",
             )
@@ -2447,7 +2558,7 @@ class RepositoryConfigTests(unittest.TestCase):
         ``types: [go, symlink]``, or ``exclude_types: [go]`` to this
         hook would disable it for ``taxonomy.go`` while this test kept
         passing (issues #825, #896). See
-        ``_assert_harness_integrity_hook_fires`` for the full matching
+        ``_assert_hook_fires`` for the full matching
         semantics this guards.
         """
         target_path = "validator/internal/taxonomy/taxonomy.go"
@@ -2481,9 +2592,7 @@ class RepositoryConfigTests(unittest.TestCase):
             )
             hook = hooks[0]
 
-            self._assert_harness_integrity_hook_fires(
-                hook, data, rel_path, target_path, target_tags
-            )
+            self._assert_hook_fires(hook, data, rel_path, target_path, target_tags)
 
     def test_harness_integrity_hook_trigger_guard_rejects_empty_exclude(self) -> None:
         """The trigger guard must reject an explicit ``exclude: ""``.
@@ -2501,19 +2610,17 @@ class RepositoryConfigTests(unittest.TestCase):
         base_hook = {"files": r"taxonomy\.go$"}
 
         with self.assertRaises(AssertionError):
-            self._assert_harness_integrity_hook_fires(
+            self._assert_hook_fires(
                 {**base_hook, "exclude": ""}, {}, rel_path, target_path, target_tags
             )
 
         with self.assertRaises(AssertionError):
-            self._assert_harness_integrity_hook_fires(
+            self._assert_hook_fires(
                 base_hook, {"exclude": ""}, rel_path, target_path, target_tags
             )
 
         # A merely-absent exclude must not raise.
-        self._assert_harness_integrity_hook_fires(
-            base_hook, {}, rel_path, target_path, target_tags
-        )
+        self._assert_hook_fires(base_hook, {}, rel_path, target_path, target_tags)
 
     def test_harness_integrity_hook_trigger_guard_rejects_overlapping_exclude_types(
         self,
@@ -2533,7 +2640,7 @@ class RepositoryConfigTests(unittest.TestCase):
         base_hook = {"files": r"taxonomy\.go$"}
 
         with self.assertRaises(AssertionError):
-            self._assert_harness_integrity_hook_fires(
+            self._assert_hook_fires(
                 {**base_hook, "exclude_types": ["go"]},
                 {},
                 rel_path,
@@ -2542,7 +2649,7 @@ class RepositoryConfigTests(unittest.TestCase):
             )
 
         with self.assertRaises(AssertionError):
-            self._assert_harness_integrity_hook_fires(
+            self._assert_hook_fires(
                 base_hook,
                 {"exclude_types": ["go"]},
                 rel_path,
@@ -2551,7 +2658,7 @@ class RepositoryConfigTests(unittest.TestCase):
             )
 
         # A disjoint exclude_types filter must not disable the hook.
-        self._assert_harness_integrity_hook_fires(
+        self._assert_hook_fires(
             {**base_hook, "exclude_types": ["python"]},
             {},
             rel_path,
@@ -2778,8 +2885,9 @@ class RepositoryConfigTests(unittest.TestCase):
         Following the ``test_harness_integrity_hook_triggers_on_taxonomy``
         pattern (issue #825), checking ``files:`` alone leaves a silent
         failure mode: we also verify that hook-level and top-level
-        ``exclude:`` and any ``types:``/``types_or:`` filters do not
-        exclude the target path.
+        ``exclude:`` and any ``types:``/``types_or:``/``exclude_types:``
+        filters do not exclude the target path, via the shared
+        ``_assert_hook_fires`` helper (issue #921).
         """
         ci_config_path = checker.REPO_ROOT / ".github" / "pre-commit-ci.yaml"
         data, error = checker._load_config(ci_config_path)
@@ -2808,48 +2916,14 @@ class RepositoryConfigTests(unittest.TestCase):
         )
         hook = hooks[0]
 
-        files_regex = hook.get("files", "")
-        self.assertTrue(
-            isinstance(files_regex, str) and re.search(files_regex, target_path),
-            f"test-check-gate-invariant 'files' regex {files_regex!r} does "
-            f"not match {target_path}",
+        self._assert_hook_fires(
+            hook,
+            data,
+            Path(".github") / "pre-commit-ci.yaml",
+            target_path,
+            target_tags,
+            hook_id="test-check-gate-invariant",
         )
-
-        hook_exclude = hook.get("exclude") or ""
-        if hook_exclude:
-            self.assertFalse(
-                re.search(hook_exclude, target_path),
-                f"test-check-gate-invariant 'exclude' regex {hook_exclude!r} in "
-                f"{ci_config_path} matches {target_path}, which would "
-                "disable the hook for it",
-            )
-
-        top_level_exclude = data.get("exclude") or ""
-        if top_level_exclude:
-            self.assertFalse(
-                re.search(top_level_exclude, target_path),
-                f"top-level 'exclude' regex {top_level_exclude!r} in "
-                f"{ci_config_path} matches {target_path}, which would "
-                "disable the hook for it",
-            )
-
-        types = hook.get("types") or []
-        if types:
-            self.assertTrue(
-                set(types) <= target_tags,
-                f"test-check-gate-invariant 'types' filter {types!r} in "
-                f"{ci_config_path} requires tags not satisfied by "
-                f"{target_path} (path tags: {sorted(target_tags)})",
-            )
-
-        types_or = hook.get("types_or") or []
-        if types_or:
-            self.assertTrue(
-                bool(set(types_or) & target_tags),
-                f"test-check-gate-invariant 'types_or' filter {types_or!r} in "
-                f"{ci_config_path} shares no tag with {target_path} "
-                f"(path tags: {sorted(target_tags)})",
-            )
 
 
 if __name__ == "__main__":

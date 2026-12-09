@@ -134,6 +134,7 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "subsection",
         "verification table evidence",
         "reviewing a supersession clause",
+        "check_adr_amendments.py",
     ),
     "board-tidy": ("project board", "ready", "stale"),
     "drafting-specifications": ("review checkpoints", "ears candidates"),
@@ -162,7 +163,7 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
     ),
     "pull-request": ("force-with-lease", "ancestry", "auto-merge"),
     "rebase-pr": ("force-with-lease", "ancestry", "worktree"),
-    "review-pr": ("structured process", "comment format"),
+    "review-pr": ("structured process", "comment format", "check_adr_amendments.py"),
     "specification-hierarchy": (
         "components, interfaces, and constraints",
         "persistent-state verification",
@@ -170,6 +171,7 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "cross-document staleness",
         "adr immutability",
         "accepted-risk",
+        "check_adr_amendments.py",
     ),
     "upgrade-fullsend": ("lock.yaml", "dry-run", "--check"),
 }
@@ -229,15 +231,17 @@ def count_numbered_rule_items(body_text: str) -> int:
     specification documents". Within each such heading's section (up to
     the next heading at the same or a shallower level, or end of text),
     counts numbered list items whether or not they use a bold lead (see
-    ``_NUMBERED_RULE_ITEM_PATTERN``). A heading containing "rule"/"rules"
-    with no numbered items below it (for example a bullet-only "Rules for
-    the content" section) contributes zero. A numbered list under an
-    unrelated heading (for example ``board-tidy``'s "## Step 1: ..."
-    sections) is not counted, because only the heading text signals a
-    governance-rule list, not the list's own numbered formatting.
+    ``_NUMBERED_RULE_ITEM_PATTERN``). Each item is counted at most once
+    even if it falls within nested rules headings. A heading containing
+    "rule"/"rules" with no numbered items below it (for example a
+    bullet-only "Rules for the content" section) contributes zero. A
+    numbered list under an unrelated heading (for example ``board-tidy``'s
+    "## Step 1: ..." sections) is not counted, because only the heading
+    text signals a governance-rule list, not the list's own numbered
+    formatting.
     """
     headings = list(_HEADING_PATTERN.finditer(body_text))
-    total = 0
+    counted_offsets: set[int] = set()
     for index, heading in enumerate(headings):
         if _RULES_HEADING_WORD.search(heading.group(2)) is None:
             continue
@@ -248,9 +252,11 @@ def count_numbered_rule_items(body_text: str) -> int:
             if len(later_heading.group(1)) <= level:
                 section_end = later_heading.start()
                 break
-        section_text = body_text[section_start:section_end]
-        total += len(_NUMBERED_RULE_ITEM_PATTERN.findall(section_text))
-    return total
+        for match in _NUMBERED_RULE_ITEM_PATTERN.finditer(
+            body_text, section_start, section_end
+        ):
+            counted_offsets.add(match.start())
+    return len(counted_offsets)
 
 
 def _check_rule_coverage(skill_name: str, body_text: str) -> list[str]:

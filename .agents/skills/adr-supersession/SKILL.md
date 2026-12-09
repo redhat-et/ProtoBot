@@ -7,7 +7,11 @@ description: >
   amending an accepted ADR, citing a supersession clause's subsection
   and items, superseding stale verification table evidence, or
   reviewing a supersession clause. Also use when the `adr-amendments`
-  hook rejects a status change or unmarked insertion. States the
+  hook rejects a status change or unmarked insertion, when creating a
+  PR that adds or modifies a `docs/decisions/` file (run
+  `check_adr_amendments.py` locally before the PR), or when reviewing
+  such a PR (run `check_adr_amendments.py` against the local merge
+  base and escalate a non-zero exit to a blocking finding). States the
   affected-files convention for documentation-only amendments.
 ---
 
@@ -26,6 +30,23 @@ every inserted range anywhere in an accepted or superseded ADR — not
 only within a supersession transition — must contain a dated amendment
 marker, and the marker must sit outside every hidden region, or the
 insertion is rejected; a reviewer must confirm the prose citation.
+
+## Running the check locally
+
+Because `adr-amendments` runs only at merge time in CI, it does not
+guard the local sandbox gate, so both coding and review agents must
+run it themselves against the local merge base:
+
+- **Coding agents:** before creating a PR that adds or modifies a file
+  under `docs/decisions/`, run
+  `python3 scripts/check_adr_amendments.py <path-to-adr>`. A non-zero
+  exit means the change does not match an authorized transition or
+  amendment; fix it before opening the PR per the format below.
+- **Review agents:** per the [review-pr skill](../review-pr/SKILL.md),
+  when a PR modifies or adds a file under `docs/decisions/`, run
+  `python3 scripts/check_adr_amendments.py <path-to-adr>` against the
+  local merge base. A non-zero exit is a blocking finding citing the
+  script's mutation diagnostic, not a generic advisory comment.
 
 ## Status-line transition
 

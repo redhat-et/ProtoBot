@@ -14,7 +14,7 @@ import unittest
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 import yaml
 
@@ -349,6 +349,8 @@ class MainCliMappingTests(unittest.TestCase):
                 ["pre-commit", "run", "--config", str(path), *scope_args],
                 cwd=str(checker.REPO_ROOT),
                 check=False,
+                stdout=ANY,
+                env=ANY,
             )
             for path in configurations
         ]
@@ -1400,6 +1402,163 @@ class MainCheckParityTests(unittest.TestCase):
         self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
 
 
+_SAMPLE_PRE_COMMIT_OUTPUT = (
+    "trim trailing whitespace.................................................Passed\n"
+    "fix end of files.........................................................Passed\n"
+    "check yaml...........................................(no files to check)Skipped\n"
+    "test-markdown-gate-parity............................(no files to check)Skipped\n"
+    "ruff.....................................................................Failed\n"
+    "- hook id: ruff\n"
+    "- exit code: 1\n"
+    "\n"
+    "scripts/x.py:1:1: F401 imported but unused\n"
+)
+
+
+class HookCountsTests(unittest.TestCase):
+    """``_HookCounts`` tallies hook terminal states from ``pre-commit`` output."""
+
+    def _count(self, output: str) -> tuple[int, int, int]:
+        counts = checker._HookCounts()
+        for line in output.splitlines(keepends=True):
+            counts.add_line(line)
+        return counts.passed, counts.skipped, counts.failed
+
+    def test_counts_each_terminal_state(self) -> None:
+        self.assertEqual((2, 2, 1), self._count(_SAMPLE_PRE_COMMIT_OUTPUT))
+
+    def test_ignores_detail_and_hook_output_lines(self) -> None:
+        output = "- hook id: x\n- duration: 0.1s\nall tests Passed\n\nPassed\n"
+        self.assertEqual((0, 0, 0), self._count(output))
+
+    def test_counts_colored_status_lines(self) -> None:
+        output = (
+            "ruff..........................................................\x1b[42mPassed\x1b[m\n"
+            "check yaml....................(no files to check)\x1b[43;30mSkipped\x1b[m\n"
+            "mypy...........................................................\x1b[41mFailed\x1b[m\n"
+        )
+        self.assertEqual((1, 1, 1), self._count(output))
+
+    def test_summary_names_the_configuration(self) -> None:
+        counts = checker._HookCounts()
+        counts.passed, counts.skipped, counts.failed = 16, 38, 0
+        self.assertEqual(
+            "[.pre-commit-config.yaml] 16 passed, 38 skipped, 0 failed",
+            counts.summary(checker.CONFIG_PATH),
+        )
+
+
+class RunPreCommitCountingTests(unittest.TestCase):
+    """``_run_pre_commit`` forwards output live, tallies it, and keeps the exit code."""
+
+    def _run(self, script: str) -> tuple[int | None, checker._HookCounts, str]:
+        counts = checker._HookCounts()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = checker._run_pre_commit([sys.executable, "-c", script], counts)
+        return rc, counts, buf.getvalue()
+
+    def test_forwards_output_unchanged_and_counts_it(self) -> None:
+        script = f"import sys; sys.stdout.write({_SAMPLE_PRE_COMMIT_OUTPUT!r})"
+        rc, counts, forwarded = self._run(script)
+        self.assertEqual(0, rc)
+        self.assertEqual(_SAMPLE_PRE_COMMIT_OUTPUT, forwarded)
+        self.assertEqual((2, 2, 1), (counts.passed, counts.skipped, counts.failed))
+
+    def test_exit_code_propagates(self) -> None:
+        rc, counts, _ = self._run("import sys; print('a....Failed'); sys.exit(3)")
+        self.assertEqual(3, rc)
+        self.assertEqual(1, counts.failed)
+
+    def test_launch_failure_returns_none_and_still_joins_the_reader(self) -> None:
+        counts = checker._HookCounts()
+        with patch("subprocess.run", side_effect=FileNotFoundError):
+            rc = checker._run_pre_commit(["pre-commit"], counts)
+        self.assertIsNone(rc)
+        self.assertEqual((0, 0, 0), (counts.passed, counts.skipped, counts.failed))
+
+    def test_without_counts_the_child_inherits_stdout(self) -> None:
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            checker._run_pre_commit(["pre-commit", "validate-config", "x"])
+        mock_run.assert_called_once_with(
+            ["pre-commit", "validate-config", "x"],
+            cwd=str(checker.REPO_ROOT),
+            check=False,
+        )
+
+    def test_child_env_requests_color_and_width_only_on_a_terminal(self) -> None:
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("sys.stdout.isatty", return_value=True, create=True),
+            patch("shutil.get_terminal_size", return_value=os.terminal_size((120, 30))),
+        ):
+            env = checker._child_env()
+        self.assertEqual("always", env["PRE_COMMIT_COLOR"])
+        self.assertEqual("120", env["COLUMNS"])
+        with (
+            patch.dict(os.environ, {"PRE_COMMIT_COLOR": "never"}, clear=True),
+            patch("sys.stdout.isatty", return_value=False, create=True),
+        ):
+            env = checker._child_env()
+        self.assertEqual({"PRE_COMMIT_COLOR": "never"}, env)
+
+
+class RunEachConfigSummaryTests(unittest.TestCase):
+    """``_run_each_config`` prints one count line per configuration that launched."""
+
+    @staticmethod
+    def _fake_run(outputs: list[tuple[str, int | None]]):
+        queue = iter(outputs)
+
+        def fake(argv: list[str], counts: checker._HookCounts | None = None):
+            output, rc = next(queue)
+            for line in output.splitlines(keepends=True):
+                counts.add_line(line)
+            return rc
+
+        return fake
+
+    def test_prints_a_summary_line_per_configuration(self) -> None:
+        fake = self._fake_run([(_SAMPLE_PRE_COMMIT_OUTPUT, 1), ("a....Passed\n", 0)])
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch.object(checker, "_run_pre_commit", side_effect=fake),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            rc = checker._run_each_config(
+                [checker.CONFIG_PATH, checker.CI_CONFIG_PATH], ["--all-files"]
+            )
+        self.assertEqual(1, rc)
+        self.assertEqual(
+            "[.pre-commit-config.yaml] 2 passed, 2 skipped, 1 failed\n"
+            "[.github/pre-commit-ci.yaml] 1 passed, 0 skipped, 0 failed\n",
+            out.getvalue(),
+        )
+        self.assertIn(
+            "ERROR: these configurations failed: .pre-commit-config.yaml",
+            err.getvalue(),
+        )
+
+    def test_a_configuration_that_could_not_launch_has_no_summary(self) -> None:
+        fake = self._fake_run([("", None), ("a....Passed\n", 0)])
+        out = io.StringIO()
+        with (
+            patch.object(checker, "_run_pre_commit", side_effect=fake),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            rc = checker._run_each_config(
+                [checker.CONFIG_PATH, checker.CI_CONFIG_PATH], ["--all-files"]
+            )
+        self.assertEqual(1, rc)
+        self.assertEqual(
+            "[.github/pre-commit-ci.yaml] 1 passed, 0 skipped, 0 failed\n",
+            out.getvalue(),
+        )
+
+
 class PrintPreCommitVersionTests(unittest.TestCase):
     def test_prints_pinned_version_without_reading_config(self) -> None:
         def _fail_if_called(path: Path) -> None:
@@ -1543,6 +1702,8 @@ class MainCiInvocationTests(unittest.TestCase):
                     ],
                     cwd=str(checker.REPO_ROOT),
                     check=False,
+                    stdout=ANY,
+                    env=ANY,
                 ),
                 call(
                     [
@@ -1554,6 +1715,8 @@ class MainCiInvocationTests(unittest.TestCase):
                     ],
                     cwd=str(checker.REPO_ROOT),
                     check=False,
+                    stdout=ANY,
+                    env=ANY,
                 ),
             ],
             mock_run.call_args_list,
@@ -1590,6 +1753,8 @@ class MainCiInvocationTests(unittest.TestCase):
                     ],
                     cwd=str(checker.REPO_ROOT),
                     check=False,
+                    stdout=ANY,
+                    env=ANY,
                 ),
                 call(
                     [
@@ -1603,6 +1768,8 @@ class MainCiInvocationTests(unittest.TestCase):
                     ],
                     cwd=str(checker.REPO_ROOT),
                     check=False,
+                    stdout=ANY,
+                    env=ANY,
                 ),
             ],
             mock_run.call_args_list,
@@ -1635,6 +1802,8 @@ class MainCiInvocationTests(unittest.TestCase):
             ],
             cwd=str(checker.REPO_ROOT),
             check=False,
+            stdout=ANY,
+            env=ANY,
         )
 
     def test_online_bare_mode_reads_configs_only_for_the_always_run_decision(

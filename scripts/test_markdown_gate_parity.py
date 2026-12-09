@@ -260,11 +260,11 @@ def run(online_if_ci: bool, record: bool) -> int:
             oracle_lines = _oracle_flagged_lines(command, fixture, rule)
             _compare(
                 failures,
-                "ORACLE vs PYTHON",
+                "PYTHON vs ORACLE",
                 rule,
                 fixture_stem,
-                oracle_lines,
                 python_lines,
+                oracle_lines,
             )
             _compare(
                 failures,
