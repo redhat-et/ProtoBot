@@ -48,6 +48,15 @@ silently keeping the first value, and a reference is rejected before its
 filesystem existence is probed if it is an absolute path or escapes
 ``.fullsend/`` via ``../`` traversal (issue #851).
 
+For standalone (no-``base``) harness files, this module also validates that
+every non-optional ``host_files[].src`` reference without ``${VAR}`` expansion
+resolves to a file that exists under ``.fullsend/`` (issue #961): standalone
+harnesses have no upstream base to compose against, so their relative host
+files resolve locally, and an absent file fails sandbox initialization before
+inference starts. Entries with ``optional: true``, ``${VAR}`` runner
+expansion, absolute paths, or paths escaping ``.fullsend/`` are handled
+accordingly.
+
 This module also validates every ``.fullsend/agents/*.md`` repository-owned
 agent definition (issue #748): each file must begin with YAML frontmatter
 declaring non-empty ``name``, ``description``, and ``tools`` keys, so a
@@ -2309,6 +2318,112 @@ def check_harness_local_file_references(
     return diagnostics
 
 
+def check_standalone_host_files(
+    path: Path,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> list[str]:
+    """Return diagnostics for standalone harness host_files that do not exist.
+
+    For harness files lacking ``base:`` (approved standalone harnesses such
+    as ``protobot-coordinator.yaml``), non-optional ``host_files[].src`` entries
+    without runner-side ``${VAR}`` expansion resolve against ``.fullsend/``
+    (``harness_root.parent``). If the referenced file is missing, the harness
+    loader fails at run time during sandbox preparation before inference starts
+    (issue #961). Entries with ``optional: true`` or variable expansion are
+    skipped. Harnesses declaring a top-level ``base:`` compose ``host_files``
+    against their pinned upstream base release and return no diagnostics here.
+    """
+    if _has_top_level_base(path):
+        return []
+
+    display_path = _display_path(path)
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        return [f"{display_path}: cannot read harness YAML ({type(error).__name__})"]
+
+    if yaml is None:
+        return [f"{display_path}: PyYAML is required to validate host_files"]
+
+    try:
+        data = yaml.safe_load(content)
+    except yaml.YAMLError as error:
+        return [f"{display_path}: cannot parse harness YAML: {error}"]
+
+    if not isinstance(data, dict) or "base" in data:
+        return []
+
+    host_files = data.get("host_files")
+    if host_files is None:
+        return []
+
+    if not isinstance(host_files, list):
+        return [f"{display_path}: host_files must be a list"]
+
+    diagnostics: list[str] = []
+    harness_parent = harness_root.parent
+    display_parent = _display_path(harness_parent)
+
+    for idx, entry in enumerate(host_files):
+        if not isinstance(entry, dict):
+            diagnostics.append(f"{display_path}: host_files[{idx}] must be a mapping")
+            continue
+
+        if entry.get("optional") in (True, "true", "True"):
+            continue
+
+        src = entry.get("src")
+        if src is None:
+            diagnostics.append(
+                f"{display_path}: host_files[{idx}] missing required src"
+            )
+            continue
+
+        if not isinstance(src, str):
+            diagnostics.append(
+                f"{display_path}: host_files[{idx}].src must be a string"
+            )
+            continue
+
+        if not src.strip():
+            diagnostics.append(
+                f"{display_path}: host_files[{idx}] missing required src"
+            )
+            continue
+
+        if re.search(r"\$(?:\{[^}]+\}|[A-Za-z_][A-Za-z0-9_]*)", src):
+            continue
+
+        src_path = Path(src)
+        if src_path.is_absolute():
+            diagnostics.append(
+                f"{display_path}: host_files[{idx}].src references a path outside "
+                f"{display_parent}: {src}"
+            )
+            continue
+
+        target = harness_parent / src
+        try:
+            is_contained = target.resolve().is_relative_to(harness_parent.resolve())
+        except (OSError, ValueError):
+            is_contained = False
+
+        if not is_contained:
+            diagnostics.append(
+                f"{display_path}: host_files[{idx}].src references a path outside "
+                f"{display_parent}: {src}"
+            )
+            continue
+
+        if not target.is_file():
+            diagnostics.append(
+                f"{display_path}: host_files[{idx}].src references a file that does not "
+                f"exist: {src} (resolved to {_display_path(target)})"
+            )
+
+    return diagnostics
+
+
 def check_harness_file(
     path: Path,
     online: bool = False,
@@ -2331,6 +2446,7 @@ def check_harness_file(
     diagnostics.extend(
         check_harness_local_file_references(path, harness_root=harness_root)
     )
+    diagnostics.extend(check_standalone_host_files(path, harness_root=harness_root))
 
     if pinned_base is None or not online:
         return diagnostics
