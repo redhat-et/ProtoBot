@@ -1,0 +1,422 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+if __package__:
+    from scripts import check_skill_variable_isolation as checker
+else:
+    import check_skill_variable_isolation as checker
+
+
+class ExtractBashBlocksTests(unittest.TestCase):
+    """Unit coverage for ``extract_bash_blocks``."""
+
+    def test_extracts_only_bash_fenced_blocks(self) -> None:
+        text = (
+            "```text\nnot bash\n```\n\n```bash\necho hi\n```\n\n```\nno language\n```\n"
+        )
+        blocks = checker.extract_bash_blocks(text.splitlines())
+        self.assertEqual(1, len(blocks))
+        _, block_lines = blocks[0]
+        self.assertEqual(["echo hi"], block_lines)
+
+    def test_bash_with_trailing_info_is_still_bash(self) -> None:
+        text = "```bash title=example\nVAR=1\n```\n"
+        blocks = checker.extract_bash_blocks(text.splitlines())
+        self.assertEqual(1, len(blocks))
+
+
+class CheckSkillMarkdownTests(unittest.TestCase):
+    """Unit coverage for ``check_skill_markdown`` against in-memory fixtures."""
+
+    def test_cross_block_variable_leakage_detected(self) -> None:
+        # Block 1 defines a variable; block 2 references it without
+        # re-defining it or loading it back from disk.
+        content = (
+            "```bash\n"
+            'branch_name="feature-x"\n'
+            "```\n"
+            "\n"
+            "```bash\n"
+            'git checkout "$branch_name"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("branch_name", violations[0])
+
+    def test_persisted_or_redefined_variable_allowed(self) -> None:
+        # A variable redefined in the referencing block -- including by
+        # reading a value persisted to disk -- is not flagged.
+        content = (
+            "```bash\n"
+            'echo "feature-x" > /tmp/branch\n'
+            "```\n"
+            "\n"
+            "```bash\n"
+            "branch_name=$(cat /tmp/branch)\n"
+            'git checkout "$branch_name"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_standard_env_and_special_parameters_ignored(self) -> None:
+        # Special shell parameters never match the variable-name pattern,
+        # and common environment variables are allowlisted.
+        content = (
+            "```bash\n"
+            "git status\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            'echo $? && cd "$HOME" && echo "$PATH"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_variable_never_assigned_in_file_is_not_flagged(self) -> None:
+        # A variable the file only ever references (never assigns with
+        # VAR=...) is treated as an externally supplied input, not a leak.
+        content = (
+            "```bash\n"
+            ': "${ISSUE_NUMBER:?set the issue number}"\n'
+            'gh issue view "$ISSUE_NUMBER"\n'
+            "```\n"
+            "\n"
+            "```bash\n"
+            'gh issue comment "$ISSUE_NUMBER" --body hi\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_same_shell_marker_suppresses_all_findings(self) -> None:
+        content = (
+            f"{checker.SAME_SHELL_MARKER}\n"
+            "```bash\n"
+            "branch_name=feature-x\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            'git checkout "$branch_name"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_export_assignment_counts_as_definition(self) -> None:
+        content = (
+            "```bash\n"
+            "export FULLSEND_TARGET_VERSION=v1.0.0\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "FULLSEND_TARGET_VERSION=v1.0.0\n"
+            'echo "$FULLSEND_TARGET_VERSION"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_name_collision_across_blocks_is_flagged(self) -> None:
+        # A later block's "${VAR:-}" default-empty guard still counts as a
+        # reference, even though it never crashes on an unset variable.
+        content = (
+            "```bash\n"
+            'LABELS="$(gh api labels)"\n'
+            "```\n"
+            "\n"
+            "```bash\n"
+            '[ -n "${LABELS:-}" ] && ARGS+=(--label "$LABELS")\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("LABELS", violations[0])
+
+    def test_source_statement_exempts_the_whole_block(self) -> None:
+        content = (
+            "```bash\n"
+            'printf "branch_name=feature-x\\n" > /tmp/state.sh\n'
+            "```\n"
+            "\n"
+            "```bash\n"
+            'source "/tmp/state.sh"\n'
+            'git checkout "$branch_name"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_dot_statement_exempts_the_whole_block(self) -> None:
+        content = (
+            "```bash\n"
+            'printf "branch_name=feature-x\\n" > /tmp/state.sh\n'
+            "```\n"
+            "\n"
+            "```bash\n"
+            '. "/tmp/state.sh"\n'
+            'git checkout "$branch_name"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_for_loop_variable_is_block_local(self) -> None:
+        content = (
+            "```bash\n"
+            'for ISSUE in "${ISSUE_NUMBERS[@]}"; do\n'
+            '  echo "$ISSUE"\n'
+            "done\n"
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_read_variables_are_block_local(self) -> None:
+        content = (
+            "```bash\n"
+            "while read -r FIRST SECOND; do\n"
+            '  echo "$FIRST $SECOND"\n'
+            'done <"$FILE"\n'
+            "```\n"
+        )
+        # FIRST/SECOND are read-bound within the block; FILE is referenced
+        # but never assigned anywhere in the file, so it is not flagged.
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_three_blocks_only_flags_the_unrepaired_one(self) -> None:
+        content = (
+            "```bash\n"
+            "VAR=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "VAR=1\n"
+            'echo "$VAR"\n'
+            "```\n"
+            "\n"
+            "```bash\n"
+            'echo "$VAR"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("line 11", violations[0])
+
+
+class RepositorySkillFilesTests(unittest.TestCase):
+    """The repository's own skill Markdown files pass the check cleanly."""
+
+    def test_every_shipped_skill_markdown_file_passes(self) -> None:
+        skill_files = sorted((checker.REPO_ROOT / ".agents" / "skills").rglob("*.md"))
+        self.assertTrue(skill_files, "expected to find .agents/skills/**/*.md files")
+        for path in skill_files:
+            with self.subTest(path=path.relative_to(checker.REPO_ROOT)):
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual([], checker.check_skill_markdown(text))
+
+
+class DiscoverAndCheckFixtureTests(unittest.TestCase):
+    """Negative and positive fixtures exercised through ``check()``.
+
+    Per ADR-0005 (``docs/decisions/0005-commit-hook-framework.md``), every
+    repository checker carries a negative fixture that asserts the exact
+    diagnostic a real violation produces. These fixtures write real files
+    under a temporary ``checker.REPO_ROOT`` and run the real
+    ``discover_skill_markdown_files``/``check`` code path, not a copy of
+    the logic.
+    """
+
+    def setUp(self) -> None:
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name).resolve()
+        self.skills_dir = self.root / ".agents" / "skills"
+
+    def _write_skill(self, name: str, text: str, filename: str = "SKILL.md") -> Path:
+        skill_dir = self.skills_dir / name
+        path = skill_dir / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_negative_fixture_reports_the_named_diagnostic(self) -> None:
+        # Reproduces the rebase-pr defect from issue #763: a value set in
+        # one code block is referenced, unset, in a later one.
+        self._write_skill(
+            "widget-triage",
+            (
+                "# Widget Triage\n"
+                "\n"
+                "```bash\n"
+                "expected_remote_head=$(git rev-parse FETCH_HEAD)\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                'git merge-base --is-ancestor "$expected_remote_head" HEAD\n'
+                "```\n"
+            ),
+        )
+        with patch_repo_root(self.root):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = checker.check(None)
+        self.assertEqual(1, exit_code)
+        self.assertIn("widget-triage/SKILL.md", stderr.getvalue())
+        self.assertIn("expected_remote_head", stderr.getvalue())
+        self.assertIn("defined in an earlier code block", stderr.getvalue())
+
+    def test_positive_fixture_passes(self) -> None:
+        self._write_skill(
+            "widget-triage",
+            (
+                "# Widget Triage\n"
+                "\n"
+                "```bash\n"
+                "git rev-parse FETCH_HEAD > /tmp/expected-head\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                "expected_remote_head=$(cat /tmp/expected-head)\n"
+                'git merge-base --is-ancestor "$expected_remote_head" HEAD\n'
+                "```\n"
+            ),
+        )
+        with patch_repo_root(self.root):
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                exit_code = checker.check(None)
+        self.assertEqual(0, exit_code)
+
+    def test_same_shell_marker_fixture_passes(self) -> None:
+        self._write_skill(
+            "widget-triage",
+            (
+                "# Widget Triage\n"
+                "\n"
+                f"{checker.SAME_SHELL_MARKER}\n"
+                "\n"
+                "```bash\n"
+                "branch_name=feature-x\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                'git checkout "$branch_name"\n'
+                "```\n"
+            ),
+        )
+        with patch_repo_root(self.root):
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                exit_code = checker.check(None)
+        self.assertEqual(0, exit_code)
+
+    def test_allowlisted_env_var_fixture_passes(self) -> None:
+        self._write_skill(
+            "widget-triage",
+            (
+                "# Widget Triage\n"
+                "\n"
+                "```bash\n"
+                "export GITHUB_TOKEN=secret\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                'curl -H "Authorization: token $GITHUB_TOKEN" -H "Home: $HOME"\n'
+                "```\n"
+            ),
+        )
+        with patch_repo_root(self.root):
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                exit_code = checker.check(None)
+        self.assertEqual(0, exit_code)
+
+    def test_nested_reference_file_is_checked(self) -> None:
+        self._write_skill(
+            "widget-triage",
+            (
+                "# Widget Triage\n"
+                "\n"
+                "```bash\n"
+                "branch_name=feature-x\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                'git checkout "$branch_name"\n'
+                "```\n"
+            ),
+            filename="references/details.md",
+        )
+        with patch_repo_root(self.root):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = checker.check(None)
+        self.assertEqual(1, exit_code)
+        self.assertIn("widget-triage/references/details.md", stderr.getvalue())
+
+    def test_explicit_files_filter_out_non_skill_paths(self) -> None:
+        self._write_skill(
+            "widget-triage",
+            (
+                "```bash\n"
+                "branch_name=feature-x\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                'git checkout "$branch_name"\n'
+                "```\n"
+            ),
+        )
+        with patch_repo_root(self.root):
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                exit_code = checker.check(["README.md", "scripts/lint.py"])
+        self.assertEqual(0, exit_code)
+        self.assertIn("No .agents/skills", stdout.getvalue())
+
+
+class patch_repo_root:
+    """Context manager patching ``checker.REPO_ROOT`` to *root* for a block."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._original: Path | None = None
+
+    def __enter__(self) -> None:
+        self._original = checker.REPO_ROOT
+        checker.REPO_ROOT = self._root
+
+    def __exit__(self, *exc_info: object) -> None:
+        assert self._original is not None
+        checker.REPO_ROOT = self._original
+
+
+class CliCompatibilityTests(unittest.TestCase):
+    """CLI contract required by ``scripts/test_lint.py`` (ADR-0005)."""
+
+    def test_help_exits_zero(self) -> None:
+        with (
+            self.assertRaises(SystemExit) as raised,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            checker.main(["--help"])
+        self.assertEqual(0, raised.exception.code)
+
+    def test_positional_file_arguments_are_accepted(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            exit_code = checker.main(["dummy_file.txt"])
+        self.assertEqual(0, exit_code)
+
+    def test_unknown_flag_is_rejected(self) -> None:
+        with (
+            self.assertRaises(SystemExit) as raised,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            checker.main(["--bogus-flag"])
+        self.assertEqual(2, raised.exception.code)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Fail when a skill Markdown file leaks a shell variable across code blocks.
+
+Used as the ``skill-variable-isolation`` local pre-commit hook, triggered on
+``.agents/skills/**/*.md``. Coding agents and automated harnesses typically
+execute each fenced ``bash`` code block as an independent subshell: a shell
+variable assigned in one block does not survive into the next. A skill
+author who writes a procedure across several fenced code blocks, assuming a
+continuous shell session, produces a variable that reads empty the moment an
+agent actually runs the blocks as separate tool calls.
+
+Issue #763 traces this defect to pull request #719's ``rebase-pr`` skill:
+during review, maintainer John Strunk identified that
+``.agents/skills/rebase-pr/SKILL.md`` set ``expected_remote_head`` in its
+"Prepare" code block and referenced it, unset, in its "Rebase" and "Push"
+blocks, so ``git merge-base --is-ancestor ""`` failed with exit status 128 in
+a typical isolated-subshell execution environment. ``fullsend-ai-review``
+missed the defect across six review runs. The fix (commit ``ecaa471``)
+persisted the value to a file under the Git directory and read it back in
+each block that needed it, rather than relying on an in-memory shell
+variable. This checker generalizes that review gap into a deterministic,
+repeatable check so a future skill cannot reintroduce the same class of
+defect undetected.
+
+Detection scope and rules, per file:
+
+* Only fenced code blocks whose info string begins with ``bash`` (for
+  example ` ```bash `) are scanned. Other fences (``text``, ``json``, a bare
+  ` ``` ` with no language, and so on) are ignored.
+* A variable is "defined" in a block when the block assigns it with
+  ``VAR=...``, ``VAR+=...``, ``export VAR=...``, ``declare ... VAR=...``, or
+  ``local VAR=...`` at the start of a line (after optional leading
+  whitespace), or binds it as a ``for VAR in ...`` loop variable or a
+  ``read ... VAR...`` target. A variable is "referenced" when the block
+  contains ``$VAR`` or ``${VAR...}``.
+* A reference to a variable that some *earlier* block in the same file
+  defined is a violation, unless the *current* block also defines that
+  variable (including by reading a persisted value back, e.g.
+  ``VAR=$(cat ...)`` -- that line is itself a definition), the current
+  block sources a file with ``source ...`` or ``. ...`` (see below), or
+  the file declares shared shell state (see below).
+* A variable in ``ALLOWLISTED_ENV_VARS`` (standard environment/harness
+  variables such as ``HOME`` or ``GITHUB_TOKEN``) is never flagged: these are
+  ordinarily inherited from the calling environment, not from a prior block.
+* A variable that is only ever *referenced* in a file, and never assigned
+  there via one of the patterns above, is not flagged: a skill may
+  legitimately document a variable the caller (a human or an orchestrating
+  skill) is expected to supply, e.g. ``: "${ISSUE_NUMBER:?set the issue
+  number}"`` followed by ``$ISSUE_NUMBER``. This checker only catches a
+  variable the file itself assigned and then silently depended on surviving
+  into a later, independently executed block.
+* A block containing a ``source <file>`` or ``. <file>`` statement is
+  exempt entirely: sourcing a file the skill itself wrote (for example a
+  small ``VAR=value`` snippet persisted by an earlier block) is another
+  form of "persisted to disk and read back in", but this checker cannot
+  statically know which variables the sourced file sets, so it trusts the
+  explicit ``source``/``.`` statement and does not flag anything else in
+  that block.
+* A file that documents intentional same-shell execution (for example
+  ``.agents/skills/issue-sync/references/issue-sync-commands.md``, which
+  tells the agent "Run the lookup and mutation blocks in the same shell")
+  declares that with the literal marker ``SAME_SHELL_MARKER`` (an HTML
+  comment) anywhere in the file; its presence disables cross-block checking
+  for the whole file. Use it sparingly -- it is an opt-out, not a style
+  choice -- and only when every reader of the file is expected to run every
+  block in one continuous shell invocation.
+
+This does not attempt cross-file tracking: a reference file invoked from a
+``SKILL.md`` (for example
+``.agents/skills/upgrade-fullsend/references/cli-installation.md``) is
+checked independently of the ``SKILL.md`` that links to it, because nothing
+in a Markdown link enforces that the two files share a shell session.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+try:
+    from markdown_fence import FENCE_OPEN, closes_fence, fence_opener
+except ImportError:  # imported as ``scripts.<module>``
+    from scripts.markdown_fence import FENCE_OPEN, closes_fence, fence_opener
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# A Markdown file under .agents/skills/, including SKILL.md and any nested
+# reference file (e.g. .agents/skills/<name>/references/*.md).
+SKILL_MARKDOWN_PATTERN = re.compile(r"^\.agents/skills/.+\.md$")
+
+# Opt-out marker: when present anywhere in a file's raw text, cross-block
+# variable checking is skipped for that whole file. See the module
+# docstring's note on same-shell declarations.
+SAME_SHELL_MARKER = "<!-- skill-variable-isolation: same-shell -->"
+
+# Standard environment and harness variables that are ordinarily inherited
+# from the calling environment rather than assigned by a prior block in the
+# same file. Referencing one of these is never flagged.
+ALLOWLISTED_ENV_VARS = frozenset(
+    {
+        "HOME",
+        "PATH",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TERM",
+        "LANG",
+        "LC_ALL",
+        "PWD",
+        "OLDPWD",
+        "TMPDIR",
+        "EDITOR",
+        "PAGER",
+        "HOSTNAME",
+        "CI",
+        "DEBUG",
+        "IFS",
+        "RANDOM",
+        "SECONDS",
+        "BASH",
+        "BASH_VERSION",
+        "UID",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GITHUB_WORKSPACE",
+        "GITHUB_REPOSITORY",
+        "GITHUB_ACTOR",
+        "GITHUB_OUTPUT",
+        "GITHUB_ENV",
+    }
+)
+
+# A variable assignment at the start of a line (after optional leading
+# whitespace and an optional export/declare/local keyword). Matches
+# VAR=..., VAR+=... (array/string append), export VAR=..., declare -A
+# VAR=..., and local VAR=.... The negative lookahead on the trailing '='
+# rejects a comparison operator (VAR==...) so a `[[ ... == ... ]]` test is
+# never mistaken for an assignment -- it would not match at line start in
+# the first place since such tests do not open with a bare identifier, but
+# the lookahead also protects a line like `VAR==value` if one is ever
+# written.
+_ASSIGNMENT_RE = re.compile(
+    r"^\s*(?:export\s+|declare\s+(?:-\w+\s+)*|local\s+)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)\+?=(?!=)",
+    re.MULTILINE,
+)
+
+# A `for VAR in ...` loop header binds VAR for the rest of the block.
+_FOR_LOOP_RE = re.compile(r"^\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b", re.MULTILINE)
+
+# A `read` (optionally preceded by `while`) binds each following identifier
+# up to the first non-identifier/whitespace character (a `;`, redirect, or
+# end of line).
+_READ_RE = re.compile(r"\bread\s+(?:-\w+\s+)*([A-Za-z_][A-Za-z0-9_ \t]*)")
+
+# A variable reference: $VAR or ${VAR...}. The optional `{` does not match a
+# command substitution `$(...)`, since `(` is neither `{` nor a leading
+# identifier character.
+_REFERENCE_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+
+# A `source <file>` or `. <file>` statement. When present, the block is
+# trusted to have loaded whatever variables it needs from disk; see the
+# module docstring.
+_SOURCE_RE = re.compile(r"^\s*(?:source|\.)\s+\S", re.MULTILINE)
+
+
+def _local_definitions(block_text: str) -> set[str]:
+    """Return variable names *block_text* defines (assignments, loops, reads)."""
+    names = {match.group(1) for match in _ASSIGNMENT_RE.finditer(block_text)}
+    names.update(match.group(1) for match in _FOR_LOOP_RE.finditer(block_text))
+    for match in _READ_RE.finditer(block_text):
+        for token in match.group(1).split():
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token):
+                names.add(token)
+    return names
+
+
+def _references(block_text: str) -> set[str]:
+    """Return variable names *block_text* references via $VAR or ${VAR}."""
+    return {match.group(1) for match in _REFERENCE_RE.finditer(block_text)}
+
+
+def extract_bash_blocks(lines: list[str]) -> list[tuple[int, list[str]]]:
+    """Return ``(start_line_number, block_lines)`` for each fenced bash block.
+
+    *start_line_number* is 1-indexed and refers to the line immediately
+    following the opening fence, for use in diagnostics. Only fences whose
+    info string begins with ``bash`` (case-insensitively) are returned;
+    other fenced blocks are skipped entirely.
+    """
+    blocks: list[tuple[int, list[str]]] = []
+    index = 0
+    total = len(lines)
+    while index < total:
+        opened = fence_opener(lines[index])
+        if opened is None:
+            index += 1
+            continue
+        fence_char, fence_len = opened
+        matched = FENCE_OPEN.match(lines[index])
+        assert matched is not None
+        info = lines[index][matched.end() :].strip()
+        is_bash = (
+            bool(re.match(r"bash\b", info, re.IGNORECASE)) or info.lower() == "bash"
+        )
+        start_line = index + 2  # 1-indexed line after the opening fence
+        index += 1
+        block_lines: list[str] = []
+        while index < total and not closes_fence(lines[index], fence_char, fence_len):
+            block_lines.append(lines[index])
+            index += 1
+        if is_bash:
+            blocks.append((start_line, block_lines))
+        index += 1  # skip the closing fence line (or EOF)
+    return blocks
+
+
+def check_skill_markdown(text: str) -> list[str]:
+    """Return cross-block variable-leak violation messages for *text*.
+
+    See the module docstring for the detection rules.
+    """
+    if SAME_SHELL_MARKER in text:
+        return []
+
+    lines = text.splitlines()
+    blocks = extract_bash_blocks(lines)
+
+    # Maps a variable name to the 1-indexed line number of the earliest
+    # block that defined it, for use in the diagnostic message.
+    known_vars: dict[str, int] = {}
+    violations: list[str] = []
+
+    for start_line, block_lines in blocks:
+        block_text = "\n".join(block_lines)
+        local_defs = _local_definitions(block_text)
+        referenced = _references(block_text)
+        sources_state = _SOURCE_RE.search(block_text) is not None
+
+        if not sources_state:
+            for var in sorted(referenced):
+                if var in ALLOWLISTED_ENV_VARS:
+                    continue
+                if var in local_defs:
+                    continue
+                if var in known_vars:
+                    violations.append(
+                        f"line {start_line}: bash block references '{var}', which "
+                        f"was defined in an earlier code block (line {known_vars[var]}) "
+                        "but is not redefined in this block; each fenced code block "
+                        "runs as an independent subshell, so this variable reads "
+                        "empty unless it is redefined here or persisted to disk "
+                        "(e.g. via a file under the Git directory) and read back"
+                    )
+
+        for var in local_defs:
+            known_vars.setdefault(var, start_line)
+
+    return violations
+
+
+def _relative_posix_path(path_str: str) -> str:
+    """Return *path_str* as a posix path relative to ``REPO_ROOT`` if possible."""
+    path = Path(path_str)
+    if path.is_absolute():
+        try:
+            path = path.resolve().relative_to(REPO_ROOT)
+        except ValueError:
+            return Path(path_str).as_posix()
+    return path.as_posix()
+
+
+def _matches_skill_markdown(rel_path: str) -> bool:
+    return SKILL_MARKDOWN_PATTERN.match(rel_path) is not None
+
+
+def discover_skill_markdown_files(files: list[str] | None) -> list[Path]:
+    """Return the skill Markdown paths to check.
+
+    With explicit *files*, only entries matching ``SKILL_MARKDOWN_PATTERN``
+    are kept; everything else (a non-skill file passed by a caller invoking
+    every check script uniformly) is silently ignored. With no files, every
+    ``.agents/skills/**/*.md`` in the repository is checked.
+    """
+    if files:
+        return [
+            path
+            for path in (Path(entry) for entry in files)
+            if _matches_skill_markdown(_relative_posix_path(str(path)))
+        ]
+    return sorted((REPO_ROOT / ".agents" / "skills").rglob("*.md"))
+
+
+def check(files: list[str] | None) -> int:
+    """Return 0 when every targeted skill Markdown file has no leaked variable."""
+    targets = discover_skill_markdown_files(files)
+    if not targets:
+        print("No .agents/skills/**/*.md files to check.")
+        return 0
+
+    violations: dict[str, list[str]] = {}
+    for path in targets:
+        rel_path = _relative_posix_path(str(path))
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
+            violations[rel_path] = [f"cannot read file: {error}"]
+            continue
+        errors = check_skill_markdown(text)
+        if errors:
+            violations[rel_path] = errors
+
+    if not violations:
+        print(f"{len(targets)} skill Markdown file(s) OK.")
+        return 0
+    for rel_path in sorted(violations):
+        for message in violations[rel_path]:
+            print(f"ERROR: {rel_path}: {message}", file=sys.stderr)
+    return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Parse CLI arguments and check skill Markdown files for variable leaks."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "files",
+        nargs="*",
+        help=(
+            "Skill Markdown files to check (paths relative to the "
+            "repository root); non-matching paths are ignored. With no "
+            "arguments, every .agents/skills/**/*.md file is checked."
+        ),
+    )
+    args = parser.parse_args(argv)
+    return check(args.files if args.files else None)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

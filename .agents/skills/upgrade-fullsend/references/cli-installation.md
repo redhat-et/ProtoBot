@@ -31,17 +31,22 @@ self-update syntax.
 ## Verify a release archive before installation
 
 Use this fallback only when the installed CLI lacks a signature-verified
-self-update for the exact release. Require its Sigstore checksum bundle and stop
-if verification fails; a same-origin checksum alone is insufficient.
+self-update for the release. Require its Sigstore checksum bundle; stop if
+verification fails. A same-origin checksum alone is insufficient.
 
 Derive the archive basename from the validated tag and host `GOOS`/`GOARCH`:
 `fullsend_<version-without-v>_<goos>_<goarch>.tar.gz`. Use the fixed
-`checksums.txt` and `checksums.txt.sigstore.json` names, and confirm all three
+`checksums.txt`/`checksums.txt.sigstore.json` names, confirming all three
 occur in Step 1's asset list. Never pass arbitrary metadata names to shell
-commands. Stop for unsupported platforms or missing assets.
+commands; stop for unsupported platforms or missing assets.
+
+Each block below is a separate shell invocation; source `FULLSEND_TARGET_VERSION`
+from [Step 1](../SKILL.md#step-1-select-the-release-and-check-the-cli)'s state
+and persist this block's own values the same way (issue #763):
 
 ```bash
 set -euo pipefail
+source .git/upgrade-fullsend-state.sh
 case "$(uname -s):$(uname -m)" in
   Darwin:arm64) FULLSEND_GOOS=darwin; FULLSEND_GOARCH=arm64 ;;
   Darwin:x86_64) FULLSEND_GOOS=darwin; FULLSEND_GOARCH=amd64 ;;
@@ -63,12 +68,16 @@ gh release download "$FULLSEND_TARGET_VERSION" \
   --pattern "$FULLSEND_CHECKSUM_ASSET" \
   --pattern "$FULLSEND_SIGNATURE_ASSET" \
   --dir "$FULLSEND_STAGE"
+printf 'FULLSEND_STAGE=%q\nFULLSEND_CHECKSUM_ASSET=%q\nFULLSEND_SIGNATURE_ASSET=%q\n' \
+  "$FULLSEND_STAGE" "$FULLSEND_CHECKSUM_ASSET" "$FULLSEND_SIGNATURE_ASSET" \
+  >> .git/upgrade-fullsend-state.sh
 ```
 
-Verify the bundle against the Fullsend release workflow identity and GitHub
-Actions OIDC issuer before trusting the checksum manifest; stop on failure:
+Verify the bundle against the release workflow identity and OIDC issuer
+before trusting it; stop on failure. Source state again (read-only here):
 
 ```bash
+source .git/upgrade-fullsend-state.sh
 cosign verify-blob \
   --bundle "$FULLSEND_STAGE/$FULLSEND_SIGNATURE_ASSET" \
   --certificate-identity \

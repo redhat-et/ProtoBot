@@ -359,6 +359,22 @@ repos:
           - pyyaml==6.0.4
         pass_filenames: false
         files: ^scripts/(check_skill_frontmatter|test_check_skill_frontmatter|frontmatter)\.py$
+      - id: skill-variable-isolation
+        name: skill-variable-isolation
+        description: >-
+          Flag a .agents/skills/**/*.md bash code block that references a
+          shell variable only defined in an earlier, independently executed
+          code block (issue #763)
+        entry: python3 scripts/check_skill_variable_isolation.py
+        language: system
+        pass_filenames: false
+        files: ^(\.agents/skills/.+\.md|scripts/(check_skill_variable_isolation|markdown_fence)\.py)$
+      - id: test-skill-variable-isolation
+        name: test-skill-variable-isolation
+        entry: python3 scripts/test_check_skill_variable_isolation.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(check_skill_variable_isolation|test_check_skill_variable_isolation|markdown_fence)\.py$
       # Enforces AGENTS.md governance invariant phrases and their
       # parity with scripts/check_adr_amendments.py's diagnostic
       # (issue #761). Offline per ADR-0005: reads file contents only,
