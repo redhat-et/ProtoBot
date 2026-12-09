@@ -360,8 +360,20 @@ class _CoordinatorPostScriptFixture(unittest.TestCase):
             "FAKE_GH_STATUS_ISSUE_FILE": str(self.fixtures / "status_issue.json"),
             "FAKE_GH_STATUS_ISSUE_NUMBER": str(STATUS_ISSUE),
         }
-        for name in ("GITHUB_ACTIONS", "GITHUB_TOKEN"):
+        for name in (
+            "GITHUB_ACTIONS",
+            "GITHUB_TOKEN",
+            "FULLSEND_VALIDATED_ITERATION_DIR",
+        ):
             self.env.pop(name, None)
+        # `FULLSEND_OUTPUT_DIR` is already pinned to `self.output_dir` by the
+        # literal key above, which overrides whatever `os.environ` (spread
+        # via `without_untrusted_variables`) carries. `without_untrusted_variables`
+        # does not scrub `FULLSEND_VALIDATED_ITERATION_DIR`, and this
+        # suite's own fs-code sandbox sets it once output validation passes
+        # (issue #971's second regression): popped above so every test's
+        # proposal-resolution path is hermetic and a test that wants it set
+        # does so explicitly via `extra` kwargs on `_run()`.
 
     def _write_snapshot(
         self,
@@ -511,6 +523,91 @@ class CoordinatorPostScriptTests(_CoordinatorPostScriptFixture):
         result = self._run()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("No coordinator proposal found", result.stderr)
+
+    # -- proposal resolution fallback (issue #971) -------------------------
+
+    def test_proposal_resolved_from_validated_iteration_dir_when_output_dir_unset(
+        self,
+    ) -> None:
+        env = dict(self.env)
+        del env["FULLSEND_OUTPUT_DIR"]
+        validated_dir = self.target / "validated-iteration"
+        validated_dir.mkdir()
+        (validated_dir / "agent-result.json").write_text(
+            json.dumps(_valid_proposal()), encoding="utf-8"
+        )
+        env["FULLSEND_VALIDATED_ITERATION_DIR"] = str(validated_dir)
+        result = subprocess.run(
+            [host_tool.require_host_binary("bash"), str(SCRIPT)],
+            cwd=self.target,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_validated_iteration_dir_missing_proposal_fails_closed_without_glob_fallback(
+        self,
+    ) -> None:
+        # Step 2 is set but its agent-result.json is absent: this fails
+        # closed immediately, even though a step-3 iteration-*/output
+        # candidate exists under cwd -- a misconfigured
+        # FULLSEND_VALIDATED_ITERATION_DIR must not be silently masked by an
+        # unrelated iteration directory (see the resolution-order comment in
+        # post-protobot-coordinator.sh).
+        env = dict(self.env)
+        del env["FULLSEND_OUTPUT_DIR"]
+        env["FULLSEND_VALIDATED_ITERATION_DIR"] = str(self.target / "nonexistent")
+        iteration_output = self.target / "iteration-1" / "output"
+        iteration_output.mkdir(parents=True)
+        (iteration_output / "agent-result.json").write_text(
+            json.dumps(_valid_proposal()), encoding="utf-8"
+        )
+        result = subprocess.run(
+            [host_tool.require_host_binary("bash"), str(SCRIPT)],
+            cwd=self.target,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No coordinator proposal found", result.stderr)
+
+    def test_fallback_to_newest_iteration_output_glob_when_both_unset(self) -> None:
+        env = dict(self.env)
+        del env["FULLSEND_OUTPUT_DIR"]
+        env.pop("FULLSEND_VALIDATED_ITERATION_DIR", None)
+        iteration_output = self.target / "iteration-1" / "output"
+        iteration_output.mkdir(parents=True)
+        (iteration_output / "agent-result.json").write_text(
+            json.dumps(_valid_proposal()), encoding="utf-8"
+        )
+        result = subprocess.run(
+            [host_tool.require_host_binary("bash"), str(SCRIPT)],
+            cwd=self.target,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_missing_proposal_in_all_search_locations_fails_closed(self) -> None:
+        env = dict(self.env)
+        del env["FULLSEND_OUTPUT_DIR"]
+        env.pop("FULLSEND_VALIDATED_ITERATION_DIR", None)
+        result = subprocess.run(
+            [host_tool.require_host_binary("bash"), str(SCRIPT)],
+            cwd=self.target,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot locate", result.stderr.lower())
 
     def test_missing_token_fails_closed(self) -> None:
         env = dict(self.env)
