@@ -5,6 +5,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 if __package__:
     from scripts import check_skill_variable_isolation as checker
@@ -256,7 +257,7 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
                 "```\n"
             ),
         )
-        with patch_repo_root(self.root):
+        with patch.object(checker, "REPO_ROOT", self.root):
             stdout = io.StringIO()
             stderr = io.StringIO()
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
@@ -282,7 +283,7 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
                 "```\n"
             ),
         )
-        with patch_repo_root(self.root):
+        with patch.object(checker, "REPO_ROOT", self.root):
             stdout = io.StringIO()
             with contextlib.redirect_stdout(stdout):
                 exit_code = checker.check(None)
@@ -305,7 +306,7 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
                 "```\n"
             ),
         )
-        with patch_repo_root(self.root):
+        with patch.object(checker, "REPO_ROOT", self.root):
             stdout = io.StringIO()
             with contextlib.redirect_stdout(stdout):
                 exit_code = checker.check(None)
@@ -326,7 +327,7 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
                 "```\n"
             ),
         )
-        with patch_repo_root(self.root):
+        with patch.object(checker, "REPO_ROOT", self.root):
             stdout = io.StringIO()
             with contextlib.redirect_stdout(stdout):
                 exit_code = checker.check(None)
@@ -348,7 +349,7 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
             ),
             filename="references/details.md",
         )
-        with patch_repo_root(self.root):
+        with patch.object(checker, "REPO_ROOT", self.root):
             stdout = io.StringIO()
             stderr = io.StringIO()
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
@@ -369,28 +370,12 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
                 "```\n"
             ),
         )
-        with patch_repo_root(self.root):
+        with patch.object(checker, "REPO_ROOT", self.root):
             stdout = io.StringIO()
             with contextlib.redirect_stdout(stdout):
                 exit_code = checker.check(["README.md", "scripts/lint.py"])
         self.assertEqual(0, exit_code)
         self.assertIn("No .agents/skills", stdout.getvalue())
-
-
-class patch_repo_root:
-    """Context manager patching ``checker.REPO_ROOT`` to *root* for a block."""
-
-    def __init__(self, root: Path) -> None:
-        self._root = root
-        self._original: Path | None = None
-
-    def __enter__(self) -> None:
-        self._original = checker.REPO_ROOT
-        checker.REPO_ROOT = self._root
-
-    def __exit__(self, *exc_info: object) -> None:
-        assert self._original is not None
-        checker.REPO_ROOT = self._original
 
 
 class CliCompatibilityTests(unittest.TestCase):
