@@ -5,7 +5,12 @@ GitHub Actions supplies event fields that identify the approved base for a
 change. ``GITHUB_EVENT_NAME`` selects the input to use:
 
 ``pull_request``
-    ``PULL_REQUEST_BASE_SHA``.
+    ``PULL_REQUEST_BASE_SHA``. When ``HEAD`` is a merge commit (a
+    synthetic pull request merge commit checked out by CI), the selected
+    ``merge_base`` is ``HEAD^1``, the base branch tip, so the downstream
+    diff covers the pull request changes alone. The event base must be
+    an ancestor of (or equal to) that first parent, else selection
+    fails closed.
 ``merge_group``
     ``MERGE_GROUP_BASE_SHA``.
 ``push``
@@ -27,7 +32,9 @@ change. ``GITHUB_EVENT_NAME`` selects the input to use:
 
 ``merge_base``
     A revision whose merge base with ``HEAD`` is the comparison base. Used
-    for every event except a push to the default branch.
+    for every event except a push to the default branch and a
+    ``pull_request`` event whose ``HEAD`` is a merge commit; there the base
+    branch tip ``HEAD^1`` is the comparison base directly.
 ``exact_base``
     The exact comparison revision. Used for a push to the default branch, where
     the previous tip is compared directly, so a history rewrite cannot hide
@@ -36,15 +43,17 @@ change. ``GITHUB_EVENT_NAME`` selects the input to use:
 
 Each event base is validated and reduced to ``git merge-base <base> HEAD``,
 except for the default-branch push, which uses the exact previous tip and
-fails when git cannot provide that commit, and a tag push, which selects its
-comparison commit directly. Any other or missing event fails
+fails when git cannot provide that commit, a tag push, which selects its
+comparison commit directly, and a ``pull_request`` event whose ``HEAD`` is
+a merge commit, which selects ``HEAD^1`` so the diff covers the pull
+request changes alone. Any other or missing event fails
 closed and names ``GITHUB_EVENT_NAME``. A missing required base is an error.
 A selected base that equals ``HEAD`` fails closed for every event, never a
 silent self-comparison.
 
-Commit SHA inputs are validated against the object-ID format before they reach
-git, and error text is escaped before it is emitted as a GitHub Actions
-annotation.
+Commit SHA inputs are validated against the object-ID format and checked
+for presence in the checkout before they reach git, and error text is
+escaped before it is emitted as a GitHub Actions annotation.
 
 Inputs come from the environment:
 
@@ -173,6 +182,22 @@ def _reject_self_comparison(repo: Path, selection: Selection, label: str) -> Sel
     return selection
 
 
+def _is_merge_commit(repo: Path) -> bool:
+    """Return True when ``HEAD`` has a second parent."""
+    return _git(repo, "rev-parse", "--verify", "--quiet", "HEAD^2").returncode == 0
+
+
+def _first_parent(repo: Path) -> str:
+    """Return the first parent of ``HEAD``, else raise ``SelectionError``."""
+    result = _git(repo, "rev-parse", "--verify", "HEAD^1")
+    sha = result.stdout.strip()
+    if result.returncode != 0 or not SHA_PATTERN.fullmatch(sha):
+        raise SelectionError(
+            "HEAD is a merge commit but its first parent does not resolve to a commit"
+        )
+    return sha
+
+
 def _merge_base(repo: Path, label: str, base: str) -> Selection:
     """Validate *base* and return its merge base with ``HEAD``."""
     base = _require_sha(label, base)
@@ -215,11 +240,6 @@ def _tag_commit(repo: Path, tag: str) -> str:
     return sha
 
 
-def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
-    result = _git(repo, "merge-base", "--is-ancestor", ancestor, descendant)
-    return result.returncode == 0
-
-
 def _bootstrap_base(repo: Path, default_branch: str) -> Selection:
     """Return the default-branch bootstrap base for a tag without a predecessor."""
     ref = f"origin/{default_branch}"
@@ -228,7 +248,7 @@ def _bootstrap_base(repo: Path, default_branch: str) -> Selection:
             f"{ref} is not present in this checkout; "
             "the release tag has no comparison base"
         )
-    if _is_ancestor(repo, "HEAD", ref):
+    if git_base.is_ancestor(repo, "HEAD", ref):
         result = _git(repo, "rev-parse", "HEAD^1")
         base = result.stdout.strip()
         if result.returncode != 0 or not SHA_PATTERN.fullmatch(base):
@@ -263,7 +283,7 @@ def _tag_push_selection(repo: Path, ref: str, default_branch: str) -> Selection:
     candidates = [tag for tag in tags if tag != current_tag]
     for tag in candidates:
         commit = _tag_commit(repo, tag)
-        if _is_ancestor(repo, commit, "HEAD"):
+        if git_base.is_ancestor(repo, commit, "HEAD"):
             return Selection(exact_base=commit, merge_base=commit)
     if candidates:
         raise SelectionError(
@@ -298,6 +318,29 @@ def select(environ: dict[str, str], repo: Path) -> Selection:
 
     if event == "pull_request":
         base = _require_event_base(environ, "PULL_REQUEST_BASE_SHA", event)
+        base = _require_sha("PULL_REQUEST_BASE_SHA", base)
+        if not _resolves(repo, base):
+            raise SelectionError(
+                f"PULL_REQUEST_BASE_SHA {base} is not present in this checkout"
+            )
+        if _is_merge_commit(repo):
+            # A synthetic pull request merge commit has the base branch
+            # tip as its first parent. Selecting it makes the downstream
+            # diff cover the pull request changes alone, without changes
+            # that landed on the base branch after the pull request
+            # forked. Do not trust the merge-commit shape alone: the
+            # event base must be an ancestor of (or equal to) that
+            # first parent, else fail closed instead of selecting a
+            # base the pull request branch cannot account for.
+            first_parent = _first_parent(repo)
+            if not git_base.is_ancestor(repo, base, first_parent):
+                raise SelectionError(
+                    f"PULL_REQUEST_BASE_SHA {base} is not an ancestor of "
+                    f"the first parent of HEAD ({first_parent}); "
+                    "refusing to isolate the pull request diff"
+                )
+            selection = Selection(merge_base=first_parent)
+            return _reject_self_comparison(repo, selection, "PULL_REQUEST_BASE_SHA")
         selection = _merge_base(repo, "PULL_REQUEST_BASE_SHA", base)
         return _reject_self_comparison(repo, selection, "PULL_REQUEST_BASE_SHA")
     if event == "merge_group":

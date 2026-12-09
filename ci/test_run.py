@@ -91,7 +91,7 @@ class MainTests(unittest.TestCase):
 class ComparisonBaseTests(unittest.TestCase):
     def test_explicit_split_gate_base_wins(self) -> None:
         with patch.object(task_runner.git_base, "git_commit_sha", return_value=None):
-            base, is_head = task_runner.comparison_base(
+            base, is_head, pull_request = task_runner.comparison_base(
                 {
                     task_runner.SPLIT_GATE_BASE_ENV: "upstream/main",
                     task_runner.GITHUB_BASE_ENV: "other",
@@ -99,14 +99,190 @@ class ComparisonBaseTests(unittest.TestCase):
             )
         self.assertEqual("upstream/main", base)
         self.assertFalse(is_head)
+        self.assertFalse(pull_request)
+
+    def test_pull_request_merge_commit_replaces_base_with_first_parent(self) -> None:
+        with (
+            patch.object(
+                task_runner, "_pull_request_first_parent", return_value="first-parent"
+            ),
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+            patch.object(task_runner.git_base, "is_ancestor", return_value=True),
+        ):
+            base, is_head, pull_request = task_runner.comparison_base(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    task_runner.GITHUB_BASE_ENV: "fork-point",
+                }
+            )
+        self.assertEqual("first-parent", base)
+        self.assertFalse(is_head)
+        self.assertTrue(pull_request)
+
+    def test_explicit_split_gate_base_wins_over_pull_request_isolation(self) -> None:
+        with (
+            patch.object(
+                task_runner, "_pull_request_first_parent", return_value="first-parent"
+            ) as first_parent,
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+        ):
+            base, is_head, pull_request = task_runner.comparison_base(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    task_runner.SPLIT_GATE_BASE_ENV: "explicit-base",
+                    task_runner.GITHUB_BASE_ENV: "workflow-base",
+                }
+            )
+        self.assertEqual("explicit-base", base)
+        self.assertFalse(is_head)
+        self.assertFalse(pull_request)
+        first_parent.assert_called_once()
+
+    def test_pull_request_merge_commit_fails_closed_when_base_not_ancestor(
+        self,
+    ) -> None:
+        with (
+            patch.object(
+                task_runner, "_pull_request_first_parent", return_value="first-parent"
+            ),
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+            patch.object(task_runner.git_base, "is_ancestor", return_value=False),
+            self.assertRaises(task_runner.TaskError) as raised,
+        ):
+            task_runner.comparison_base(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    task_runner.GITHUB_BASE_ENV: "fork-point",
+                }
+            )
+        self.assertIn("not an ancestor", str(raised.exception))
+
+    def test_pull_request_non_merge_head_keeps_the_base(self) -> None:
+        with (
+            patch.object(task_runner, "_pull_request_first_parent", return_value=None),
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+        ):
+            base, is_head, pull_request = task_runner.comparison_base(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    task_runner.GITHUB_BASE_ENV: "fork-point",
+                }
+            )
+        self.assertEqual("fork-point", base)
+        self.assertFalse(is_head)
+        self.assertFalse(pull_request)
+
+    def test_github_base_sha_equal_to_first_parent_is_allowed(self) -> None:
+        with (
+            patch.object(
+                task_runner, "_pull_request_first_parent", return_value="first-parent"
+            ),
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+            patch.object(task_runner.git_base, "is_ancestor", return_value=True),
+        ):
+            base, is_head, pull_request = task_runner.comparison_base(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    task_runner.GITHUB_BASE_ENV: "first-parent",
+                }
+            )
+        self.assertEqual("first-parent", base)
+        self.assertFalse(is_head)
+        self.assertTrue(pull_request)
+
+    def test_explicit_split_gate_base_equal_to_first_parent_enables_pull_request(
+        self,
+    ) -> None:
+        # The workflow binds PROTOBOT_SPLIT_GATE_BASE to the selector
+        # output, which is HEAD^1 on a pull request merge commit.
+        parents = {
+            "HEAD^2": "second-parent",
+            "HEAD^1": "first-parent-sha",
+            "first-parent-sha": "first-parent-sha",
+        }
+        with (
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+            patch.object(
+                task_runner.git_base,
+                "resolve_revision_commit",
+                side_effect=lambda _root, ref: parents.get(ref),
+            ),
+        ):
+            base, is_head, pull_request = task_runner.comparison_base(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    task_runner.SPLIT_GATE_BASE_ENV: "first-parent-sha",
+                }
+            )
+        self.assertEqual("first-parent-sha", base)
+        self.assertFalse(is_head)
+        self.assertTrue(pull_request)
+
+    def test_explicit_split_gate_base_different_from_first_parent_stays_unisolated(
+        self,
+    ) -> None:
+        parents = {
+            "HEAD^2": "second-parent",
+            "HEAD^1": "first-parent-sha",
+            "another-explicit-base": "some-other-sha",
+        }
+        with (
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+            patch.object(
+                task_runner.git_base,
+                "resolve_revision_commit",
+                side_effect=lambda _root, ref: parents.get(ref),
+            ),
+        ):
+            base, is_head, pull_request = task_runner.comparison_base(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    task_runner.SPLIT_GATE_BASE_ENV: "another-explicit-base",
+                }
+            )
+        self.assertEqual("another-explicit-base", base)
+        self.assertFalse(is_head)
+        self.assertFalse(pull_request)
+
+    def test_pull_request_first_parent_reads_a_merge_commit(self) -> None:
+        parents = {"HEAD^2": "second-parent", "HEAD^1": "first-parent"}
+        with patch.object(
+            task_runner.git_base,
+            "resolve_revision_commit",
+            side_effect=lambda _root, ref: parents.get(ref),
+        ):
+            self.assertEqual(
+                "first-parent", task_runner._pull_request_first_parent(REPO_ROOT)
+            )
+
+    def test_pull_request_first_parent_is_none_for_a_non_merge_head(self) -> None:
+        with patch.object(
+            task_runner.git_base, "resolve_revision_commit", return_value=None
+        ):
+            self.assertIsNone(task_runner._pull_request_first_parent(REPO_ROOT))
+
+    def test_pull_request_first_parent_raises_when_first_parent_is_missing(
+        self,
+    ) -> None:
+        parents = {"HEAD^2": "second-parent"}
+        with (
+            patch.object(
+                task_runner.git_base,
+                "resolve_revision_commit",
+                side_effect=lambda _root, ref: parents.get(ref),
+            ),
+            self.assertRaises(task_runner.TaskError),
+        ):
+            task_runner._pull_request_first_parent(REPO_ROOT)
 
     def test_github_base_sha_is_the_second_choice(self) -> None:
         with patch.object(task_runner.git_base, "git_commit_sha", return_value=None):
-            base, is_head = task_runner.comparison_base(
+            base, is_head, pull_request = task_runner.comparison_base(
                 {task_runner.GITHUB_BASE_ENV: "merge-base-sha"}
             )
         self.assertEqual("merge-base-sha", base)
         self.assertFalse(is_head)
+        self.assertFalse(pull_request)
 
     def test_local_run_falls_back_to_the_shared_resolver(self) -> None:
         with patch.object(
@@ -114,9 +290,10 @@ class ComparisonBaseTests(unittest.TestCase):
             "resolve_comparison_base",
             return_value=("origin/main", False),
         ) as resolve:
-            base, is_head = task_runner.comparison_base({})
+            base, is_head, pull_request = task_runner.comparison_base({})
         self.assertEqual("origin/main", base)
         self.assertFalse(is_head)
+        self.assertFalse(pull_request)
         resolve.assert_called_once()
 
     def test_ci_self_comparison_base_fails_closed(self) -> None:
@@ -215,6 +392,116 @@ class ProfileTests(unittest.TestCase):
 
         self.assertEqual(0, code)
         self.assertIn("--allow-self-comparison", run.call_args.args[0])
+
+    def test_profile_passes_pull_request_flag_for_pull_request_events(self) -> None:
+        parents = {"HEAD^2": "second-parent", "HEAD^1": "first-parent"}
+        with (
+            patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_result(stdout=_document("specification")),
+            ) as run,
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+            patch.object(
+                task_runner.git_base,
+                "resolve_revision_commit",
+                side_effect=lambda _root, ref: parents.get(ref),
+            ),
+            patch.object(task_runner.git_base, "is_ancestor", return_value=True),
+        ):
+            code = task_runner.main(
+                ["profile"],
+                environ={
+                    task_runner.GITHUB_BASE_ENV: "upstream/main",
+                    "GITHUB_EVENT_NAME": "pull_request",
+                },
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+        self.assertEqual(0, code)
+        self.assertIn("--pull-request", run.call_args.args[0])
+
+    def test_profile_passes_pull_request_flag_for_the_workflow_binding(self) -> None:
+        # The workflow binds PROTOBOT_SPLIT_GATE_BASE to the selector
+        # output (HEAD^1 on a pull request merge commit), so the
+        # split-gate job must still receive --pull-request.
+        parents = {
+            "HEAD^2": "second-parent",
+            "HEAD^1": "first-parent-sha",
+            "first-parent-sha": "first-parent-sha",
+        }
+        with (
+            patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_result(stdout=_document("specification")),
+            ) as run,
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+            patch.object(
+                task_runner.git_base,
+                "resolve_revision_commit",
+                side_effect=lambda _root, ref: parents.get(ref),
+            ),
+        ):
+            code = task_runner.main(
+                ["profile"],
+                environ={
+                    task_runner.SPLIT_GATE_BASE_ENV: "first-parent-sha",
+                    "GITHUB_EVENT_NAME": "pull_request",
+                },
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+        self.assertEqual(0, code)
+        command = run.call_args.args[0]
+        self.assertIn("--pull-request", command)
+        self.assertIn("first-parent-sha", command)
+
+    def test_profile_omits_pull_request_flag_for_explicit_split_gate_base(self) -> None:
+        with (
+            patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_result(stdout=_document("specification")),
+            ) as run,
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+            patch.object(
+                task_runner.git_base, "resolve_revision_commit", return_value=None
+            ),
+        ):
+            code = task_runner.main(
+                ["profile"],
+                environ={
+                    task_runner.SPLIT_GATE_BASE_ENV: "upstream/main",
+                    "GITHUB_EVENT_NAME": "pull_request",
+                },
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+        self.assertEqual(0, code)
+        self.assertNotIn("--pull-request", run.call_args.args[0])
+
+    def test_profile_omits_pull_request_flag_for_other_events(self) -> None:
+        with (
+            patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_result(stdout=_document("specification")),
+            ) as run,
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+        ):
+            code = task_runner.main(
+                ["profile"],
+                environ={task_runner.SPLIT_GATE_BASE_ENV: "upstream/main"},
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+        self.assertEqual(0, code)
+        self.assertNotIn("--pull-request", run.call_args.args[0])
 
     def test_profile_fails_on_a_mixed_diff_without_writing_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

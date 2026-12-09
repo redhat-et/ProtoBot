@@ -1495,8 +1495,11 @@ implementation, not specification.
 
 The specification PR check is a validator mode, not a grep. In outline:
 
-1. Read changed paths with rename detection disabled, on both sides of the
-   merge-base diff.
+1. Read changed paths with rename detection disabled, checking both sides
+   (source and destination paths) of the diff. For a synthetic pull
+   request merge commit, compare `HEAD^1` against `HEAD` to isolate the
+   pull request changes from base-branch advances. Otherwise, compare the
+   merge base of the comparison base and `HEAD` against `HEAD`.
 2. If any Specification-class path and any Implementation-class path changed,
    fail. Otherwise, a diff with Specification-class paths runs the specification
    profile, optionally including Process-class paths; a diff with no

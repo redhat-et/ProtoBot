@@ -161,6 +161,58 @@ func TestRunTargetAndBase(t *testing.T) {
 	}
 }
 
+func TestRunPullRequestIsolation(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00001\n")
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	forkPoint := gitOutput(t, root, "rev-parse", "HEAD")
+
+	// The pull request branch changes only Specification-class paths.
+	git(t, root, "checkout", "-b", "feature-spec")
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00001\ntext: more\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "specification change")
+
+	// The base branch advances with an Implementation-class change.
+	git(t, root, "checkout", "main")
+	writeFile(t, root, "src/main.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "implementation change on main")
+
+	// A synthetic pull request merge commit: first parent is the base
+	// branch tip, second parent is the pull request head.
+	git(t, root, "merge", "--no-edit", "feature-spec")
+
+	code, stdout, stderr := runCLI(t, "--target", root, "--base", forkPoint, "--pull-request")
+	if code != exitOK {
+		t.Fatalf("exit=%d, stderr=%q", code, stderr)
+	}
+	document := decodeClassification(t, stdout)
+	if document.Mixed {
+		t.Fatalf("mixed=true, want false")
+	}
+	if document.Profile != "specification" {
+		t.Errorf("profile=%q, want specification", document.Profile)
+	}
+	if !equalStrings(document.Paths.Specification, []string{"spec/requirements/req.yaml"}) {
+		t.Errorf("specification=%v, want [spec/requirements/req.yaml]", document.Paths.Specification)
+	}
+	if len(document.Paths.Implementation) != 0 {
+		t.Errorf("implementation=%v, want empty", document.Paths.Implementation)
+	}
+
+	code, stdout, stderr = runCLI(t, "--target", root, "--base", forkPoint)
+	if code != exitFailure {
+		t.Fatalf("exit=%d, want %d; stderr=%q", code, exitFailure, stderr)
+	}
+	document = decodeClassification(t, stdout)
+	if !document.Mixed {
+		t.Fatalf("mixed=false, want true without --pull-request")
+	}
+}
+
 func TestRunTargetAndBaseSelfComparisonRequiresOptIn(t *testing.T) {
 	root := gitRepo(t)
 	writeFile(t, root, "README.md", "hello\n")
@@ -185,6 +237,7 @@ func TestRunUsageErrors(t *testing.T) {
 		{name: "missing target", args: []string{"--base", "main"}, want: "--target is required"},
 		{name: "missing base", args: []string{"--target", "."}, want: "--base is required"},
 		{name: "paths with target", args: []string{"--paths", "src/main.go", "--target", "."}, want: "cannot be combined"},
+		{name: "paths with pull-request", args: []string{"--paths", "src/main.go", "--pull-request"}, want: "cannot be combined"},
 		{name: "unexpected argument", args: []string{"extra"}, want: "unexpected argument"},
 		{name: "unknown flag", args: []string{"--unknown"}, want: "flag provided but not defined"},
 	}

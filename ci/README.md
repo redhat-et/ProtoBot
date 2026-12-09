@@ -38,6 +38,7 @@ Process-class, and Implementation-class paths and select the check profile.
 | --- | --- | --- | --- |
 | `PROTOBOT_SPLIT_GATE_BASE` | `classify`, `profile` | Primary comparison base override. | Unset |
 | `GITHUB_BASE_SHA` | `classify`, `profile`, `lint`, `validate` | Fallback comparison base. | Unset |
+| `GITHUB_EVENT_NAME` | `classify`, `profile` | Event that determines pull-request merge-commit isolation. | Unset |
 | `GHERKIN_REPORT` | `test` | Output path for `--out`. | Unset (stdout) |
 | `EVIDENCE_REPORT` | `evidence` | Output path for `--out`. | `evidence-report.json` |
 | `GATE_PYTHON` | `rehearse-gate` | Python executable for the invariant check and the `--python` override. | Unset |

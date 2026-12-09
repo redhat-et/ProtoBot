@@ -677,8 +677,13 @@ report is a view of the Finding Ledger.
   requirement text immutability against the comparison base.
 - The comparison-based gate jobs use `scripts/select_comparison_base.py`
   and the event inputs to derive their comparison bases:
-  - A `pull_request` event uses `pull_request.base.sha`, reduced to its
-    merge base with `HEAD`.
+  - A `pull_request` event requires `pull_request.base.sha`. When `HEAD`
+    is a merge commit, `scripts/select_comparison_base.py` selects
+    `HEAD^1` instead of a merge base. Because `HEAD^1` is the base
+    branch tip of a synthetic pull-request merge commit, downstream diffs
+    cover the pull request changes alone. When `HEAD` is not a merge
+    commit, `scripts/select_comparison_base.py` reduces
+    `pull_request.base.sha` to its merge base with `HEAD`.
   - A `merge_group` event uses `merge_group.base_sha`, reduced to its
     merge base with `HEAD`.
   - A push to the default branch uses `push.before` as the exact

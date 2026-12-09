@@ -13,8 +13,10 @@ from unittest.mock import patch
 if __package__:
     from scripts import check_spec_validator as checker
     from scripts import ci
+    from scripts import select_comparison_base as selector
 else:
     import check_spec_validator as checker
+    import select_comparison_base as selector
 
     import ci
 
@@ -259,6 +261,47 @@ class CheckEndToEndTests(unittest.TestCase):
         self.assertEqual(1, rc)
         self.assertIn("requirement.deleted", err)
         self.assertIn("REQ-CLI-00001", err)
+
+    def test_ci_merge_commit_base_branch_advanced_text_immutability(self) -> None:
+        """Fail on an unapproved text edit through the selector binding.
+
+        The base branch advances with an implementation-only change
+        after the pull request forks, and CI checks out a synthetic
+        merge commit whose first parent is the base branch tip. The
+        selector maps ``PULL_REQUEST_BASE_SHA`` and that merge commit
+        to ``HEAD^1``; feeding the selected value to the check as
+        ``GITHUB_BASE_SHA`` (the workflow binding) must fail on the
+        pull request's unapproved requirement text edit, even though
+        the edit is otherwise invisible against the fork point.
+        """
+        fork_point = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "checkout", "-q", "-b", "feature")
+        self.req.write_text(_REWORDED)
+        _git(self.repo, "commit", "-q", "-am", "reword")
+        _git(self.repo, "checkout", "-q", "main")
+        (self.repo / "src-main.go").write_text("package main\n")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "implementation change on main")
+        _git(self.repo, "merge", "-q", "--no-edit", "feature")
+        first_parent = _git(self.repo, "rev-parse", "HEAD^1")
+        selection = selector.select(
+            {
+                "GITHUB_EVENT_NAME": "pull_request",
+                "PULL_REQUEST_BASE_SHA": fork_point,
+                "DEFAULT_BRANCH": "main",
+            },
+            self.repo,
+        )
+        self.assertEqual(selector.Selection(merge_base=first_parent), selection)
+        env = {
+            "CI": "true",
+            "GITHUB_EVENT_NAME": "pull_request",
+            "PULL_REQUEST_BASE_SHA": fork_point,
+            "GITHUB_BASE_SHA": selection.merge_base,
+        }
+        rc, err = _run_check(self.repo, env)
+        self.assertEqual(1, rc, err)
+        self.assertIn("requirement.text_immutable", err)
 
     def test_self_comparison_flag_only_when_base_is_head(self) -> None:
         """Pass ``--allow-self-comparison`` only when the base equals HEAD."""

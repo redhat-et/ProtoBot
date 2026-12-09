@@ -299,6 +299,113 @@ func TestChangedPathsReportsDeletedFiles(t *testing.T) {
 	}
 }
 
+func TestChangedPathsIsolatesPRDiffWhenBehindMain(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00001\n")
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	forkPoint := gitcmdResolve(t, root, "HEAD")
+
+	// The pull request branch changes only Specification-class paths.
+	git(t, root, "checkout", "-b", "feature-spec")
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00001\ntext: more\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "specification change")
+
+	// The base branch advances with an Implementation-class change.
+	git(t, root, "checkout", "main")
+	writeFile(t, root, "src/main.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "implementation change on main")
+
+	// A synthetic pull request merge commit: first parent is the base
+	// branch tip, second parent is the pull request head.
+	git(t, root, "merge", "--no-edit", "feature-spec")
+
+	isolated, err := ChangedPaths(root, forkPoint, Options{IsPullRequest: true})
+	if err != nil {
+		t.Fatalf("ChangedPaths with IsPullRequest: %v", err)
+	}
+	if !containsAll(isolated, "spec/requirements/req.yaml") {
+		t.Fatalf("ChangedPaths with IsPullRequest = %v, want spec/requirements/req.yaml", isolated)
+	}
+	if containsAny(isolated, "src/main.go") {
+		t.Fatalf("ChangedPaths with IsPullRequest = %v, must not include src/main.go from the base branch", isolated)
+	}
+
+	decision, err := Evaluate(root, forkPoint, Options{IsPullRequest: true})
+	if err != nil {
+		t.Fatalf("Evaluate with IsPullRequest: %v", err)
+	}
+	if decision.Mixed {
+		t.Fatalf("Evaluate with IsPullRequest.Mixed = true, want false")
+	}
+	if decision.Profile != ProfileSpecification {
+		t.Fatalf("Evaluate with IsPullRequest.Profile = %q, want %q", decision.Profile, ProfileSpecification)
+	}
+
+	// Without the opt-in, the merge-base diff covers both sides.
+	union, err := ChangedPaths(root, forkPoint, Options{})
+	if err != nil {
+		t.Fatalf("ChangedPaths without IsPullRequest: %v", err)
+	}
+	if !containsAll(union, "spec/requirements/req.yaml", "src/main.go") {
+		t.Fatalf("ChangedPaths without IsPullRequest = %v, want the union of spec/requirements/req.yaml and src/main.go", union)
+	}
+}
+
+func TestChangedPathsIsolationFailsClosedWhenBaseIsNotAncestorOfFirstParent(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+
+	git(t, root, "checkout", "-b", "feature")
+	writeFile(t, root, "src/feature.go", "package src\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "feature commit")
+	featureTip := gitcmdResolve(t, root, "HEAD")
+
+	git(t, root, "checkout", "main")
+	writeFile(t, root, "docs/notes.md", "notes\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "main commit")
+
+	git(t, root, "merge", "--no-edit", "feature")
+
+	// featureTip is not an ancestor of the merge commit's first parent
+	// (the main tip), so the merge-commit shape cannot verify that the
+	// first parent is the comparison base; fail closed.
+	_, err := ChangedPaths(root, featureTip, Options{IsPullRequest: true})
+	if err == nil {
+		t.Fatal("ChangedPaths with IsPullRequest: expected fail-closed error, got nil")
+	}
+	if !strings.Contains(err.Error(), "not a descendant of comparison base") {
+		t.Fatalf("ChangedPaths error = %v, want %q", err, "not a descendant of comparison base")
+	}
+}
+
+func TestChangedPathsIsolationIgnoredForNonMergeHEAD(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "Vision.md", "# Vision\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "specification change")
+
+	paths, err := ChangedPaths(root, base, Options{IsPullRequest: true})
+	if err != nil {
+		t.Fatalf("ChangedPaths: %v", err)
+	}
+	if !containsAll(paths, "Vision.md") {
+		t.Fatalf("ChangedPaths = %v, want Vision.md", paths)
+	}
+}
+
 func TestChangedPathsWithMergeCommitHEAD(t *testing.T) {
 	root := gitRepo(t)
 	writeFile(t, root, "README.md", "hello\n")

@@ -33,6 +33,10 @@ Public surface:
 ``git_merge_base``
     Compute the merge base of ``<ref>`` and ``<head_ref>`` with
     ``git merge-base --end-of-options``.
+``is_ancestor``
+    Return True only when git confirms ``<ancestor>`` is an ancestor of
+    ``<descendant>``. Returns False on any validation or git failure, so
+    callers fail closed instead of trusting an unverified ancestry.
 ``EVENT_BASE_ENV_VARS``
     Map each event that ``resolve_comparison_base`` forwards to the
     environment variable a workflow step populates with that event's
@@ -212,6 +216,26 @@ def git_merge_base(repo_root: Path, ref: str, head_ref: str = "HEAD") -> str | N
         return None
     sha = result.stdout.strip()
     return sha or None
+
+
+def is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
+    """Return True when *ancestor* is an ancestor of *descendant*.
+
+    Runs ``git merge-base --is-ancestor --end-of-options``. Returns False
+    on any validation or git failure, so callers fail closed instead of
+    trusting an unverified ancestry.
+    """
+    if not is_safe_git_ref(ancestor) or not is_safe_git_ref(descendant):
+        return False
+    result = _run_git(
+        repo_root,
+        "merge-base",
+        "--is-ancestor",
+        "--end-of-options",
+        ancestor,
+        descendant,
+    )
+    return result is not None and result.returncode == 0
 
 
 def ci_base_input_state(repo_root: Path, environ: dict[str, str], name: str) -> str:
