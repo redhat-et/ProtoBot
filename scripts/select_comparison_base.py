@@ -8,7 +8,9 @@ change. ``GITHUB_EVENT_NAME`` selects the input to use:
     ``PULL_REQUEST_BASE_SHA``. When ``HEAD`` is a merge commit (a
     synthetic pull request merge commit checked out by CI), the selected
     ``merge_base`` is ``HEAD^1``, the base branch tip, so the downstream
-    diff covers the pull request changes alone.
+    diff covers the pull request changes alone. The event base must be
+    an ancestor of (or equal to) that first parent, else selection
+    fails closed.
 ``merge_group``
     ``MERGE_GROUP_BASE_SHA``.
 ``push``
@@ -238,11 +240,6 @@ def _tag_commit(repo: Path, tag: str) -> str:
     return sha
 
 
-def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
-    result = _git(repo, "merge-base", "--is-ancestor", ancestor, descendant)
-    return result.returncode == 0
-
-
 def _bootstrap_base(repo: Path, default_branch: str) -> Selection:
     """Return the default-branch bootstrap base for a tag without a predecessor."""
     ref = f"origin/{default_branch}"
@@ -251,7 +248,7 @@ def _bootstrap_base(repo: Path, default_branch: str) -> Selection:
             f"{ref} is not present in this checkout; "
             "the release tag has no comparison base"
         )
-    if _is_ancestor(repo, "HEAD", ref):
+    if git_base.is_ancestor(repo, "HEAD", ref):
         result = _git(repo, "rev-parse", "HEAD^1")
         base = result.stdout.strip()
         if result.returncode != 0 or not SHA_PATTERN.fullmatch(base):
@@ -286,7 +283,7 @@ def _tag_push_selection(repo: Path, ref: str, default_branch: str) -> Selection:
     candidates = [tag for tag in tags if tag != current_tag]
     for tag in candidates:
         commit = _tag_commit(repo, tag)
-        if _is_ancestor(repo, commit, "HEAD"):
+        if git_base.is_ancestor(repo, commit, "HEAD"):
             return Selection(exact_base=commit, merge_base=commit)
     if candidates:
         raise SelectionError(
@@ -331,8 +328,18 @@ def select(environ: dict[str, str], repo: Path) -> Selection:
             # tip as its first parent. Selecting it makes the downstream
             # diff cover the pull request changes alone, without changes
             # that landed on the base branch after the pull request
-            # forked.
-            selection = Selection(merge_base=_first_parent(repo))
+            # forked. Do not trust the merge-commit shape alone: the
+            # event base must be an ancestor of (or equal to) that
+            # first parent, else fail closed instead of selecting a
+            # base the pull request branch cannot account for.
+            first_parent = _first_parent(repo)
+            if not git_base.is_ancestor(repo, base, first_parent):
+                raise SelectionError(
+                    f"PULL_REQUEST_BASE_SHA {base} is not an ancestor of "
+                    f"the first parent of HEAD ({first_parent}); "
+                    "refusing to isolate the pull request diff"
+                )
+            selection = Selection(merge_base=first_parent)
             return _reject_self_comparison(repo, selection, "PULL_REQUEST_BASE_SHA")
         selection = _merge_base(repo, "PULL_REQUEST_BASE_SHA", base)
         return _reject_self_comparison(repo, selection, "PULL_REQUEST_BASE_SHA")

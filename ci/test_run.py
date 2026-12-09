@@ -106,6 +106,7 @@ class ComparisonBaseTests(unittest.TestCase):
                 task_runner, "_pull_request_first_parent", return_value="first-parent"
             ),
             patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+            patch.object(task_runner.git_base, "is_ancestor", return_value=True),
         ):
             base, is_head = task_runner.comparison_base(
                 {
@@ -133,6 +134,25 @@ class ComparisonBaseTests(unittest.TestCase):
         self.assertEqual("explicit-base", base)
         self.assertFalse(is_head)
         first_parent.assert_not_called()
+
+    def test_pull_request_merge_commit_fails_closed_when_base_not_ancestor(
+        self,
+    ) -> None:
+        with (
+            patch.object(
+                task_runner, "_pull_request_first_parent", return_value="first-parent"
+            ),
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+            patch.object(task_runner.git_base, "is_ancestor", return_value=False),
+            self.assertRaises(task_runner.TaskError) as raised,
+        ):
+            task_runner.comparison_base(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    task_runner.GITHUB_BASE_ENV: "fork-point",
+                }
+            )
+        self.assertIn("not an ancestor", str(raised.exception))
 
     def test_pull_request_non_merge_head_keeps_the_base(self) -> None:
         with (
@@ -310,7 +330,7 @@ class ProfileTests(unittest.TestCase):
             code = task_runner.main(
                 ["profile"],
                 environ={
-                    task_runner.SPLIT_GATE_BASE_ENV: "upstream/main",
+                    task_runner.GITHUB_BASE_ENV: "upstream/main",
                     "GITHUB_EVENT_NAME": "pull_request",
                 },
                 stdout=io.StringIO(),
@@ -319,6 +339,31 @@ class ProfileTests(unittest.TestCase):
 
         self.assertEqual(0, code)
         self.assertIn("--pull-request", run.call_args.args[0])
+
+    def test_profile_omits_pull_request_flag_for_explicit_split_gate_base(self) -> None:
+        with (
+            patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_result(stdout=_document("specification")),
+            ) as run,
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+            patch.object(
+                task_runner.git_base, "resolve_revision_commit", return_value=None
+            ),
+        ):
+            code = task_runner.main(
+                ["profile"],
+                environ={
+                    task_runner.SPLIT_GATE_BASE_ENV: "upstream/main",
+                    "GITHUB_EVENT_NAME": "pull_request",
+                },
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+        self.assertEqual(0, code)
+        self.assertNotIn("--pull-request", run.call_args.args[0])
 
     def test_profile_omits_pull_request_flag_for_other_events(self) -> None:
         with (

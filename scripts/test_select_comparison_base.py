@@ -626,6 +626,34 @@ class SelectTests(unittest.TestCase):
         self.assertIn("PULL_REQUEST_BASE_SHA", str(raised.exception))
         self.assertIn("not present in this checkout", str(raised.exception))
 
+    def test_merge_commit_head_with_base_not_ancestor_of_first_parent_fails_closed(
+        self,
+    ) -> None:
+        repo = self.repo
+        fork = self.previous
+        _git(repo, "checkout", "-q", "-b", "feature-spec", fork)
+        (repo / "spec-req.yaml").write_text("spec\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "specification change")
+        # The feature tip is not an ancestor of the base branch tip,
+        # which is the first parent of the synthetic merge commit.
+        feature_tip = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "checkout", "-q", "main")
+        _git(
+            repo, "commit", "-q", "--allow-empty", "-m", "implementation change on main"
+        )
+        _git(repo, "merge", "-q", "--no-edit", "feature-spec")
+        with self.assertRaises(selector.SelectionError) as raised:
+            selector.select(
+                {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "PULL_REQUEST_BASE_SHA": feature_tip,
+                    "DEFAULT_BRANCH": "main",
+                },
+                repo,
+            )
+        self.assertIn("not an ancestor", str(raised.exception))
+
     def test_option_like_base_is_rejected(self) -> None:
         with self.assertRaises(selector.SelectionError):
             selector.select(

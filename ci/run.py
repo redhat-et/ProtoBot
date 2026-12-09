@@ -84,9 +84,12 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
     For a ``pull_request`` event whose ``HEAD`` is a merge commit (a
     synthetic pull request merge commit checked out by CI), the base is
     replaced with ``HEAD^1``, the base branch tip, so the diff covers the
-    pull request changes alone. The explicit ``PROTOBOT_SPLIT_GATE_BASE``
-    override is not replaced this way: pull request isolation applies
-    only to the workflow-provided base.
+    pull request changes alone. The event base must be an ancestor of
+    (or equal to) that first parent, else the task fails closed instead
+    of selecting a base the pull request branch cannot account for. The
+    explicit ``PROTOBOT_SPLIT_GATE_BASE`` override is not replaced this
+    way and does not receive ``--pull-request``: pull request isolation
+    applies only to the workflow-provided base.
 
     ``is_head`` is returned alongside *base* so ``split_gate_command``
     reuses it instead of re-deriving the same equality with its own
@@ -119,6 +122,12 @@ def comparison_base(environ: Mapping[str, str] | None = None) -> tuple[str, bool
     ):
         first_parent = _pull_request_first_parent(REPO_ROOT)
         if first_parent is not None:
+            if not git_base.is_ancestor(REPO_ROOT, base, first_parent):
+                raise TaskError(
+                    f"comparison base {base} is not an ancestor of the "
+                    f"first parent of HEAD ({first_parent}); "
+                    "refusing to isolate the pull request diff"
+                )
             base = first_parent
             is_head = git_base.is_self_comparison(REPO_ROOT, base)
     try:
@@ -161,7 +170,14 @@ def _run_split_gate(
     """Run the split-gate CLI and capture its JSON output."""
     env = dict(environ)
     env["GOWORK"] = "off"
-    pull_request = env.get("GITHUB_EVENT_NAME", "").strip() == "pull_request"
+    # Mirror comparison_base: an explicit split-gate override is not
+    # isolated, so it must not receive --pull-request either. Only a
+    # workflow-provided base (GITHUB_BASE_SHA) enters pull request
+    # isolation mode.
+    pull_request = (
+        env.get("GITHUB_EVENT_NAME", "").strip() == "pull_request"
+        and not env.get(SPLIT_GATE_BASE_ENV, "").strip()
+    )
     return subprocess.run(
         split_gate_command(base, is_head, pull_request),
         cwd=str(VALIDATOR_MODULE),

@@ -1,13 +1,16 @@
 // Package splitgate implements the always-running split gate and
 // deterministic profile selection described in the "Check profiles" and
 // "Appendix B: Reference checks" sections of ProtoBotV2.md. It reads the
-// paths that changed between the merge base of a comparison base and HEAD,
-// classifies them with the shared path taxonomy (internal/taxonomy), and
-// either reports a Mixed diff -- one containing both Specification-class
-// and Implementation-class paths, which the caller must fail the
-// validation job for -- or deterministically selects the specification
-// or implementation profile. Process-class paths may accompany either
-// class and never cause a Mixed diff or affect profile selection.
+// paths that changed between a comparison base and HEAD -- by default the
+// merge base of the comparison base and HEAD, or, in pull-request
+// first-parent mode (Options.IsPullRequest on a merge-commit HEAD), the
+// first parent of HEAD itself --, classifies them with the shared path
+// taxonomy (internal/taxonomy), and either reports a Mixed diff -- one
+// containing both Specification-class and Implementation-class paths,
+// which the caller must fail the validation job for -- or deterministically
+// selects the specification or implementation profile. Process-class paths
+// may accompany either class and never cause a Mixed diff or affect
+// profile selection.
 //
 // The package is deterministic and network-free, like the rest of the
 // validator: ChangedPaths only invokes local Git commands against the given
@@ -58,6 +61,12 @@ type Options struct {
 	// isolates the pull request changes and excludes changes that
 	// landed on the base branch after the pull request forked. A
 	// non-merge HEAD keeps the merge-base comparison.
+	//
+	// This opt-in check is deliberate defense in depth, not a misplaced
+	// abstraction: the CI base-selection layers normally substitute
+	// HEAD^1 themselves, but the split-gate CLI is also used standalone,
+	// so the flag keeps the isolation guarantee next to the diff logic
+	// instead of trusting every caller to pre-isolate the base.
 	IsPullRequest bool
 }
 
@@ -81,10 +90,12 @@ type Decision struct {
 // deterministically selected profile.
 //
 // Callers must supply paths read with rename detection disabled over the
-// merge-base diff, covering both sides of the comparison -- see
-// taxonomy.Evaluate's doc comment for why: it is what lets a path renamed
-// across the Specification/Implementation boundary be detected as Mixed
-// from either side. ChangedPaths produces paths in this form.
+// diff the split gate evaluates -- the merge-base diff by default, or the
+// HEAD^1-to-HEAD diff in pull-request first-parent mode (see ChangedPaths)
+// -- covering both sides of the comparison -- see taxonomy.Evaluate's doc
+// comment for why: it is what lets a path renamed across the
+// Specification/Implementation boundary be detected as Mixed from either
+// side. ChangedPaths produces paths in this form.
 func Decide(paths []string) Decision {
 	evaluation := taxonomy.Evaluate(paths)
 	if evaluation.Mixed {
@@ -96,11 +107,11 @@ func Decide(paths []string) Decision {
 	return Decision{Profile: ProfileImplementation}
 }
 
-// ChangedPaths returns the paths that differ between the merge base of
-// base and HEAD, and HEAD itself, read with rename detection disabled
-// (git diff-tree --no-renames) so a renamed file is reported as its
-// separate old and new path rather than one renamed pair -- the form
-// Decide (and the taxonomy.Evaluate it calls) requires.
+// ChangedPaths returns the paths that differ between the comparison base
+// and HEAD, read with rename detection disabled (git diff-tree
+// --no-renames) so a renamed file is reported as its separate old and new
+// path rather than one renamed pair -- the form Decide (and the
+// taxonomy.Evaluate it calls) requires.
 //
 // dir must be the root of a Git working tree, and base and HEAD must
 // resolve to commits already present in that checkout. ChangedPaths
@@ -214,10 +225,10 @@ func pullRequestFirstParent(dir, headCommit string) (string, bool, error) {
 }
 
 // Evaluate is the convenience entry point: it reads the changed paths
-// between the merge base of base and HEAD, and HEAD, at dir (see
-// ChangedPaths; with Options.IsPullRequest on a merge-commit HEAD it
-// reads the paths changed by the pull request itself) and returns the
-// split gate Decision for them.
+// between the comparison base and HEAD at dir (see ChangedPaths; by
+// default the merge-base diff, or the HEAD^1-to-HEAD diff in
+// pull-request first-parent mode) and returns the split gate Decision
+// for them.
 func Evaluate(dir, base string, opts Options) (Decision, error) {
 	paths, err := ChangedPaths(dir, base, opts)
 	if err != nil {
