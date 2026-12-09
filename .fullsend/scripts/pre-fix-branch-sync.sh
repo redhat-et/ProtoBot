@@ -9,8 +9,12 @@
 # workspace onto origin/<base>, so the upstream script resolves pre-commit tools
 # from the rebased tree, then runs the upstream script, and only then publishes
 # the result with a lease. If the upstream script moved origin/<base>, it
-# rebases once more before publishing. A conflicting rebase or an upstream
-# failure aborts the run before any push and restores the original HEAD.
+# rebases once more before publishing. A conflicting rebase that touches
+# only paths outside the governed set is handed to the sandbox fix agent and
+# restores the original HEAD. The agent reconciles the rebase with
+# FIX_CONFLICT_UPDATE_STRATEGY: rebase. A conflicting rebase that touches a
+# governed path, or an upstream failure, aborts the run before any push.
+# No code path creates a merge commit.
 #
 # UPSTREAM_TAG must equal the tag in the `base:` URL of harness/fix.yaml.
 # When the tag changes, update UPSTREAM_SHA256 with:
@@ -68,6 +72,228 @@ fi
 
 git_repo() {
   git -C "${target_repo}" "$@"
+}
+
+# --- Handoff helpers: governed paths and the handoff cap ------------------
+# A rebase conflict that touches only paths outside the governed set is
+# handed to the sandbox fix agent instead of stopping the run. The governed
+# set is the REVIEW_PROTECTED_PATHS list from the review harness config.
+handoff=false
+handoff_attempt=0
+handoff_cap_value=3
+governed_paths_list=""
+
+# Print the governed path entries, one per line. Read the first line that
+# holds REVIEW_PROTECTED_PATHS:. The key line must hold exactly one
+# double-quoted scalar, with an optional YAML anchor and an optional
+# trailing comment. Return non-zero when the file or the key cannot be
+# read.
+load_governed_paths() {
+  local file raw key_line line value entry trimmed script_dir
+  if [ -n "${REVIEW_PROTECTED_PATHS_FILE:-}" ]; then
+    file="${REVIEW_PROTECTED_PATHS_FILE}"
+  else
+    # Resolve the script directory so a relative BASH_SOURCE works.
+    if ! script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; then
+      log_error "Cannot resolve the script directory; the conflict is treated as governed. Nothing was pushed."
+      return 1
+    fi
+    file="${script_dir}/../harness/review.yaml"
+  fi
+  if [ ! -r "${file}" ]; then
+    log_error "Cannot read the governed paths file ${file}; the conflict is treated as governed. Nothing was pushed."
+    return 1
+  fi
+  line=""
+  while IFS= read -r raw || [ -n "${raw}" ]; do
+    # Only a line whose first non-space text is the key counts. A comment
+    # line such as "# REVIEW_PROTECTED_PATHS: ..." does not match.
+    key_line="${raw#"${raw%%[![:space:]]*}"}"
+    case "${key_line}" in
+      REVIEW_PROTECTED_PATHS:*)
+        line="${key_line}"
+        break
+        ;;
+    esac
+  done < "${file}"
+  # Accept exactly one double-quoted scalar, with an optional YAML anchor
+  # and an optional trailing comment. A flow sequence such as ["a", "b"]
+  # would otherwise parse as only the first element. The pattern lives in
+  # a variable because a raw quote inside [[ =~ ]] breaks tokenization.
+  local key_re='^REVIEW_PROTECTED_PATHS:[[:space:]]*(&[A-Za-z0-9_-]+[[:space:]]+)?"([^"]*)"[[:space:]]*(#.*)?$'
+  if [[ "${line}" =~ ${key_re} ]]; then
+    value="${BASH_REMATCH[2]}"
+  case "${value}" in
+    *\\*)
+      log_error "REVIEW_PROTECTED_PATHS in ${file} contains a backslash; escape sequences are not supported and only literal paths are read. Nothing was pushed."
+      return 1
+      ;;
+  esac
+  else
+    log_error "REVIEW_PROTECTED_PATHS in ${file} must be one double-quoted scalar with an optional anchor; the conflict is treated as governed. Nothing was pushed."
+    return 1
+  fi
+  governed_paths_list=""
+  local IFS=','
+  local -a entries=()
+  read -ra entries <<< "${value}"
+  for entry in "${entries[@]}"; do
+    trimmed="${entry#"${entry%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    [ -z "${trimmed}" ] && continue
+    governed_paths_list="${governed_paths_list}${trimmed}
+"
+  done
+  if [ -z "${governed_paths_list}" ]; then
+    log_error "REVIEW_PROTECTED_PATHS in ${file} holds no entries; the conflict is treated as governed. Nothing was pushed."
+    return 1
+  fi
+  return 0
+}
+
+# Return 0 when the path is governed. An entry that ends with / is a
+# directory prefix. Any other entry is an exact path match.
+is_governed() {
+  local path="$1" entry
+  while IFS= read -r entry; do
+    [ -z "${entry}" ] && continue
+    case "${entry}" in
+      */)
+        if [ "${path}" = "${entry%/}" ] || [[ "${path}" == "${entry}"* ]]; then
+          return 0
+        fi
+        ;;
+      *)
+        if [ "${path}" = "${entry}" ]; then
+          return 0
+        fi
+        ;;
+    esac
+  done <<< "${governed_paths_list}"
+  return 1
+}
+
+# Print the handoff cap. The default is 3. FIX_HANDOFF_CAP sets an integer
+# override. An invalid value falls back to 3.
+handoff_cap() {
+  local cap="${FIX_HANDOFF_CAP:-3}"
+  case "${cap}" in
+    ''|*[!0-9]*) printf '3' ;;
+    *) printf '%s' "$((10#${cap}))" ;;
+  esac
+}
+
+# Run gh with the token scoped to the command. PUSH_TOKEN is preferred
+# because it carries contents: write, issues: write, and pull-requests:
+# write per the upstream post-fix contract, so it can add labels and post
+# comments. GH_TOKEN is the fallback for local runs. The token never
+# reaches a file or a process argument list.
+gh_authed() {
+  GH_TOKEN="${PUSH_TOKEN:-${GH_TOKEN:-}}" gh "$@"
+}
+
+# Count the pull request comments that carry the handoff marker. With
+# --paginate, gh applies --jq to each page, so emit one line per match and
+# count the lines here.
+count_handoff_comments() {
+  local output line count=0
+  if ! output="$(gh_authed api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments?per_page=100" --jq '.[] | select(.body | startswith("<!-- protobot:fix-handoff -->")) | .id')"; then
+    return 1
+  fi
+  if [ -n "${output}" ]; then
+    while IFS= read -r line; do
+      [ -z "${line}" ] && continue
+      count=$((count + 1))
+    done <<< "${output}"
+  fi
+  printf '%s' "${count}"
+}
+
+# Read the forge mergeable state and the base ref name for the pull
+# request. Return non-zero on failure so callers fail closed.
+forge_pr_state() {
+  gh_authed pr view "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --json mergeable,baseRefName --jq '"\(.mergeable) \(.baseRefName)"'
+}
+
+# Check the handoff prerequisites and the cap before the upstream script
+# runs. Set handoff_attempt and handoff_cap_value on success.
+prepare_handoff() {
+  local missing="" cap count forge_view mergeable base_ref_name
+  [ -z "${PR_NUMBER:-}" ] && missing="${missing} PR_NUMBER"
+  [ -z "${REPO_FULL_NAME:-}" ] && missing="${missing} REPO_FULL_NAME"
+  if [ -z "${PUSH_TOKEN:-}" ] && [ -z "${GH_TOKEN:-}" ]; then
+    missing="${missing} PUSH_TOKEN or GH_TOKEN"
+  fi
+  if [ -n "${missing}" ]; then
+    log_error "Cannot hand off the conflict to the fix agent: missing${missing}. Nothing was pushed."
+    return 1
+  fi
+  if ! forge_view="$(forge_pr_state)"; then
+    log_error "Cannot read the forge pr state for PR ${PR_NUMBER}; the conflict is treated as governed. Nothing was pushed."
+    return 1
+  fi
+  mergeable="${forge_view%% *}"
+  base_ref_name="${forge_view#* }"
+  if [ "${mergeable}" != "CONFLICTING" ]; then
+    log_error "The forge reports ${mergeable} for PR ${PR_NUMBER}, not CONFLICTING; the conflict is not reconciled here. Rebase by hand with the rebase-pr procedure. Nothing was pushed."
+    return 1
+  fi
+  if [ "${base_ref_name}" != "${base_branch}" ]; then
+    log_error "The forge reports base branch ${base_ref_name} for PR ${PR_NUMBER}, but this run targets ${base_branch}; the pull request was retargeted. Rebase by hand with the rebase-pr procedure. Nothing was pushed."
+    return 1
+  fi
+  cap="$(handoff_cap)"
+  if ! count="$(count_handoff_comments)"; then
+    log_error "Cannot count the handoff comments on PR ${PR_NUMBER}; nothing was pushed."
+    return 1
+  fi
+  if [ "${count}" -ge "${cap}" ]; then
+    log_error "The fix handoff cap of ${cap} is reached for PR ${PR_NUMBER}. Rebase by hand with the rebase-pr procedure. Nothing was pushed."
+    return 1
+  fi
+  handoff_attempt=$((count + 1))
+  handoff_cap_value="${cap}"
+  return 0
+}
+
+# Record the handoff. Add the needs-human label first. Then post one comment
+# that carries the handoff marker.
+record_handoff() {
+  local base_sha
+  if ! base_sha="$(git_repo rev-parse --verify "${base_ref}")"; then
+    log_error "Cannot read ${base_ref}; nothing was pushed."
+    return 1
+  fi
+  # Keep a preexisting needs-human label. It is not ours to remove.
+  local current_labels label_preexisting=false
+  if ! current_labels="$(gh_authed pr view "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --json labels --jq '[.labels[].name] | join(",")')"; then
+    log_error "Cannot read the labels of PR ${PR_NUMBER}; nothing was pushed."
+    return 1
+  fi
+  case ",${current_labels}," in
+    *,needs-human,*) label_preexisting=true ;;
+  esac
+  if [ "${label_preexisting}" = "true" ]; then
+    :
+  elif ! gh_authed pr edit "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --add-label needs-human; then
+    log_error "Could not add the needs-human label to PR ${PR_NUMBER}; nothing was pushed."
+    return 1
+  fi
+  # A file name can carry Markdown characters. Keep the names out of the
+  # bot-authored comment. They stay in the log message.
+  local body
+  body="<!-- protobot:fix-handoff --> Fix handoff: attempt ${handoff_attempt} of ${handoff_cap_value}. The rebase onto ${base_sha} does not apply cleanly. The conflict is outside governed paths. The sandbox fix agent reconciles the rebase. A human must review the result or rebase by hand with the rebase-pr procedure."
+  if ! gh_authed api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" -f body="${body}"; then
+    if [ "${label_preexisting}" = "true" ]; then
+      log_error "Could not post the handoff comment on PR ${PR_NUMBER}; the needs-human label was already present and stays. Nothing was pushed."
+      return 1
+    fi
+    log_error "Could not post the handoff comment on PR ${PR_NUMBER}; removing the needs-human label. Nothing was pushed."
+    if ! gh_authed pr edit "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --remove-label needs-human; then
+      log_error "Could not remove the needs-human label from PR ${PR_NUMBER}; a human must remove it by hand."
+    fi
+    return 1
+  fi
 }
 
 # TARGET_BRANCH is the pull request base that the workflow dispatched and that
@@ -143,7 +369,7 @@ if ! git_repo merge-base --is-ancestor "refs/remotes/origin/${pr_branch}" HEAD; 
   exit 1
 fi
 
-# --- 4. Rebase; a conflict stops the run before any push ------------------
+# --- 4. Rebase; a governed conflict stops the run before any push ----------
 original_head="$(git_repo rev-parse HEAD)"
 rebased=false
 
@@ -155,6 +381,7 @@ restore_original_head() {
     echo "Restored ${pr_branch} to ${original_head}" >&2
   else
     log_error "Could not restore ${pr_branch} to ${original_head}; the checkout still holds the rebased history. Nothing was pushed."
+    return 1
   fi
 }
 
@@ -188,7 +415,7 @@ rebase_onto_base() {
     return 1
   fi
 
-  local identity_name identity_email rebase_status=0 rebase_output conflicts
+  local identity_name identity_email rebase_status=0 rebase_output
   identity_name="${GIT_COMMITTER_NAME:-$(git_repo config user.name || true)}"
   identity_email="${GIT_COMMITTER_EMAIL:-$(git_repo config user.email || true)}"
   # --reapply-cherry-picks keeps a commit whose patch the base already holds
@@ -201,9 +428,119 @@ rebase_onto_base() {
     # --git-path is relative to the checkout, so ask for an absolute path.
     if [ -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-merge)" ] \
       || [ -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-apply)" ]; then
-      conflicts="$(git_repo diff --name-only --diff-filter=U || true)"
-      git_repo rebase --abort || true
-      log_error "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in: ${conflicts:-unknown files}. Resolve the conflict by hand; nothing was pushed."
+      # Read the unmerged paths as NUL-delimited raw bytes. git quotes
+      # non-ASCII, quote, tab, and newline characters in the default format,
+      # which would hide a governed path from the prefix match. Keep the
+      # list in a file so the git exit status is known.
+      local conflict_list="${work_dir}/conflicts" diff_failed=false abort_failed=false abort_output=""
+      local -a conflict_files=()
+      local conflict_file joined="" governed_hits=""
+      if ! git_repo diff -z --no-renames --name-only --diff-filter=U > "${conflict_list}"; then
+        diff_failed=true
+      fi
+      while IFS= read -r -d '' conflict_file; do
+        conflict_files+=("${conflict_file}")
+      done < "${conflict_list}"
+      # Git stops at the first conflicting commit. A later commit in the
+      # same rebase could still touch a governed path. Prove that no
+      # remaining commit does, while the rebase is still stopped.
+      local remaining_list="${work_dir}/remaining-paths" remaining_failed=false
+      local rebase_head="" original_tip="" found=false commit revlist=""
+      : > "${remaining_list}"
+      rebase_head="$(git_repo rev-parse --verify REBASE_HEAD 2>/dev/null || true)"
+      original_tip="$(git_repo rev-parse --verify "${pr_branch}" 2>/dev/null || true)"
+      if [ -z "${rebase_head}" ] || [ -z "${original_tip}" ]; then
+        remaining_failed=true
+      elif ! revlist="$(git_repo rev-list --reverse "${base_ref}..${original_tip}")"; then
+        remaining_failed=true
+      else
+        while IFS= read -r commit; do
+          [ -z "${commit}" ] && continue
+          if [ "${found}" = "true" ]; then
+            # --root covers a root commit; without it diff-tree prints nothing.
+            if ! git_repo diff-tree -r --root --no-renames --name-only --no-commit-id -z "${commit}" >> "${remaining_list}"; then
+              remaining_failed=true
+              break
+            fi
+          elif [ "${commit}" = "${rebase_head}" ]; then
+            found=true
+          fi
+        done <<< "${revlist}"
+        if [ "${found}" = "false" ]; then
+          remaining_failed=true
+        fi
+      fi
+      local stopped_list="${work_dir}/stopped-paths" stopped_failed=false
+      if [ -n "${rebase_head}" ]; then
+        if ! git_repo diff-tree -r --root --no-renames --name-only --no-commit-id -z "${rebase_head}" > "${stopped_list}"; then
+          stopped_failed=true
+        fi
+      fi
+      if ! abort_output="$(git_repo rebase --abort 2>&1)"; then
+        abort_failed=true
+      fi
+      if [ "${abort_failed}" = "true" ]; then
+        log_error "Could not abort the rebase: ${abort_output}. The checkout may still hold a rebase state. Nothing was pushed."
+        return 1
+      fi
+      if [ "${diff_failed}" = "true" ] || [ "${#conflict_files[@]}" -eq 0 ]; then
+        log_error "Cannot determine the conflicting files; the conflict is treated as governed. Nothing was pushed."
+        return 1
+      fi
+      if [ "${remaining_failed}" = "true" ]; then
+        log_error "Cannot determine the remaining commits of the rebase; the conflict is treated as governed. Nothing was pushed."
+        return 1
+      fi
+      if [ "${stopped_failed}" = "true" ]; then
+        log_error "Cannot determine the stopped commit paths; the conflict is treated as governed. Nothing was pushed."
+        return 1
+      fi
+      if ! load_governed_paths; then
+        return 1
+      fi
+      for conflict_file in "${conflict_files[@]}"; do
+        joined="${joined}${joined:+, }${conflict_file}"
+        if is_governed "${conflict_file}"; then
+          governed_hits="${governed_hits}${governed_hits:+, }${conflict_file}"
+        fi
+      done
+      if [ -n "${governed_hits}" ]; then
+        log_error "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in governed paths: ${governed_hits}. Resolve the conflict by hand; nothing was pushed."
+        return 1
+      fi
+      if [ -s "${stopped_list}" ]; then
+        local stopped_hits="" stopped_path
+        while IFS= read -r -d '' stopped_path; do
+          [ -z "${stopped_path}" ] && continue
+          if is_governed "${stopped_path}"; then
+            stopped_hits="${stopped_hits}${stopped_hits:+, }${stopped_path}"
+          fi
+        done < "${stopped_list}"
+        if [ -n "${stopped_hits}" ]; then
+          log_error "The stopped commit touches governed paths: ${stopped_hits}. Resolve the conflict by hand; nothing was pushed."
+          return 1
+        fi
+      fi
+      if [ -s "${remaining_list}" ]; then
+        local remaining_hits="" remaining_path
+        while IFS= read -r -d '' remaining_path; do
+          [ -z "${remaining_path}" ] && continue
+          if is_governed "${remaining_path}"; then
+            remaining_hits="${remaining_hits}${remaining_hits:+, }${remaining_path}"
+          fi
+        done < "${remaining_list}"
+        if [ -n "${remaining_hits}" ]; then
+          log_error "A later commit in the rebase touches governed paths: ${remaining_hits}. Resolve the conflict by hand; nothing was pushed."
+          return 1
+        fi
+      fi
+      handoff=true
+      # Fold line breaks so a file name cannot start a second workflow
+      # command line.
+      local log_conflicts="${joined//$'\r'/ }"
+      log_conflicts="${log_conflicts//$'\n'/ }"
+      echo "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in: ${log_conflicts}. The conflict is outside governed paths and is handed to the fix agent."
+      return 0
     else
       log_error "Rebasing ${pr_branch} onto origin/${base_branch} failed: ${rebase_output}. Nothing was pushed."
     fi
@@ -215,9 +552,20 @@ rebase_onto_base() {
 rebase_onto_base || exit 1
 synced_base_sha="$(git_repo rev-parse --verify "${base_ref}")"
 
-# --- 5. Run the pinned upstream pre-script on the synced tree -------------
-# It resolves pre-commit tools from the checkout, so it must see the rebased
-# tree. If it fails (for example the iteration cap), put the checkout back.
+# --- 5. Sync, then run the pinned upstream pre-script; hand off on conflict -
+# A first-conflict handoff checks the forge state and the cap before the
+# upstream script runs. The upstream script runs only once. Before every
+# recorded handoff the same check runs again, so a base that moved under the
+# run is reclassified with a fresh forge state.
+if [ "${handoff}" = "true" ]; then
+  if ! prepare_handoff; then
+    exit 1
+  fi
+fi
+
+# Run the pinned upstream pre-script on the synced tree. It resolves
+# pre-commit tools from the checkout, so it must see the rebased tree. If
+# it fails (for example the iteration cap), put the checkout back.
 upstream_status=0
 bash "${upstream}" || upstream_status=$?
 if [ "${upstream_status}" -ne 0 ]; then
@@ -228,13 +576,41 @@ fi
 
 # When the forge reports a conflict, the upstream script fetches the base
 # branch itself. If that moved origin/<base>, the sync above is stale, so sync
-# again before publishing.
+# again before publishing. A handoff whose base moved rebases again and
+# reclassifies the result. The sandbox agent does the rebase.
 if [ "$(git_repo rev-parse --verify "${base_ref}")" != "${synced_base_sha}" ]; then
   echo "origin/${base_branch} moved while the upstream script ran; syncing again"
+  if [ "${handoff}" = "true" ]; then
+    handoff=false
+  fi
   if ! rebase_onto_base; then
     restore_original_head
     exit 1
   fi
+  if [ "${handoff}" = "true" ]; then
+    # The second sync conflicted only in paths outside the governed set.
+    # Put the checkout back first. A failed restore cannot record a handoff.
+    # Check the cap and the forge state again. Record the handoff. Do not
+    # run the upstream script again.
+    restore_original_head || exit 1
+    if ! prepare_handoff; then
+      exit 1
+    fi
+    if ! record_handoff; then
+      exit 1
+    fi
+    exit 0
+  fi
+elif [ "${handoff}" = "true" ]; then
+  # The base did not move. Check the cap and the forge state again. Record
+  # the handoff and stop.
+  if ! prepare_handoff; then
+    exit 1
+  fi
+  if ! record_handoff; then
+    exit 1
+  fi
+  exit 0
 fi
 
 # --- 6. Publish the rebased branch with a lease ---------------------------

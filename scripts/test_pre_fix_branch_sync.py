@@ -33,9 +33,19 @@ done
 STUB_UPSTREAM = (
     "#!/usr/bin/env bash\n"
     'git -C "${REPO_DIR}" rev-parse HEAD > "${MARKER}"\n'
+    'if [ -n "${STUB_LOG:-}" ]; then printf \'run\\n\' >> "${STUB_LOG}"; fi\n'
     'if [ -n "${STUB_ADVANCE:-}" ]; then\n'
     '  git -C "${STUB_ADVANCE}" commit -q --allow-empty -m moved\n'
     '  git -C "${STUB_ADVANCE}" push -q origin main\n'
+    '  git -C "${REPO_DIR}" fetch -q origin +refs/heads/main:refs/remotes/origin/main\n'
+    "fi\n"
+    'if [ -n "${STUB_ADVANCE_CONFLICT:-}" ]; then\n'
+    '  conflict_file="${STUB_ADVANCE_CONFLICT_FILE:-feature.txt}"\n'
+    '  mkdir -p "$(dirname "${STUB_ADVANCE_CONFLICT}/${conflict_file}")"\n'
+    '  printf "conflicting main version\\n" > "${STUB_ADVANCE_CONFLICT}/${conflict_file}"\n'
+    '  git -C "${STUB_ADVANCE_CONFLICT}" add "${conflict_file}"\n'
+    '  git -C "${STUB_ADVANCE_CONFLICT}" commit -q -m move-conflict\n'
+    '  git -C "${STUB_ADVANCE_CONFLICT}" push -q origin main\n'
     '  git -C "${REPO_DIR}" fetch -q origin +refs/heads/main:refs/remotes/origin/main\n'
     "fi\n"
     'if [ -n "${STUB_LOCK:-}" ]; then\n'
@@ -58,6 +68,253 @@ esac
 exec "${REAL_GIT}" "$@"
 """
 
+# Stands in for git on the conflict-read path: everything runs real git
+# except `diff`, which fails. It simulates an unreadable unmerged path set.
+FAKE_GIT_DIFF_FAIL = """#!/usr/bin/env bash
+case " $* " in
+  *" diff "*)
+    echo "simulated diff failure" >&2
+    exit 2
+    ;;
+esac
+exec "${REAL_GIT}" "$@"
+"""
+
+# Stands in for git on the rebase-abort path: everything runs real git
+# except `rebase --abort`, which fails. It simulates an abort the wrapper
+# cannot complete.
+FAKE_GIT_ABORT_FAIL = """#!/usr/bin/env bash
+case " $* " in
+  *" rebase --abort "*)
+    echo "simulated abort failure" >&2
+    exit 2
+    ;;
+esac
+exec "${REAL_GIT}" "$@"
+"""
+
+# Stands in for git on the conflict-read path: everything runs real git,
+# but `diff` succeeds with empty output. It simulates an unmerged set the
+# wrapper cannot read.
+FAKE_GIT_EMPTY_DIFF = """#!/usr/bin/env bash
+case " $* " in
+  *" diff "*)
+    exit 0
+    ;;
+esac
+exec "${REAL_GIT}" "$@"
+"""
+
+# Stands in for gh on the handoff path. State lives in $GH_STATE. Comments and
+# labels are stored one per line. The api --paginate read prints one line per
+# comment that carries the handoff marker.
+FAKE_GH = """#!/usr/bin/env bash
+set -euo pipefail
+state_dir="${GH_STATE:?GH_STATE must point at a state directory}"
+mkdir -p "${state_dir}"
+comments_file="${state_dir}/comments"
+labels_file="${state_dir}/labels"
+touch "${comments_file}" "${labels_file}"
+marker='<!-- protobot:fix-handoff -->'
+# Failure toggles for the fail-closed paths under test.
+if [ "${1:-}" = "api" ] && [ "${2:-}" = "--paginate" ] && [ "${FAKE_GH_FAIL_COUNT:-0}" = "1" ]; then
+  echo "fake gh: comments count call failed" >&2
+  exit 1
+fi
+if [ "${1:-}" = "pr" ] && [ "${2:-}" = "edit" ] && [ "${FAKE_GH_FAIL_LABEL:-0}" = "1" ]; then
+  echo "fake gh: pr edit failed" >&2
+  exit 1
+fi
+if [ "${1:-}" = "api" ] && [ "${2:-}" = "-X" ] && [ "${3:-}" = "POST" ] && [ "${FAKE_GH_FAIL_COMMENT:-0}" = "1" ]; then
+  echo "fake gh: comment POST failed" >&2
+  exit 1
+fi
+case "${1:-}" in
+  api)
+    shift
+    if [ "${1:-}" = "--paginate" ]; then
+      shift
+      endpoint="${1:?endpoint}"
+      shift
+      if [ "${1:-}" != "--jq" ]; then
+        echo "fake gh: expected --jq, got $*" >&2
+        exit 2
+      fi
+      shift
+      shift
+      n=0
+      while IFS= read -r line || [ -n "${line}" ]; do
+        case "${line}" in
+          "${marker}"*)
+            n=$((n + 1))
+            printf '%s\\n' "${n}"
+            ;;
+        esac
+      done < "${comments_file}"
+      exit 0
+    fi
+    if [ "${1:-}" = "-X" ] && [ "${2:-}" = "POST" ]; then
+      shift 2
+      endpoint="${1:?endpoint}"
+      shift
+      body=""
+      while [ "$#" -gt 0 ]; do
+        case "${1}" in
+          -f)
+            shift
+            case "${1:-}" in
+              body=*) body="${1#body=}" ;;
+              *) echo "fake gh: bad -f argument ${1:-}" >&2; exit 2 ;;
+            esac
+            ;;
+          *) echo "fake gh: unexpected argument ${1}" >&2; exit 2 ;;
+        esac
+        shift
+      done
+      printf '%s\\n' "${body}" >> "${comments_file}"
+      exit 0
+    fi
+    echo "fake gh: unsupported api call: $*" >&2
+    exit 2
+    ;;
+  pr)
+    shift
+    if [ "${1:-}" = "view" ]; then
+      shift
+      number="${1:?pull request number}"
+      shift
+      json=""
+      while [ "$#" -gt 0 ]; do
+        case "${1}" in
+          --repo) shift ;;
+          --json)
+            shift
+            json="${1:-}"
+            ;;
+          --jq) shift ;;
+          *) echo "fake gh: unexpected argument ${1}" >&2; exit 2 ;;
+        esac
+        shift
+      done
+      # GH_LABELS seeds the live label set on first use. The state file is
+      # the source of truth afterwards, so --add-label and --remove-label
+      # are visible to later view calls.
+      if [ ! -f "${state_dir}/.labels-seeded" ]; then
+        if [ -n "${GH_LABELS:-}" ]; then
+          IFS=',' read -ra seed_items <<< "${GH_LABELS}"
+          for seed_item in "${seed_items[@]}"; do
+            printf '%s\\n' "${seed_item}" >> "${labels_file}"
+          done
+        fi
+        touch "${state_dir}/.labels-seeded"
+      fi
+      case "${json}" in
+        mergeable,baseRefName | mergeable)
+          mergeable="${GH_MERGEABLE:-CONFLICTING}"
+          if [ -n "${GH_MERGEABLE_SEQUENCE:-}" ]; then
+            idx_file="${state_dir}/mergeable-index"
+            idx=0
+            if [ -f "${idx_file}" ]; then idx="$(< "${idx_file}")"; fi
+            case "${idx}" in
+              ''|*[!0-9]*) idx=0 ;;
+            esac
+            pos=$((idx + 1))
+            i=0
+            answer=""
+            last=""
+            for item in ${GH_MERGEABLE_SEQUENCE}; do
+              i=$((i + 1))
+              last="${item}"
+              if [ "${i}" -eq "${pos}" ]; then
+                answer="${item}"
+                break
+              fi
+            done
+            [ -z "${answer}" ] && answer="${last:-CONFLICTING}"
+            printf '%s\n' "${pos}" > "${idx_file}"
+            mergeable="${answer}"
+          fi
+          if [ "${FAKE_GH_FAIL_MERGEABLE:-0}" = "1" ]; then
+            echo "fake gh: mergeable call failed" >&2
+            exit 1
+          fi
+          if [ "${json}" = "mergeable" ]; then
+            printf '%s\\n' "${mergeable}"
+          else
+            printf '%s %s\\n' "${mergeable}" "${GH_BASE_REF_NAME:-main}"
+          fi
+          ;;
+        labels)
+          if [ "${FAKE_GH_FAIL_LABELS:-0}" = "1" ]; then
+            echo "fake gh: labels call failed" >&2
+            exit 1
+          fi
+          seen=""
+          while IFS= read -r line || [ -n "${line}" ]; do
+            [ -z "${line}" ] && continue
+            case ",${seen}," in
+              *",${line},"*) ;;
+              *) seen="${seen}${seen:+,}${line}" ;;
+            esac
+          done < "${labels_file}"
+          printf '%s\\n' "${seen}"
+          ;;
+        *)
+          echo "fake gh: unsupported --json ${json}" >&2
+          exit 2
+          ;;
+      esac
+      exit 0
+    fi
+    if [ "${1:-}" = "edit" ]; then
+      shift
+      number="${1:?pull request number}"
+      shift
+      add_label=""
+      remove_label=""
+      while [ "$#" -gt 0 ]; do
+        case "${1}" in
+          --repo) shift ;;
+          --add-label)
+            shift
+            add_label="${1:-}"
+            ;;
+          --remove-label)
+            shift
+            remove_label="${1:-}"
+            ;;
+          *) echo "fake gh: unexpected argument ${1}" >&2; exit 2 ;;
+        esac
+        shift
+      done
+      if [ -n "${add_label}" ]; then
+        printf '%s\\n' "${add_label}" >> "${labels_file}"
+        exit 0
+      fi
+      if [ -n "${remove_label}" ]; then
+        kept=""
+        while IFS= read -r line || [ -n "${line}" ]; do
+          if [ "${line}" != "${remove_label}" ]; then
+            kept="${kept}${line}
+"
+          fi
+        done < "${labels_file}"
+        printf '%s' "${kept}" > "${labels_file}"
+        exit 0
+      fi
+      echo "fake gh: --add-label or --remove-label is required" >&2
+      exit 2
+    fi
+    echo "fake gh: unsupported pr call: $*" >&2
+    exit 2
+    ;;
+  *)
+    echo "fake gh: unsupported command: $*" >&2
+    exit 2
+    ;;
+esac
+"""
+
 
 # Host tools the wrapper and the stubs call. The gate rehearsal's PATH holds
 # only git, python3, and pre-commit (ADR-0005), so the test resolves each tool
@@ -66,7 +323,9 @@ HOST_TOOLS = (
     "bash",
     "base64",
     "cp",
+    "dirname",
     "git",
+    "mkdir",
     "mktemp",
     "rm",
     "sha256sum",
@@ -159,6 +418,10 @@ class BranchSyncTests(unittest.TestCase):
             (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
         (bin_dir / "curl").write_text(FAKE_CURL)
         (bin_dir / "curl").chmod(0o755)
+        (bin_dir / "gh").write_text(FAKE_GH)
+        (bin_dir / "gh").chmod(0o755)
+        self.gh_state = tmp / "gh-state"
+        self.gh_state.mkdir()
         (tmp / "stub.sh").write_text(STUB_UPSTREAM)
         self.stub = tmp / "stub.sh"
         self.env = {
@@ -171,8 +434,20 @@ class BranchSyncTests(unittest.TestCase):
             "PUSH_TOKEN": "dummy-token",
             "STUB_UPSTREAM": str(self.stub),
             "MARKER": str(self.marker),
+            "REVIEW_PROTECTED_PATHS_FILE": str(
+                REPO_ROOT / ".fullsend" / "harness" / "review.yaml"
+            ),
+            "PR_NUMBER": "123",
+            "REPO_FULL_NAME": "org/repo",
+            "GH_STATE": str(self.gh_state),
         }
-        for name in ("GITHUB_ACTIONS", "GITHUB_SIGNED_COMMITS", "FULLSEND_FORGE"):
+        for name in (
+            "GITHUB_ACTIONS",
+            "GITHUB_SIGNED_COMMITS",
+            "FULLSEND_FORGE",
+            "GH_TOKEN",
+            "FIX_HANDOFF_CAP",
+        ):
             self.env.pop(name, None)
 
         subprocess.run(
@@ -208,9 +483,41 @@ class BranchSyncTests(unittest.TestCase):
 
     def _commit(self, repo: Path, name: str, content: str) -> None:
         """Commit one file in repo."""
-        (repo / name).write_text(content)
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
         _git(repo, "add", name)
         _git(repo, "commit", "-q", "-m", f"add {name}")
+
+    def _make_conflict(self, name: str) -> None:
+        """Make both sides of the rebase touch name with different content."""
+        self._commit(self.target, name, f"feature {name}\n")
+        _git(self.target, "push", "-q", "origin", "feature")
+        self._commit(self.other, name, f"main {name}\n")
+        _git(self.other, "push", "-q", "origin", "main")
+
+    def _append_feature_commit(self, name: str, content: str) -> None:
+        """Append one more commit on top of the feature branch and push it."""
+        self._commit(self.target, name, content)
+        _git(self.target, "push", "-q", "origin", "feature")
+
+    def _handoff_comments(self) -> list[str]:
+        """Return the stored comment lines that carry the handoff marker."""
+        path = self.gh_state / "comments"
+        if not path.exists():
+            return []
+        return [
+            line
+            for line in path.read_text().splitlines()
+            if line.startswith("<!-- protobot:fix-handoff -->")
+        ]
+
+    def _handoff_labels(self) -> list[str]:
+        """Return the stored labels."""
+        path = self.gh_state / "labels"
+        if not path.exists():
+            return []
+        return [line for line in path.read_text().splitlines() if line.strip()]
 
     def _wrapper_with_hash(self, sha256: str) -> Path:
         """Copy the wrapper with its pinned hash replaced."""
@@ -277,18 +584,639 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(_git(self.target, "rev-parse", "HEAD"), head)
         self.assertIn("nothing to sync", result.stdout)
 
-    def test_conflict_stops_the_run_without_pushing(self) -> None:
-        """A conflicting rebase aborts cleanly and never force-pushes."""
-        self._commit(self.other, "feature.txt", "conflicting\n")
+    def test_governed_prefix_conflict_stops_the_run_without_pushing(self) -> None:
+        """A conflict in a governed directory aborts cleanly and never pushes."""
+        self._make_conflict("docs/guide.md")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertIn("docs/guide.md", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertFalse((self.target / ".git" / "rebase-merge").exists())
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_governed_exact_conflict_stops_the_run_without_pushing(self) -> None:
+        """A conflict in an exactly governed path aborts before upstream runs."""
+        self._make_conflict("AGENTS.md")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertIn("AGENTS.md", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_rename_of_governed_path_conflict_aborts_as_governed(self) -> None:
+        """A rename conflict that deletes a governed path aborts as governed."""
+        self._commit(self.other, "docs/guide.md", "guide base\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        scripts_dir = self.target / "scripts"
+        scripts_dir.mkdir()
+        _git(self.target, "mv", "docs/guide.md", "scripts/guide.md")
+        (self.target / "scripts" / "guide.md").write_text("feature version\n")
+        _git(self.target, "add", "scripts/guide.md")
+        _git(self.target, "commit", "-q", "-m", "rename and change guide.md")
+        _git(self.target, "push", "-q", "origin", "feature")
+        (self.other / "docs" / "guide.md").write_text("guide main version\n")
+        _git(self.other, "add", "docs/guide.md")
+        _git(self.other, "commit", "-q", "-m", "modify guide.md")
         _git(self.other, "push", "-q", "origin", "main")
         before_remote = _git(self.origin, "rev-parse", "feature")
         before_head = _git(self.target, "rev-parse", "HEAD")
         result = self._run()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("feature.txt", result.stderr)
+        self.assertIn("governed", result.stderr)
+        self.assertIn("docs/guide.md", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
         self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
-        self.assertFalse((self.target / ".git" / "rebase-merge").exists())
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_stopped_commit_touches_a_governed_path(self) -> None:
+        """The commit being applied can touch a governed path itself."""
+        self._commit(self.other, "docs/guide.md", "guide base\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        scripts_dir = self.target / "scripts"
+        scripts_dir.mkdir()
+        _git(self.target, "mv", "docs/guide.md", "scripts/guide.md")
+        (self.target / "other.txt").write_text("feature version\n")
+        _git(self.target, "add", "other.txt")
+        _git(self.target, "commit", "-q", "-m", "rename guide.md and add other.txt")
+        _git(self.target, "push", "-q", "origin", "feature")
+        self._commit(self.other, "other.txt", "main version\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertIn("docs/guide.md", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_first_conflict_handoff_recovers_to_attempt_one(self) -> None:
+        """The record-time recheck still yields attempt 1 of 3, once."""
+        self._make_conflict("feature.txt")
+        stub_log = Path(self._tmp.name) / "stub-log"
+        result = self._run(
+            STUB_ADVANCE_CONFLICT=str(self.other),
+            STUB_ADVANCE_CONFLICT_FILE="feature.txt",
+            STUB_LOG=str(stub_log),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(stub_log.read_text().splitlines(), ["run"])
+        comments = self._handoff_comments()
+        self.assertEqual(len(comments), 1)
+        self.assertIn("attempt 1 of 3", comments[0])
+        self.assertEqual(self._handoff_labels(), ["needs-human"])
+
+    def test_forge_state_rechecked_before_recording_handoff(self) -> None:
+        """A forge MERGEABLE at record time stops the handoff."""
+        self._make_conflict("feature.txt")
+        stub_log = Path(self._tmp.name) / "stub-log"
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(
+            STUB_ADVANCE_CONFLICT=str(self.other),
+            STUB_ADVANCE_CONFLICT_FILE="feature.txt",
+            STUB_LOG=str(stub_log),
+            GH_MERGEABLE_SEQUENCE="CONFLICTING MERGEABLE",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("MERGEABLE", result.stderr)
+        self.assertIn("rebase-pr", result.stderr)
+        self.assertEqual(stub_log.read_text().splitlines(), ["run"])
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_forge_base_ref_mismatch_stops_the_handoff(self) -> None:
+        """A retargeted pull request is not reconciled by this run."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(GH_BASE_REF_NAME="develop")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("develop", result.stderr)
+        self.assertIn("main", result.stderr)
+        self.assertIn("rebase-pr", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_upstream_moved_base_conflicts_on_a_governed_path(self) -> None:
+        """A governed conflict after upstream moved the base stops the run."""
+        # Build the PR branch on top of the base so the replay order is
+        # docs/guide.md first, then the feature.txt conflict commit.
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "checkout", "-q", "-b", "pr-branch", "origin/main")
+        self._commit(self.target, "docs/guide.md", "feature docs\n")
+        self._commit(self.target, "feature.txt", "feature feature.txt\n")
+        _git(self.target, "push", "-q", "origin", "pr-branch")
+        self._commit(self.other, "feature.txt", "main feature.txt\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        before_remote = _git(self.origin, "rev-parse", "pr-branch")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        stub_log = Path(self._tmp.name) / "stub-log"
+        result = self._run(
+            STUB_ADVANCE_CONFLICT=str(self.other),
+            STUB_ADVANCE_CONFLICT_FILE="docs/guide.md",
+            STUB_LOG=str(stub_log),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertEqual(stub_log.read_text().splitlines(), ["run"])
+        self.assertEqual(_git(self.origin, "rev-parse", "pr-branch"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_later_conflicting_commit_touches_a_governed_path(self) -> None:
+        """A governed path in a later rebase commit blocks the handoff."""
+        self._make_conflict("feature.txt")
+        self._append_feature_commit("docs/guide.md", "feature docs\n")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertIn("docs/guide.md", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_later_conflicting_commit_touches_only_non_governed_paths(self) -> None:
+        """A later commit outside governed paths still hands off."""
+        self._make_conflict("feature.txt")
+        self._append_feature_commit("other.txt", "other\n")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        comments = self._handoff_comments()
+        self.assertEqual(len(comments), 1)
+        self.assertIn("attempt 1 of 3", comments[0])
+        self.assertEqual(self._handoff_labels(), ["needs-human"])
+
+    def test_non_governed_conflict_hands_off_to_the_fix_agent(self) -> None:
+        """A conflict outside governed paths is handed to the fix agent."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        base_sha = _git(self.origin, "rev-parse", "main")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_labels(), ["needs-human"])
+        comments = self._handoff_comments()
+        self.assertEqual(len(comments), 1)
+        self.assertIn("attempt 1 of 3", comments[0])
+        self.assertIn(base_sha, comments[0])
+        self.assertIn("rebase-pr", comments[0])
+        self.assertEqual(
+            _git(self.target, "rev-list", "--merges", "origin/main..origin/feature"), ""
+        )
+        self.assertNotIn("dummy-token", result.stdout + result.stderr)
+
+    def test_second_non_governed_conflict_records_attempt_two_of_three(self) -> None:
+        """Each handoff run posts one comment; the second run is attempt 2."""
+        self._make_conflict("feature.txt")
+        first = self._run()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.marker.unlink()
+        second = self._run()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+        comments = self._handoff_comments()
+        self.assertEqual(len(comments), 2)
+        self.assertIn("attempt 1 of 3", comments[0])
+        self.assertIn("attempt 2 of 3", comments[1])
+
+    def test_handoff_count_sums_matching_comment_lines(self) -> None:
+        """The count reads one line per matching comment across pages."""
+        self._make_conflict("feature.txt")
+        (self.gh_state / "comments").write_text(
+            "an unrelated comment\n"
+            "quoted: <!-- protobot:fix-handoff --> not a handoff\n"
+            "<!-- protobot:fix-handoff --> attempt 1\n"
+            "<!-- protobot:fix-handoff --> attempt 2\n"
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("attempt 3 of 3", self._handoff_comments()[-1])
+
+    def test_handoff_cap_blocks_the_run_before_upstream(self) -> None:
+        """At the cap, the run fails closed and records no new handoff."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        first = self._run(FIX_HANDOFF_CAP="1")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.marker.unlink()
+        second = self._run(FIX_HANDOFF_CAP="1")
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn("cap of 1", second.stderr)
+        self.assertIn("rebase-pr", second.stderr)
+        self.assertFalse(
+            self.marker.exists(), "upstream script must not run at the cap"
+        )
+        self.assertEqual(len(self._handoff_comments()), 1)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertNotIn("dummy-token", second.stdout + second.stderr)
+
+    def test_upstream_failure_on_a_handoff_records_nothing(self) -> None:
+        """An upstream failure on a handoff stops the run without recording it."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(STUB_EXIT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+        self.assertIn("stub upstream failure", result.stderr)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertNotIn("dummy-token", result.stdout + result.stderr)
+
+    def _stage_default_layout(self) -> Path:
+        """Stage the .fullsend/scripts + .fullsend/harness layout.
+
+        Return the staged wrapper path. The staged copy carries the same
+        pinned-upstream substitution as self.wrapper.
+        """
+        layout = Path(self._tmp.name) / ".fullsend"
+        scripts_dir = layout / "scripts"
+        harness_dir = layout / "harness"
+        scripts_dir.mkdir(parents=True)
+        harness_dir.mkdir(parents=True)
+        (harness_dir / "review.yaml").write_text(
+            (REPO_ROOT / ".fullsend" / "harness" / "review.yaml").read_text()
+        )
+        staged = self._wrapper_with_hash(
+            hashlib.sha256(STUB_UPSTREAM.encode()).hexdigest()
+        )
+        default_wrapper = scripts_dir / "wrapper.sh"
+        default_wrapper.write_text(staged.read_text())
+        return default_wrapper
+
+    def test_default_governed_paths_file_resolves_next_to_the_wrapper(self) -> None:
+        """Without the override, the wrapper reads ../harness/review.yaml."""
+        self.wrapper = self._stage_default_layout()
+        self.env.pop("REVIEW_PROTECTED_PATHS_FILE")
+        self._make_conflict("feature.txt")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        comments = self._handoff_comments()
+        self.assertEqual(len(comments), 1)
+        self.assertIn("rebase-pr", comments[0])
+
+    def test_default_governed_paths_file_resolves_with_relative_script_path(
+        self,
+    ) -> None:
+        """The default resolution works when bash gets a relative script path."""
+        default_wrapper = self._stage_default_layout()
+        self.env.pop("REVIEW_PROTECTED_PATHS_FILE")
+        self._make_conflict("feature.txt")
+        result = subprocess.run(
+            [host_tool.require_host_binary("bash"), default_wrapper.name],
+            cwd=default_wrapper.parent,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self._handoff_comments()), 1)
+
+    def test_decoy_comment_is_not_read_as_governed_paths(self) -> None:
+        """A comment that names the key does not become the governed set."""
+        review = Path(self._tmp.name) / "review.yaml"
+        review.write_text(
+            '# REVIEW_PROTECTED_PATHS: "feature.txt"\n'
+            + (REPO_ROOT / ".fullsend" / "harness" / "review.yaml").read_text()
+        )
+        self._make_conflict("feature.txt")
+        result = self._run(REVIEW_PROTECTED_PATHS_FILE=str(review))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        comments = self._handoff_comments()
+        self.assertEqual(len(comments), 1)
+        self.assertIn("rebase-pr", comments[0])
+
+    def test_second_rebase_governed_conflict_aborts_without_handoff(self) -> None:
+        """A governed conflict in the second sync aborts and restores HEAD."""
+        self._commit(self.target, "docs/guide.md", "feature docs\n")
+        _git(self.target, "push", "-q", "origin", "feature")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        stub_log = Path(self._tmp.name) / "stub-log"
+        result = self._run(
+            STUB_ADVANCE_CONFLICT=str(self.other),
+            STUB_ADVANCE_CONFLICT_FILE="docs/guide.md",
+            STUB_LOG=str(stub_log),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertIn("docs/guide.md", result.stderr)
+        self.assertEqual(stub_log.read_text().splitlines(), ["run"])
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+
+    def test_missing_review_config_fails_closed_on_conflict(self) -> None:
+        """A missing governed-paths file treats the conflict as governed."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(
+            REVIEW_PROTECTED_PATHS_FILE=str(Path(self._tmp.name) / "nonexistent.yaml")
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed paths", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_non_ascii_governed_path_conflict_aborts_as_governed(self) -> None:
+        """A non-ASCII governed path is read raw and matched, not quoted away."""
+        self._make_conflict("docs/café.md")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertIn("docs/", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_conflict_with_unreadable_unmerged_set_fails_closed(self) -> None:
+        """A git diff failure on the conflict set treats the conflict as governed."""
+        self._make_conflict("feature.txt")
+        bin_dir = Path(self._tmp.name) / "bin"
+        (bin_dir / "git").unlink()
+        (bin_dir / "git").write_text(FAKE_GIT_DIFF_FAIL)
+        (bin_dir / "git").chmod(0o755)
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(REAL_GIT=host_tool.require_host_binary("git"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_rebase_abort_failure_stops_the_run(self) -> None:
+        """An abort the wrapper cannot complete stops the run before upstream."""
+        self._make_conflict("feature.txt")
+        bin_dir = Path(self._tmp.name) / "bin"
+        (bin_dir / "git").unlink()
+        (bin_dir / "git").write_text(FAKE_GIT_ABORT_FAIL)
+        (bin_dir / "git").chmod(0o755)
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run(REAL_GIT=host_tool.require_host_binary("git"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not abort the rebase", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_empty_conflict_set_fails_closed(self) -> None:
+        """An empty unmerged set cannot prove there is no governed path."""
+        self._make_conflict("feature.txt")
+        bin_dir = Path(self._tmp.name) / "bin"
+        (bin_dir / "git").unlink()
+        (bin_dir / "git").write_text(FAKE_GIT_EMPTY_DIFF)
+        (bin_dir / "git").chmod(0o755)
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(REAL_GIT=host_tool.require_host_binary("git"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot determine the conflicting files", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_flow_sequence_governed_paths_fails_closed(self) -> None:
+        """A flow sequence is not a scalar and is rejected."""
+        text = (REPO_ROOT / ".fullsend" / "harness" / "review.yaml").read_text()
+        new_lines = []
+        replaced = False
+        for line in text.splitlines(keepends=True):
+            if not replaced and line.lstrip().startswith("REVIEW_PROTECTED_PATHS:"):
+                new_lines.append(
+                    'REVIEW_PROTECTED_PATHS: [".claude/", "docs/", "AGENTS.md"]\n'
+                )
+                replaced = True
+            else:
+                new_lines.append(line)
+        self.assertTrue(replaced, "anchored REVIEW_PROTECTED_PATHS line not found")
+        review = Path(self._tmp.name) / "review.yaml"
+        review.write_text("".join(new_lines))
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(REVIEW_PROTECTED_PATHS_FILE=str(review))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("one double-quoted scalar", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_handoff_log_folds_line_breaks_in_file_names(self) -> None:
+        """A file name with a newline cannot start a second workflow command."""
+        self._make_conflict("evil\n::error::spoof.txt")
+        result = self._run(GITHUB_ACTIONS="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for line in result.stdout.splitlines():
+            self.assertFalse(line.startswith("::error::"), line)
+        self.assertEqual(len(self._handoff_comments()), 1)
+        self.assertEqual(self._handoff_labels(), ["needs-human"])
+
+    def test_missing_pr_number_on_a_non_governed_conflict_fails_closed(self) -> None:
+        """A missing PR_NUMBER stops the handoff before upstream runs."""
+        self._make_conflict("feature.txt")
+        self.env.pop("PR_NUMBER")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("PR_NUMBER", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_handoff_count_failure_fails_before_upstream(self) -> None:
+        """A failed comments count stops the handoff before upstream runs."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run(FAKE_GH_FAIL_COUNT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("handoff comments", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_handoff_label_failure_records_no_comment(self) -> None:
+        """A failed needs-human label stops the record before the comment."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(FAKE_GH_FAIL_LABEL="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("needs-human", result.stderr)
+        self.assertTrue(self.marker.exists(), "upstream must run before the record")
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+
+    def test_handoff_comment_failure_rolls_back_the_label(self) -> None:
+        """A failed comment POST removes the needs-human label again."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(FAKE_GH_FAIL_COMMENT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("removing the needs-human label", result.stderr)
+        self.assertTrue(self.marker.exists(), "upstream must run before the record")
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+
+    def test_escape_sequence_in_governed_paths_fails_closed(self) -> None:
+        """An escape sequence in the governed list is rejected."""
+        text = (REPO_ROOT / ".fullsend" / "harness" / "review.yaml").read_text()
+        new_lines = []
+        replaced = False
+        for line in text.splitlines(keepends=True):
+            if not replaced and line.lstrip().startswith("REVIEW_PROTECTED_PATHS:"):
+                new_lines.append('REVIEW_PROTECTED_PATHS: "\\x64ocs/,AGENTS.md"\n')
+                replaced = True
+            else:
+                new_lines.append(line)
+        self.assertTrue(replaced, "anchored REVIEW_PROTECTED_PATHS line not found")
+        review = Path(self._tmp.name) / "review.yaml"
+        review.write_text("".join(new_lines))
+        self._make_conflict("docs/guide.md")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(REVIEW_PROTECTED_PATHS_FILE=str(review))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("backslash", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_forge_mergeable_state_stops_the_handoff(self) -> None:
+        """A forge MERGEABLE state blocks the handoff before upstream runs."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(GH_MERGEABLE="MERGEABLE")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("MERGEABLE", result.stderr)
+        self.assertIn("rebase-pr", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_forge_mergeable_read_failure_stops_the_handoff(self) -> None:
+        """A failed forge state read fails closed before upstream runs."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run(FAKE_GH_FAIL_MERGEABLE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("forge pr state", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_labels_read_failure_stops_the_record(self) -> None:
+        """A failed labels read fails closed after upstream ran."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(FAKE_GH_FAIL_LABELS="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("labels of PR", result.stderr)
+        self.assertTrue(self.marker.exists(), "upstream must run before the record")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_preexisting_needs_human_label_is_preserved_on_comment_failure(
+        self,
+    ) -> None:
+        """A preexisting needs-human label survives a failed handoff record."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(GH_LABELS="needs-human", FAKE_GH_FAIL_COMMENT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already present", result.stderr)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), ["needs-human"])
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+
+    def test_handoff_comment_omits_conflicting_file_names(self) -> None:
+        """Untrusted file names stay out of the comment; they stay in the log."""
+        self._make_conflict("@org/team")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("@org/team", result.stdout + result.stderr)
+        comments = self._handoff_comments()
+        self.assertEqual(len(comments), 1)
+        self.assertNotIn("@org/team", comments[0])
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
 
     def test_hash_mismatch_refuses_to_run_upstream(self) -> None:
         """An upstream script that differs from the pin never executes."""
@@ -546,6 +1474,45 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         _git(self.target, "fetch", "-q", "origin")
         _git(self.target, "cat-file", "-e", "origin/feature:feature.txt")
+
+    def test_second_rebase_conflict_hands_off_without_second_upstream_run(self) -> None:
+        """A conflict in the second sync hands off; upstream runs only once."""
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        stub_log = Path(self._tmp.name) / "stub-log"
+        result = self._run(
+            STUB_ADVANCE_CONFLICT=str(self.other),
+            STUB_LOG=str(stub_log),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("moved while the upstream script ran", result.stdout)
+        self.assertIn("handed to the fix agent", result.stdout)
+        self.assertEqual(stub_log.read_text().splitlines(), ["run"])
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        moved_base = _git(self.other, "rev-parse", "main")
+        comments = self._handoff_comments()
+        self.assertEqual(len(comments), 1)
+        self.assertIn("attempt 1 of 3", comments[0])
+        self.assertIn(moved_base, comments[0])
+        self.assertEqual(self._handoff_labels(), ["needs-human"])
+
+    def test_second_rebase_conflict_fails_closed_when_governed_paths_unreadable(
+        self,
+    ) -> None:
+        """A second sync conflict aborts when the governed set cannot be read."""
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(
+            STUB_ADVANCE_CONFLICT=str(self.other),
+            REVIEW_PROTECTED_PATHS_FILE=str(Path(self._tmp.name) / "nonexistent.yaml"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed paths", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
 
     def test_base_moved_by_upstream_is_synced_again(self) -> None:
         """A base that the upstream script advanced is rebased onto before the push."""

@@ -3,11 +3,12 @@ name: "rebase-pr"
 description: >
   Use when asked to rebase a pull request. Checks out its branch into a local
   worktree, verifies the upstream remote, records the remote head and verifies
-  the local branch contains it, rebases onto `upstream/main`, verifies
-  ancestry, runs pre-commit and tests, pushes with the recorded SHA in a
-  ref-specific `--force-with-lease`, monitors CI, and cleans up the worktree.
-  Stops on a wrong upstream URL, failed fetch, stale local branch, failed
-  ancestry check, failed lease, or conflict that needs resolution.
+  the local branch contains it, rebases onto the pull request's base branch,
+  verifies ancestry, runs pre-commit and tests, pushes with the recorded SHA
+  in a ref-specific `--force-with-lease`, monitors CI, and cleans up the
+  worktree. Stops on a wrong upstream URL, unavailable base branch, failed
+  fetch, stale local branch, failed ancestry check, failed lease, or conflict
+  that needs resolution.
 ---
 
 # Rebasing a Pull Request
@@ -17,6 +18,13 @@ When asked to "rebase a PR", follow this structured process:
 ## Prepare
 
 - Check out the branch associated with the pull request into a local worktree
+- Read the pull request's base branch and persist it under the Git directory.
+  Use the pull request's actual base. Do not assume `main`:
+  ```bash
+  base=$(gh pr view <n> --json baseRefName --jq .baseRefName) &&
+  test -n "${base}" &&
+  printf '%s\n' "${base}" > "$(git rev-parse --absolute-git-dir)/rebase-pr-base"
+  ```
 - Ensure the `upstream` remote names `redhat-et/ProtoBot`. If it is missing,
   add it with
   `git remote add upstream https://github.com/redhat-et/ProtoBot.git`. Run
@@ -30,22 +38,24 @@ When asked to "rebase a PR", follow this structured process:
 
 ## Rebase
 
-- Fetch `upstream`, rebase the branch on `upstream/main`, and verify the result
-  is current:
+- Fetch `upstream`, rebase the branch on `upstream/${base}`, and verify the
+  result is current:
   ```bash
+  base=$(cat "$(git rev-parse --absolute-git-dir)/rebase-pr-base") &&
+  test -n "${base}" &&
   git fetch origin <branch> &&
   git rev-parse FETCH_HEAD > "$(git rev-parse --absolute-git-dir)/rebase-pr-expected-head" &&
   expected_remote_head=$(cat "$(git rev-parse --absolute-git-dir)/rebase-pr-expected-head") &&
   git merge-base --is-ancestor "$expected_remote_head" HEAD &&
   git fetch upstream &&
-  git rebase upstream/main &&
-  git merge-base --is-ancestor upstream/main HEAD
+  git rebase "upstream/${base}" &&
+  git merge-base --is-ancestor "upstream/${base}" HEAD
   ```
   If the recorded remote head is not an ancestor of the local branch, stop and
   reconcile the local branch with the remote before rebasing so the push cannot
   drop commits already published.
   If the fetch fails, stop and report the error instead of continuing on a
-  stale `upstream/main`.
+  stale `upstream/${base}`.
 - Resolve any merge conflicts that arise during the rebase process
 - Ensure all pre-commit checks pass before creating any commit for conflict
   resolution, and ensure all tests pass locally after the rebase
