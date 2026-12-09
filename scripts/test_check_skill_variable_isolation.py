@@ -157,6 +157,25 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         )
         self.assertEqual([], checker.check_skill_markdown(content))
 
+    def test_assignment_after_logical_or_and_background_detected(self) -> None:
+        # Variables assigned following `||` or `&` command separators in an earlier
+        # block are recorded as definitions and flagged when referenced in a later
+        # block without redefinition.
+        content = (
+            "```bash\n"
+            'cmd || FALLBACK_VAR="default"\n'
+            "long_task & BG_JOB_VAR=started\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            'echo "$FALLBACK_VAR $BG_JOB_VAR"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(2, len(violations))
+        self.assertTrue(any("FALLBACK_VAR" in v for v in violations))
+        self.assertTrue(any("BG_JOB_VAR" in v for v in violations))
+
     def test_quoted_prose_containing_separator_does_not_mask_leak(self) -> None:
         # Quoted strings containing ')' or ';' (e.g. echo or printf prose)
         # must not be treated as real definitions that could mask a later
@@ -253,6 +272,36 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         )
         # FIRST/SECOND are read-bound within the block; FILE is referenced
         # but never assigned anywhere in the file, so it is not flagged.
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_read_with_argument_flags_leakage_detected(self) -> None:
+        # Variables bound via argument-taking read flags (such as `read -p "..." VAR`)
+        # in an earlier block are detected as defined and flagged when referenced
+        # in a later block without redefinition.
+        content = (
+            "```bash\n"
+            'read -p "Enter username: " USERNAME\n'
+            "```\n"
+            "\n"
+            "```bash\n"
+            'echo "$USERNAME"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("USERNAME", violations[0])
+
+    def test_read_with_argument_flags_redefined_in_later_block_allowed(self) -> None:
+        content = (
+            "```bash\n"
+            'read -p "Enter username: " USERNAME\n'
+            "```\n"
+            "\n"
+            "```bash\n"
+            'read -p "Confirm username: " USERNAME\n'
+            'echo "$USERNAME"\n'
+            "```\n"
+        )
         self.assertEqual([], checker.check_skill_markdown(content))
 
     def test_three_blocks_only_flags_the_unrepaired_one(self) -> None:
@@ -456,6 +505,30 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
         self.assertEqual(1, exit_code)
         self.assertIn("widget-triage/SKILL.md", stderr.getvalue())
         self.assertIn("LEAKED_VAR", stderr.getvalue())
+
+    def test_read_prompt_assignment_fixture_flags_unrepaired_leak(self) -> None:
+        self._write_skill(
+            "widget-triage",
+            (
+                "# Widget Triage\n"
+                "\n"
+                "```bash\n"
+                'read -p "Enter target: " TARGET_ID\n'
+                "```\n"
+                "\n"
+                "```bash\n"
+                'echo "$TARGET_ID"\n'
+                "```\n"
+            ),
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = checker.check(None)
+        self.assertEqual(1, exit_code)
+        self.assertIn("widget-triage/SKILL.md", stderr.getvalue())
+        self.assertIn("TARGET_ID", stderr.getvalue())
 
     def test_nested_reference_file_is_checked(self) -> None:
         self._write_skill(

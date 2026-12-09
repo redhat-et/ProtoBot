@@ -30,9 +30,9 @@ Detection scope and rules, per file:
 * A variable is "defined" in a block when the block assigns it with
   ``VAR=...``, ``VAR+=...``, ``export VAR=...``, ``declare ... VAR=...``, or
   ``local VAR=...`` (at the start of a line, in a ``case`` statement arm,
-  or following a command separator like ``;`` or ``&&``), or binds it as a
-  ``for VAR in ...`` loop variable or a ``read ... VAR...`` target. A
-  variable is "referenced" when the block contains ``$VAR`` or
+  or following a command separator like ``;``, ``&&``, ``||``, or ``&``),
+  or binds it as a ``for VAR in ...`` loop variable or a ``read ... VAR...``
+  target. A variable is "referenced" when the block contains ``$VAR`` or
   ``${VAR...}``.
 * A reference to a variable that some *earlier* block in the same file
   defined is a violation, unless the *current* block also defines that
@@ -134,15 +134,16 @@ ALLOWLISTED_ENV_VARS = frozenset(
 )
 
 # A variable assignment at the start of a line, in a case statement pattern
-# arm, or following a command separator (; or &&), with an optional
+# arm, or following a command separator (;, &&, ||, or &), with an optional
 # export/declare/local keyword. Matches VAR=..., VAR+=... (array/string
 # append), export VAR=..., declare -A VAR=..., and local VAR=.... Also
 # matches assignments in case arms like `pattern) VAR=...` and chained
-# commands like `cmd; VAR=...` or `cmd && VAR=...`. The negative lookahead
-# on the trailing '=' rejects a comparison operator (VAR==...) so a
-# `[[ ... == ... ]]` test is never mistaken for an assignment.
+# commands like `cmd; VAR=...`, `cmd && VAR=...`, `cmd || VAR=...`, or
+# `cmd & VAR=...`. The negative lookahead on the trailing '=' rejects a
+# comparison operator (VAR==...) so a `[[ ... == ... ]]` test is never
+# mistaken for an assignment.
 _ASSIGNMENT_RE = re.compile(
-    r"(?:^|[;)]|&&)\s*(?:export\s+|declare\s+(?:-\w+\s+)*|local\s+)?"
+    r"(?:^|[;)]|&&|\|\||&)\s*(?:export\s+|declare\s+(?:-\w+\s+)*|local\s+)?"
     r"([A-Za-z_][A-Za-z0-9_]*)\+?=(?!=)",
     re.MULTILINE,
 )
@@ -166,10 +167,61 @@ def _mask_quoted_strings(text: str) -> str:
 # A `for VAR in ...` loop header binds VAR for the rest of the block.
 _FOR_LOOP_RE = re.compile(r"^\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b", re.MULTILINE)
 
-# A `read` (optionally preceded by `while`) binds each following identifier
-# up to the first non-identifier/whitespace character (a `;`, redirect, or
-# end of line).
-_READ_RE = re.compile(r"\bread\s+(?:-\w+\s+)*([A-Za-z_][A-Za-z0-9_ \t]*)")
+# Flags accepted by Bash `read` that take an argument.
+_READ_ARG_FLAGS = frozenset({"-p", "-n", "-N", "-d", "-t", "-u", "-i"})
+
+# A `read` statement followed by argument tokens up to a command separator
+# (;, &, |), redirect (<, >), or end of line.
+_READ_COMMAND_RE = re.compile(r"\bread\s+([^;&|<>\n]*)")
+
+
+def _extract_read_definitions(text: str) -> set[str]:
+    """Return variable names bound by ``read`` commands in *text*."""
+    names: set[str] = set()
+    for match in _READ_COMMAND_RE.finditer(text):
+        raw_args = match.group(1).strip()
+        if not raw_args:
+            continue
+        tokens = raw_args.split()
+        idx = 0
+        end_of_options = False
+        while idx < len(tokens):
+            token = tokens[idx]
+            idx += 1
+            if token.startswith("#"):
+                break
+            if not end_of_options:
+                if token == "--":
+                    end_of_options = True
+                    continue
+                if token == "-a":
+                    if idx < len(tokens):
+                        target = tokens[idx]
+                        idx += 1
+                        if not target.startswith("#") and re.fullmatch(
+                            r"[A-Za-z_][A-Za-z0-9_]*", target
+                        ):
+                            names.add(target)
+                    continue
+                if token.startswith("-a") and len(token) > 2:
+                    target = token[2:]
+                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", target):
+                        names.add(target)
+                    continue
+                if token in _READ_ARG_FLAGS:
+                    idx += 1  # Skip the argument token
+                    continue
+                if (
+                    any(token.startswith(flag) for flag in _READ_ARG_FLAGS)
+                    and len(token) > 2
+                ):
+                    continue  # Attached argument like -n1 or -d:
+                if token.startswith("-"):
+                    continue  # Bare flag like -r, -s, -e
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token):
+                names.add(token)
+    return names
+
 
 # A variable reference: $VAR or ${VAR...}. The optional `{` does not match a
 # command substitution `$(...)`, since `(` is neither `{` nor a leading
@@ -187,10 +239,7 @@ def _local_definitions(block_text: str) -> set[str]:
     masked = _mask_quoted_strings(block_text)
     names = {match.group(1) for match in _ASSIGNMENT_RE.finditer(masked)}
     names.update(match.group(1) for match in _FOR_LOOP_RE.finditer(masked))
-    for match in _READ_RE.finditer(masked):
-        for token in match.group(1).split():
-            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token):
-                names.add(token)
+    names.update(_extract_read_definitions(masked))
     return names
 
 
