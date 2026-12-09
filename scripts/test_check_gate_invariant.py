@@ -2371,13 +2371,13 @@ def _adr_0005_section_pairs(section: str) -> set[tuple[str, str]]:
     pairs: set[tuple[str, str]] = set()
 
     for match in _ADR_CLUSTER_LIST.finditer(section):
-        helper = _adr_0005_names(f"`{match.group(1)}`")[0]
+        helper = _adr_0005_normalize_name(match.group(1))
         for consumer in _adr_0005_names(match.group(2)):
             pairs.add((helper, consumer))
 
     for match in _ADR_DECLARES_IN.finditer(section):
-        consumer = _adr_0005_names(f"`{match.group(1)}`")[0]
-        helper = _adr_0005_names(f"`{match.group(2)}`")[0]
+        consumer = _adr_0005_normalize_name(match.group(1))
+        helper = _adr_0005_normalize_name(match.group(2))
         pairs.add((helper, consumer))
 
     for match in _ADR_GAINS_CLAUSE.finditer(section):
@@ -2396,24 +2396,23 @@ def _adr_0005_section_pairs(section: str) -> set[tuple[str, str]]:
                 if end_match.group("period"):
                     sentence_start = end_match.end()
             window = section[sentence_start : match.start()]
-            adjacent_owner = re.search(rf"`({_ADR_SCRIPT_NAME})`'s\s*\Z", window)
+            adjacent_owner = re.search(
+                rf"`({_ADR_SCRIPT_NAME})`'s(?:\s+own)?\s*\Z", window
+            )
             owner_match = (
                 adjacent_owner
                 or re.search(
                     rf"`({_ADR_SCRIPT_NAME})`'s\s+(?:own\s+)?(?:module|check|allowlist|dict)\b",
                     window,
                 )
-                or re.search(r"`((?:scripts/)?[\w./-]*owner[\w./-]*\.py)`'s", window)
-                or re.search(r"`(scripts/check_gate_invariant\.py)`'s", window)
+                or re.search(
+                    rf"`({_ADR_SCRIPT_NAME})`'s\s+(?:own\s+)?`HELPER_CONSUMERS`",
+                    window,
+                )
             )
             owner = (
                 _adr_0005_normalize_name(owner_match.group(1)) if owner_match else None
             )
-            if owner:
-                owner_match = re.search(
-                    rf"`(?:{re.escape(owner)}|{re.escape(posixpath.basename(owner))})`'s",
-                    window,
-                )
             pre_owner = window[: adjacent_owner.start()] if adjacent_owner else window
             helper_clause_text = re.sub(
                 r"(?:,\s*(?:so|and)|;|\b(?:so|and))\s*$", "", pre_owner
@@ -2447,10 +2446,10 @@ def _adr_0005_section_pairs(section: str) -> set[tuple[str, str]]:
                 pairs.add((helper, consumer))
 
     for match in _ADR_BOTH_HELPERS.finditer(section):
-        consumer = _adr_0005_names(f"`{match.group(1)}`")[0]
+        consumer = _adr_0005_normalize_name(match.group(1))
         for helper in (
-            _adr_0005_names(f"`{match.group(2)}`")[0],
-            _adr_0005_names(f"`{match.group(3)}`")[0],
+            _adr_0005_normalize_name(match.group(2)),
+            _adr_0005_normalize_name(match.group(3)),
         ):
             pairs.add((helper, consumer))
 
@@ -3206,6 +3205,76 @@ class RepositoryConfigTests(unittest.TestCase):
                 "be treated as one of the shared helpers it names, even when its "
                 "possessive mention appears earlier in the sentence",
             )
+
+        sample_text_arbitrary_owner_adjacent = (
+            "## Amendment (December 2026, #856)\n\n"
+            "An earlier clause mentioned `scripts/helper_alpha.py`'s `some_func`, "
+            "so the check imports `scripts/markdown_fence.py`'s `fenced_code_mask` and "
+            "`scripts/frontmatter.py`'s `split_frontmatter` inside function bodies rather "
+            "than at module scope, so `scripts/helper_alpha.py`'s `HELPER_CONSUMERS` "
+            "gains `scripts/check_markdown_emphasis_style.py` as a declared consumer of "
+            "all two shared helpers.\n"
+        )
+        sample_text_arbitrary_owner_earlier = (
+            "## Amendment (December 2026, #856)\n\n"
+            "Because `scripts/helper_alpha.py`'s own module now imports "
+            "`scripts/markdown_fence.py`'s `fenced_code_mask` and "
+            "`scripts/frontmatter.py`'s `split_frontmatter` inside function bodies rather "
+            "than at module scope, `HELPER_CONSUMERS` "
+            "gains `scripts/check_markdown_emphasis_style.py` as a declared consumer of "
+            "all two shared helpers.\n"
+        )
+        for sample_text in (
+            sample_text_arbitrary_owner_adjacent,
+            sample_text_arbitrary_owner_earlier,
+        ):
+            pairs = _adr_0005_documented_helper_consumer_pairs(sample_text)
+            self.assertEqual(expected, pairs)
+            self.assertNotIn(
+                (
+                    "scripts/helper_alpha.py",
+                    "scripts/check_markdown_emphasis_style.py",
+                ),
+                pairs,
+                "an arbitrary owner path not containing 'owner' whose possessive appears "
+                "earlier in the same sentence must be excluded",
+            )
+
+        sample_text_genuine_helper_owner = (
+            "## Amendment (December 2026, #856)\n\n"
+            "The check imports `scripts/markdown_fence.py`'s `fenced_code_mask` and "
+            "`scripts/check_markdown_owner_style.py`'s `some_func` inside function bodies rather "
+            "than at module scope, so `scripts/check_gate_invariant.py`'s `HELPER_CONSUMERS` "
+            "gains `scripts/check_markdown_emphasis_style.py` as a declared consumer of "
+            "all two shared helpers.\n"
+        )
+        expected_with_owner_helper = {
+            ("scripts/markdown_fence.py", "scripts/check_markdown_emphasis_style.py"),
+            (
+                "scripts/check_markdown_owner_style.py",
+                "scripts/check_markdown_emphasis_style.py",
+            ),
+        }
+        pairs_with_owner_helper = _adr_0005_documented_helper_consumer_pairs(
+            sample_text_genuine_helper_owner
+        )
+        self.assertEqual(expected_with_owner_helper, pairs_with_owner_helper)
+        self.assertIn(
+            (
+                "scripts/check_markdown_owner_style.py",
+                "scripts/check_markdown_emphasis_style.py",
+            ),
+            pairs_with_owner_helper,
+            "a genuine helper whose path contains 'owner' must not be misidentified as the owner",
+        )
+        self.assertNotIn(
+            (
+                "scripts/check_gate_invariant.py",
+                "scripts/check_markdown_emphasis_style.py",
+            ),
+            pairs_with_owner_helper,
+            "the owning module whose HELPER_CONSUMERS gains a consumer must be excluded",
+        )
 
     def test_adr_0005_normalize_name_handles_redundant_relative_and_absolute_paths(
         self,
