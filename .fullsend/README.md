@@ -601,8 +601,8 @@ coordinator, and a newer pending event replaces an older pending event.
 | --- | --- | --- |
 | Triage | Enforced. `TRIAGE_AUTO_CODE: off` stops promotion for every issue; the skip labels stop automatic triage. The triage harness guard also skips a human `/fs-triage`. | this configuration |
 | Backlog and prioritization | No in-repo guard. Project #35 auto-add cannot exclude a label, so the issue can reappear in the backlog. Treat it as non-delivery. | accepted limitation |
-| `ready-to-code` dispatch | Enforced. The code harness guard skips the issue for a direct label or `/fs-code`. | this configuration |
-| `assignment-active` | Enforced by `scripts/coordinator_admission.py` ("Coordinator admission and red-main repair" above): applied only by admission's `admit_issue` mutation, gated on dependency-cycle and requirement-overlap checks; the excluded coordinator status issue is never a candidate. | this configuration |
+| `ready-to-code` dispatch | Enforced. The code harness guard skips the issue for a direct label or `/fs-code`, and stops dispatch of a managed issue that fails the assignment scope check (see "Assignment scope guard"). | this configuration |
+| `assignment-active` | Enforced by `scripts/coordinator_admission.py` ("Coordinator admission and red-main repair" above): applied only by admission's `admit_issue` mutation, gated on dependency-cycle and requirement-overlap checks; the excluded coordinator status issue is never a candidate. The code harness guard also stops dispatch of a managed issue that fails the assignment scope check at run time (see "Assignment scope guard"). | this configuration |
 | Source-issue closure | Not enforced; needs reviewer adequacy verification this script does not implement. The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | #375 |
 | Managed-implementation-issue closure | Partially enforced: `supersede` closure only, gated on live main-HEAD recheck, replacement-issue existence, and settled state (`scripts/post-protobot-coordinator.sh`, #369). Completion closure needs per-issue requirement scope the staged snapshot does not carry yet. The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | #375 |
 
@@ -649,3 +649,101 @@ skipped runs for `/fs-triage`, `ready-to-code`, and `/fs-code`.
 upgrade the Fullsend pin.
 
 The remaining pending exclusions are tracked in #371 and #710.
+
+## Assignment scope guard
+
+`scripts/pre-coordinator-guard.sh` also verifies the managed assignment
+before a coder sandbox starts (issue #372). The check runs only for
+`COORDINATOR_GUARD_UPSTREAM=code` (the code harness), and it runs _before_
+the pinned upstream `pre-code.sh`, so a stop never reaches the upstream
+script or the sandbox. A stop is a failed run (non-zero) with a reason, not
+a `skipped=true` defer. The triage harness never runs these checks. The
+upstream script is unchanged, so its input, existing-pull-request, and
+sub-issue guards stay in force for every dispatch that passes assignment.
+`/fs-code --force` does not bypass the assignment checks; upstream may still
+honor `--force` for its own checks.
+
+At the runner an issue is _managed_ when its labels include any of `queued`,
+`ready-to-code`, `needs-replan`, `superseded`, or `assignment-active`. An
+issue with no such label keeps the current behavior and receives no
+assignment checks. A managed issue stops dispatch (exit non-zero, with the
+reason in the log) when any of these is true:
+
+- it does not carry `assignment-active`;
+- it carries `needs-replan` or `superseded`, even when it still carries
+  `assignment-active` (a paused assignment keeps its scope reservation but
+  must not receive new dispatch);
+- its body does not have exactly one `Requirements:` line, or that line's
+  IDs are missing or outside `REQUIREMENT_ID_PATTERN` (parsed with status
+  `ok` required, via `scripts/parse_managed_issue_scope.py`; the guard does
+  not reimplement the pattern);
+- an open pull request or a live (`in_progress` or `queued`) workflow run
+  exists whose head branch matches `^(agent|issue)/<issue-number>-` and
+  whose head repository is this repository (compared case-insensitively; a
+  fork PR, a fork run, or an entry with a null head repository does not
+  link). The run that executes the guard itself (`GITHUB_RUN_ID`) is
+  ignored, so a run on the same branch does not stop itself.
+
+Every GitHub API read in these checks (labels, body, pull requests, runs)
+fails closed after `GH_API_ATTEMPTS` attempts (retry pause `LABEL_LOOKUP_DELAY`,
+default 2 seconds, applied to all API reads),
+with a clear reason in the log; the labels read is cross-checked
+against the issue's label count (the returned names must account for
+every label the issue reports, for the empty and the non-empty read
+alike) and fails closed on a mismatch. The guard
+does not log issue bodies, tokens,
+or raw unbounded values. No `.github/workflows/` change is needed; the
+pre-script is repository-owned and runs on the Fullsend runner. Fullsend may
+materialize or copy the pre-script outside the checkout, so the guard
+resolves `scripts/parse_managed_issue_scope.py` from the first existing
+candidate: `$REPO_DIR/scripts/`, then the target checkout
+(`${CI_PROJECT_DIR:-${GITHUB_WORKSPACE}}/target-repo/scripts/`), the path
+relative to the guard script, `${CI_PROJECT_DIR:-${GITHUB_WORKSPACE}}/scripts/`,
+then the working directory; if none exists, or `python3` is not available,
+the dispatch stops.
+
+**Trust assumption.** The gate trusts label writes. The coordinator (App
+token) is the intended writer of the managed label set, and the gate cannot
+distinguish a coordinator-applied `assignment-active` from one applied by
+another actor with issue-write permission on the repository.
+
+**Deliberate difference from admission.** The coordinator's
+`check_settled_status` does not apply the same-repo fork filter, so a fork
+PR can keep an issue unsettled for closure while not blocking dispatch;
+this guard's filter prevents outsider denial of service (a fork branch named
+`agent/<N>-` or `issue/<N>-` cannot stop all dispatch for issue N).
+
+**Operational prerequisite:** the repository must have the `assignment-active`
+label. Admission (`scripts/coordinator_admission.py`) cannot hold the scope
+reservation and this guard stops every managed dispatch until it exists. A
+fresh template instance must also create the `queued`, `needs-replan`, and
+`superseded` coordination labels before managed dispatch.
+
+**Post-merge verification (required before #372 closes).** On a scratch
+issue, never on the coordinator status issue:
+
+1. Stop case: label the issue `queued` (no `assignment-active`) and comment
+   `/fs-code`. Create `queued` first if the repository does not have it. The
+   run must fail before the coder sandbox starts and report why (the missing
+   `assignment-active` label).
+2. Pass case: first add a valid `Requirements:` line to the issue body
+   (for example `Requirements: REQ-FOO-00001`), then add the
+   `assignment-active` label, then comment `/fs-code` again. The run must
+   pass the pre-script and reach the coder sandbox. Keep this order:
+   admission can apply `needs-replan` when it runs while the label exists
+   but the body is still invalid, so the label must go on only after the
+   `Requirements:` line is valid.
+3. Cleanup: after the pass run and any linked PR or run settle, remove
+   the scratch issue's assignment labels (`assignment-active`, `queued`,
+   `ready-to-code`) or close the scratch issue, so its fake requirement
+   ID no longer reserves scope.
+
+Record the two run results and the cleanup on #372, as #710 required
+for the status issue guard. These harness files apply only after merge,
+so run this check after the merge.
+
+**Deliberate limitation.** Issue-triggered Fullsend runs have
+`head_branch: main`, so live-run detection uses the branch convention only.
+A coder's opened pull request is the durable link; the runner does not
+attribute a run to an issue by any other means (decided with the user;
+branch pattern only).

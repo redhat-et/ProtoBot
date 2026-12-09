@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 if __package__:
     from scripts import coordinator_mutations as mutations
@@ -10,6 +15,10 @@ if __package__:
 else:
     import coordinator_mutations as mutations
     import parse_managed_issue_scope as scope
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PARSER = REPO_ROOT / "scripts" / "parse_managed_issue_scope.py"
+VALID_BODY = "Intent: x\nRequirements: REQ-FOO-00001\nDependencies: none\n"
 
 
 class ParseScopeTests(unittest.TestCase):
@@ -152,6 +161,58 @@ class ParseScopeTests(unittest.TestCase):
         parsed = scope.parse_scope(body)
         self.assertEqual(parsed["status"], scope.SCOPE_STATUS_INVALID_REQUIREMENTS)
         self.assertEqual(parsed["dependencies"], [41, 42])
+
+
+def _run_cli(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(PARSER), *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class ParseScopeCliTests(unittest.TestCase):
+    def test_prints_deterministic_json_by_default(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+            handle.write(VALID_BODY)
+            body_file = handle.name
+        self.addCleanup(Path(body_file).unlink)
+        result = _run_cli(body_file)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), scope.parse_scope(VALID_BODY))
+        # Sorted keys make the output deterministic.
+        self.assertEqual(
+            result.stdout,
+            json.dumps(scope.parse_scope(VALID_BODY), sort_keys=True) + "\n",
+        )
+
+    def test_status_flag_prints_only_the_status(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+            handle.write(VALID_BODY)
+            body_file = handle.name
+        self.addCleanup(Path(body_file).unlink)
+        result = _run_cli("--status", body_file)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "ok\n")
+
+    def test_reads_stdin_when_no_body_file_is_given(self) -> None:
+        result = _run_cli(stdin=VALID_BODY)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["status"], "ok")
+
+    def test_unreadable_body_file_returns_2(self) -> None:
+        result = _run_cli("/nonexistent/path/to/body.md")
+        self.assertEqual(result.returncode, 2)
+
+    def test_non_utf8_body_file_returns_2(self) -> None:
+        with tempfile.NamedTemporaryFile(suffix=".md", delete=False) as handle:
+            handle.write(b"\xff\xfe")
+            body_file = handle.name
+        self.addCleanup(Path(body_file).unlink)
+        result = _run_cli(body_file)
+        self.assertEqual(result.returncode, 2)
 
 
 if __name__ == "__main__":
