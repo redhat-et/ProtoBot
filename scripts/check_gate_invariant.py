@@ -61,7 +61,11 @@ Rules (ADR-0005):
   violation (ADR-0005 item 1).
 * Every ``scripts/check_NAME.py`` gate checker has a companion hook
   that runs ``scripts/test_check_NAME.py``, so its negative fixtures
-  run in the rehearsal.
+  run in the rehearsal. That companion hook's own ``id`` follows the
+  ``test-<subject>`` naming convention derived from the checker's own
+  name (``scripts/check_markdown_line_length.py`` expects
+  ``test-markdown-line-length``), not an uncanonical outlier such as
+  ``test-check-markdown-line-length``.
 * A hook whose entry script globs a directory under ``scripts/`` must
   select every file the glob matches, through ``always_run: true`` or
   through ``files:`` and the top-level ``files:`` without a hook-level
@@ -1089,12 +1093,33 @@ def _companion_test_script(script: str) -> str:
     return f"{directory}/test_{name}"
 
 
+def _companion_hook_id(script: str) -> str:
+    """Return the expected companion hook id for a gate checker script.
+
+    ADR-0005 names the companion hook by dropping the checker's
+    ``check_`` prefix and replacing underscores with hyphens, so
+    ``scripts/check_markdown_line_length.py`` expects
+    ``test-markdown-line-length``, not the uncanonical
+    ``test-check-markdown-line-length``.
+    """
+    name = script.rsplit("/", 1)[-1]
+    subject = name.removeprefix("check_").removesuffix(".py").replace("_", "-")
+    return f"test-{subject}"
+
+
 def _check_companions(
     checkers: list[tuple[str, str]],
     entry_scripts: set[str],
+    entry_script_ids: dict[str, str],
     display: str,
 ) -> list[str]:
-    """Require a companion test hook for every gate checker script."""
+    """Require a companion test hook for every gate checker script.
+
+    Beyond presence, the companion hook's own ``id`` must follow the
+    ``test-<subject>`` naming convention (ADR-0005): an uncanonical id
+    such as ``test-check-widget`` is a structural naming defect that
+    code review alone has previously missed (issue #899, #924).
+    """
     diagnostics: list[str] = []
     for subject, script in checkers:
         test_script = _companion_test_script(script)
@@ -1103,6 +1128,15 @@ def _check_companions(
                 f'gate checker "{script}" has no companion test hook; add a '
                 f'system hook running "{test_script}" so its negative '
                 "fixtures run in the rehearsal (ADR-0005)"
+            )
+            diagnostics.append(_violation(display, subject, message))
+            continue
+        expected_id = _companion_hook_id(script)
+        actual_id = entry_script_ids.get(test_script)
+        if actual_id is not None and actual_id != expected_id:
+            message = (
+                f'gate checker "{script}" companion test hook has id '
+                f'"{actual_id}", expected "{expected_id}"'
             )
             diagnostics.append(_violation(display, subject, message))
     return diagnostics
@@ -1825,6 +1859,7 @@ def check_config(config_path: Path, repo_root: Path = REPO_ROOT) -> GateReport:
         local_hooks.extend(hooks)
 
     entry_scripts: set[str] = set()
+    entry_script_ids: dict[str, str] = {}
     checkers: list[tuple[str, str]] = []
     hooks_checked = 0
     for hook, repo_value in local_hooks:
@@ -1840,9 +1875,14 @@ def check_config(config_path: Path, repo_root: Path = REPO_ROOT) -> GateReport:
         script = _system_script(hook)
         if script is not None:
             entry_scripts.add(script)
+            hook_id = hook.get("id") if isinstance(hook, dict) else None
+            if isinstance(hook_id, str) and hook_id:
+                entry_script_ids[script] = hook_id
             if _is_checker_script(script):
                 checkers.append((subject, script))
-    diagnostics.extend(_check_companions(checkers, entry_scripts, display))
+    diagnostics.extend(
+        _check_companions(checkers, entry_scripts, entry_script_ids, display)
+    )
     if hooks_checked == 0:
         diagnostics.append(
             f"ERROR: {display}: gate configuration must define at least "

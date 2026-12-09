@@ -50,7 +50,7 @@ WIDGET_CHECKER_HOOK_WITH_FLAG = (
     "        language: system\n"
 )
 WIDGET_COMPANION_HOOK = (
-    "      - id: test-check-widget\n"
+    "      - id: test-widget\n"
     "        entry: python3 scripts/test_check_widget.py\n"
     "        language: system\n"
 )
@@ -60,7 +60,7 @@ TOOLS_CHECKER_HOOK = (
     "        language: system\n"
 )
 TOOLS_COMPANION_HOOK = (
-    "      - id: test-check-widget\n"
+    "      - id: test-widget\n"
     "        entry: python3 scripts/tools/test_check_widget.py\n"
     "        language: system\n"
 )
@@ -1224,6 +1224,65 @@ class CheckConfigTests(unittest.TestCase):
         self.assertEqual(1, len(diagnostics))
         self.assertIn("check-widget", diagnostics[0])
         self.assertIn("scripts/test_check_widget.py", diagnostics[0])
+
+    def test_checker_with_uncanonical_companion_test_hook_id_fails(self) -> None:
+        """Reject a companion test hook whose id does not match test-<subject>."""
+        uncanonical_companion = (
+            "      - id: test-check-widget\n"
+            "        entry: python3 scripts/test_check_widget.py\n"
+            "        language: system\n"
+        )
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, uncanonical_companion))
+        self.write_widget_scripts(STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("check-widget", diagnostics[0])
+        self.assertIn(
+            'companion test hook has id "test-check-widget", expected "test-widget"',
+            diagnostics[0],
+        )
+
+    def test_checker_with_arbitrary_companion_test_hook_id_fails(self) -> None:
+        """Reject a companion test hook whose id is an unrelated string."""
+        wrong_name_companion = (
+            "      - id: wrong-name\n"
+            "        entry: python3 scripts/test_check_widget.py\n"
+            "        language: system\n"
+        )
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, wrong_name_companion))
+        self.write_widget_scripts(STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("check-widget", diagnostics[0])
+        self.assertIn(
+            'companion test hook has id "wrong-name", expected "test-widget"',
+            diagnostics[0],
+        )
+
+    def test_checker_with_canonical_companion_test_hook_id_passes(self) -> None:
+        """Accept a companion test hook whose id matches test-<subject>."""
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts(STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_checker_with_companion_hook_missing_id_reports_once(self) -> None:
+        """Report missing id on companion hook once without companion-id mismatch."""
+        companion_missing_id = (
+            "      - entry: python3 scripts/test_check_widget.py\n"
+            "        language: system\n"
+        )
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, companion_missing_id))
+        self.write_widget_scripts(STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn('must set an "id"', diagnostics[0])
 
     def test_hook_files_pattern_must_cover_globbed_scripts(self) -> None:
         """Reject a files regex that misses a script the entry globs."""
