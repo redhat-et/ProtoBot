@@ -69,7 +69,8 @@ case "$cmd" in
 import json, sys
 path, body = sys.argv[1], sys.argv[2]
 with open(path, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps([{"body": body}]))
+    comment = {"body": body, "user": {"login": "github-actions[bot]"}}
+    fh.write(json.dumps([comment]))
 ' "${FAKE_GH_DIR}/comments_${n}.json" "${body#body=}"
           printf '{"id": 1}\n'
           exit 0
@@ -420,7 +421,12 @@ class ConflictRouterTests(unittest.TestCase):
     def test_closed_event_removes_label_and_skips_scan(self) -> None:
         """A closed pull request loses `merge-conflict`; no open scan runs."""
         self._open_prs([self._pr_summary(7, "agent/7-fix")])
-        self._detail(7, mergeable="MERGEABLE", labels=("merge-conflict", "needs-human"))
+        self._detail(
+            7,
+            mergeable="MERGEABLE",
+            labels=("merge-conflict", "needs-human"),
+            state="CLOSED",
+        )
         self._seed_labels(7, ("merge-conflict", "needs-human"))
 
         result = self._run(
@@ -442,6 +448,7 @@ class ConflictRouterTests(unittest.TestCase):
             labels=("merge-conflict",),
             head_ref="docs/typo-fix",
             is_cross_repository=False,
+            state="CLOSED",
         )
         self._seed_labels(7, ("merge-conflict",))
 
@@ -452,6 +459,54 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("--remove-label", self._log())
         self.assertEqual(self._labels(7), ["merge-conflict"])
+
+    def test_reopened_pull_request_keeps_label(self) -> None:
+        """A reopened agent pull request keeps its `merge-conflict` label."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(
+            7,
+            mergeable="MERGEABLE",
+            labels=("merge-conflict",),
+            head_ref="agent/7-fix",
+            state="OPEN",
+        )
+        self._seed_labels(7, ("merge-conflict",))
+
+        result = self._run(
+            EVENT_NAME="pull_request", EVENT_ACTION="closed", EVENT_PR="7"
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--remove-label", self._log())
+        self.assertEqual(self._labels(7), ["merge-conflict"])
+
+    def test_user_marker_comment_does_not_suppress_router_comment(self) -> None:
+        """Only a router-authored comment with the marker deduplicates."""
+        self._open_prs([self._pr_summary(7, "agent/7-fix")])
+        self._detail(7, mergeable="CONFLICTING")
+        self._commits(7, [_regular_commit()])
+        self._write_comments(
+            7,
+            [
+                {
+                    "body": f"Someone quoted the marker: {MARKER}",
+                    "user": {"login": "docs-author"},
+                }
+            ],
+        )
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        comments = self._comments(7)
+        self.assertEqual(len(comments), 2)
+        router_comments = [
+            c
+            for c in comments
+            if c.get("user", {}).get("login") == "github-actions[bot]"
+        ]
+        self.assertEqual(len(router_comments), 1)
+        self.assertIn(MARKER, router_comments[0]["body"])
 
     def test_gh_failure_exits_non_zero(self) -> None:
         """A `gh` failure makes the run exit with a non-zero status."""
@@ -649,7 +704,9 @@ class ConflictRouterTests(unittest.TestCase):
     def test_closed_event_calls_pr_view_with_cleanup_fields(self) -> None:
         """The closed handler fetches the fields it needs for the scope check."""
         self._open_prs([self._pr_summary(7, "agent/7-fix")])
-        self._detail(7, mergeable="MERGEABLE", labels=("merge-conflict",))
+        self._detail(
+            7, mergeable="MERGEABLE", labels=("merge-conflict",), state="CLOSED"
+        )
         self._seed_labels(7, ("merge-conflict",))
 
         result = self._run(
@@ -658,7 +715,7 @@ class ConflictRouterTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            "pr view 7 --repo o/r --json labels,headRefName,isCrossRepository",
+            "pr view 7 --repo o/r --json labels,headRefName,isCrossRepository,state",
             self._log(),
         )
 
@@ -752,9 +809,12 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertNotRegex(text, r"(?m)^pull_request_target:")
         match = re.search(r"(?m)^    permissions:\n((?:^      \S[^\n]*\n)+)", text)
         self.assertIsNotNone(match, "job-level permissions block not found")
-        job_permissions = re.findall(r"^      ([a-z-]+):", match.group(1), re.MULTILINE)
+        job_permissions = dict(
+            re.findall(r"(?m)^      ([a-z-]+): (\w+)", match.group(1))
+        )
         self.assertEqual(
-            sorted(job_permissions), ["contents", "issues", "pull-requests"]
+            job_permissions,
+            {"contents": "read", "issues": "write", "pull-requests": "write"},
         )
         self.assertNotRegex(text, r"(?m)^permissions:")
 

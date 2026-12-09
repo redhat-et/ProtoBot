@@ -179,6 +179,65 @@ case "${1:-}" in
     ;;
   pr)
     shift
+    if [ "${1:-}" = "view" ]; then
+      shift
+      number="${1:?pull request number}"
+      shift
+      json=""
+      while [ "$#" -gt 0 ]; do
+        case "${1}" in
+          --repo) shift ;;
+          --json)
+            shift
+            json="${1:-}"
+            ;;
+          --jq) shift ;;
+          *) echo "fake gh: unexpected argument ${1}" >&2; exit 2 ;;
+        esac
+        shift
+      done
+      # GH_LABELS seeds the live label set on first use. The state file is
+      # the source of truth afterwards, so --add-label and --remove-label
+      # are visible to later view calls.
+      if [ ! -f "${state_dir}/.labels-seeded" ]; then
+        if [ -n "${GH_LABELS:-}" ]; then
+          IFS=',' read -ra seed_items <<< "${GH_LABELS}"
+          for seed_item in "${seed_items[@]}"; do
+            printf '%s\\n' "${seed_item}" >> "${labels_file}"
+          done
+        fi
+        touch "${state_dir}/.labels-seeded"
+      fi
+      case "${json}" in
+        mergeable)
+          if [ "${FAKE_GH_FAIL_MERGEABLE:-0}" = "1" ]; then
+            echo "fake gh: mergeable call failed" >&2
+            exit 1
+          fi
+          printf '%s\\n' "${GH_MERGEABLE:-CONFLICTING}"
+          ;;
+        labels)
+          if [ "${FAKE_GH_FAIL_LABELS:-0}" = "1" ]; then
+            echo "fake gh: labels call failed" >&2
+            exit 1
+          fi
+          seen=""
+          while IFS= read -r line || [ -n "${line}" ]; do
+            [ -z "${line}" ] && continue
+            case ",${seen}," in
+              *",${line},"*) ;;
+              *) seen="${seen}${seen:+,}${line}" ;;
+            esac
+          done < "${labels_file}"
+          printf '%s\\n' "${seen}"
+          ;;
+        *)
+          echo "fake gh: unsupported --json ${json}" >&2
+          exit 2
+          ;;
+      esac
+      exit 0
+    fi
     if [ "${1:-}" = "edit" ]; then
       shift
       number="${1:?pull request number}"
@@ -995,6 +1054,88 @@ class BranchSyncTests(unittest.TestCase):
         self.assertTrue(self.marker.exists(), "upstream must run before the record")
         self.assertEqual(self._handoff_comments(), [])
         self.assertEqual(self._handoff_labels(), [])
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+
+    def test_escape_sequence_in_governed_paths_fails_closed(self) -> None:
+        """An escape sequence in the governed list is rejected."""
+        text = (REPO_ROOT / ".fullsend" / "harness" / "review.yaml").read_text()
+        new_lines = []
+        replaced = False
+        for line in text.splitlines(keepends=True):
+            if not replaced and line.lstrip().startswith("REVIEW_PROTECTED_PATHS:"):
+                new_lines.append('REVIEW_PROTECTED_PATHS: "\\x64ocs/,AGENTS.md"\n')
+                replaced = True
+            else:
+                new_lines.append(line)
+        self.assertTrue(replaced, "anchored REVIEW_PROTECTED_PATHS line not found")
+        review = Path(self._tmp.name) / "review.yaml"
+        review.write_text("".join(new_lines))
+        self._make_conflict("docs/guide.md")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(REVIEW_PROTECTED_PATHS_FILE=str(review))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("backslash", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_forge_mergeable_state_stops_the_handoff(self) -> None:
+        """A forge MERGEABLE state blocks the handoff before upstream runs."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(GH_MERGEABLE="MERGEABLE")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("MERGEABLE", result.stderr)
+        self.assertIn("rebase-pr", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_forge_mergeable_read_failure_stops_the_handoff(self) -> None:
+        """A failed forge state read fails closed before upstream runs."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run(FAKE_GH_FAIL_MERGEABLE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("mergeable state", result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_labels_read_failure_stops_the_record(self) -> None:
+        """A failed labels read fails closed after upstream ran."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(FAKE_GH_FAIL_LABELS="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("labels of PR", result.stderr)
+        self.assertTrue(self.marker.exists(), "upstream must run before the record")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_preexisting_needs_human_label_is_preserved_on_comment_failure(
+        self,
+    ) -> None:
+        """A preexisting needs-human label survives a failed handoff record."""
+        self._make_conflict("feature.txt")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(GH_LABELS="needs-human", FAKE_GH_FAIL_COMMENT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already present", result.stderr)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), ["needs-human"])
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
         self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
 

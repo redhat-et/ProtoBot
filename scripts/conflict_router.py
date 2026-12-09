@@ -30,8 +30,10 @@ list fetch.
 
 Comment posts are idempotent. The marker
 ``<!-- protobot:conflict-router:<head-sha>:<base-sha> -->`` ties a comment to
-one (head SHA, base SHA) pair, so a repeated run posts no second comment. A
-new base SHA produces a new marker and therefore a new comment.
+one (head SHA, base SHA) pair, so a repeated run posts no second comment when
+a comment authored by the router itself (``github-actions[bot]``) already
+carries the marker. A new base SHA produces a new marker and therefore a new
+comment. A user or bot that quotes the marker does not suppress the post.
 
 The ``merge-conflict`` label is created at most once per scan. Labels that
 the pull request already has are not applied again. A base branch name that
@@ -76,6 +78,8 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
+
+ROUTER_AUTHOR = "github-actions[bot]"
 
 MERGE_CONFLICT_LABEL = "merge-conflict"
 NEEDS_HUMAN_LABEL = "needs-human"
@@ -328,14 +332,20 @@ def _has_merge_commit(repo: str, number: int) -> bool | None:
     return False
 
 
-def _comment_bodies(repo: str, number: int) -> list[str]:
+def _comment_bodies(repo: str, number: int) -> list[tuple[str, str]]:
+    """Return ``(author login, body)`` for each issue comment on the pull request."""
     comments = _gh_json_array_stream(
         ["api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100"]
     )
-    bodies: list[str] = []
+    bodies: list[tuple[str, str]] = []
     for comment in comments:
-        if isinstance(comment, dict) and isinstance(comment.get("body"), str):
-            bodies.append(comment["body"])
+        if not isinstance(comment, dict):
+            continue
+        user = comment.get("user")
+        login = user.get("login") if isinstance(user, dict) else None
+        body = comment.get("body")
+        if isinstance(login, str) and isinstance(body, str):
+            bodies.append((login, body))
     return bodies
 
 
@@ -367,8 +377,8 @@ def _process_actionable(
         _add_labels(repo, number, ",".join(missing))
         labelled = True
     marker = _marker(head_sha, base_sha)
-    bodies = _comment_bodies(repo, number)
-    if any(marker in body for body in bodies):
+    comments = _comment_bodies(repo, number)
+    if any(login == ROUTER_AUTHOR and marker in body for login, body in comments):
         return labelled, False
     body = _comment_body(marker, base_ref, base_sha, conflicting, merge_commit)
     _gh(
@@ -468,11 +478,14 @@ def _handle_closed_pull_request(repo: str, summary: _Summary, number_raw: str) -
             "--repo",
             repo,
             "--json",
-            "labels,headRefName,isCrossRepository",
+            "labels,headRefName,isCrossRepository,state",
         ]
     )
     if not isinstance(detail, dict):
         raise GhError("pull request view is not a JSON object")
+    if detail.get("state") == "OPEN":
+        # The pull request reopened while the job was queued. Take no action.
+        return
     head_ref = detail.get("headRefName")
     if not isinstance(head_ref, str) or not head_ref.startswith("agent/"):
         # Not an agent branch. Take no action.

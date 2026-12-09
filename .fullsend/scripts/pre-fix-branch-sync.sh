@@ -123,6 +123,12 @@ load_governed_paths() {
   local key_re='^REVIEW_PROTECTED_PATHS:[[:space:]]*(&[A-Za-z0-9_-]+[[:space:]]+)?"([^"]*)"[[:space:]]*(#.*)?$'
   if [[ "${line}" =~ ${key_re} ]]; then
     value="${BASH_REMATCH[2]}"
+  case "${value}" in
+    *\\*)
+      log_error "REVIEW_PROTECTED_PATHS in ${file} contains a backslash; escape sequences are not supported and only literal paths are read. Nothing was pushed."
+      return 1
+      ;;
+  esac
   else
     log_error "REVIEW_PROTECTED_PATHS in ${file} must be one double-quoted scalar with an optional anchor; the conflict is treated as governed. Nothing was pushed."
     return 1
@@ -203,10 +209,16 @@ count_handoff_comments() {
   printf '%s' "${count}"
 }
 
+# Read the forge mergeable state for the pull request. Return non-zero on
+# failure so callers fail closed.
+forge_mergeable_state() {
+  gh_authed pr view "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --json mergeable --jq .mergeable
+}
+
 # Check the handoff prerequisites and the cap before the upstream script
 # runs. Set handoff_attempt and handoff_cap_value on success.
 prepare_handoff() {
-  local missing="" cap count
+  local missing="" cap count mergeable
   [ -z "${PR_NUMBER:-}" ] && missing="${missing} PR_NUMBER"
   [ -z "${REPO_FULL_NAME:-}" ] && missing="${missing} REPO_FULL_NAME"
   if [ -z "${PUSH_TOKEN:-}" ] && [ -z "${GH_TOKEN:-}" ]; then
@@ -214,6 +226,14 @@ prepare_handoff() {
   fi
   if [ -n "${missing}" ]; then
     log_error "Cannot hand off the conflict to the fix agent: missing${missing}. Nothing was pushed."
+    return 1
+  fi
+  if ! mergeable="$(forge_mergeable_state)"; then
+    log_error "Cannot read the forge mergeable state for PR ${PR_NUMBER}; the conflict is treated as governed. Nothing was pushed."
+    return 1
+  fi
+  if [ "${mergeable}" != "CONFLICTING" ]; then
+    log_error "The forge reports ${mergeable} for PR ${PR_NUMBER}, not CONFLICTING; the conflict is not reconciled here. Rebase by hand with the rebase-pr procedure. Nothing was pushed."
     return 1
   fi
   cap="$(handoff_cap)"
@@ -238,7 +258,18 @@ record_handoff() {
     log_error "Cannot read ${base_ref}; nothing was pushed."
     return 1
   fi
-  if ! gh_authed pr edit "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --add-label needs-human; then
+  # Keep a preexisting needs-human label. It is not ours to remove.
+  local current_labels label_preexisting=false
+  if ! current_labels="$(gh_authed pr view "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --json labels --jq '[.labels[].name] | join(",")')"; then
+    log_error "Cannot read the labels of PR ${PR_NUMBER}; nothing was pushed."
+    return 1
+  fi
+  case ",${current_labels}," in
+    *,needs-human,*) label_preexisting=true ;;
+  esac
+  if [ "${label_preexisting}" = "true" ]; then
+    :
+  elif ! gh_authed pr edit "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --add-label needs-human; then
     log_error "Could not add the needs-human label to PR ${PR_NUMBER}; nothing was pushed."
     return 1
   fi
@@ -247,6 +278,10 @@ record_handoff() {
   local body
   body="<!-- protobot:fix-handoff --> Fix handoff: attempt ${handoff_attempt} of ${handoff_cap_value}. The rebase onto ${base_sha} does not apply cleanly. The conflict is outside governed paths. The sandbox fix agent reconciles the rebase. A human must review the result or rebase by hand with the rebase-pr procedure."
   if ! gh_authed api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" -f body="${body}"; then
+    if [ "${label_preexisting}" = "true" ]; then
+      log_error "Could not post the handoff comment on PR ${PR_NUMBER}; the needs-human label was already present and stays. Nothing was pushed."
+      return 1
+    fi
     log_error "Could not post the handoff comment on PR ${PR_NUMBER}; removing the needs-human label. Nothing was pushed."
     if ! gh_authed pr edit "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --remove-label needs-human; then
       log_error "Could not remove the needs-human label from PR ${PR_NUMBER}; a human must remove it by hand."

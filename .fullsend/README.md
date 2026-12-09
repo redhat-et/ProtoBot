@@ -68,14 +68,15 @@ governed-path conflicts, and non-governed conflicts hand off to the sandbox
 fix agent. On a rebase conflict, the wrapper reads the governed set from
 `REVIEW_PROTECTED_PATHS` in `.fullsend/harness/review.yaml`. The
 `REVIEW_PROTECTED_PATHS` line must use one double-quoted scalar, with an
-optional YAML anchor and comment. The wrapper rejects any other form and fails
-closed. The default path is the review harness config, resolved as
-`../harness/review.yaml` from the script's directory.
-`REVIEW_PROTECTED_PATHS_FILE` overrides that path. A trailing `/` entry matches
-a directory prefix, and any other entry matches one exact path. If the wrapper
-cannot read the governed set, cannot determine the conflicting files, or cannot
-prove that the remaining commits avoid governed paths, it fails closed. It
-treats the conflict as governed, pushes nothing, and exits non-zero.
+optional YAML anchor and comment. The list must use literal paths. The wrapper
+rejects YAML escape sequences and any other form, and fails closed. The default
+path is the review harness config, resolved as `../harness/review.yaml` from
+the script's directory. `REVIEW_PROTECTED_PATHS_FILE` overrides that path. A
+trailing `/` entry matches a directory prefix, and any other entry matches one
+exact path. If the wrapper cannot read the governed set, cannot determine the
+conflicting files, or cannot prove that the remaining commits avoid governed
+paths, it fails closed. It treats the conflict as governed, pushes nothing,
+and exits non-zero.
 
 A conflict that touches any governed path keeps criterion 4 of issue #549.
 The wrapper checks the conflicting paths, the full diff of the stopped
@@ -87,16 +88,20 @@ human resolves a governed-path conflict with the `rebase-pr` procedure.
 A conflict that touches only non-governed paths hands off to the sandbox fix
 agent. The wrapper aborts the local rebase, restores `HEAD`, and checks the
 handoff cap. It then runs the pinned upstream `pre-fix.sh` so the sandbox
-checkout has the base branch. After `pre-fix.sh` succeeds, the wrapper adds
-the `needs-human` label, posts one handoff comment, and exits 0. When the
-first rebase succeeds, the wrapper runs `pre-fix.sh` and rechecks the base.
-If the base moved, it reclassifies the second rebase. A governed conflict
-stops the run. A non-governed conflict aborts that rebase, restores `HEAD`,
-checks the handoff cap, and records the handoff without a second `pre-fix.sh`
-run. A clean rebase follows the normal publish path. The sandbox starts with
-`FIX_CONFLICT_UPDATE_STRATEGY: rebase`. The agent rebases and resolves the
-conflict, and the post-script publishes the result. No handoff creates a merge
-commit.
+checkout has the base branch. Before recording a handoff, the wrapper requires
+the forge to report the pull request `CONFLICTING`. If the forge reports
+`MERGEABLE` or `UNKNOWN`, the wrapper stops and points to `rebase-pr` without
+recording an attempt. This covers a rebase that conflicts on an intermediate
+commit while the tips merge cleanly. After `pre-fix.sh` succeeds and the forge
+reports `CONFLICTING`, the wrapper adds the `needs-human` label, posts one
+handoff comment, and exits 0. The wrapper rechecks and reclassifies whenever
+the upstream script moves the base, whether the first rebase succeeded or
+handed off. A governed conflict stops the run. A non-governed conflict aborts
+that rebase, restores `HEAD`, checks the handoff cap, and records the handoff
+without a second `pre-fix.sh` run. A clean rebase follows the normal publish
+path. The sandbox starts with `FIX_CONFLICT_UPDATE_STRATEGY: rebase`. The agent
+rebases and resolves the conflict, and the post-script publishes the result. No
+handoff creates a merge commit.
 
 The handoff cap is three attempts per pull request. One
 `<!-- protobot:fix-handoff -->` comment counts as one attempt. The wrapper
@@ -105,9 +110,13 @@ upstream script succeeds. At the cap, the wrapper logs an error, pushes
 nothing, and fails the run. A human then rebases with `rebase-pr`.
 `FIX_HANDOFF_CAP` overrides the cap. An invalid value falls back to three.
 
-The wrapper uses `PUSH_TOKEN` for the label and comment calls. That token
-carries `contents: write`, `issues: write`, and `pull-requests: write` per
-the upstream post-fix contract. `GH_TOKEN` is the fallback for local runs.
+The wrapper uses `PUSH_TOKEN` for the label and comment calls. The pinned
+upstream `scripts/post-fix.sh` at
+`https://github.com/fullsend-ai/agents/blob/v0.58.0/scripts/post-fix.sh`
+documents `PUSH_TOKEN` with `contents: write`, `issues: write`, and
+`pull-requests: write`. `PUSH_TOKEN` is required for this workflow. With only
+`GH_TOKEN`, the wrapper refuses a divergent branch before the handoff and
+never reaches the fallback.
 
 `harness/fix.yaml` sets `FIX_CONFLICT_UPDATE_STRATEGY` to `rebase` for the
 runner and the sandbox, replacing the upstream default `merge`. A merge commit
@@ -167,8 +176,10 @@ treats the state as unknown and keeps `merge-conflict`. When `mergeable` is
 `merge-conflict` label in place.
 
 For an actionable pull request, the router creates the `merge-conflict` label
-if it is missing and applies `merge-conflict` and `needs-human`. It does not
-apply `fullsend-no-fix`. It posts one comment per `(head SHA, base SHA)` pair
+if it is missing and applies `merge-conflict` and `needs-human`. `needs-human`
+is a required repository label. The router and handoff do not create it.
+Create it before enabling the workflow. The router does not apply
+`fullsend-no-fix`. It posts one comment per `(head SHA, base SHA)` pair
 with the hidden marker `<!-- protobot:conflict-router:<head>:<base> -->`. The
 body names the base branch (when the ref matches `[A-Za-z0-9._/-]+`) and base
 commit, and sends the reader to `rebase-pr`. The body omits conflicting file
