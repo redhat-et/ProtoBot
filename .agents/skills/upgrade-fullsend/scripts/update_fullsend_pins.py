@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update Fullsend harness hashes, standalone harness image and policy pins, reusable workflow commit pins, and doc commit references."""
+"""Update Fullsend harness hashes, branch-sync wrapper pins, standalone harness image and policy pins, reusable workflow commit pins, and doc commit references."""
 
 from __future__ import annotations
 
@@ -51,6 +51,10 @@ STANDALONE_POLICY_PATTERN = re.compile(
     r"v[^/\s\"']+/policies/base\.yaml#sha256=[0-9A-Fa-f]{64})"
     r"(?P=quote)(?=[ \t]*(?:#.*)?\r?$)"
 )
+# Mirrors scripts/check_harness_integrity.py `_WRAPPER_TAG` and `_WRAPPER_SHA256`.
+WRAPPER_PIN_PATH = Path(".fullsend") / "scripts" / "pre-fix-branch-sync.sh"
+WRAPPER_TAG_PATTERN = re.compile(r'(?m)^UPSTREAM_TAG="(?P<tag>[^"]+)"')
+WRAPPER_SHA256_PATTERN = re.compile(r'(?m)^UPSTREAM_SHA256="(?P<sha>[0-9a-f]{64})"')
 TOP_LEVEL_BASE_PATTERN = re.compile(r"(?m)^base:")
 TOP_LEVEL_IMAGE_PATTERN = re.compile(r"(?m)^image:")
 TOP_LEVEL_POLICY_PATTERN = re.compile(r"(?m)^policy:")
@@ -573,6 +577,51 @@ def _plan_harness_file(
     )
 
 
+def update_branch_sync_wrapper(
+    root: Path,
+    version: str,
+    digest_cache: dict[str, str],
+    timeout: float,
+) -> FilePlan | None:
+    """Plan the `UPSTREAM_TAG` and `UPSTREAM_SHA256` edits for the wrapper.
+
+    The wrapper at ``.fullsend/scripts/pre-fix-branch-sync.sh`` is optional:
+    return None when it is absent. When present it must carry both pins, and
+    the digest is that of upstream ``scripts/pre-fix.sh`` at ``version``
+    (issue #725).
+    """
+    candidate = root / WRAPPER_PIN_PATH
+    if not candidate.is_file():
+        return None
+    path = resolve_target(root, str(candidate))
+    original, text = read_utf8(path)
+    tag_match = WRAPPER_TAG_PATTERN.search(text)
+    sha_match = WRAPPER_SHA256_PATTERN.search(text)
+    if tag_match is None or sha_match is None:
+        raise UpdateError(
+            f'{path}: could not parse `UPSTREAM_TAG="<tag>"` and '
+            '`UPSTREAM_SHA256="<64 lowercase hex>"` pins'
+        )
+
+    cache_key = "scripts/pre-fix.sh"
+    if cache_key not in digest_cache:
+        digest_cache[cache_key] = hashlib.sha256(
+            fetch_bytes(f"{AGENTS_RAW_BASE}/{version}/{cache_key}", timeout)
+        ).hexdigest()
+    edits: list[tuple[int, int, str, str]] = []
+    for match, group, new in (
+        (tag_match, "tag", version),
+        (sha_match, "sha", digest_cache[cache_key]),
+    ):
+        old = match.group(group)
+        if old != new:
+            start, end = match.span(group)
+            edits.append((start, end, old, new))
+    if not edits:
+        return None
+    return _apply_pin_edits(path, original, text, edits)
+
+
 def update_workflow_file(
     path: Path,
     version: str,
@@ -895,7 +944,7 @@ def refresh_lock(root: Path, fullsend_bin: str, timeout: float) -> str | None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Update Fullsend harness hashes, standalone harness image and policy pins, reusable workflow commit pins, and doc commit references."
+        description="Update Fullsend harness hashes, branch-sync wrapper pins, standalone harness image and policy pins, reusable workflow commit pins, and doc commit references."
     )
     parser.add_argument(
         "--version",
@@ -996,6 +1045,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             plan = _plan_harness_file(path, version, digest_cache, args.timeout)
             if plan is not None:
                 plans.append(plan)
+
+        wrapper_plan = update_branch_sync_wrapper(
+            root, version, digest_cache, args.timeout
+        )
+        if wrapper_plan is not None:
+            plans.append(wrapper_plan)
 
         known_workflow_shas: set[str] = set()
         for path in workflow_files:
