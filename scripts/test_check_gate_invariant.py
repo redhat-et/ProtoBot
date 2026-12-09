@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import posixpath
 import re
 import subprocess
 import sys
@@ -2278,7 +2279,7 @@ _ADR_GAINS_CLAUSE = re.compile(
     rf"(?P<helpers>(?:both{_ADR_WS})?`{_ADR_SCRIPT_NAME}`"
     rf"(?:(?:\s*,\s*(?:and{_ADR_WS})?|{_ADR_WS}and{_ADR_WS})"
     rf"(?!`{_ADR_SCRIPT_NAME}`{_ADR_WS}as{_ADR_WS})`{_ADR_SCRIPT_NAME}`)*"
-    rf"|all{_ADR_WS}\w+{_ADR_WS}shared{_ADR_WS}helpers)",
+    rf"|all{_ADR_WS}(?P<collective_count>\w+){_ADR_WS}shared{_ADR_WS}helpers)",
     re.DOTALL,
 )
 _ADR_BOTH_HELPERS = re.compile(
@@ -2288,6 +2289,28 @@ _ADR_BOTH_HELPERS = re.compile(
     re.DOTALL,
 )
 _ADR_POSSESSIVE_NAME = re.compile(rf"`({_ADR_SCRIPT_NAME})`'s")
+_WORD_TO_NUM: dict[str, int] = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+}
 # A sentence-ending period outside inline code spans, so scanning
 # backward for "the start of this sentence" ignores periods inside
 # backtick-quoted text while recognizing periods ending sentences that
@@ -2309,10 +2332,13 @@ def _adr_0005_normalize_name(name: str) -> str:
     ``HELPER_CONSUMERS``'s own keys and values. A name that already
     names a directory (for example a ``tests/`` fixture) is left
     unchanged rather than incorrectly nested under ``scripts/``.
+    Path components are normalized to handle redundant relative
+    or leading slashes.
     """
-    if name.startswith("scripts/") or Path(name).parent != Path("."):
-        return name
-    return f"scripts/{name}"
+    cleaned = posixpath.normpath(name).lstrip("/")
+    if cleaned.startswith("scripts/") or Path(cleaned).parent != Path("."):
+        return cleaned
+    return f"scripts/{cleaned}"
 
 
 def _adr_0005_names(span: str) -> list[str]:
@@ -2374,14 +2400,34 @@ def _adr_0005_section_pairs(section: str) -> set[tuple[str, str]]:
             owner = (
                 _adr_0005_normalize_name(owner_match.group(1)) if owner_match else None
             )
+            pre_owner = window[: owner_match.start()] if owner_match else window
+            helper_clause_text = re.sub(
+                r"(?:,\s*(?:so|and)|;|\b(?:so|and))\s*$", "", pre_owner
+            ).rstrip()
+            delimiters = list(re.finditer(r";\s*|,\s*so\s+", helper_clause_text))
+            helper_window = (
+                helper_clause_text[delimiters[-1].end() :]
+                if delimiters
+                else helper_clause_text
+            )
             helpers = [
                 name
                 for name in (
                     _adr_0005_normalize_name(name)
-                    for name in _ADR_POSSESSIVE_NAME.findall(window)
+                    for name in _ADR_POSSESSIVE_NAME.findall(helper_window)
                 )
                 if name != owner
             ]
+            count_token = match.group("collective_count")
+            expected_count = (
+                int(count_token)
+                if count_token and count_token.isdigit()
+                else _WORD_TO_NUM.get(count_token.lower())
+                if count_token
+                else None
+            )
+            if expected_count is None or len(helpers) != expected_count:
+                helpers = []
         for helper in helpers:
             for consumer in consumers:
                 pairs.add((helper, consumer))
@@ -3050,6 +3096,65 @@ class RepositoryConfigTests(unittest.TestCase):
             "an unrelated helper from an earlier sentence with an unmatched "
             "backtick must not be included by collective phrasing",
         )
+
+    def test_adr_0005_collective_phrasing_same_sentence_unrelated_possessive_excluded(
+        self,
+    ) -> None:
+        """An unrelated possessive earlier in the same sentence must not be swept.
+
+        When resolving a collective "all N shared helpers" clause, the
+        possessive-mention window must be narrowed to the helper-list clause
+        introducing the shared helpers, and the parsed count must match the
+        stated number N, so an unrelated possessive mention earlier in the
+        same sentence is excluded and only the genuine shared helpers are
+        parsed.
+        """
+        sample_text_comma_so = (
+            "## Amendment (December 2026, #856)\n\n"
+            "An earlier clause mentioned `scripts/unrelated_helper.py`'s `some_func`, "
+            "so the check imports `scripts/markdown_fence.py`'s `fenced_code_mask` and "
+            "`scripts/frontmatter.py`'s `split_frontmatter` inside function bodies rather "
+            "than at module scope, so `scripts/check_gate_invariant.py`'s `HELPER_CONSUMERS` "
+            "gains `scripts/check_markdown_emphasis_style.py` as a declared consumer of "
+            "all two shared helpers.\n"
+        )
+        sample_text_semicolon = (
+            "## Amendment (December 2026, #856)\n\n"
+            "An earlier clause mentioned `scripts/unrelated_helper.py`'s `some_func`; "
+            "the check imports `scripts/markdown_fence.py`'s `fenced_code_mask` and "
+            "`scripts/frontmatter.py`'s `split_frontmatter` inside function bodies rather "
+            "than at module scope, so `scripts/check_gate_invariant.py`'s `HELPER_CONSUMERS` "
+            "gains `scripts/check_markdown_emphasis_style.py` as a declared consumer of "
+            "all two shared helpers.\n"
+        )
+
+        expected = {
+            ("scripts/markdown_fence.py", "scripts/check_markdown_emphasis_style.py"),
+            ("scripts/frontmatter.py", "scripts/check_markdown_emphasis_style.py"),
+        }
+        for sample_text in (sample_text_comma_so, sample_text_semicolon):
+            pairs = _adr_0005_documented_helper_consumer_pairs(sample_text)
+            self.assertEqual(expected, pairs)
+            self.assertNotIn(
+                (
+                    "scripts/unrelated_helper.py",
+                    "scripts/check_markdown_emphasis_style.py",
+                ),
+                pairs,
+                "an unrelated possessive earlier in the same sentence must not be "
+                "included by collective phrasing",
+            )
+
+    def test_adr_0005_normalize_name_handles_redundant_relative_and_absolute_paths(
+        self,
+    ) -> None:
+        """_adr_0005_normalize_name must normalize redundant relative and leading slashes."""
+        self.assertEqual("scripts/foo.py", _adr_0005_normalize_name("./foo.py"))
+        self.assertEqual("scripts/foo.py", _adr_0005_normalize_name("/scripts/foo.py"))
+        self.assertEqual("scripts/foo.py", _adr_0005_normalize_name("foo.py"))
+        self.assertEqual("scripts/foo.py", _adr_0005_normalize_name("scripts/foo.py"))
+        self.assertEqual("tests/foo.py", _adr_0005_normalize_name("tests/foo.py"))
+        self.assertEqual("tests/foo.py", _adr_0005_normalize_name("/tests/foo.py"))
 
     def test_adr_0005_amendment_sections_delimited_by_non_amendment_level2_heading(
         self,
