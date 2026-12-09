@@ -2279,7 +2279,7 @@ _ADR_GAINS_CLAUSE = re.compile(
     rf"(?P<helpers>(?:both{_ADR_WS})?`{_ADR_SCRIPT_NAME}`"
     rf"(?:(?:\s*,\s*(?:and{_ADR_WS})?|{_ADR_WS}and{_ADR_WS})"
     rf"(?!`{_ADR_SCRIPT_NAME}`{_ADR_WS}as{_ADR_WS})`{_ADR_SCRIPT_NAME}`)*"
-    rf"|all{_ADR_WS}(?P<collective_count>\w+){_ADR_WS}shared{_ADR_WS}helpers)",
+    rf"|all{_ADR_WS}(?P<collective_count>\w+){_ADR_WS}shared{_ADR_WS}helpers?)",
     re.DOTALL,
 )
 _ADR_BOTH_HELPERS = re.compile(
@@ -2399,16 +2399,14 @@ def _adr_0005_section_pairs(section: str) -> set[tuple[str, str]]:
             adjacent_owner = re.search(
                 rf"`({_ADR_SCRIPT_NAME})`'s(?:\s+own)?\s*\Z", window
             )
-            owner_match = (
-                adjacent_owner
-                or re.search(
-                    rf"`({_ADR_SCRIPT_NAME})`'s\s+(?:own\s+)?(?:module|check|allowlist|dict)\b",
+            fallback_owner_matches = list(
+                re.finditer(
+                    rf"`({_ADR_SCRIPT_NAME})`'s\s+(?:own\s+)?(?:(?:module|check|allowlist|dict)\b|`HELPER_CONSUMERS`)",
                     window,
                 )
-                or re.search(
-                    rf"`({_ADR_SCRIPT_NAME})`'s\s+(?:own\s+)?`HELPER_CONSUMERS`",
-                    window,
-                )
+            )
+            owner_match = adjacent_owner or (
+                fallback_owner_matches[-1] if fallback_owner_matches else None
             )
             owner = (
                 _adr_0005_normalize_name(owner_match.group(1)) if owner_match else None
@@ -3275,6 +3273,76 @@ class RepositoryConfigTests(unittest.TestCase):
             pairs_with_owner_helper,
             "the owning module whose HELPER_CONSUMERS gains a consumer must be excluded",
         )
+
+        sample_text_two_owner_shaped_earlier = (
+            "## Amendment (December 2026, #856)\n\n"
+            "An earlier clause mentioned `scripts/other.py`'s check, "
+            "so `scripts/check_gate_invariant.py`'s own module now imports "
+            "`scripts/markdown_fence.py`'s `fenced_code_mask` and "
+            "`scripts/frontmatter.py`'s `split_frontmatter` inside function bodies rather "
+            "than at module scope, `HELPER_CONSUMERS` "
+            "gains `scripts/check_markdown_emphasis_style.py` as a declared consumer of "
+            "all two shared helpers.\n"
+        )
+        expected_two_owner_shaped = {
+            ("scripts/markdown_fence.py", "scripts/check_markdown_emphasis_style.py"),
+            ("scripts/frontmatter.py", "scripts/check_markdown_emphasis_style.py"),
+        }
+        pairs_two_owner_shaped = _adr_0005_documented_helper_consumer_pairs(
+            sample_text_two_owner_shaped_earlier
+        )
+        self.assertEqual(expected_two_owner_shaped, pairs_two_owner_shaped)
+        self.assertNotIn(
+            (
+                "scripts/check_gate_invariant.py",
+                "scripts/check_markdown_emphasis_style.py",
+            ),
+            pairs_two_owner_shaped,
+            "the true owner later in the sentence must be excluded",
+        )
+        self.assertNotIn(
+            (
+                "scripts/other.py",
+                "scripts/check_markdown_emphasis_style.py",
+            ),
+            pairs_two_owner_shaped,
+            "an unrelated owner-shaped possessive earlier in the sentence must not be excluded as the owner or included as a helper",
+        )
+
+    def test_adr_0005_collective_phrasing_supports_singular_shared_helper(
+        self,
+    ) -> None:
+        """The parser must support singular 'all one shared helper' phrasing."""
+        sample_text_word = (
+            "## Amendment (December 2026, #856)\n\n"
+            "Because `scripts/check_gate_invariant.py`'s own module now imports "
+            "`scripts/markdown_fence.py`'s `fenced_code_mask` inside function bodies rather "
+            "than at module scope, `HELPER_CONSUMERS` "
+            "gains `scripts/check_markdown_emphasis_style.py` as a declared consumer of "
+            "all one shared helper.\n"
+        )
+        sample_text_digit = (
+            "## Amendment (December 2026, #856)\n\n"
+            "Because `scripts/check_gate_invariant.py`'s own module now imports "
+            "`scripts/markdown_fence.py`'s `fenced_code_mask` inside function bodies rather "
+            "than at module scope, `HELPER_CONSUMERS` "
+            "gains `scripts/check_markdown_emphasis_style.py` as a declared consumer of "
+            "all 1 shared helper.\n"
+        )
+        expected = {
+            ("scripts/markdown_fence.py", "scripts/check_markdown_emphasis_style.py"),
+        }
+        for sample_text in (sample_text_word, sample_text_digit):
+            pairs = _adr_0005_documented_helper_consumer_pairs(sample_text)
+            self.assertEqual(expected, pairs)
+            self.assertNotIn(
+                (
+                    "scripts/check_gate_invariant.py",
+                    "scripts/check_markdown_emphasis_style.py",
+                ),
+                pairs,
+                "the owning module whose HELPER_CONSUMERS gains a consumer must be excluded",
+            )
 
     def test_adr_0005_normalize_name_handles_redundant_relative_and_absolute_paths(
         self,
