@@ -120,6 +120,43 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         )
         self.assertEqual([], checker.check_skill_markdown(content))
 
+    def test_case_arm_assignment_leakage_detected(self) -> None:
+        # A variable assigned inside a case statement arm in an earlier block
+        # is flagged when referenced in a later block without being redefined.
+        # Mirrors the platform-detection case pattern in cli-installation.md.
+        content = (
+            "```bash\n"
+            'case "$(uname -s):$(uname -m)" in\n'
+            "  Darwin:arm64) FULLSEND_GOOS=darwin; FULLSEND_GOARCH=arm64 ;;\n"
+            "  Linux:x86_64) FULLSEND_GOOS=linux; FULLSEND_GOARCH=amd64 ;;\n"
+            "esac\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            'echo "$FULLSEND_GOOS $FULLSEND_GOARCH"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(2, len(violations))
+        self.assertTrue(any("FULLSEND_GOOS" in v for v in violations))
+        self.assertTrue(any("FULLSEND_GOARCH" in v for v in violations))
+
+    def test_case_arm_assignment_redefined_in_later_block_allowed(self) -> None:
+        content = (
+            "```bash\n"
+            'case "$(uname -s)" in\n'
+            "  Darwin) FULLSEND_GOOS=darwin ;;\n"
+            "  Linux) FULLSEND_GOOS=linux ;;\n"
+            "esac\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "FULLSEND_GOOS=linux\n"
+            'echo "$FULLSEND_GOOS"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
     def test_name_collision_across_blocks_is_flagged(self) -> None:
         # A later block's "${VAR:-}" default-empty guard still counts as a
         # reference, even though it never crashes on an unset variable.
@@ -332,6 +369,34 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 exit_code = checker.check(None)
         self.assertEqual(0, exit_code)
+
+    def test_case_arm_assignment_fixture_flags_unrepaired_leak(self) -> None:
+        self._write_skill(
+            "widget-triage",
+            (
+                "# Widget Triage\n"
+                "\n"
+                "```bash\n"
+                'case "$(uname -s):$(uname -m)" in\n'
+                "  Darwin:arm64) FULLSEND_GOOS=darwin; FULLSEND_GOARCH=arm64 ;;\n"
+                "  Linux:x86_64) FULLSEND_GOOS=linux; FULLSEND_GOARCH=amd64 ;;\n"
+                "esac\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                'echo "$FULLSEND_GOOS $FULLSEND_GOARCH"\n'
+                "```\n"
+            ),
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = checker.check(None)
+        self.assertEqual(1, exit_code)
+        self.assertIn("widget-triage/SKILL.md", stderr.getvalue())
+        self.assertIn("FULLSEND_GOOS", stderr.getvalue())
+        self.assertIn("FULLSEND_GOARCH", stderr.getvalue())
 
     def test_nested_reference_file_is_checked(self) -> None:
         self._write_skill(

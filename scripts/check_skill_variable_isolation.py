@@ -29,10 +29,11 @@ Detection scope and rules, per file:
   ` ``` ` with no language, and so on) are ignored.
 * A variable is "defined" in a block when the block assigns it with
   ``VAR=...``, ``VAR+=...``, ``export VAR=...``, ``declare ... VAR=...``, or
-  ``local VAR=...`` at the start of a line (after optional leading
-  whitespace), or binds it as a ``for VAR in ...`` loop variable or a
-  ``read ... VAR...`` target. A variable is "referenced" when the block
-  contains ``$VAR`` or ``${VAR...}``.
+  ``local VAR=...`` (at the start of a line, in a ``case`` statement arm,
+  or following a command separator like ``;`` or ``&&``), or binds it as a
+  ``for VAR in ...`` loop variable or a ``read ... VAR...`` target. A
+  variable is "referenced" when the block contains ``$VAR`` or
+  ``${VAR...}``.
 * A reference to a variable that some *earlier* block in the same file
   defined is a violation, unless the *current* block also defines that
   variable (including by reading a persisted value back, e.g.
@@ -132,17 +133,16 @@ ALLOWLISTED_ENV_VARS = frozenset(
     }
 )
 
-# A variable assignment at the start of a line (after optional leading
-# whitespace and an optional export/declare/local keyword). Matches
-# VAR=..., VAR+=... (array/string append), export VAR=..., declare -A
-# VAR=..., and local VAR=.... The negative lookahead on the trailing '='
-# rejects a comparison operator (VAR==...) so a `[[ ... == ... ]]` test is
-# never mistaken for an assignment -- it would not match at line start in
-# the first place since such tests do not open with a bare identifier, but
-# the lookahead also protects a line like `VAR==value` if one is ever
-# written.
+# A variable assignment at the start of a line, in a case statement pattern
+# arm, or following a command separator (; or &&), with an optional
+# export/declare/local keyword. Matches VAR=..., VAR+=... (array/string
+# append), export VAR=..., declare -A VAR=..., and local VAR=.... Also
+# matches assignments in case arms like `pattern) VAR=...` and chained
+# commands like `cmd; VAR=...` or `cmd && VAR=...`. The negative lookahead
+# on the trailing '=' rejects a comparison operator (VAR==...) so a
+# `[[ ... == ... ]]` test is never mistaken for an assignment.
 _ASSIGNMENT_RE = re.compile(
-    r"^\s*(?:export\s+|declare\s+(?:-\w+\s+)*|local\s+)?"
+    r"(?:^|[;)]|&&)\s*(?:export\s+|declare\s+(?:-\w+\s+)*|local\s+)?"
     r"([A-Za-z_][A-Za-z0-9_]*)\+?=(?!=)",
     re.MULTILINE,
 )
