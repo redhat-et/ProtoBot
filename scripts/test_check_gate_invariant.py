@@ -2336,7 +2336,7 @@ def _adr_0005_normalize_name(name: str) -> str:
     or leading slashes.
     """
     cleaned = posixpath.normpath(name).lstrip("/")
-    if cleaned.startswith("scripts/") or Path(cleaned).parent != Path("."):
+    if posixpath.dirname(cleaned):
         return cleaned
     return f"scripts/{cleaned}"
 
@@ -2396,11 +2396,25 @@ def _adr_0005_section_pairs(section: str) -> set[tuple[str, str]]:
                 if end_match.group("period"):
                     sentence_start = end_match.end()
             window = section[sentence_start : match.start()]
-            owner_match = re.search(rf"`({_ADR_SCRIPT_NAME})`'s\s*\Z", window)
+            adjacent_owner = re.search(rf"`({_ADR_SCRIPT_NAME})`'s\s*\Z", window)
+            owner_match = (
+                adjacent_owner
+                or re.search(
+                    rf"`({_ADR_SCRIPT_NAME})`'s\s+(?:own\s+)?(?:module|check|allowlist|dict)\b",
+                    window,
+                )
+                or re.search(r"`((?:scripts/)?[\w./-]*owner[\w./-]*\.py)`'s", window)
+                or re.search(r"`(scripts/check_gate_invariant\.py)`'s", window)
+            )
             owner = (
                 _adr_0005_normalize_name(owner_match.group(1)) if owner_match else None
             )
-            pre_owner = window[: owner_match.start()] if owner_match else window
+            if owner:
+                owner_match = re.search(
+                    rf"`(?:{re.escape(owner)}|{re.escape(posixpath.basename(owner))})`'s",
+                    window,
+                )
+            pre_owner = window[: adjacent_owner.start()] if adjacent_owner else window
             helper_clause_text = re.sub(
                 r"(?:,\s*(?:so|and)|;|\b(?:so|and))\s*$", "", pre_owner
             ).rstrip()
@@ -3143,6 +3157,54 @@ class RepositoryConfigTests(unittest.TestCase):
                 pairs,
                 "an unrelated possessive earlier in the same sentence must not be "
                 "included by collective phrasing",
+            )
+
+    def test_adr_0005_collective_phrasing_same_sentence_owner_possessive_earlier(
+        self,
+    ) -> None:
+        """An owner's possessive earlier in the same sentence must be excluded.
+
+        When resolving a collective "all N shared helpers" clause, the
+        owner module must be excluded even when its possessive mention
+        appears earlier in the same sentence rather than immediately adjacent
+        to HELPER_CONSUMERS, so the owner is never mistaken for one of the
+        shared helpers.
+        """
+        sample_text_adjacent_hc = (
+            "## Amendment (December 2026, #856)\n\n"
+            "An earlier clause mentioned `scripts/owner.py`'s `some_func`, "
+            "so the check imports `scripts/markdown_fence.py`'s `fenced_code_mask` and "
+            "`scripts/frontmatter.py`'s `split_frontmatter` inside function bodies rather "
+            "than at module scope, so `scripts/owner.py`'s `HELPER_CONSUMERS` "
+            "gains `scripts/check_markdown_emphasis_style.py` as a declared consumer of "
+            "all two shared helpers.\n"
+        )
+        sample_text_earlier_only = (
+            "## Amendment (December 2026, #856)\n\n"
+            "Because `scripts/owner.py`'s own module now imports "
+            "`scripts/markdown_fence.py`'s `fenced_code_mask` and "
+            "`scripts/frontmatter.py`'s `split_frontmatter` inside function bodies rather "
+            "than at module scope, `HELPER_CONSUMERS` "
+            "gains `scripts/check_markdown_emphasis_style.py` as a declared consumer of "
+            "all two shared helpers.\n"
+        )
+
+        expected = {
+            ("scripts/markdown_fence.py", "scripts/check_markdown_emphasis_style.py"),
+            ("scripts/frontmatter.py", "scripts/check_markdown_emphasis_style.py"),
+        }
+        for sample_text in (sample_text_adjacent_hc, sample_text_earlier_only):
+            pairs = _adr_0005_documented_helper_consumer_pairs(sample_text)
+            self.assertEqual(expected, pairs)
+            self.assertNotIn(
+                (
+                    "scripts/owner.py",
+                    "scripts/check_markdown_emphasis_style.py",
+                ),
+                pairs,
+                "the module whose HELPER_CONSUMERS dict is gaining a consumer must not "
+                "be treated as one of the shared helpers it names, even when its "
+                "possessive mention appears earlier in the sentence",
             )
 
     def test_adr_0005_normalize_name_handles_redundant_relative_and_absolute_paths(
