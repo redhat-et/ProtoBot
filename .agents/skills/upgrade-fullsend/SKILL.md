@@ -17,8 +17,8 @@ description: >
 
 Use this skill only in interactive contributor sessions, not in Fullsend
 GitHub workflows. GitHub App tokens lack `workflows: write`, so GitHub
-rejects workflow edits. Local coding agents or human contributors make them per
-`AGENTS.md`. Do not copy this skill into another repository's `.agents/skills/`.
+rejects workflow edits; local agents or humans make them per `AGENTS.md`.
+Do not copy this skill into another repository's `.agents/skills/`.
 
 This skill upgrades the Fullsend CLI and a repository's Fullsend integration to
 one selected release. Every upgrade synchronizes every generated workflow file
@@ -58,13 +58,15 @@ ownership of supported workflow content.
 
 ## Step 1: Select the release and check the CLI
 
-Run commands from the repository root, and check the CLI on every invocation
-even if pins already match. Do not assume an installed version, OS,
+Run commands from the repository root, checking the CLI on every invocation
+even if pins already match; never assume an installed version, OS,
 architecture, or installation method.
 
-Set `FULLSEND_SKILL_DIR` to this skill's directory. Set
-`FULLSEND_TARGET_VERSION` from the user's requested release as data, or
-resolve the latest stable release once:
+Set `FULLSEND_SKILL_DIR` to this skill's directory, and
+`FULLSEND_TARGET_VERSION` from the user's requested release or by resolving
+the latest stable release. Persist both to `.git/upgrade-fullsend-state.sh`;
+each later step is a separate shell invocation and must `source` this file
+back (issue #763):
 
 ```bash
 FULLSEND_SKILL_DIR=/path/to/protobot/.agents/skills/upgrade-fullsend
@@ -72,12 +74,15 @@ FULLSEND_TARGET_VERSION=$(
   gh api --hostname github.com \
     repos/fullsend-ai/fullsend/releases/latest --jq .tag_name
 )
+printf 'FULLSEND_SKILL_DIR=%q\nFULLSEND_TARGET_VERSION=%q\n' \
+  "$FULLSEND_SKILL_DIR" "$FULLSEND_TARGET_VERSION" > .git/upgrade-fullsend-state.sh
 ```
 
 Normalize and validate the tag with the bundled normalizer before any command
-uses it. Pass it as an argument, never inside shell source:
+uses it, passing it as an argument, never inside shell source:
 
 ```bash
+source .git/upgrade-fullsend-state.sh
 FULLSEND_TARGET_VERSION=$(
   python3 - "$FULLSEND_SKILL_DIR/scripts" "$FULLSEND_TARGET_VERSION" <<'PY'
 import sys
@@ -92,14 +97,16 @@ except UpdateError as error:
     raise SystemExit(2)
 PY
 ) || exit 2
-export FULLSEND_TARGET_VERSION
+printf 'FULLSEND_SKILL_DIR=%q\nFULLSEND_TARGET_VERSION=%q\n' \
+  "$FULLSEND_SKILL_DIR" "$FULLSEND_TARGET_VERSION" > .git/upgrade-fullsend-state.sh
 ```
 
-Reuse that exact tag across all steps. Never derive it from existing pins or
-re-resolve `latest`. Inspect the selected release's metadata and release notes,
+Reuse that exact tag across all steps, never deriving it from existing pins
+or re-resolving `latest`. Inspect the release's metadata and release notes,
 including migration requirements:
 
 ```bash
+source .git/upgrade-fullsend-state.sh
 gh api --hostname github.com \
   "repos/fullsend-ai/fullsend/releases/tags/$FULLSEND_TARGET_VERSION" \
   --jq '{tag: .tag_name, draft: .draft, prerelease: .prerelease,
@@ -117,9 +124,9 @@ and `.fullsend/config.base.yaml`, when present, against the target config
 contract and apply required migrations. Release notes and PR descriptions are
 not compatibility evidence, and Step 6's config check is a hard gate.
 
-Record the binary path, installed release, target release, and installation
-ownership. Compare normalized semantic versions, not strings. Allow a
-prerelease only when explicitly requested.
+Record the binary path, installed and target releases, and installation
+ownership. Compare normalized semantic versions, not strings; allow a
+prerelease only if requested.
 
 ## Step 2: Install or upgrade the CLI when needed
 
@@ -131,22 +138,25 @@ before changing a local tool unless already authorized.
 
 Continue only after `command -v fullsend`, `fullsend --version`, and
 `fullsend github setup --help` confirm the target release and `--dry-run`
-support. For manual binary updates, also check `fullsend self-update --help`
-for `--version` and `--dry-run`. When the subcommand or those flags are absent,
-use the verified archive procedure in
-[cli-installation.md](references/cli-installation.md). In `v0.56.1`, the
-command is `fullsend self-update` (not `self-upgrade`), which updates only the
-CLI binary. Later steps handle repository files.
+support. For manual updates, also check `fullsend self-update --help` for
+`--version`/`--dry-run`; if absent, use the verified archive procedure in
+[cli-installation.md](references/cli-installation.md). In `v0.56.1` the
+command is `fullsend self-update` (not `self-upgrade`) and updates only the
+CLI binary; later steps handle repository files.
 
 ## Step 3: Preview and review repository setup
 
-Run the required, report-only setup preview with an explicit
-`FULLSEND_TARGET_REPO` and `FULLSEND_TARGET_ROOT` (reused across all steps,
-while helper scripts stay in `FULLSEND_SKILL_DIR`):
+Run the required, report-only setup preview with `FULLSEND_TARGET_REPO` and
+`FULLSEND_TARGET_ROOT` (reused across steps; helper scripts stay in
+`FULLSEND_SKILL_DIR`):
 
 ```bash
+source .git/upgrade-fullsend-state.sh
 FULLSEND_TARGET_ROOT=/path/to/repository
 FULLSEND_TARGET_REPO=example-org/example-repo
+printf 'FULLSEND_SKILL_DIR=%q\nFULLSEND_TARGET_VERSION=%q\nFULLSEND_TARGET_ROOT=%q\n' \
+  "$FULLSEND_SKILL_DIR" "$FULLSEND_TARGET_VERSION" "$FULLSEND_TARGET_ROOT" \
+  > .git/upgrade-fullsend-state.sh
 python3 "$FULLSEND_SKILL_DIR/scripts/show_fullsend_setup_diff.py" \
   "$FULLSEND_TARGET_REPO" --version "$FULLSEND_TARGET_VERSION" \
   --root "$FULLSEND_TARGET_ROOT"
@@ -181,17 +191,19 @@ presence/update metadata only. Stop on a failed write.
 
 ## Step 5: Update repository pins
 
-Run the updater using Step 3's paths (`--write` is required every
-upgrade; default is a dry run):
+Run the updater with Step 3's paths (`--write` required; default is a
+dry-run):
 
 ```bash
+source .git/upgrade-fullsend-state.sh
 python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT"
 ```
 
-Review the plan, then apply:
+Review, then apply:
 
 ```bash
+source .git/upgrade-fullsend-state.sh
 python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT" --write
 ```
@@ -206,16 +218,17 @@ changed).
 Use `--check` to flag stale pins without writing:
 
 ```bash
+source .git/upgrade-fullsend-state.sh
 python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
   --version "$FULLSEND_TARGET_VERSION" --root "$FULLSEND_TARGET_ROOT" --check
 ```
 
-`docs/` Markdown pins resync too; `--check` covers them.
+`docs/` pins resync too; `--check` covers them.
 
 Pass `--harness-file`, `--workflow-file`, or `--doc-file` only for
 non-default paths. Default discovery confines files to `--root` and rejects
 symlink escapes. Invalid releases, read errors, and resolution failures exit
-`2` before writes. Writes replace each file atomically, not as a multi-file
+`2` before writes. Writes replace each file atomically, not as one
 transaction.
 
 Reusable-workflow pins match when both the 40-character SHA and release tag
@@ -233,10 +246,9 @@ target, update its embedded pins. When a registered agent sets a
 `harness_digest`, recompute it after `--write` because the rewrite changes the
 harness file bytes.
 
-On ProtoBot, also compare `FULLSEND_PRE_COMMIT_VERSION` in
-`scripts/lint.py` with `PRECOMMIT_VERSION` in the target release's
-`images/sandbox/Containerfile`; update it when they
-differ.
+Also compare `FULLSEND_PRE_COMMIT_VERSION` in `scripts/lint.py` with
+`PRECOMMIT_VERSION` in the target `images/sandbox/Containerfile`; update
+when they differ.
 
 ## Step 6: Verify and document the upgrade
 

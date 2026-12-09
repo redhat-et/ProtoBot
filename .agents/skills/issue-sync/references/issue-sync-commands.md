@@ -1,7 +1,10 @@
 # Issue Sync Command Templates
 
+<!-- skill-variable-isolation: same-shell -->
 Run the lookup and mutation blocks in the same shell with
-`set -euo pipefail`.
+`set -euo pipefail`. The mutation block reuses `RELATIONSHIPS_FILE` and
+`ISSUE_NODE_IDS` from the lookup block without redefining or persisting
+them, by design.
 
 ## Dependency Lookup
 

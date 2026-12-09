@@ -9,6 +9,9 @@ description: >
 
 # Synchronizing the GitHub Issue Tracker
 
+<!-- skill-variable-isolation: same-shell -->
+Run bash blocks in one session: later steps reuse earlier variables.
+
 Create missing GitHub issues, set blocking relationships, update existing
 issues with comments, and refresh the tracking issue. Run the `issue-audit`
 skill first to identify what needs doing. Milestones are optional: carry
