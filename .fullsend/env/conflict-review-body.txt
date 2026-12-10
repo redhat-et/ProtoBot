@@ -1,0 +1,1 @@
+Automated conflict reconciliation for a conflicting agent pull request (issue #880). There is no review feedback; reconcile the merge conflict with the base branch using a rebase strategy and preserve both sides' intent.

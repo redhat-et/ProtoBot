@@ -16,6 +16,9 @@
 # must pass with a fresh PRE_COMMIT_HOME when VCS access is denied
 # and PyPI (pypi.org/files.pythonhosted.org) is reachable.
 #
+# Host binaries used by the suites: git, bash, cat, python3, jq. Suites that
+# need them call host_tool.require_host_binary and fail loudly when absent.
+#
 # The gate contains only `repo: local` hooks: `language: python`
 # hooks pin their dependencies via `additional_dependencies`, and
 # `language: system` hooks use only the Python standard library.
@@ -241,7 +244,7 @@ repos:
         additional_dependencies:
           - pyyaml==6.0.4
         pass_filenames: false
-        files: ^(\.fullsend/(agents/[^/]+\.md|config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/(pre-fix-branch-sync|pre-coordinator-guard)\.sh)|validator/internal/taxonomy/taxonomy\.go)$
+        files: ^(\.fullsend/(agents/[^/]+\.md|config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/(pre-fix-branch-sync|pre-conflict-fix|pre-coordinator-guard)\.sh)|validator/internal/taxonomy/taxonomy\.go)$
       - id: test-harness-integrity
         name: test-harness-integrity
         entry: python -B scripts/test_check_harness_integrity.py
@@ -433,6 +436,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^(\.fullsend/(scripts/pre-fix-branch-sync\.sh|harness/(fix|review)\.yaml)|scripts/host_tool\.py|scripts/test_pre_fix_branch_sync\.py)$
+      - id: test-pre-conflict-fix
+        name: test-pre-conflict-fix
+        entry: python3 scripts/test_pre_conflict_fix.py
+        language: system
+        pass_filenames: false
+        files: ^(\.fullsend/(scripts/pre-conflict-fix\.sh|harness/conflict-fix\.yaml)|scripts/(host_tool|test_pre_conflict_fix)\.py)$
       - id: test-conflict-router
         name: test-conflict-router
         entry: python3 scripts/test_conflict_router.py
@@ -502,6 +511,15 @@ repos:
           - pyyaml==6.0.4
         pass_filenames: false
         files: ^(\.github/workflows/(protobot-coordinator|fullsend|ci-workflow)\.yaml|\.fullsend/harness/protobot-coordinator\.yaml|scripts/(host_tool|test_coordinator_caller_workflow)\.py)$
+      - id: test-conflict-dispatch-workflow
+        name: test-conflict-dispatch-workflow
+        entry: python scripts/test_conflict_dispatch_workflow.py
+        language: python
+        # The test parses the workflow files with PyYAML.
+        additional_dependencies:
+          - pyyaml==6.0.4
+        pass_filenames: false
+        files: ^(\.github/workflows/(conflict-dispatch|protobot-coordinator|conflict-router)\.yaml|\.fullsend/(config|lock)\.yaml|\.fullsend/harness/(conflict-fix|fix)\.yaml|scripts/(host_tool|test_conflict_dispatch_workflow)\.py)$
       - id: test-ci
         name: test-ci
         entry: python3 scripts/test_ci.py

@@ -44,6 +44,14 @@ agents:
       source: harness/fix.yaml
       # Temporary mitigation in that harness:
       # https://github.com/fullsend-ai/fullsend/issues/9562
+    # Registered here so the lock and integrity checks see the harness.
+    # Its `trigger: "false"` keeps the shim's event dispatch from
+    # selecting it; the conflict-dispatch workflow invokes it with a
+    # single matrix entry (agent conflict-fix, role coder).
+    - name: conflict-fix
+      runtime: pi
+      model: google-vertex/gemini-3.8-flash
+      source: harness/conflict-fix.yaml
     - name: prioritize
       runtime: pi
       model: google-vertex/gemini-3.8-flash

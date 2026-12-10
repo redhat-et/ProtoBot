@@ -8,6 +8,15 @@ per (head SHA, base SHA) pair, and keeps the labels tidy when the pull
 request becomes mergeable again. A human then rebases the pull request with
 the ``rebase-pr`` procedure.
 
+On the success path for an actionable pull request the script also requests
+a fix run through ``conflict-dispatch.yaml`` when the environment provides a
+dispatch token (issue #880). The request fires only for a pull request whose
+``mergeable`` is ``CONFLICTING``; a merge-commit-only actionable pull request
+gets labels and the router comment but no dispatch, because the dispatch
+workflow re-checks and would skip. The request is a ``workflow_dispatch`` call
+made with a scoped GitHub App token, never with ``GITHUB_TOKEN``. The script
+never patches code itself.
+
 GitHub computes ``mergeable`` asynchronously, and an "Update branch" merge
 commit can leave an agent branch that still merges cleanly but holds a merge
 commit that is not in the base branch. The script therefore acts on two
@@ -35,6 +44,16 @@ a comment authored by the router itself (``github-actions[bot]``) already
 carries the marker. A new base SHA produces a new marker and therefore a new
 comment. A user or bot that quotes the marker does not suppress the post.
 
+The dispatch request is also idempotent. The marker
+``<!-- protobot:conflict-dispatch:<head-sha>:<base-sha> -->`` ties a dispatch
+request to one (head SHA, base SHA) pair, posted as ``github-actions[bot]``
+after a successful dispatch call. A repeated run posts no second dispatch
+for a pair that already carries the marker. The request is skipped when the
+pull request holds ``FIX_HANDOFF_CAP`` or more Bot-authored handoff comments
+(default 3) or when an active ``conflict-dispatch.yaml`` or ``fullsend.yaml``
+run exists on the head branch. A missing dispatch token disables the request
+entirely; labeling and commenting then behave exactly as before.
+
 The ``merge-conflict`` label is created at most once per scan. Labels that
 the pull request already has are not applied again. A base branch name that
 fails the ref-name check ``[A-Za-z0-9._/-]+`` is omitted from the comment;
@@ -61,6 +80,16 @@ Environment inputs:
     Optional.
 ``EVENT_PR``
     Pull request number for a ``pull_request`` event. Optional.
+``DISPATCH_TOKEN``
+    Token for the dispatch API call, scoped to ``actions: write``,
+    ``issues: write``, ``pull-requests: write``, and ``contents: read``.
+    Optional. When unset, no fix run is requested and everything else is
+    unchanged. The value is never printed; it is redacted from error
+    output.
+``FIX_HANDOFF_CAP``
+    Handoff comment count at which the fix run is not requested. Defaults
+    to 3. Must be a plain positive integer at most 1000; any other value
+    is an error and no fix run is requested.
 
 The script uses only the ``gh`` CLI and the Python standard library. It
 parses JSON in Python. Individual pull requests are read with
@@ -100,6 +129,7 @@ class _Summary:
     labelled: int = 0
     commented: int = 0
     unlabelled: int = 0
+    dispatched: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -123,14 +153,19 @@ class _LabelEnsurer:
 
 
 def _redact(text: str) -> str:
-    """Remove the token value from *text* before it is printed."""
-    token = os.environ.get("GH_TOKEN", "")
-    if token:
-        text = text.replace(token, "***")
+    """Remove the token values from *text* before it is printed."""
+    for name in ("GH_TOKEN", "DISPATCH_TOKEN"):
+        token = os.environ.get(name, "")
+        if token:
+            text = text.replace(token, "***")
     return text
 
 
 PR_VIEW_FIELDS = "mergeable,headRefOid,baseRefOid,baseRefName,labels,state"
+
+DISPATCH_MARKER_PREFIX = "<!-- protobot:conflict-dispatch:"
+FIX_HANDOFF_MARKER = "<!-- protobot:fix-handoff -->"
+FIX_HANDOFF_CAP_RE = re.compile(r"[1-9][0-9]*")
 
 
 def _gh_run(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -241,8 +276,8 @@ def _validate_sha(value: object, name: str) -> str:
     return value
 
 
-def _marker(head_sha: str, base_sha: str) -> str:
-    return f"{MARKER_PREFIX}{head_sha}:{base_sha} -->"
+def _marker(prefix: str, head_sha: str, base_sha: str) -> str:
+    return f"{prefix}{head_sha}:{base_sha} -->"
 
 
 def _comment_body(
@@ -334,55 +369,8 @@ def _has_merge_commit(repo: str, number: int) -> bool | None:
     return False
 
 
-def _comment_bodies(repo: str, number: int) -> list[tuple[str, str]]:
-    """Return ``(author login, body)`` for each issue comment on the pull request."""
-    comments = _gh_json_array_stream(
-        ["api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100"]
-    )
-    bodies: list[tuple[str, str]] = []
-    for comment in comments:
-        if not isinstance(comment, dict):
-            continue
-        user = comment.get("user")
-        login = user.get("login") if isinstance(user, dict) else None
-        body = comment.get("body")
-        if isinstance(login, str) and isinstance(body, str):
-            bodies.append((login, body))
-    return bodies
-
-
-def _process_actionable(
-    repo: str,
-    number: int,
-    head_sha: str,
-    base_ref: str | None,
-    base_sha: str,
-    conflicting: bool,
-    merge_commit: bool,
-    present: set[str],
-    labels_ensurer: _LabelEnsurer,
-) -> tuple[bool, bool]:
-    """Label the pull request and post the marker comment.
-
-    Apply only the labels that the pull request lacks. Return
-    ``(labelled, commented)``: ``labelled`` is ``True`` when labels were
-    applied, ``commented`` is ``True`` when a comment was posted.
-    """
-    missing = [
-        name
-        for name in (MERGE_CONFLICT_LABEL, NEEDS_HUMAN_LABEL)
-        if name not in present
-    ]
-    labelled = False
-    if missing:
-        labels_ensurer.ensure(repo)
-        _add_labels(repo, number, ",".join(missing))
-        labelled = True
-    marker = _marker(head_sha, base_sha)
-    comments = _comment_bodies(repo, number)
-    if any(login == ROUTER_AUTHOR and marker in body for login, body in comments):
-        return labelled, False
-    body = _comment_body(marker, base_ref, base_sha, conflicting, merge_commit)
+def _post_comment(repo: str, number: int, body: str) -> None:
+    """Post *body* as an issue comment on the pull request."""
     _gh(
         [
             "api",
@@ -393,7 +381,330 @@ def _process_actionable(
             f"body={body}",
         ]
     )
-    return labelled, True
+
+
+def _comment_bodies(repo: str, number: int) -> list[tuple[str, str, str | None]]:
+    """Return ``(author login, body, author type)`` for each comment."""
+    comments = _gh_json_array_stream(
+        ["api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100"]
+    )
+    bodies: list[tuple[str, str, str | None]] = []
+    for comment in comments:
+        if not isinstance(comment, dict):
+            continue
+        user = comment.get("user")
+        login = user.get("login") if isinstance(user, dict) else None
+        user_type = user.get("type") if isinstance(user, dict) else None
+        body = comment.get("body")
+        if isinstance(login, str) and isinstance(body, str):
+            bodies.append(
+                (login, body, user_type if isinstance(user_type, str) else None)
+            )
+    return bodies
+
+
+def _handoff_cap() -> int:
+    """Return the configured handoff cap. Raise ``GhError`` on bad input."""
+    raw = os.environ.get("FIX_HANDOFF_CAP", "")
+    if raw == "":
+        return 3
+    if FIX_HANDOFF_CAP_RE.fullmatch(raw) is None:
+        raise GhError("FIX_HANDOFF_CAP must be a plain positive integer")
+    cap = int(raw)
+    if cap > 1000:
+        raise GhError("FIX_HANDOFF_CAP must be at most 1000")
+    return cap
+
+
+def _count_handoff_comments(comments: list[tuple[str, str, str | None]]) -> int:
+    """Count Bot-authored comments whose body carries the fix handoff marker."""
+    return sum(
+        1
+        for _, body, user_type in comments
+        if user_type == "Bot" and body.startswith(FIX_HANDOFF_MARKER)
+    )
+
+
+def _has_dispatch_marker(
+    comments: list[tuple[str, str, str | None]], head_sha: str, base_sha: str
+) -> bool:
+    marker = _marker(DISPATCH_MARKER_PREFIX, head_sha, base_sha)
+    return any(login == ROUTER_AUTHOR and marker in body for login, body, _ in comments)
+
+
+def _parse_run_list(
+    workflow: str, proc: subprocess.CompletedProcess[str], context: str
+) -> list[object] | None:
+    """Return the run list from a failed or malformed probe, or ``None``."""
+    if proc.returncode != 0:
+        print(
+            f"conflict-router: warning: cannot list {workflow} runs"
+            f"{context}; not dispatching",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        runs = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        print(
+            f"conflict-router: warning: {workflow} run list{context}"
+            " is not JSON; not dispatching",
+            file=sys.stderr,
+        )
+        return None
+    if not isinstance(runs, list):
+        print(
+            f"conflict-router: warning: {workflow} run list{context}"
+            " is not an array; not dispatching",
+            file=sys.stderr,
+        )
+        return None
+    return runs
+
+
+def _has_active_fix_run(repo: str, head_ref: str, pr_number: int) -> bool | None:
+    """Return ``True`` when an active fix run exists for the pull request.
+
+    A ``workflow_dispatch`` run carries ``head_branch: main``, so the
+    ``conflict-dispatch.yaml`` probe lists the queued and in-progress
+    runs (up to 20 each) matched by run name instead of the branch
+    (``conflict-dispatch #<number>``, set by the caller workflow's
+    ``run-name``). ``pull_request``-triggered ``fullsend.yaml`` runs carry
+    the head branch, so the ``--branch`` probe stays valid for them.
+    Return ``None`` when the lookup fails; the caller fails closed and
+    does not dispatch.
+    """
+    want = f"conflict-dispatch #{pr_number}"
+    for status in ("queued", "in_progress"):
+        proc = _gh_run(
+            [
+                "run",
+                "list",
+                "--repo",
+                repo,
+                "--workflow",
+                "conflict-dispatch.yaml",
+                "--status",
+                status,
+                "--limit",
+                "20",
+                "--json",
+                "databaseId,displayTitle,status",
+            ]
+        )
+        runs = _parse_run_list("conflict-dispatch.yaml", proc, "")
+        if runs is None:
+            return None
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            if run.get("displayTitle") == want and run.get("status") in (
+                "queued",
+                "in_progress",
+            ):
+                return True
+    for status in ("queued", "in_progress"):
+        proc = _gh_run(
+            [
+                "run",
+                "list",
+                "--repo",
+                repo,
+                "--workflow",
+                "fullsend.yaml",
+                "--branch",
+                head_ref,
+                "--status",
+                status,
+                "--json",
+                "status",
+            ]
+        )
+        runs = _parse_run_list("fullsend.yaml", proc, f" on {head_ref}")
+        if runs is None:
+            return None
+        if runs:
+            return True
+    return False
+
+
+def _request_fix_run(
+    repo: str,
+    pr_number: int,
+    head_ref: str,
+    head_sha: str,
+    base_sha: str,
+    mergeable: str,
+    comments: list[tuple[str, str, str | None]],
+) -> bool:
+    """Ask the dispatch workflow to start a fix run for the pull request.
+
+    Return ``True`` when the dispatch was requested. Return ``False`` when it
+    is disabled or skipped. Raise ``GhError`` when the dispatch API call or
+    the marker comment fails; the caller counts that as an error.
+
+    The request fires only for a pull request whose ``mergeable`` is
+    ``CONFLICTING``. Any other mergeable state prints a notice and returns
+    ``False`` before any API call or comment fetch; the caller passes the
+    comments it already fetched for the run.
+    """
+    if mergeable != "CONFLICTING":
+        print(
+            f"conflict-router: pull request #{pr_number} is not CONFLICTING;"
+            " not requesting a fix run"
+        )
+        return False
+    dispatch_token = os.environ.get("DISPATCH_TOKEN", "")
+    if not dispatch_token:
+        print("conflict-router: DISPATCH_TOKEN not set; not requesting a fix run")
+        return False
+    if _has_dispatch_marker(comments, head_sha, base_sha):
+        return False
+    if _count_handoff_comments(comments) >= _handoff_cap():
+        return False
+    if _has_active_fix_run(repo, head_ref, pr_number) is not False:
+        return False
+    payload = json.dumps(
+        {"ref": "refs/heads/main", "inputs": {"pr_number": str(pr_number)}}
+    )
+    proc = subprocess.run(
+        [
+            "gh",
+            "api",
+            "-X",
+            "POST",
+            f"repos/{repo}/actions/workflows/conflict-dispatch.yaml/dispatches",
+            "--input",
+            "-",
+        ],
+        input=payload,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "GH_TOKEN": dispatch_token},
+    )
+    if proc.returncode != 0:
+        command = (
+            f"gh api -X POST repos/{repo}"
+            "/actions/workflows/conflict-dispatch.yaml/dispatches"
+        )
+        raise GhError(
+            f"{command} failed ({proc.returncode}): {_redact(proc.stderr).strip()}"
+        )
+    body = (
+        f"{_marker(DISPATCH_MARKER_PREFIX, head_sha, base_sha)} Fix run dispatch"
+        " requested by the conflict router (a request, not a guarantee that a"
+        " run started; see the dispatch workflow for the outcome)."
+        " The branch-sync pre-script blocks governed-path conflicts."
+    )
+    # The marker is the only record of the request; retry the post once
+    # before failing the run.
+    try:
+        _post_comment(repo, pr_number, body)
+    except GhError:
+        _post_comment(repo, pr_number, body)
+    return True
+
+
+def _request_dispatch(
+    summary: _Summary,
+    repo: str,
+    number: int,
+    head_ref: str,
+    head_sha: str,
+    base_sha: str,
+    mergeable: str,
+    comments: list[tuple[str, str, str | None]],
+) -> None:
+    """Request a fix run for the pull request and account for it in *summary*."""
+    try:
+        dispatched = _request_fix_run(
+            repo, number, head_ref, head_sha, base_sha, mergeable, comments
+        )
+    except GhError as exc:
+        summary.errors.append(f"pull request #{number}: dispatch: {exc}")
+    else:
+        summary.dispatched += int(dispatched)
+
+
+def _apply_actionable_labels(
+    repo: str,
+    number: int,
+    present: set[str],
+    labels_ensurer: _LabelEnsurer,
+) -> bool:
+    """Apply the missing ``merge-conflict``/``needs-human`` labels.
+
+    Apply only the labels that the pull request lacks. Return ``True``
+    when labels were applied.
+    """
+    missing = [
+        name
+        for name in (MERGE_CONFLICT_LABEL, NEEDS_HUMAN_LABEL)
+        if name not in present
+    ]
+    if not missing:
+        return False
+    labels_ensurer.ensure(repo)
+    _add_labels(repo, number, ",".join(missing))
+    return True
+
+
+def _process_actionable(
+    repo: str,
+    number: int,
+    head_sha: str,
+    base_ref: str | None,
+    base_sha: str,
+    conflicting: bool,
+    merge_commit: bool,
+    comments: list[tuple[str, str, str | None]],
+) -> bool:
+    """Post the marker comment unless the pull request already carries it.
+
+    Contract: the caller applies the labels and fetches the comment list
+    exactly once before calling this function; this function only performs
+    the comment-marker deduplication and the post. Return ``True`` when a
+    comment was posted, ``False`` when a router-authored comment already
+    carries the marker.
+    """
+    marker = _marker(MARKER_PREFIX, head_sha, base_sha)
+    if any(login == ROUTER_AUTHOR and marker in body for login, body, _ in comments):
+        return False
+    body = _comment_body(marker, base_ref, base_sha, conflicting, merge_commit)
+    _post_comment(repo, number, body)
+    return True
+
+
+def _head_ref(pr: object) -> str:
+    """Return the head ref from a scan entry, or ``""`` when it is missing.
+
+    The scan validates ``head.ref`` to a string starting with ``agent/``.
+    """
+    head = pr.get("head") if isinstance(pr, dict) else None
+    ref = head.get("ref") if isinstance(head, dict) else None
+    return ref if isinstance(ref, str) else ""
+
+
+def _detect_merge_commit(mergeable: object, repo: str, number: int) -> bool | None:
+    """Probe the commits endpoint for a merge commit.
+
+    Return ``False`` for a non-``MERGEABLE`` pull request; the probe only
+    runs when GitHub reports the branch as mergeable.
+    """
+    if mergeable == "MERGEABLE":
+        return _has_merge_commit(repo, number)
+    return False
+
+
+def _drop_stale_merge_conflict_label(
+    repo: str, number: int, labels: list[str], summary: _Summary
+) -> None:
+    """Remove a stale ``merge-conflict`` label from a clean pull request."""
+    if MERGE_CONFLICT_LABEL not in labels:
+        return
+    _remove_label(repo, number, MERGE_CONFLICT_LABEL)
+    summary.unlabelled += 1
 
 
 def _process_open_pull_request(
@@ -416,14 +727,20 @@ def _process_open_pull_request(
         if detail.get("state") != "OPEN":
             # The pull request closed after the list fetch. Take no action.
             return
-        if detail.get("mergeable") is None or detail.get("mergeable") == "UNKNOWN":
+        if detail.get("mergeable") in (None, "UNKNOWN"):
             # GitHub has not computed the value yet. Take no action.
             return
         mergeable, head_sha, base_sha, base_ref, labels = _parse_pr_detail(detail)
-        merge_commit = mergeable == "MERGEABLE" and _has_merge_commit(repo, number)
+        head_ref = _head_ref(pr)
+        merge_commit = _detect_merge_commit(mergeable, repo, number)
         decision = _classify(mergeable, merge_commit)
         if decision == "action":
-            labelled, commented = _process_actionable(
+            labelled = _apply_actionable_labels(
+                repo, number, set(labels), labels_ensurer
+            )
+            summary.labelled += int(labelled)
+            comments = _comment_bodies(repo, number)
+            commented = _process_actionable(
                 repo,
                 number,
                 head_sha,
@@ -431,15 +748,22 @@ def _process_open_pull_request(
                 base_sha,
                 mergeable == "CONFLICTING",
                 merge_commit,
-                set(labels),
-                labels_ensurer,
+                comments,
             )
-            summary.labelled += int(labelled)
             summary.commented += int(commented)
+            _request_dispatch(
+                summary,
+                repo,
+                number,
+                head_ref,
+                head_sha,
+                base_sha,
+                mergeable if isinstance(mergeable, str) else "",
+                comments,
+            )
             return
-        if decision == "clean" and MERGE_CONFLICT_LABEL in labels:
-            _remove_label(repo, number, MERGE_CONFLICT_LABEL)
-            summary.unlabelled += 1
+        if decision == "clean":
+            _drop_stale_merge_conflict_label(repo, number, labels, summary)
     except GhError as exc:
         summary.errors.append(f"pull request #{number}: {exc}")
 
@@ -508,6 +832,7 @@ def _print_summary(summary: _Summary) -> None:
         f" labelled={summary.labelled}"
         f" commented={summary.commented}"
         f" unlabelled={summary.unlabelled}"
+        f" dispatched={summary.dispatched}"
     )
 
 

@@ -1,0 +1,84 @@
+---
+base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/harness/fix.yaml#sha256=c4e9e2299cbbf11f27c99c75fc0f314e917a602f8126febe0c1ff040de8b6eb3"
+
+timeout_minutes: 45
+
+agent: agents/conflict-fix.md
+# The base composes the fix trigger; this harness must never be
+# selected by the shim's event dispatch. It is reachable only through
+# the conflict-dispatch matrix workflow. `false` is a valid CEL literal
+# and matches no event.
+trigger: "false"
+
+pre_script: scripts/pre-conflict-fix.sh
+
+host_files:
+    # Replaces the pinned base's `${REVIEW_BODY_FILE}` mount (expanded from
+    # the CLI process env, which the matrix path does not populate) with a
+    # literal stub, by last-writer-wins dedup on dest.
+    - src: env/conflict-review-body.txt
+      dest: /sandbox/workspace/review-body.txt
+
+# The offline integrity gate requires a harness that names a local agent to
+# declare local privilege_levels (issue #814), and Fullsend merges
+# privilege_levels over the pinned base with child keys winning. The
+# pre-script pushes with a lease and the post-script pushes, so both are
+# write; the agent rebases, so the runtime is write.
+privilege_levels:
+    pre_script: write
+    runtime: write
+    post_script: write
+
+env:
+    runner:
+        # Sentinel only; the pre-script re-derives the real base from
+        # the forge before use.
+        TARGET_BRANCH: "main"
+        TARGET_REPO_DIR: "target-repo"
+        TRIGGER_SOURCE: "conflict-dispatch"
+        HUMAN_INSTRUCTION: "Resolve the merge conflict with a rebase onto base."
+        FIX_ITERATION: "1"
+        # The runner scripts read REVIEW_BODY_FILE; the host_files
+        # override above mounts this stub into the sandbox in place of
+        # the base's `${REVIEW_BODY_FILE}` mount.
+        REVIEW_BODY_FILE: "env/conflict-review-body.txt"
+        # Matrix runtime cannot know the pre-agent SHA at start. An
+        # all-zeros SHA is never an ancestor of HEAD, so the pinned
+        # post-fix.sh uses its designed merge-base fallback, which
+        # scopes the authoritative scan to the branch's own commits
+        # and can never under-scan. Recorded as a deliberate,
+        # documented choice; upstream (fullsend-ai/fullsend)
+        # harness-run would need to export the pre-agent SHA for
+        # anything narrower.
+        PRE_AGENT_HEAD: "0000000000000000000000000000000000000000"
+        PUSH_TOKEN_SOURCE: "conflict-dispatch"
+        ITERATION_CAP_HUMAN: "20"
+        # The runner-side post-fix.sh authorizes the replay skip for a
+        # forge conflict only when the runner strategy is rebase.
+        FIX_CONFLICT_UPDATE_STRATEGY: rebase
+        # harness-run exports ISSUE_NUMBER (= the pull request number).
+        # Upstream pre-fix.sh and post-fix.sh require PR_NUMBER.
+        # Checked against fullsend-ai/fullsend at the v0.58.0 pin
+        # (c34159a7bda2872758778b456b6fb9b9e211bd62):
+        # reusable-dispatch.yml exports ISSUE_NUMBER from the matrix
+        # entry's event_payload `issue.number` or `pull_request.number`
+        # (lines ~3328, ~3350); for our pull_request payload it is the
+        # pull request number.
+        PR_NUMBER: "${ISSUE_NUMBER}"
+    sandbox:
+        TIMEOUT_SECONDS: "2700"
+        TRIGGER_SOURCE: "conflict-dispatch"
+        HUMAN_INSTRUCTION: "Resolve the merge conflict with a rebase onto base."
+        FIX_ITERATION: "1"
+        ITERATION_CAP_HUMAN: "20"
+        FIX_CONFLICT_UPDATE_STRATEGY: rebase
+        GIT_AUTHOR_EMAIL: "fullsend-fix@users.noreply.github.com"
+        GIT_COMMITTER_EMAIL: "fullsend-fix@users.noreply.github.com"
+        # harness-run exports ISSUE_NUMBER (= the pull request number).
+        # Checked against fullsend-ai/fullsend at the v0.58.0 pin
+        # (c34159a7bda2872758778b456b6fb9b9e211bd62):
+        # reusable-dispatch.yml exports ISSUE_NUMBER from the matrix
+        # entry's event_payload `issue.number` or `pull_request.number`
+        # (lines ~3328, ~3350); for our pull_request payload it is the
+        # pull request number.
+        PR_NUMBER: "${ISSUE_NUMBER}"

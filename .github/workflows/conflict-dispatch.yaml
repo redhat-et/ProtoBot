@@ -1,0 +1,230 @@
+---
+# yamllint disable rule:line-length
+# Request a conflict-reconciliation fix run for an agent pull request.
+#
+# Implements issue #880. The conflict router
+# (.github/workflows/conflict-router.yaml) labels an actionable `agent/*`
+# pull request and then requests a fix run through this workflow. The
+# request is a `workflow_dispatch` API call made with a scoped GitHub App
+# token (`secrets.CONFLICT_DISPATCH_APP_CLIENT_ID` /
+# `CONFLICT_DISPATCH_APP_PRIVATE_KEY`); `GITHUB_TOKEN` is never used for
+# the dispatch. Fullsend mints its own credential inside the reusable
+# workflow. No native job mints or holds an App token, and no token
+# reaches job outputs.
+#
+# Triggers: `workflow_dispatch` only, with one required string input
+# `pr_number`. There is no checkout of pull request code; the `prepare`
+# job reads the pull request through `gh pr view` and `gh run list` only.
+#
+# Why no actor-permission check: GitHub restricts `workflow_dispatch` to
+# actors with write permission on the repository, so a dispatch from
+# outside that set cannot start this workflow. That differs from
+# `workflow_run` and `issues` events, where the actor needs no repository
+# permission of its own, which is why the coordinator authorizes its
+# trigger explicitly and this workflow does not.
+#
+# Failure behavior: a malformed `pr_number` fails the run with exit 1.
+# Any failed check (pull request not open, not an `agent/*` head, fork,
+# not `CONFLICTING`, missing `merge-conflict` label, handoff cap reached,
+# or an active fix run on the branch) prints a `::notice::` and emits an
+# empty matrix; the run then succeeds and dispatches nothing. A visible
+# failure of the harness run shows up as a failed `conflict-dispatch`
+# workflow run. Repeated dispatch for the same (head SHA, base SHA) pair
+# is suppressed by the router's marker comment before this workflow is
+# reached.
+#
+# Rules this file keeps:
+#   - Both jobs are gated on `github.ref == 'refs/heads/main'`.
+#   - `prepare` authorizes nothing beyond what GitHub does for
+#     `workflow_dispatch`; it does not call the collaborators API.
+#   - The matrix has exactly one entry (agent conflict-fix, role coder).
+#
+# Serialization: the caller's concurrency group serializes runs for one
+# pull request by queueing (`cancel-in-progress: false`); a new run waits
+# for the running one instead of cancelling it. The reusable workflow's
+# per-(agent, status_number) harness-run group is last-wins and is not
+# configurable here. A repeat dispatch for the same (head SHA, base SHA)
+# pair is prevented by the router's marker comment before this workflow
+# is reached. The active-run probes list the queued and in-progress
+# `conflict-dispatch` runs (up to 20 each) matched by run name (the
+# `run-name:` below), minus the current run, which is excluded by
+# `databaseId`: a `workflow_dispatch` run carries
+# `head_branch: main`, so `--branch` cannot match it. Only
+# `pull_request`-triggered `fullsend.yaml` runs are matched by branch.
+name: conflict-dispatch
+run-name: "conflict-dispatch #${{ inputs.pr_number }}"
+
+on:  # yamllint disable-line rule:truthy
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to reconcile (digits only)
+        required: true
+        type: string
+
+permissions: {}
+
+# One group per pull request. `cancel-in-progress: false` queues a new
+# run behind the running one instead of cancelling it. The reusable
+# workflow's per-(agent, status_number) harness-run group is last-wins
+# and is not configurable here; the router's marker comment prevents a
+# repeat dispatch for one (head SHA, base SHA) pair.
+concurrency:
+  group: conflict-dispatch-${{ inputs.pr_number }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare dispatch matrix
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      # The `gh run list` loop below needs the Actions read permission
+      # (`GET /repos/.../actions/runs`); an unstated scope is `none`.
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Validate pr_number
+        id: validate
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::pr_number must be a plain positive integer"
+            exit 1
+          fi
+
+      - name: Check the pull request and build the matrix
+        id: matrix
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          FIX_HANDOFF_CAP: ${{ vars.FIX_HANDOFF_CAP }}
+        run: |
+          set -euo pipefail
+          skip() {
+            echo "::notice::$*; not dispatching"
+            echo "matrix=" >> "${GITHUB_OUTPUT}"
+            exit 0
+          }
+          # Retry the forge lookup before failing: a transient API error
+          # is not a skip decision. Only a persistent failure is an error.
+          pr_json=""
+          attempt=0
+          while [ "${attempt}" -lt 3 ]; do
+            attempt=$((attempt + 1))
+            pr_json="$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json state,headRefName,headRefOid,headRepository,headRepositoryOwner,baseRefName,mergeable,labels,url,isCrossRepository)" && break
+            sleep 1
+          done
+          if [ -z "${pr_json}" ]; then
+            echo "::error::gh pr view failed for #${PR_NUMBER} after 3 attempts"
+            exit 1
+          fi
+          state="$(jq -r '.state' <<<"${pr_json}")"
+          [ "${state}" = "OPEN" ] || skip "pull request #${PR_NUMBER} is ${state}, not OPEN"
+          head_ref="$(jq -r '.headRefName' <<<"${pr_json}")"
+          case "${head_ref}" in
+            agent/*) ;;
+            *) skip "head branch ${head_ref} does not start with agent/" ;;
+          esac
+          is_cross="$(jq -r '.isCrossRepository' <<<"${pr_json}")"
+          head_full="$(jq -r '[.headRepositoryOwner.login, .headRepository.name] | join("/") | ascii_downcase' <<<"${pr_json}")"
+          repo_lower="$(printf '%s' "${REPO}" | tr 'A-Z' 'a-z')"
+          if [ "${is_cross}" != "false" ] && [ "${head_full}" != "${repo_lower}" ]; then
+            skip "pull request #${PR_NUMBER} comes from a fork"
+          fi
+          mergeable="$(jq -r '.mergeable' <<<"${pr_json}")"
+          [ "${mergeable}" = "CONFLICTING" ] || skip "pull request #${PR_NUMBER} is ${mergeable}, not CONFLICTING"
+          if ! jq -e '[.labels[].name] | index("merge-conflict") != null' <<<"${pr_json}" >/dev/null; then
+            skip "pull request #${PR_NUMBER} lacks the merge-conflict label"
+          fi
+          # The conflict router rejects caps above 1000 the same way.
+          cap="${FIX_HANDOFF_CAP:-3}"
+          if ! [[ "${cap}" =~ ^[1-9][0-9]*$ ]]; then
+            skip "FIX_HANDOFF_CAP is not a plain positive integer"
+          fi
+          if ! [ "${cap}" -le 1000 ]; then
+            skip "FIX_HANDOFF_CAP is above the supported range"
+          fi
+          handoff_count="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
+            --jq '.[] | select(.user.type == "Bot") | select(.body | startswith("<!-- protobot:fix-handoff -->")) | .id' | wc -l)" \
+            || skip "cannot count the handoff comments on #${PR_NUMBER}"
+          handoff_count="${handoff_count//[[:space:]]/}"
+          if [ "${handoff_count}" -ge "${cap}" ]; then
+            skip "handoff cap of ${cap} is reached for #${PR_NUMBER}"
+          fi
+          # A workflow_dispatch run carries head_branch: main, so the
+          # conflict-dispatch probe lists the queued and in-progress runs
+          # (up to 20 each) matched by run name, minus the current run,
+          # which is excluded by databaseId; the fullsend.yaml probe keeps
+          # the branch filter.
+          active=0
+          for status in queued in_progress; do
+            runs="$(gh run list --repo "${REPO}" --workflow conflict-dispatch.yaml --status "${status}" --limit 20 \
+              --json databaseId,displayTitle,status)" \
+              || skip "cannot list conflict-dispatch.yaml runs"
+            count="$(jq --arg want "conflict-dispatch #${PR_NUMBER}" --arg self "${GITHUB_RUN_ID}" \
+              '[.[] | select(.displayTitle == $want and (.status == "queued" or .status == "in_progress") and .databaseId != ($self | tonumber))] | length' \
+              <<<"${runs}")" || skip "cannot parse conflict-dispatch.yaml run list"
+            active=$((active + count))
+          done
+          if [ "${active}" != "0" ]; then
+            skip "an active conflict-dispatch.yaml run exists for #${PR_NUMBER}"
+          fi
+          for status in queued in_progress; do
+            runs="$(gh run list --repo "${REPO}" --workflow fullsend.yaml --branch "${head_ref}" \
+              --status "${status}" --json status)" \
+              || skip "cannot list fullsend.yaml runs on ${head_ref}"
+            runs_len="$(jq 'length' <<<"${runs}")" \
+              || skip "cannot parse fullsend.yaml run list on ${head_ref}"
+            if [ "${runs_len}" != "0" ]; then
+              skip "an active fullsend.yaml run exists on ${head_ref}"
+            fi
+          done
+          head_sha="$(jq -r '.headRefOid' <<<"${pr_json}")"
+          base_ref="$(jq -r '.baseRefName' <<<"${pr_json}")"
+          html_url="$(jq -r '.url' <<<"${pr_json}")"
+          matrix="$(jq -nc \
+            --arg repo "${REPO}" \
+            --arg n "${PR_NUMBER}" \
+            --arg url "${html_url}" \
+            --arg headRef "${head_ref}" \
+            --arg headSha "${head_sha}" \
+            --arg baseRef "${base_ref}" \
+            '{include: [{agent: "conflict-fix", role: "coder", source_repo: $repo, event_type: "workflow_dispatch", event_payload: {pull_request: {number: ($n|tonumber), html_url: $url, head: {ref: $headRef, sha: $headSha}, base: {ref: $baseRef}}}, status_repo: $repo, status_number: $n}]}')"
+          echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+
+  dispatch:
+    name: Dispatch conflict fix
+    needs: prepare
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.matrix != ''
+    # Fullsend validates the called jobs' permissions against this job even
+    # when it skips them, so this keeps the installed shim's envelope.
+    # id-token is for Fullsend's own mint; no native job holds an App token.
+    permissions:
+      actions: write
+      id-token: write
+      contents: write
+      issues: write
+      packages: read
+      pull-requests: write
+    uses: fullsend-ai/fullsend/.github/workflows/reusable-dispatch.yml@c34159a7bda2872758778b456b6fb9b9e211bd62  # v0.58.0
+    with:
+      mint_url: ${{ vars.FULLSEND_MINT_URL }}
+      gcp_region: ${{ vars.FULLSEND_GCP_REGION }}
+      runner_image: ubuntu-24.04
+      matrix: ${{ needs.prepare.outputs.matrix }}
+    secrets:
+      FULLSEND_GCP_WIF_PROVIDER: ${{ secrets.FULLSEND_GCP_WIF_PROVIDER }}
+      FULLSEND_GCP_PROJECT_ID: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
+      FULLSEND_OPENAI_API_KEY: ${{ secrets.FULLSEND_OPENAI_API_KEY }}
+      FULLSEND_INFERENCE_GATEWAY_API_KEY: ${{ secrets.FULLSEND_INFERENCE_GATEWAY_API_KEY }}
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_TRACES_HEADERS }}
+      OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
+      FULLSEND_GITHUB_RUNNER_SECRETS: ${{ secrets.FULLSEND_GITHUB_RUNNER_SECRETS }}

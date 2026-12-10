@@ -174,13 +174,14 @@ is_governed() {
 }
 
 # Print the handoff cap. The default is 3. FIX_HANDOFF_CAP sets an integer
-# override. An invalid value falls back to 3.
+# override. An invalid value fails closed: log the error and exit 1.
 handoff_cap() {
   local cap="${FIX_HANDOFF_CAP:-3}"
-  case "${cap}" in
-    ''|*[!0-9]*) printf '3' ;;
-    *) printf '%s' "$((10#${cap}))" ;;
-  esac
+  if ! [[ "${cap}" =~ ^[1-9][0-9]*$ ]] || ! [ "${cap}" -le 1000 ]; then
+    log_error "FIX_HANDOFF_CAP must be a plain positive integer at most 1000"
+    exit 1
+  fi
+  printf '%s' "$((10#${cap}))"
 }
 
 # Run gh with the token scoped to the command. PUSH_TOKEN is preferred
@@ -242,7 +243,9 @@ prepare_handoff() {
     log_error "The forge reports base branch ${base_ref_name} for PR ${PR_NUMBER}, but this run targets ${base_branch}; the pull request was retargeted. Rebase by hand with the rebase-pr procedure. Nothing was pushed."
     return 1
   fi
-  cap="$(handoff_cap)"
+  if ! cap="$(handoff_cap)"; then
+    return 1
+  fi
   if ! count="$(count_handoff_comments)"; then
     log_error "Cannot count the handoff comments on PR ${PR_NUMBER}; nothing was pushed."
     return 1
