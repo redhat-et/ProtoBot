@@ -297,6 +297,16 @@ repos:
         language: system
         pass_filenames: false
         files: ^(scripts/(discover_go_modules|test_discover_go_modules)\.py|(.*/)?go\.mod)$
+      # scripts/test_run_gherkin_tests.py mocks subprocess.run, so it needs
+      # neither the Go toolchain nor a VCS clone and belongs in this gate
+      # configuration, not .github/pre-commit-ci.yaml (issue #958: it was
+      # committed with no hook in either configuration).
+      - id: test-run-gherkin-tests
+        name: test-run-gherkin-tests
+        entry: python3 scripts/test_run_gherkin_tests.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(run_gherkin_tests|test_run_gherkin_tests)\.py$
       - id: validator-spec-parity
         name: validator-spec-parity
         entry: python3 scripts/check_validator_spec_parity.py

@@ -55,6 +55,17 @@ WIDGET_COMPANION_HOOK = (
     "        entry: python3 scripts/test_check_widget.py\n"
     "        language: system\n"
 )
+# Registers scripts/test_check_adr_amendments.py with its own hook so
+# fixtures that write that file purely as a HELPER_CONSUMERS cluster
+# member (ADR-0005 Rule 2) still satisfy the test-script registration
+# invariant (issue #958), which is unrelated to the trigger-precision
+# property those fixtures exercise.
+TEST_CHECK_ADR_AMENDMENTS_HOOK = (
+    "      - id: test-check-adr-amendments\n"
+    "        entry: python3 scripts/test_check_adr_amendments.py\n"
+    "        language: system\n"
+    "        pass_filenames: false\n"
+)
 TOOLS_CHECKER_HOOK = (
     "      - id: check-widget\n"
     "        entry: python3 scripts/tools/check_widget.py\n"
@@ -1771,7 +1782,7 @@ class CheckConfigTests(unittest.TestCase):
             "        files: '^scripts/(git_base|test_git_base|check_adr_amendments"
             "|test_check_adr_amendments)\\.py$'\n"
         )
-        self.write_config(gate_config(hook))
+        self.write_config(gate_config(hook, TEST_CHECK_ADR_AMENDMENTS_HOOK))
         self.write_script(
             "scripts/test_git_base.py",
             (
@@ -1798,7 +1809,7 @@ class CheckConfigTests(unittest.TestCase):
             "        files: '^scripts/(git_base|test_git_base|check_adr_amendments"
             "|test_check_adr_amendments|unrelated)\\.py$'\n"
         )
-        self.write_config(gate_config(hook))
+        self.write_config(gate_config(hook, TEST_CHECK_ADR_AMENDMENTS_HOOK))
         self.write_script(
             "scripts/test_git_base.py",
             (
@@ -1912,6 +1923,112 @@ class CheckConfigTests(unittest.TestCase):
         self.assertEqual(1, len(report.diagnostics))
         self.assertIn("at least one hook", report.diagnostics[0])
         self.assertEqual(0, report.hooks_checked)
+
+
+class TestScriptRegistrationTests(unittest.TestCase):
+    """Verify every top-level scripts/test_*.py file runs from a hook (issue #958)."""
+
+    def setUp(self) -> None:
+        """Create an isolated repository root for each test."""
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name)
+        self.config_path = self.root / ".pre-commit-config.yaml"
+
+    def write_config(self, yaml_text: str) -> Path:
+        """Write the temporary gate configuration and return its path."""
+        self.config_path.write_text(yaml_text, encoding="utf-8")
+        return self.config_path
+
+    def write_file(self, relative_posix: str, source: str) -> None:
+        """Write one file under the temporary repository root."""
+        path = self.root / relative_posix
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+
+    def run_checker(self) -> checker.GateReport:
+        """Check the temporary gate configuration."""
+        return checker.check_config(self.config_path, repo_root=self.root)
+
+    def test_unregistered_test_script_fails(self) -> None:
+        """Flag a top-level scripts/test_*.py file with no hook anywhere."""
+        self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
+        self.write_file("scripts/test_orphan.py", STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/test_orphan.py", diagnostics[0])
+        self.assertIn("has no gate hook", diagnostics[0])
+
+    def test_script_registered_in_the_same_config_passes(self) -> None:
+        """Accept a test script whose own hook runs it."""
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file("scripts/test_scanner.py", SCANNING_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_script_registered_only_in_the_ci_configuration_passes(self) -> None:
+        """Accept a test script hooked only in .github/pre-commit-ci.yaml.
+
+        ADR-0005 splits the hook set across both files; a suite hooked
+        only in the CI configuration must not be flagged just because
+        the gate configuration is the one under check.
+        """
+        self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
+        self.write_file("scripts/test_ci_only.py", STDLIB_SCRIPT_SOURCE)
+        self.write_file(
+            ".github/pre-commit-ci.yaml",
+            (
+                "repos:\n"
+                "  - repo: local\n"
+                "    hooks:\n"
+                "      - id: test-ci-only\n"
+                "        entry: python3 scripts/test_ci_only.py\n"
+                "        language: system\n"
+                "        pass_filenames: false\n"
+            ),
+        )
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_entry_with_interpreter_flag_registers_the_script(self) -> None:
+        """Accept a ``language: python`` entry with a flag before the script.
+
+        ``python -B scripts/test_flagged.py`` is a real repository
+        pattern (``test-harness-integrity``, ``test-skill-frontmatter``);
+        the stricter ``language: system`` "plain arguments only" rule
+        does not apply to ``language: python`` hooks.
+        """
+        self.write_config(
+            gate_config(python_hook(PINNED_DEPENDENCIES_LINE)).replace(
+                "entry: check-json", "entry: python -B scripts/test_flagged.py"
+            )
+        )
+        self.write_file("scripts/test_flagged.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_allowlisted_script_is_exempt(self) -> None:
+        """Accept an unregistered script named in ALLOWED_UNREGISTERED_TEST_SCRIPTS."""
+        self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
+        self.write_file("scripts/test_orphan.py", STDLIB_SCRIPT_SOURCE)
+
+        with unittest.mock.patch.object(
+            checker,
+            "ALLOWED_UNREGISTERED_TEST_SCRIPTS",
+            frozenset({"scripts/test_orphan.py"}),
+        ):
+            diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual([], diagnostics)
+
+    def test_nested_test_script_is_not_scanned(self) -> None:
+        """Ignore a test_*.py file nested below the top-level scripts/ directory."""
+        self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
+        self.write_file("scripts/tools/test_nested.py", STDLIB_SCRIPT_SOURCE)
+
+        self.assertEqual([], self.run_checker().diagnostics)
 
 
 class GateInvariantMutationTests(unittest.TestCase):
