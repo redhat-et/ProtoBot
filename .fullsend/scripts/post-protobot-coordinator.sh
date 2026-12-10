@@ -256,13 +256,18 @@ gh_issue_api() {
 # `ready-to-code` on dispatch, so it is part of this rotation even though no
 # coordinator proposal ever names it as a target
 # (.fullsend/agents/protobot-coordinator.md, "Proposal output contract").
-set_coordination_label() {
-  local issue="$1" new_label="$2" label
+clear_coordination_labels() {
+  local issue="$1" keep_label="${2:-}" label
   for label in queued needs-replan superseded ready-to-code; do
-    if [ "${label}" != "${new_label}" ]; then
+    if [ "${label}" != "${keep_label}" ]; then
       gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/${label}" >/dev/null 2>&1 || true
     fi
   done
+}
+
+set_coordination_label() {
+  local issue="$1" new_label="$2"
+  clear_coordination_labels "${issue}" "${new_label}"
   gh_issue_api POST "repos/${repo}/issues/${issue}/labels" -f "labels[]=${new_label}" >/dev/null
 }
 
@@ -473,10 +478,7 @@ apply_closure_candidate() {
     # `not_planned` state reason (.fullsend/agents/protobot-coordinator.md,
     # "Supersession and replacement": "Propose marking the old managed
     # issue superseded -- never completed").
-    local label
-    for label in queued needs-replan superseded ready-to-code; do
-      gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/${label}" >/dev/null 2>&1 || true
-    done
+    clear_coordination_labels "${issue}"
     gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/assignment-active" >/dev/null 2>&1 || true
     gh_issue_api PATCH "repos/${repo}/issues/${issue}" -f state=closed -f state_reason=completed >/dev/null
   else

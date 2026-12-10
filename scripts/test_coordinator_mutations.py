@@ -1605,6 +1605,148 @@ class CheckSettledStatusSnapshotPresenceTests(unittest.TestCase):
             with self.assertRaises(json.JSONDecodeError):
                 mutations.load_snapshot(tmp)
 
+    def test_check_preconditions_fails_closed_when_pulls_is_none(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "update",
+                    "issue": 42,
+                    "title": "updated",
+                    "coordination_label": "queued",
+                    "requirements": ["REQ-AAA-00001"],
+                    "dependencies": [],
+                    "rationale": "new scope",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ],
+            open_pull_requests=None,
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any(
+                "eligible for a queued-only rewrite" in e and "open_pull_requests" in e
+                for e in errors
+            )
+        )
+
+    def test_check_preconditions_fails_closed_when_runs_is_none(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "update",
+                    "issue": 42,
+                    "title": "updated",
+                    "coordination_label": "queued",
+                    "requirements": ["REQ-AAA-00001"],
+                    "dependencies": [],
+                    "rationale": "new scope",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ],
+            live_runs=None,
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any(
+                "eligible for a queued-only rewrite" in e and "live_runs" in e
+                for e in errors
+            )
+        )
+
+    def test_build_plan_supersede_defers_when_pulls_is_none(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "replacement",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+            ],
+            open_pull_requests=None,
+        )
+        plan = mutations.build_plan(proposal, snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertEqual(len(plan["deferred"]), 1)
+        self.assertEqual(plan["deferred"][0]["issue"], 42)
+        self.assertIn("open_pull_requests", plan["deferred"][0]["reason"])
+
+    def test_build_plan_supersede_defers_when_runs_is_none(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "replacement",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+            ],
+            live_runs=None,
+        )
+        plan = mutations.build_plan(proposal, snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertEqual(len(plan["deferred"]), 1)
+        self.assertEqual(plan["deferred"][0]["issue"], 42)
+        self.assertIn("live_runs", plan["deferred"][0]["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

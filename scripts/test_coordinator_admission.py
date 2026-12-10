@@ -913,6 +913,40 @@ class CompletionClosureTests(unittest.TestCase):
         plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
         self.assertEqual(plan["closure_candidates"], [])
 
+    def test_torn_labels_active_ready_to_code_and_superseded_is_not_closed(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code", "superseded"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_torn_labels_active_queued_and_superseded_is_not_closed(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "queued", "superseded"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
     def test_repair_issue_is_never_a_completion_candidate(self) -> None:
         snapshot = _snapshot(
             open_issues=[
@@ -1078,6 +1112,62 @@ class CompletionClosureTests(unittest.TestCase):
                 and "missing or unreadable" in note
                 for note in plan["notes"]
             )
+        )
+
+    def test_active_assignment_closes_when_scope_passes_even_if_another_issue_fails(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                ),
+                _issue(
+                    2,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-BBB-00001"],
+                    dependencies=[],
+                ),
+            ],
+            evidence_report=_complete_report(
+                {"REQ-AAA-00001": "passing", "REQ-BBB-00001": "failing"}
+            ),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(
+            [c["issue"] for c in plan["closure_candidates"]],
+            [1],
+        )
+        self.assertEqual(plan["closure_candidates"][0]["reason"], "completion")
+
+    def test_completion_closure_populates_reviewer_links_when_present(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        snapshot["reviewer_routing"] = [
+            {
+                "managed_issue": 1,
+                "review_comment_url": "https://github.com/example/repo/pull/1#issuecomment-123",
+            }
+        ]
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(len(plan["closure_candidates"]), 1)
+        self.assertEqual(
+            plan["closure_candidates"][0]["reviewer_links"],
+            ["https://github.com/example/repo/pull/1#issuecomment-123"],
         )
 
 

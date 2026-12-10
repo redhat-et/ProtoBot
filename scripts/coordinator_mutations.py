@@ -52,21 +52,21 @@ supports end to end for a coordinator-agent proposal: `supersede`.
 
 Full evidence-driven completion closure (docs/architecture.md, "Completion
 and closure": "A managed issue closes only when every still-active scoped
-requirement has adequate tests"; REQ-COORD-00022, REQ-COORD-00023) needs
-each managed issue's scoped requirement IDs, which live in the issue body,
-not in this proposal-driven wrapper's schema for `update`/`create` actions.
-`scripts/coordinator_admission.py` (issue #370) already parses that body
-scope (`scripts/parse_managed_issue_scope.py`) independently of any
-proposal, so it -- not this module -- implements completion closure, for
+requirement has adequate tests"; REQ-COORD-00022, REQ-COORD-00023) evaluates
+the scope of `assignment-active` issues. The proposal schema `requirements`
+fields carry only new scope for a queued/new issue, never the evaluated scope
+of an assignment-active issue; no proposal action is a completion closure and
+`update`/`split`/`combine`/`supersede` reject assignment-active targets --
+that, not missing scope, is why the proposal path never closes for
+completion. `scripts/coordinator_admission.py` (issue #370) already parses
+issue body scope (`scripts/parse_managed_issue_scope.py`) independently of
+any proposal, so it -- not this module -- implements completion closure, for
 `assignment-active` issues, reusing this module's `check_settled_status`
 and the post-script's shared closure-comment mechanics with its own
 `reason: "completion"` closure candidates. See that module's docstring,
-"Evidence-driven completion closure", for the scope decision.
-Proposal-driven `update`/`create` actions in this module still carry no
-per-issue requirement scope of their own and so still never close a
-managed issue for completion themselves; a `queued` issue only becomes a
-completion candidate once admission's ordinary dispatch makes it
-`assignment-active`.
+"Evidence-driven completion closure", for the scope decision. A `queued`
+issue only becomes a completion candidate once admission's ordinary
+dispatch makes it `assignment-active`.
 """
 
 from __future__ import annotations
@@ -373,10 +373,13 @@ def check_preconditions(
                         f"{where}.issue: #{number} carries 'assignment-active'; its scope "
                         "must not be rewritten while an assignment is active"
                     )
-                if not _is_settled(number, open_pull_requests, live_runs):
+                settled_err = check_settled_status(
+                    {number}, open_pull_requests, live_runs
+                )
+                if settled_err is not None:
                     errors.append(
-                        f"{where}.issue: #{number} has a live run or open pull request "
-                        "linked to it and is not eligible for a queued-only rewrite"
+                        f"{where}.issue: #{number} is not eligible for a queued-only "
+                        f"rewrite ({settled_err})"
                     )
         elif action == "supersede":
             for number in target_numbers:
@@ -540,7 +543,10 @@ def build_plan(
                 proposal.get("reviewer_routing", []),
                 snapshot.get("review_comments", []),
             )
-            if check_settled_status(target_set, open_pull_requests, live_runs) is None:
+            settled_err = check_settled_status(
+                target_set, open_pull_requests, live_runs
+            )
+            if settled_err is None:
                 closure_candidates.append(
                     {
                         "issue": number,
@@ -555,8 +561,7 @@ def build_plan(
                     {
                         "issue": number,
                         "reason": (
-                            "a live run or open pull request is linked to this issue "
-                            "or its replacement issues; deferring closure until it settles"
+                            f"deferring closure until it settles ({settled_err})"
                         ),
                     }
                 )

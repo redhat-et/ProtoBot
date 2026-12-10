@@ -63,14 +63,17 @@ they are implementation detail, not specification (the same convention
 * Evidence-driven completion closure (docs/architecture.md, "Completion
   and closure": "A managed issue closes only when every still-active
   scoped requirement has adequate tests that all execute and pass in the
-  ordinary latest-main report"; REQ-COORD-00022) considers only
+  ordinary latest-main report"; REQ-COORD-00022, REQ-COORD-00023) considers only
   `assignment-active` issues -- a `queued` issue is ordinary dispatch
   work regardless of what its scoped requirement IDs currently show,
   never a closure candidate. It excludes a `repair-assignment` issue
   (retirement is the human decision above, not a mechanical one), a
-  cyclic issue, and a `needs-replan` or `superseded` issue (already flagged
-  for human or coordinator replanning, or superseded; auto-closing as
-  completed would conflict with or bypass that review). An issue whose scope cannot be
+  cyclic issue, an issue targeted by this run's validated proposal
+  (proposal-skipped; an issue the run validated proposal targets is never a
+  completion candidate), and an issue whose label set intersects
+  `{"needs-replan", "superseded"}` (already flagged for human or
+  coordinator replanning, or superseded; auto-closing as completed would
+  conflict with or bypass that review). An issue whose scope cannot be
   verified, or that claims no requirements, is never a candidate -- there
   is nothing to verify as "every scoped requirement passing". It reuses
   the same `closure_candidates` shape
@@ -79,7 +82,11 @@ they are implementation detail, not specification (the same convention
   post-script already applies to `supersede` and `repair-fold`
   candidates -- an unsettled candidate (live run or open pull request
   linked, or when settledness cannot be confirmed from the staged
-  snapshot) is reported as deferred, the same as those two.
+  snapshot) is reported as deferred, the same as those two. Completion
+  closure is evaluated before red-main repair and ordinary queued admission,
+  independent of whether main is red elsewhere, and runs even when ordinary
+  dispatch and repair intake are halted fail-closed by an active assignment
+  with unverifiable scope.
 * Dispatch applies two labels together (`assignment-active` and the
   coordination label `ready-to-code`, replacing `queued`) as one
   `admit_issue` mutation op; the post-script applies both with the same
@@ -109,10 +116,18 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from coordinator_mutations import check_settled_status, load_snapshot
+    from coordinator_mutations import (
+        _reviewer_links_for_issue,
+        check_settled_status,
+        load_snapshot,
+    )
     from parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
 except ImportError:  # imported as ``scripts.<module>``
-    from scripts.coordinator_mutations import check_settled_status, load_snapshot
+    from scripts.coordinator_mutations import (
+        _reviewer_links_for_issue,
+        check_settled_status,
+        load_snapshot,
+    )
     from scripts.parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
 
 COORDINATION_LABELS = frozenset(
@@ -433,7 +448,7 @@ def build_admission_plan(
         and info["requirements"]
         and info["requirements"] <= passing_ids
         and REPAIR_LABEL not in info["labels"]
-        and info["coordination_label"] not in ("needs-replan", "superseded")
+        and not (info["labels"] & {"needs-replan", "superseded"})
         and number not in skipped
         and number not in cyclic
     )
@@ -449,6 +464,11 @@ def build_admission_plan(
                 "until it settles"
             )
             continue
+        reviewer_links = _reviewer_links_for_issue(
+            {number},
+            snapshot.get("reviewer_routing") or [],
+            snapshot.get("review_comments") or [],
+        )
         closure_candidates.append(
             {
                 "issue": number,
@@ -459,7 +479,7 @@ def build_admission_plan(
                     f"{requirements} has adequate tests that execute and pass "
                     "in the latest main evidence report."
                 ),
-                "reviewer_links": [],
+                "reviewer_links": reviewer_links,
             }
         )
         notes.append(
@@ -489,9 +509,8 @@ def build_admission_plan(
             overlap = info["requirements"] & failing_ids
             if not overlap:
                 continue
-            settled = (
-                check_settled_status({number}, open_pull_requests, live_runs) is None
-            )
+            settled_err = check_settled_status({number}, open_pull_requests, live_runs)
+            settled = settled_err is None
             # A skipped active assignment is paused too (not folded): pausing
             # cannot race this run's proposal, and the pause-then-fold rule
             # requires it.
@@ -555,7 +574,7 @@ def build_admission_plan(
             else:
                 unsettled_ids |= overlap
                 notes.append(
-                    f"#{number}: paused, not yet settled; its requirement(s) stay "
+                    f"#{number}: paused, not yet settled ({settled_err}); its requirement(s) stay "
                     "with it until it settles"
                 )
 

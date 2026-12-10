@@ -495,7 +495,7 @@ repos:
         entry: python3 scripts/test_coordinator_admission.py
         language: system
         pass_filenames: false
-        files: ^scripts/(coordinator_admission|parse_managed_issue_scope|coordinator_mutations|test_coordinator_admission)\.py$
+        files: ^scripts/(coordinator_admission|parse_managed_issue_scope|coordinator_mutations|validate_coordinator_proposal|test_coordinator_admission)\.py$
       - id: test-post-protobot-coordinator
         name: test-post-protobot-coordinator
         entry: python3 scripts/test_post_protobot_coordinator.py
