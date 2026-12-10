@@ -60,6 +60,33 @@ they are implementation detail, not specification (the same convention
   never auto-closed -- retirement is a human decision (close it as
   superseded by the merged fix, or let the ordinary supersede flow close
   it).
+* Evidence-driven completion closure (docs/architecture.md, "Completion
+  and closure": "A managed issue closes only when every still-active
+  scoped requirement has adequate tests that all execute and pass in the
+  ordinary latest-main report"; REQ-COORD-00022, REQ-COORD-00023) considers only
+  `assignment-active` issues -- a `queued` issue is ordinary dispatch
+  work regardless of what its scoped requirement IDs currently show,
+  never a closure candidate. It excludes a `repair-assignment` issue
+  (retirement is the human decision above, not a mechanical one), a
+  cyclic issue, an issue targeted by this run's validated proposal
+  (proposal-skipped; an issue the run validated proposal targets is never a
+  completion candidate), and an issue whose label set intersects
+  `{"needs-replan", "superseded"}` (already flagged for human or
+  coordinator replanning, or superseded; auto-closing as completed would
+  conflict with or bypass that review). An issue whose scope cannot be
+  verified, or that claims no requirements, is never a candidate -- there
+  is nothing to verify as "every scoped requirement passing". It reuses
+  the same `closure_candidates` shape
+  (`reason: "completion"`) and the live main-HEAD recheck, settled
+  recheck, and evaluated-SHA/evidence/reviewer-link comment mechanics the
+  post-script already applies to `supersede` and `repair-fold`
+  candidates -- an unsettled candidate (live run or open pull request
+  linked, or when settledness cannot be confirmed from the staged
+  snapshot) is reported as deferred, the same as those two. Completion
+  closure is evaluated before red-main repair and ordinary queued admission,
+  independent of whether main is red elsewhere, and runs even when ordinary
+  dispatch and repair intake are halted fail-closed by an active assignment
+  with unverifiable scope.
 * Dispatch applies two labels together (`assignment-active` and the
   coordination label `ready-to-code`, replacing `queued`) as one
   `admit_issue` mutation op; the post-script applies both with the same
@@ -89,10 +116,18 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from coordinator_mutations import check_settled_status, load_snapshot
+    from coordinator_mutations import (
+        check_settled_status,
+        load_snapshot,
+        reviewer_links_for_issue,
+    )
     from parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
 except ImportError:  # imported as ``scripts.<module>``
-    from scripts.coordinator_mutations import check_settled_status, load_snapshot
+    from scripts.coordinator_mutations import (
+        check_settled_status,
+        load_snapshot,
+        reviewer_links_for_issue,
+    )
     from scripts.parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
 
 COORDINATION_LABELS = frozenset(
@@ -201,6 +236,27 @@ def failing_requirement_ids(evidence_report: dict[str, Any]) -> set[str]:
     }
 
 
+def passing_requirement_ids(evidence_report: dict[str, Any]) -> set[str]:
+    """Return the requirement IDs with adequate passing evidence.
+
+    docs/architecture.md, "Completion and closure": a requirement has
+    "adequate tests that all execute and pass in the ordinary latest-main
+    report" only when the per-requirement evidence status is ``passing``.
+    Mirrors `failing_requirement_ids`: an incomplete report is unknown, not
+    passing, and never supports closure ("Repository-owned coordinator and
+    Fullsend integration": "Missing, incomplete, or infrastructure or
+    collection-error evidence is unknown and cannot support closure or
+    evidence-driven admission.").
+    """
+    if evidence_report.get("status") != "complete":
+        return set()
+    return {
+        requirement["requirement_id"]
+        for requirement in evidence_report.get("requirements", [])
+        if requirement.get("status") == "passing"
+    }
+
+
 def _find_repair_issue(
     managed: dict[int, dict[str, Any]],
 ) -> tuple[tuple[int, dict[str, Any]] | None, list[int]]:
@@ -289,8 +345,8 @@ def build_admission_plan(
     `scripts/coordinator_mutations.py`'s `build_plan` emits for `supersede`.
     """
     open_issues = snapshot.get("open_issues", [])
-    open_pull_requests = snapshot.get("open_pull_requests", [])
-    live_runs = snapshot.get("live_runs", [])
+    open_pull_requests = snapshot.get("open_pull_requests")
+    live_runs = snapshot.get("live_runs")
     evidence_report = snapshot.get("evidence_report", {})
     main_sha = snapshot.get("snapshot", {}).get("main_sha")
 
@@ -379,6 +435,61 @@ def build_admission_plan(
                     }
                 )
 
+    # Evidence-driven completion closure (REQ-COORD-00022, REQ-COORD-00023):
+    # an `assignment-active` issue whose every scoped requirement already has
+    # adequate passing evidence is a closure candidate, independent of
+    # whether main is currently red elsewhere -- see this module's docstring,
+    # "Evidence-driven completion closure", for the full scope decision.
+    passing_ids = passing_requirement_ids(evidence_report)
+    completion_candidates = sorted(
+        number
+        for number, info in active.items()
+        if info["scope_status"] == SCOPE_STATUS_OK
+        and info["requirements"]
+        and info["requirements"] <= passing_ids
+        and REPAIR_LABEL not in info["labels"]
+        and not (info["labels"] & {"needs-replan", "superseded"})
+        and number not in skipped
+        and number not in cyclic
+    )
+    for number in completion_candidates:
+        info = active[number]
+        requirements = sorted(info["requirements"])
+        settled_err = check_settled_status({number}, open_pull_requests, live_runs)
+        if settled_err is not None:
+            notes.append(
+                f"#{number}: every scoped requirement {requirements} has "
+                "adequate passing evidence, but settledness cannot be "
+                f"confirmed ({settled_err}); deferring completion closure "
+                "until it settles"
+            )
+            continue
+        # Completion-closure reviewer links come solely from the staged
+        # review comments: the `reviewer_routing` list lives in the
+        # proposal path, which never feeds this plan.
+        reviewer_links = reviewer_links_for_issue(
+            {number},
+            [],
+            snapshot.get("review_comments") or [],
+        )
+        closure_candidates.append(
+            {
+                "issue": number,
+                "reason": "completion",
+                "replacement_issues": [],
+                "rationale": (
+                    "Evidence-driven completion: every scoped requirement "
+                    f"{requirements} has adequate tests that execute and pass "
+                    "in the latest main evidence report."
+                ),
+                "reviewer_links": reviewer_links,
+            }
+        )
+        notes.append(
+            f"#{number}: every scoped requirement {requirements} has adequate "
+            "passing evidence and is settled; proposing completion closure"
+        )
+
     failing_ids = failing_requirement_ids(evidence_report)
     repair_issue, repair_conflicts = _find_repair_issue(managed)
     for number in repair_conflicts:
@@ -401,9 +512,8 @@ def build_admission_plan(
             overlap = info["requirements"] & failing_ids
             if not overlap:
                 continue
-            settled = (
-                check_settled_status({number}, open_pull_requests, live_runs) is None
-            )
+            settled_err = check_settled_status({number}, open_pull_requests, live_runs)
+            settled = settled_err is None
             # A skipped active assignment is paused too (not folded): pausing
             # cannot race this run's proposal, and the pause-then-fold rule
             # requires it.
@@ -467,7 +577,7 @@ def build_admission_plan(
             else:
                 unsettled_ids |= overlap
                 notes.append(
-                    f"#{number}: paused, not yet settled; its requirement(s) stay "
+                    f"#{number}: paused, not yet settled ({settled_err}); its requirement(s) stay "
                     "with it until it settles"
                 )
 

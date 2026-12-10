@@ -666,21 +666,29 @@ leaves implementation details open, are documented here rather than in
 1. The coordinator agent definition (`agents/protobot-coordinator.md`,
    "Non-goals") is planning-only and never proposes closing a managed issue
    for _completion_ -- only `supersede` carries an implied closure, once its
-   replacement issues exist. Full evidence-driven completion closure
-   (docs/architecture.md, "Completion and closure": "A managed issue closes
-   only when every still-active scoped requirement has adequate tests") needs
-   each managed issue's scoped requirement IDs, which live in the issue body.
-   The staged `open-issues.json` snapshot now carries each issue's `body`
-   (issue #370, for the admission wrapper below), but this proposal-driven
-   closure path still has no per-issue requirement scope in the _proposal_
-   itself for `update`/`create` actions. This script therefore implements the
-   closure _mechanics_ (HEAD recheck, settled check,
-   evaluated-SHA/evidence/reviewer-link comment) completely and applies them to
-   the one case the current proposal schema and snapshot support end to end:
-   `supersede`. Full evidence-driven completion closure for `update`/`create`
-   issues activates once a future change supplies per-issue requirement scope
-   in the proposal itself (see `scripts/coordinator_mutations.py`'s module
-   docstring for the full rationale); that remains #371.
+   replacement issues exist. `scripts/coordinator_mutations.py` therefore
+   implements the closure _mechanics_ (HEAD recheck, settled check,
+   evaluated-SHA/evidence/reviewer-link comment) completely and applies them
+   to the one case the current proposal schema supports end to end for a
+   coordinator-agent proposal: `supersede`. Full evidence-driven completion
+   closure (docs/architecture.md, "Completion and closure": "A managed issue
+   closes only when every still-active scoped requirement has adequate
+   tests"; REQ-COORD-00022, REQ-COORD-00023) evaluates the scope of
+   `assignment-active` issues. The proposal schema `requirements` fields carry
+   only new scope for a queued/new issue, never the evaluated scope of an
+   assignment-active issue; no proposal action is a completion closure and
+   `update`/`split`/`combine`/`supersede` reject assignment-active targets --
+   that, not missing scope, is why the proposal path never closes for
+   completion. `scripts/coordinator_admission.py`
+   (issue #370) already parses that body scope independently of any
+   proposal (using the staged `open-issues.json` snapshot's `body` field),
+   so it implements completion closure for `assignment-active` issues,
+   reusing `coordinator_mutations.py`'s settled check and the post-script's
+   shared closure-comment mechanics with its own `reason: "completion"`
+   closure candidates -- see that module's docstring, "Evidence-driven
+   completion closure", for the scope decision. A `queued` issue only
+   becomes a completion candidate once admission's ordinary dispatch makes
+   it `assignment-active`.
 2. Admission and dispatch (`assignment-active`, `ready-to-code`) are
    implemented by a separate, proposal-independent wrapper,
    `scripts/coordinator_admission.py` (issue #370), described in
@@ -729,7 +737,21 @@ In order, each run:
    member `needs-replan` (skipping one already so labeled, to avoid
    re-commenting every run while the cycle persists, and skipping one the
    proposal already targets).
-3. If the latest main evidence report is complete and names failing
+3. Evaluates evidence-driven completion closure for `assignment-active`
+   issues: when every requirement ID parsed from an issue's body has
+   `passing` status in the latest complete main evidence report, and the
+   issue is settled (no open pull request or live run linked to it, or when
+   settledness cannot be confirmed from the staged snapshot), it
+   becomes a closure candidate (`reason: "completion"`), deferring an
+   unsettled candidate; excludes `repair-assignment` issues, cyclic issues,
+   `needs-replan` issues, `superseded` issues, and issues targeted by this
+   run's validated proposal (proposal-skipped; an issue the run validated
+   proposal targets is never a completion candidate). This pass runs before
+   red-main repair and ordinary queued admission, independent of whether
+   main is red elsewhere, and runs even when ordinary dispatch and red-main
+   repair are halted fail-closed by an active assignment with unverifiable
+   scope.
+4. If the latest main evidence report is complete and names failing
    requirement IDs, halts ordinary dispatch entirely and maintains one
    `repair-assignment`-labeled managed issue covering them: any existing
    `assignment-active` issue holding a now-failing requirement is paused
@@ -743,7 +765,7 @@ In order, each run:
    own repair issues (a `repair-assignment`-labeled issue without the
    marker is reported as a conflict and left untouched). A repair issue the
    proposal already targets receives no admission mutations at all.
-4. Otherwise (main evidence is green, or unknown/incomplete), admits
+5. Otherwise (main evidence is green, or unknown/incomplete), admits
    eligible `queued` issues: an issue is skipped if it is cyclic, if a
    dependency is still open and managed (including one
    targeted by this run's proposal), or if any of its
@@ -769,7 +791,7 @@ schema validation, so a same-run race between ordinary dispatch and a
 proposal-driven rewrite, relabel, or supersede of the same issue cannot
 happen, and a schema-invalid proposal cannot suppress admission.
 
-Two scope decisions this module makes, not covered by
+Three scope decisions this module makes, not covered by
 `docs/architecture.md`:
 
 1. The single serialized repair assignment is identified by a dedicated
@@ -791,6 +813,20 @@ Two scope decisions this module makes, not covered by
    uncovered by any assignment until the active repair settles; ordinary
    dispatch stays halted in the meantime because main is still red, so this
    never admits conflicting work.
+3. Evidence-driven completion closure (evaluating whether all scoped
+   requirements pass on main and emitting `reason: "completion"` closure
+   candidates for settled issues) considers only `assignment-active` issues,
+   excluding `repair-assignment` issues (retirement is a human decision),
+   cyclic issues, `needs-replan` issues, `superseded` issues (already
+   flagged for replanning or superseded; auto-closing as completed would
+   conflict with or bypass that review), and issues targeted by this run's
+   validated proposal (proposal-skipped, never a completion candidate);
+   requires verifiable, non-empty requirement scope (an unparseable or empty
+   scope is never a candidate); and defers unsettled candidates (open pull
+   request or live run linked, or when settledness cannot be confirmed from
+   the staged snapshot), while a `queued` issue is ordinary dispatch work,
+   never a closure candidate. It runs even when dispatch or red-main repair
+   is fail-closed halted.
 
 ## Version pin
 
@@ -850,7 +886,7 @@ coordinator, and a newer pending event replaces an older pending event.
 | `ready-to-code` dispatch | Enforced. The code harness guard skips the issue for a direct label or `/fs-code`, and stops dispatch of a managed issue that fails the assignment scope check (see "Assignment scope guard"). | this configuration |
 | `assignment-active` | Enforced by `scripts/coordinator_admission.py` ("Coordinator admission and red-main repair" above): applied only by admission's `admit_issue` mutation, gated on dependency-cycle and requirement-overlap checks; the excluded coordinator status issue is never a candidate. The code harness guard also stops dispatch of a managed issue that fails the assignment scope check at run time (see "Assignment scope guard"). | this configuration |
 | Source-issue closure | Not enforced; needs reviewer adequacy verification this script does not implement. The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | #375 |
-| Managed-implementation-issue closure | Partially enforced: `supersede` closure only, gated on live main-HEAD recheck, replacement-issue existence, and settled state (`scripts/post-protobot-coordinator.sh`, #369). Completion closure needs per-issue requirement scope the staged snapshot does not carry yet. The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | #375 |
+| Managed-implementation-issue closure | Enforced: `supersede` closure (gated on live main-HEAD recheck, replacement-issue existence, and settled state; `.fullsend/scripts/post-protobot-coordinator.sh`, #369) and evidence-driven completion closure for `assignment-active` issues (gated on verifiable scope, all scoped requirements passing on main, live main-HEAD recheck, and settled state; `scripts/coordinator_admission.py` and `.fullsend/scripts/post-protobot-coordinator.sh`). The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | this configuration |
 
 ### Status issue guard
 

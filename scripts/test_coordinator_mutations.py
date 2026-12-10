@@ -1549,5 +1549,204 @@ class CliTests(unittest.TestCase):
             self.assertIn("unsettled: live workflow run linked to #43", result.stderr)
 
 
+class CheckSettledStatusSnapshotPresenceTests(unittest.TestCase):
+    def test_check_settled_fails_closed_when_pulls_is_none(self) -> None:
+        diagnostic = mutations.check_settled_status({1}, None, [])
+        self.assertIsNotNone(diagnostic)
+        self.assertIn("open_pull_requests", diagnostic or "")
+
+    def test_check_settled_fails_closed_when_runs_is_none(self) -> None:
+        diagnostic = mutations.check_settled_status({1}, [], None)
+        self.assertIsNotNone(diagnostic)
+        self.assertIn("live_runs", diagnostic or "")
+
+    def test_load_snapshot_distinguishes_missing_from_empty_snapshots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            snapshot = mutations.load_snapshot(tmp)
+            self.assertIsNone(snapshot["open_pull_requests"])
+            self.assertIsNone(snapshot["live_runs"])
+
+            (tmp / "open-pull-requests.json").write_text("[]", encoding="utf-8")
+            (tmp / "live-runs.json").write_text("[]", encoding="utf-8")
+            snapshot_loaded = mutations.load_snapshot(tmp)
+            self.assertEqual(snapshot_loaded["open_pull_requests"], [])
+            self.assertEqual(snapshot_loaded["live_runs"], [])
+
+    def test_load_snapshot_fails_closed_on_corrupted_pull_requests_and_runs(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            (tmp / "open-pull-requests.json").write_text("{corrupted", encoding="utf-8")
+            (tmp / "live-runs.json").write_text("{corrupted", encoding="utf-8")
+            snapshot = mutations.load_snapshot(tmp)
+            self.assertIsNone(snapshot["open_pull_requests"])
+            self.assertIsNone(snapshot["live_runs"])
+
+    def test_load_snapshot_raises_on_corrupted_snapshot_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            (tmp / "snapshot.json").write_text("{corrupted", encoding="utf-8")
+            with self.assertRaises(json.JSONDecodeError):
+                mutations.load_snapshot(tmp)
+
+    def test_load_snapshot_raises_on_corrupted_open_issues(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            (tmp / "open-issues.json").write_text("{corrupted", encoding="utf-8")
+            with self.assertRaises(json.JSONDecodeError):
+                mutations.load_snapshot(tmp)
+
+    def test_load_snapshot_raises_on_corrupted_evidence_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            (tmp / "evidence-report.json").write_text("{corrupted", encoding="utf-8")
+            with self.assertRaises(json.JSONDecodeError):
+                mutations.load_snapshot(tmp)
+
+    def test_check_preconditions_fails_closed_when_pulls_is_none(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "update",
+                    "issue": 42,
+                    "title": "updated",
+                    "coordination_label": "queued",
+                    "requirements": ["REQ-AAA-00001"],
+                    "dependencies": [],
+                    "rationale": "new scope",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ],
+            open_pull_requests=None,
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any(
+                "eligible for a queued-only rewrite" in e and "open_pull_requests" in e
+                for e in errors
+            )
+        )
+
+    def test_check_preconditions_fails_closed_when_runs_is_none(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "update",
+                    "issue": 42,
+                    "title": "updated",
+                    "coordination_label": "queued",
+                    "requirements": ["REQ-AAA-00001"],
+                    "dependencies": [],
+                    "rationale": "new scope",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                }
+            ],
+            live_runs=None,
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any(
+                "eligible for a queued-only rewrite" in e and "live_runs" in e
+                for e in errors
+            )
+        )
+
+    def test_build_plan_supersede_defers_when_pulls_is_none(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "replacement",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+            ],
+            open_pull_requests=None,
+        )
+        plan = mutations.build_plan(proposal, snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertEqual(len(plan["deferred"]), 1)
+        self.assertEqual(plan["deferred"][0]["issue"], 42)
+        self.assertIn("open_pull_requests", plan["deferred"][0]["reason"])
+
+    def test_build_plan_supersede_defers_when_runs_is_none(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 42,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [43],
+                    "rationale": "replaced",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+                {
+                    "number": 43,
+                    "title": "replacement",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+            ],
+            live_runs=None,
+        )
+        plan = mutations.build_plan(proposal, snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertEqual(len(plan["deferred"]), 1)
+        self.assertEqual(plan["deferred"][0]["issue"], 42)
+        self.assertIn("live_runs", plan["deferred"][0]["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()

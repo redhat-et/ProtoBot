@@ -45,21 +45,28 @@ it is implementation detail, not specification (the same convention
 definition (`.fullsend/agents/protobot-coordinator.md`, "Non-goals") is
 planning-only and never proposes closing a managed issue for *completion*
 -- only `supersede` carries an implied closure, once its replacement issues
-exist. Full evidence-driven completion closure
-(docs/architecture.md, "Completion and closure": "A managed issue closes
-only when every still-active scoped requirement has adequate tests") needs
-each managed issue's scoped requirement IDs, which live in the issue body.
-The staged `open-issues.json` snapshot
-(`.fullsend/scripts/pre-protobot-coordinator.sh`) now carries each issue's
-`body` (issue #370, for `scripts/coordinator_admission.py`), but this
-proposal-driven path has no per-issue requirement scope in the *proposal*
-itself for `update`/`create` actions. This module
-therefore implements the closure *mechanics* (HEAD recheck, settled check,
-evaluated-SHA/evidence/reviewer-link comment) completely and applies them
-to the one case the current proposal schema and snapshot support end to
-end: `supersede`. Full evidence-driven completion closure for
-`update`/`create` issues activates once a future change supplies per-issue
-requirement scope in the proposal itself; that remains #371.
+exist. This module therefore implements the closure *mechanics* (HEAD
+recheck, settled check, evaluated-SHA/evidence/reviewer-link comment)
+completely and applies them to the one case the current proposal schema
+supports end to end for a coordinator-agent proposal: `supersede`.
+
+Full evidence-driven completion closure (docs/architecture.md, "Completion
+and closure": "A managed issue closes only when every still-active scoped
+requirement has adequate tests"; REQ-COORD-00022, REQ-COORD-00023) evaluates
+the scope of `assignment-active` issues. The proposal schema `requirements`
+fields carry only new scope for a queued/new issue, never the evaluated scope
+of an assignment-active issue; no proposal action is a completion closure and
+`update`/`split`/`combine`/`supersede` reject assignment-active targets --
+that, not missing scope, is why the proposal path never closes for
+completion. `scripts/coordinator_admission.py` (issue #370) already parses
+issue body scope (`scripts/parse_managed_issue_scope.py`) independently of
+any proposal, so it -- not this module -- implements completion closure, for
+`assignment-active` issues, reusing this module's `check_settled_status`
+and the post-script's shared closure-comment mechanics with its own
+`reason: "completion"` closure candidates. See that module's docstring,
+"Evidence-driven completion closure", for the scope decision. A `queued`
+issue only becomes a completion candidate once admission's ordinary
+dispatch makes it `assignment-active`.
 """
 
 from __future__ import annotations
@@ -94,7 +101,12 @@ def load_snapshot(snapshot_dir: Path) -> dict[str, Any]:
         path = snapshot_dir / name
         if not path.exists():
             return default
-        return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            if name in ("open-pull-requests.json", "live-runs.json"):
+                return default
+            raise
 
     digest_path = snapshot_dir / "state-digest.txt"
     digest = (
@@ -104,8 +116,8 @@ def load_snapshot(snapshot_dir: Path) -> dict[str, Any]:
     return {
         "snapshot": _read_json("snapshot.json", {}),
         "open_issues": _read_json("open-issues.json", []),
-        "open_pull_requests": _read_json("open-pull-requests.json", []),
-        "live_runs": _read_json("live-runs.json", []),
+        "open_pull_requests": _read_json("open-pull-requests.json", None),
+        "live_runs": _read_json("live-runs.json", None),
         "evidence_report": _read_json("evidence-report.json", {}),
         "review_comments": _read_json("review-comments.json", []),
         "state_digest": digest,
@@ -132,10 +144,22 @@ def _branch_linked_issue(branch: str | None) -> int | None:
 
 def check_settled_status(
     issues: set[int],
-    open_pull_requests: list[dict[str, Any]],
-    live_runs: list[dict[str, Any]],
+    open_pull_requests: list[dict[str, Any]] | None,
+    live_runs: list[dict[str, Any]] | None,
 ) -> str | None:
-    """Return a diagnostic string if any issue in *issues* is unsettled, or None."""
+    """Return a diagnostic string if any issue in *issues* is unsettled, or None.
+
+    Fails closed: if either *open_pull_requests* or *live_runs* is None
+    (indicating the backing snapshot file was missing or could not be read),
+    settled status cannot be confirmed and a diagnostic is returned.
+    """
+    if open_pull_requests is None or live_runs is None:
+        missing: list[str] = []
+        if open_pull_requests is None:
+            missing.append("open_pull_requests")
+        if live_runs is None:
+            missing.append("live_runs")
+        return f"unsettled: snapshot is missing or unreadable for {', '.join(missing)}"
     for pull_request in open_pull_requests:
         head = pull_request.get("head")
         branch = head.get("ref") if isinstance(head, dict) else head
@@ -155,8 +179,8 @@ def check_settled_status(
 
 def _is_settled(
     number: int,
-    open_pull_requests: list[dict[str, Any]],
-    live_runs: list[dict[str, Any]],
+    open_pull_requests: list[dict[str, Any]] | None,
+    live_runs: list[dict[str, Any]] | None,
 ) -> bool:
     """Return whether no open pull request or live run is linked to *number*."""
     return check_settled_status({number}, open_pull_requests, live_runs) is None
@@ -193,8 +217,8 @@ def check_preconditions(
     """
     errors: list[str] = []
     open_issues = snapshot.get("open_issues", [])
-    open_pull_requests = snapshot.get("open_pull_requests", [])
-    live_runs = snapshot.get("live_runs", [])
+    open_pull_requests = snapshot.get("open_pull_requests")
+    live_runs = snapshot.get("live_runs")
 
     staged_main_sha = snapshot.get("snapshot", {}).get("main_sha")
     if staged_main_sha and proposal.get("evaluated_main_sha") != staged_main_sha:
@@ -349,10 +373,13 @@ def check_preconditions(
                         f"{where}.issue: #{number} carries 'assignment-active'; its scope "
                         "must not be rewritten while an assignment is active"
                     )
-                if not _is_settled(number, open_pull_requests, live_runs):
+                settled_err = check_settled_status(
+                    {number}, open_pull_requests, live_runs
+                )
+                if settled_err is not None:
                     errors.append(
-                        f"{where}.issue: #{number} has a live run or open pull request "
-                        "linked to it and is not eligible for a queued-only rewrite"
+                        f"{where}.issue: #{number} is not eligible for a queued-only "
+                        f"rewrite ({settled_err})"
                     )
         elif action == "supersede":
             for number in target_numbers:
@@ -387,7 +414,7 @@ def _issue_body(entry: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _reviewer_links_for_issue(
+def reviewer_links_for_issue(
     issue_numbers: set[int],
     reviewer_routing: list[dict[str, Any]],
     review_comments: list[dict[str, Any]],
@@ -424,8 +451,8 @@ def build_plan(
     if errors:
         raise PlanError("; ".join(errors))
 
-    open_pull_requests = snapshot.get("open_pull_requests", [])
-    live_runs = snapshot.get("live_runs", [])
+    open_pull_requests = snapshot.get("open_pull_requests")
+    live_runs = snapshot.get("live_runs")
 
     issue_mutations: list[dict[str, Any]] = []
     closure_candidates: list[dict[str, Any]] = []
@@ -511,12 +538,15 @@ def build_plan(
             number = entry["issue"]
             replacement_issues = list(entry.get("replacement_issues", []))
             target_set = {number, *replacement_issues}
-            reviewer_links = _reviewer_links_for_issue(
+            reviewer_links = reviewer_links_for_issue(
                 target_set,
                 proposal.get("reviewer_routing", []),
                 snapshot.get("review_comments", []),
             )
-            if check_settled_status(target_set, open_pull_requests, live_runs) is None:
+            settled_err = check_settled_status(
+                target_set, open_pull_requests, live_runs
+            )
+            if settled_err is None:
                 closure_candidates.append(
                     {
                         "issue": number,
@@ -531,8 +561,7 @@ def build_plan(
                     {
                         "issue": number,
                         "reason": (
-                            "a live run or open pull request is linked to this issue "
-                            "or its replacement issues; deferring closure until it settles"
+                            f"deferring closure until it settles ({settled_err})"
                         ),
                     }
                 )

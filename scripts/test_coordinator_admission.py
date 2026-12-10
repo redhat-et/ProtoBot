@@ -486,6 +486,26 @@ class RedMainRepairTests(unittest.TestCase):
         self.assertEqual(len(update_ops), 1)
         self.assertIn("REQ-AAA-00001", update_ops[0]["body"])
 
+    def test_missing_snapshots_defer_repair_fold(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                ),
+                _repair_issue(2, [admission.REPAIR_LABEL, "queued"], requirements=[]),
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        snapshot["open_pull_requests"] = None
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any("paused, not yet settled" in note for note in plan["notes"])
+        )
+
     def test_existing_queued_repair_issue_is_dispatched(self) -> None:
         snapshot = _snapshot(
             open_issues=[
@@ -760,6 +780,414 @@ class StaleRepairIssueTests(unittest.TestCase):
         self.assertTrue(
             any("stale" in note or "repair issue #9" in note for note in plan["notes"])
         )
+
+
+class CompletionClosureTests(unittest.TestCase):
+    def test_active_assignment_with_all_requirements_passing_is_closed(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001", "REQ-AAA-00002"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report(
+                {"REQ-AAA-00001": "passing", "REQ-AAA-00002": "passing"}
+            ),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(
+            plan["closure_candidates"],
+            [
+                {
+                    "issue": 1,
+                    "reason": "completion",
+                    "replacement_issues": [],
+                    "rationale": (
+                        "Evidence-driven completion: every scoped requirement "
+                        "['REQ-AAA-00001', 'REQ-AAA-00002'] has adequate tests "
+                        "that execute and pass in the latest main evidence report."
+                    ),
+                    "reviewer_links": [],
+                }
+            ],
+        )
+
+    def test_partially_passing_active_assignment_is_not_closed(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001", "REQ-AAA-00002"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report(
+                {"REQ-AAA-00001": "passing", "REQ-AAA-00002": "untested"}
+            ),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_missing_requirement_entry_in_evidence_report_is_not_closed(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001", "REQ-AAA-00002"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_incomplete_evidence_never_closes_a_passing_assignment(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report={
+                "status": "incomplete",
+                "requirements": [
+                    {"requirement_id": "REQ-AAA-00001", "status": "passing"}
+                ],
+            },
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_queued_issue_is_never_a_completion_candidate(self) -> None:
+        # A queued issue is ordinary dispatch work regardless of what its
+        # scoped requirement IDs currently show -- it has not been worked
+        # yet, so coincidentally-passing evidence does not complete it.
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["queued"], requirements=["REQ-AAA-00001"], dependencies=[])
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertIn({"op": "admit_issue", "issue": 1}, plan["issue_mutations"])
+
+    def test_needs_replan_active_assignment_is_not_closed(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "needs-replan"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_superseded_active_assignment_is_not_closed(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "superseded"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_torn_labels_active_ready_to_code_and_superseded_is_not_closed(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code", "superseded"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_torn_labels_active_queued_and_superseded_is_not_closed(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "queued", "superseded"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_repair_issue_is_never_a_completion_candidate(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _repair_issue(
+                    9,
+                    [admission.REPAIR_LABEL, "assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_unsettled_passing_assignment_is_deferred_not_closed(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            open_pull_requests=[{"head": {"ref": "agent/1-finish-it"}}],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any("deferring completion closure" in note for note in plan["notes"])
+        )
+
+    def test_skipped_passing_assignment_is_not_closed(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE, skip_issues={1})
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_unparseable_scope_active_assignment_is_not_closed(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(1, ["assignment-active", "ready-to-code"], body="no scope here")
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_cyclic_active_assignments_are_not_closed(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[2],
+                ),
+                _issue(
+                    2,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-BBB-00001"],
+                    dependencies=[1],
+                ),
+            ],
+            evidence_report=_complete_report(
+                {"REQ-AAA-00001": "passing", "REQ-BBB-00001": "passing"}
+            ),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        relabels = {
+            m["issue"]: m for m in plan["issue_mutations"] if m["op"] == "relabel_issue"
+        }
+        self.assertEqual(set(relabels), {1, 2})
+
+    def test_active_assignment_without_a_coordination_label_is_closed(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(
+            plan["closure_candidates"],
+            [
+                {
+                    "issue": 1,
+                    "reason": "completion",
+                    "replacement_issues": [],
+                    "rationale": (
+                        "Evidence-driven completion: every scoped requirement "
+                        "['REQ-AAA-00001'] has adequate tests that execute and pass "
+                        "in the latest main evidence report."
+                    ),
+                    "reviewer_links": [],
+                }
+            ],
+        )
+
+    def test_missing_open_pull_requests_snapshot_defers_completion_closure(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        snapshot["open_pull_requests"] = None
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any(
+                "deferring completion closure" in note
+                and "missing or unreadable" in note
+                for note in plan["notes"]
+            )
+        )
+
+    def test_missing_live_runs_snapshot_defers_completion_closure(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        snapshot["live_runs"] = None
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any(
+                "deferring completion closure" in note
+                and "missing or unreadable" in note
+                for note in plan["notes"]
+            )
+        )
+
+    def test_active_assignment_closes_when_scope_passes_even_if_another_issue_fails(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                ),
+                _issue(
+                    2,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-BBB-00001"],
+                    dependencies=[],
+                ),
+            ],
+            evidence_report=_complete_report(
+                {"REQ-AAA-00001": "passing", "REQ-BBB-00001": "failing"}
+            ),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(
+            [c["issue"] for c in plan["closure_candidates"]],
+            [1],
+        )
+        self.assertEqual(plan["closure_candidates"][0]["reason"], "completion")
+
+    def test_completion_closure_populates_reviewer_links_when_present(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        snapshot["review_comments"] = [
+            {
+                "html_url": "https://github.com/example/repo/pull/1#issuecomment-123",
+                "body": "Reviewed: closes the gap for #1, adequate coverage confirmed.",
+            }
+        ]
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(len(plan["closure_candidates"]), 1)
+        self.assertEqual(
+            plan["closure_candidates"][0]["reviewer_links"],
+            ["https://github.com/example/repo/pull/1#issuecomment-123"],
+        )
+
+
+class PassingRequirementIdsTests(unittest.TestCase):
+    def test_incomplete_report_yields_no_passing_ids(self) -> None:
+        self.assertEqual(
+            admission.passing_requirement_ids(
+                {"status": "incomplete", "requirements": []}
+            ),
+            set(),
+        )
+
+    def test_complete_report_returns_only_passing_ids(self) -> None:
+        report = _complete_report(
+            {"REQ-AAA-00001": "passing", "REQ-AAA-00002": "failing"}
+        )
+        self.assertEqual(admission.passing_requirement_ids(report), {"REQ-AAA-00001"})
+
+    def test_empty_report_yields_no_passing_ids(self) -> None:
+        self.assertEqual(admission.passing_requirement_ids({}), set())
 
 
 if __name__ == "__main__":
