@@ -1,7 +1,9 @@
 ---
 # Copied from fullsend-ai/agents v0.58.0, agents/fix.md (git blob
-# 7dfaa62ecbc7d2122f502b44bf5f83c7b5dfd14d). The "ProtoBot override" sections
-# are local to this repository. Re-sync from upstream when the base pin moves.
+# 7dfaa62ecbc7d2122f502b44bf5f83c7b5dfd14d), then re-wrapped for line
+# length. Local additions: this comment block, the required `tools`
+# frontmatter line, and the "ProtoBot override" section. Re-sync from
+# upstream when the base pin moves, then re-apply all three additions.
 name: fix
 description: >-
   Review-feedback specialist for open PRs. Reads review comments from trusted
@@ -344,10 +346,12 @@ This override applies to every commit message, review reply, and proposed
 `pr_title` / `pr_body` you produce. Where it conflicts with another section
 of this file or with a skill, this section wins.
 
-- Never write `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`,
-  `resolves`, or `resolved` (any letter case, with or without a colon)
-  directly followed by an issue reference (`#<number>`, `GH-<number>`,
-  `owner/repo#<number>`, or an issue URL). Use `Related to #<number>` or
+- Never write `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`,
+  `resolve`, `resolves`, or `resolved` (any letter case, with or without a
+  colon, with or without whitespace — `fixes#1`, `fixes #1`, and
+  `fixes: #1` are all rejected) followed by an issue reference
+  (`#<number>`, `GH-<number>`, `owner/repo#<number>`, or an issue or
+  pull-request URL on any host). Use `Related to #<number>` or
   `issue #<number>` for references to source or managed issues.
 - When you propose `pr_body`, leave out the issue-closing line entirely; the
   post-script keeps the existing reference line. This matches the

@@ -8,11 +8,13 @@ pre_script: scripts/pre-coordinator-guard.sh
 
 # Non-closing references: the local agent definition always emits
 # 'Related to #N' and never a closing directive (issue #384). A local
-# agent: requires a local privilege_levels block (issue #748). The coder
-# writes to the workspace; the pre-script only reads runner state.
+# agent: requires a local privilege_levels block (issue #748). The
+# stages keep the write level the base inherits (unset means a
+# write-level token per stage); the block only satisfies the offline
+# gate, it must not downgrade a stage.
 agent: agents/code.md
 privilege_levels:
-  pre_script: read
+  pre_script: write
   runtime: write
   post_script: write
 

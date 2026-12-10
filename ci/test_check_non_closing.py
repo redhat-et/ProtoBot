@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import sys
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,7 +38,7 @@ KEYWORDS = (
 
 
 def _check(
-    title: str = "", body: str = "", commits=()
+    title: str = "", body: str = "", commits: Sequence[str] = ()
 ) -> check_non_closing.CheckResult:
     return check_non_closing.check_references(title=title, body=body, commits=commits)
 
@@ -120,9 +121,8 @@ class TestWhitespaceHandling(unittest.TestCase):
 
     def test_zero_width_space_alone_collapses_to_no_whitespace(self) -> None:
         # Dropping Cf without a surrounding whitespace yields "fixes#1",
-        # which has no whitespace after the keyword and does not match,
-        # the same rule as "closes#1".
-        self.assertTrue(_check(body="fixes\u200b#1").is_valid)
+        # which the wide match still catches (no whitespace required).
+        self.assertFalse(_check(body="fixes\u200b#1").is_valid)
 
 
 class TestNoCodeSpanExemption(unittest.TestCase):
@@ -162,9 +162,12 @@ class TestPermittedReferences(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(_check(body=text).is_valid)
 
-    def test_keyword_directly_attached_to_reference_is_valid(self) -> None:
-        # No whitespace after the keyword, so GitHub does not act on it.
-        self.assertTrue(_check(body="closes#1").is_valid)
+    def test_keyword_directly_attached_to_reference_is_rejected(self) -> None:
+        # The wide match requires no whitespace after the keyword, the
+        # same rule as the source-control manager's definition.
+        self.assertFalse(_check(body="closes#1").is_valid)
+        self.assertFalse(_check(body="fixes#12").is_valid)
+        self.assertFalse(_check(body="fixes:#1").is_valid)
 
 
 class TestViolationReporting(unittest.TestCase):
@@ -209,9 +212,9 @@ class TestViolationReporting(unittest.TestCase):
         self.assertTrue(_check(title="clean", body="clean", commits=[]).is_valid)
 
 
-def _completed(
-    returncode: int = 0, stdout: str = "", stderr: str = ""
-) -> task_runner.subprocess.CompletedProcess[str]:
+def _completed_bytes(
+    returncode: int = 0, stdout: bytes = b"", stderr: bytes = b""
+) -> task_runner.subprocess.CompletedProcess[bytes]:
     return task_runner.subprocess.CompletedProcess(
         args=[], returncode=returncode, stdout=stdout, stderr=stderr
     )
@@ -227,9 +230,6 @@ def _run_non_closing(environ):
 
 
 class NonClosingTaskTests(unittest.TestCase):
-    def test_task_is_registered(self) -> None:
-        self.assertIn("non-closing", task_runner.TASKS)
-
     def test_pull_request_without_pr_title_exits_2(self) -> None:
         code, _stdout, stderr = _run_non_closing({"GITHUB_EVENT_NAME": "pull_request"})
         self.assertEqual(2, code)
@@ -269,7 +269,7 @@ class NonClosingTaskTests(unittest.TestCase):
         self.assertIn("no closing references found", stdout)
 
     def test_git_log_output_with_closing_reference_exits_1(self) -> None:
-        log = "clean subject\n\x1e\nfix bug\n\nfixes #123\n\x1e\n"
+        log = "clean subject\n\x00\nfix bug\n\nfixes #123\n\x00\n"
         with (
             patch.object(
                 task_runner,
@@ -277,9 +277,14 @@ class NonClosingTaskTests(unittest.TestCase):
                 return_value=("base-sha", False, True),
             ),
             patch.object(
+                task_runner.git_base,
+                "resolve_revision_commit",
+                return_value="resolved-sha",
+            ),
+            patch.object(
                 task_runner.subprocess,
                 "run",
-                return_value=_completed(stdout=log),
+                return_value=_completed_bytes(stdout=log.encode("utf-8")),
             ),
         ):
             code, stdout, _stderr = _run_non_closing(
@@ -289,6 +294,35 @@ class NonClosingTaskTests(unittest.TestCase):
         self.assertIn("::error::", stdout)
         self.assertIn("commit message 2", stdout)
 
+    def test_git_log_preserves_embedded_rs_in_one_message(self) -> None:
+        # Git permits RS (\\x1e) inside a commit message; NUL is the
+        # record delimiter, so the RS must survive the split and the
+        # keyword/reference pair must still be seen on one line after
+        # normalization (RS normalizes to LF).
+        log = "feat: subject\n\nfixes\x1e#123\n\x00\nsecond commit\n\x00\n"
+        with (
+            patch.object(
+                task_runner,
+                "comparison_base",
+                return_value=("base-sha", False, True),
+            ),
+            patch.object(
+                task_runner.git_base,
+                "resolve_revision_commit",
+                return_value="resolved-sha",
+            ),
+            patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_completed_bytes(stdout=log.encode("utf-8")),
+            ),
+        ):
+            code, stdout, _stderr = _run_non_closing(
+                {"GITHUB_EVENT_NAME": "pull_request", "PR_TITLE": "clean"}
+            )
+        self.assertEqual(1, code)
+        self.assertIn("commit message 1", stdout)
+
     def test_git_log_nonzero_exit_exits_2(self) -> None:
         with (
             patch.object(
@@ -297,9 +331,16 @@ class NonClosingTaskTests(unittest.TestCase):
                 return_value=("base-sha", False, True),
             ),
             patch.object(
+                task_runner.git_base,
+                "resolve_revision_commit",
+                return_value="resolved-sha",
+            ),
+            patch.object(
                 task_runner.subprocess,
                 "run",
-                return_value=_completed(returncode=128, stderr="fatal: bad revision"),
+                return_value=_completed_bytes(
+                    returncode=128, stderr=b"fatal: bad revision"
+                ),
             ),
         ):
             code, _stdout, stderr = _run_non_closing(
@@ -316,9 +357,14 @@ class NonClosingTaskTests(unittest.TestCase):
                 return_value=("base-sha", False, True),
             ),
             patch.object(
+                task_runner.git_base,
+                "resolve_revision_commit",
+                return_value="resolved-sha",
+            ),
+            patch.object(
                 task_runner.subprocess,
                 "run",
-                return_value=_completed(stdout=""),
+                return_value=_completed_bytes(),
             ),
         ):
             code, stdout, _stderr = _run_non_closing(
@@ -326,6 +372,28 @@ class NonClosingTaskTests(unittest.TestCase):
             )
         self.assertEqual(0, code)
         self.assertIn("no closing references found", stdout)
+
+    def test_unresolvable_base_exits_2(self) -> None:
+        # A leading-dash comparison base must not reach git log; the
+        # task fails closed instead.
+        with (
+            patch.object(
+                task_runner,
+                "comparison_base",
+                return_value=("--output=/tmp/pwned", False, False),
+            ),
+            patch.object(
+                task_runner.git_base,
+                "resolve_revision_commit",
+                return_value=None,
+            ) as resolve,
+        ):
+            code, _stdout, stderr = _run_non_closing(
+                {"GITHUB_EVENT_NAME": "pull_request", "PR_TITLE": "clean"}
+            )
+        resolve.assert_called_once()
+        self.assertEqual(2, code)
+        self.assertIn("does not resolve to a commit", stderr)
 
     def test_merge_group_without_title_checks_commits(self) -> None:
         code, stdout, _stderr = _run_non_closing(
@@ -336,6 +404,157 @@ class NonClosingTaskTests(unittest.TestCase):
         )
         self.assertEqual(1, code)
         self.assertIn("::error::", stdout)
+
+    def test_empty_commit_messages_array_exits_2(self) -> None:
+        code, _stdout, stderr = _run_non_closing({"COMMIT_MESSAGES": "[]"})
+        self.assertEqual(2, code)
+        self.assertIn("empty array", stderr)
+
+    def test_pr_title_violation_exits_1(self) -> None:
+        code, stdout, _stderr = _run_non_closing(
+            {
+                "GITHUB_EVENT_NAME": "pull_request",
+                "PR_TITLE": "fixes #12",
+                "COMMIT_MESSAGES": '["related to #1"]',
+            }
+        )
+        self.assertEqual(1, code)
+        self.assertIn("PR title", stdout)
+        self.assertIn("#12", stdout)
+
+    def test_pr_body_violation_exits_1(self) -> None:
+        code, stdout, _stderr = _run_non_closing(
+            {
+                "GITHUB_EVENT_NAME": "pull_request",
+                "PR_TITLE": "clean",
+                "PR_BODY": "Body text\n\nresolves #77\n",
+                "COMMIT_MESSAGES": '["related to #1"]',
+            }
+        )
+        self.assertEqual(1, code)
+        self.assertIn("PR body", stdout)
+        self.assertIn("#77", stdout)
+
+    def test_comparison_base_failure_exits_2(self) -> None:
+        with patch.object(
+            task_runner,
+            "comparison_base",
+            side_effect=task_runner.TaskError("no comparison base resolved"),
+        ):
+            code, _stdout, stderr = _run_non_closing(
+                {"GITHUB_EVENT_NAME": "pull_request", "PR_TITLE": "clean"}
+            )
+        self.assertEqual(2, code)
+        self.assertIn("no comparison base", stderr)
+
+    def test_non_utf8_commit_output_exits_2(self) -> None:
+        with (
+            patch.object(
+                task_runner,
+                "comparison_base",
+                return_value=("base-sha", False, True),
+            ),
+            patch.object(
+                task_runner.git_base,
+                "resolve_revision_commit",
+                return_value="resolved-sha",
+            ),
+            patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_completed_bytes(stdout=b"bad \xff\xfe bytes\x00"),
+            ),
+        ):
+            code, _stdout, stderr = _run_non_closing(
+                {"GITHUB_EVENT_NAME": "pull_request", "PR_TITLE": "clean"}
+            )
+        self.assertEqual(2, code)
+        self.assertIn("UTF-8", stderr)
+
+
+class TestLineEndingsAndFormatCharacters(unittest.TestCase):
+    def test_every_line_ending_normalizes(self) -> None:
+        for ending in check_non_closing._LINE_ENDINGS:
+            with self.subTest(ending=repr(ending)):
+                text = f"fixes{ending}#1"
+                result = check_non_closing.check_references(body=text)
+                self.assertFalse(result.is_valid, repr(ending))
+
+    def test_invisible_format_characters_drop_to_no_whitespace(self) -> None:
+        # Cf characters are dropped, so keyword+Cf+reference normalizes
+        # to keyword+reference, which the wide match still catches
+        # (zero whitespace is allowed between keyword and reference).
+        for char in ("\u00ad", "\u2060", "\u200b", "\ufeff"):
+            with self.subTest(char=repr(char)):
+                text = f"fixes{char}#1"
+                result = check_non_closing.check_references(body=text)
+                self.assertFalse(result.is_valid, repr(char))
+
+    def test_invisible_format_character_with_real_space_still_matches(self) -> None:
+        # An ASCII space remains after Cf chars drop, so the wide match
+        # still fires between the keyword and the reference.
+        for char in ("\u00ad", "\u2060", "\u200b", "\ufeff"):
+            with self.subTest(char=repr(char)):
+                text = f"fixes {char}#1"
+                result = check_non_closing.check_references(body=text)
+                self.assertFalse(result.is_valid, repr(char))
+
+
+class TestRenderedTextPass(unittest.TestCase):
+    def test_markup_hidden_adjacency_rejected(self) -> None:
+        for text in (
+            "fixes **#12**",
+            "fixes _#12_",
+            "fixes __#12__",
+            "fixes ~~#12~~",
+            "fixes `#12` for the thing",
+            "fixes<br>#12",
+            "fixes<b>#12</b>",
+            "fixes**: #12**",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+
+    def test_entity_hidden_adjacency_rejected(self) -> None:
+        for text in (
+            "fixes&nbsp;#12",
+            "fixes&#32;#12",
+            "fixes&#x20;#12",
+            "fixes &#35;12",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+
+    def test_plain_permitted_text_still_passes_rendered_pass(self) -> None:
+        for text in (
+            "related to #1",
+            "fixes the bug in the parser",
+            "see [#1](https://example.com/nothing)",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(_check(body=text).is_valid, text)
+
+
+class TestWideReferenceGrammar(unittest.TestCase):
+    def test_pull_request_urls_rejected(self) -> None:
+        for text in (
+            "fixes https://github.com/octo-org/octo-repo/pull/4",
+            "fixes https://github.com/octo-org/octo-repo/pull/4#issuecomment-9",
+            "fixes https://www.github.com/octo-org/octo-repo/issues/1",
+            "fixes https://github.com:443/octo-org/octo-repo/issues/1",
+            "closes#1",
+            "closes:#1",
+            "fixes : #1",
+            "fixes :#1",
+            "FIXES   #1",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+
+    def test_non_matching_prefixes_still_valid(self) -> None:
+        for text in ("prefixes #1", "affixes #2", "closedown #3"):
+            with self.subTest(text=text):
+                self.assertTrue(_check(body=text).is_valid, text)
 
 
 if __name__ == "__main__":

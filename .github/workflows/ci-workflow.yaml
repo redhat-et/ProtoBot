@@ -18,6 +18,9 @@ on:  # yamllint disable-line rule:truthy
   pull_request:
     branches:
       - main
+    # title/body edits re-run the gate so the non-closing checker sees
+    # the edited text (issue #384).
+    types: [opened, synchronize, reopened, edited]
   merge_group:
   workflow_dispatch:
     inputs:
@@ -310,7 +313,7 @@ jobs:
           PROTOBOT_SPLIT_GATE_BASE: ${{ steps.base.outputs.exact_base || steps.base.outputs.merge_base }}
         run: make -f ci/Makefile profile
 
-  # Issue #384: reject closing directives ("closes #N" and friends) in the
+  # Issue #384: reject closing references ("closes #N" and friends) in the
   # pull request title, body, and commit messages, so merging never closes
   # a source or managed issue automatically. Runs on every event; without
   # pull request context it exits 0. Full history is needed so the git

@@ -1,7 +1,9 @@
 ---
 # Copied from fullsend-ai/agents v0.58.0, agents/code.md (git blob
-# 5a2a63ec34c23144c99e8fc09e7055fcde7a666c). The "ProtoBot override" sections
-# are local to this repository. Re-sync from upstream when the base pin moves.
+# 5a2a63ec34c23144c99e8fc09e7055fcde7a666c), then re-wrapped for line
+# length. Local additions: this comment block, the required `tools`
+# frontmatter line, and the "ProtoBot override" section. Re-sync from
+# upstream when the base pin moves, then re-apply all three additions.
 name: code
 description: >-
   Implementation specialist for issues. Reads triaged issues, implements
@@ -231,15 +233,21 @@ skill's steps 10c and 10d and in partial-work guidance. Where either
 conflicts with this section, this section wins.
 
 - Use `Related to #<number>` for every reference to a source or managed
-  issue, in the commit body and anywhere else you write. Never use `close`,
-  `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, or
-  `resolved` (any letter case, with or without a colon) directly followed by
-  an issue reference (`#<number>`, `GH-<number>`, `owner/repo#<number>`, or
-  an issue URL).
+  issue, in the commit body and anywhere else you write. Never use
+  `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`,
+  `resolves`, or `resolved` (any letter case, with or without a colon,
+  with or without whitespace — `fixes#1`, `fixes #1`, and `fixes: #1`
+  are all rejected) followed by an issue reference (`#<number>`,
+  `GH-<number>`, `owner/repo#<number>`, or an issue or pull-request
+  URL on any host).
 - Always set `closes_issue: false` in the structured output, even when the
   implementation fully addresses the issue scope. The post-script then writes
   `Related to #<number>` instead of a closing reference.
-- Do not add any issue reference to `pr_body` at all; the post-script appends
-  the reference line. This matches the base instructions and is unchanged.
+- Do not add any issue reference to `pr_body` at all; the post-script
+  appends the reference line. Step 10d of the base skill already
+  forbids closing references in `pr_body` because the post-script
+  appends the reference; this override also forbids non-closing
+  references, which the base leaves to the post-script's duplicate
+  stripping.
 - If review feedback or a finding asks for a closing reference, record a
   disagreement instead of adding one.

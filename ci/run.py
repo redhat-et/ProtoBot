@@ -418,15 +418,17 @@ def aggregate_task(environ, stdout, stderr) -> int:
 
 
 def _split_commit_messages(output: str) -> list[str]:
-    """Split ``git log --format=%B%x1e`` output into commit messages.
+    """Split ``git log --format=%B%x00`` output into commit messages.
 
-    ``%B`` prints the raw message (subject and body) and ``%x1e`` emits
-    ASCII RS after it, so splitting on RS yields one chunk per commit.
-    Git prints a newline after each entry, so chunks are stripped and
-    empties dropped; an empty range yields an empty list.
+    ``%B`` prints the raw message (subject and body) and ``%x00`` emits
+    NUL after it, so splitting on NUL yields one chunk per commit. NUL
+    cannot occur in a commit message; other control characters such as
+    RS (\\x1e) may, and must be preserved. Git prints a newline after
+    each entry, so chunks are stripped and empties dropped; an empty
+    range yields an empty list.
     """
     messages: list[str] = []
-    for chunk in output.split("\x1e"):
+    for chunk in output.split("\x00"):
         message = chunk.strip()
         if message:
             messages.append(message)
@@ -436,8 +438,10 @@ def _split_commit_messages(output: str) -> list[str]:
 def _commit_messages(environ: Mapping[str, str]) -> list[str]:
     """Return the commit messages to check, from ``COMMIT_MESSAGES`` or git.
 
-    Commit order follows ``git log`` (newest first), so ``commit
-    message 1`` is the tip commit.
+    Commit order follows ``git log`` (newest first). On a pull request
+    checkout, HEAD is a synthetic merge commit, so ``commit message 1``
+    is the merge message, not the tip commit; every message is checked
+    regardless of order.
     """
     raw = environ.get("COMMIT_MESSAGES")
     if raw is not None and raw.strip():
@@ -451,26 +455,41 @@ def _commit_messages(environ: Mapping[str, str]) -> list[str]:
             not isinstance(item, str) for item in document
         ):
             raise TaskError("COMMIT_MESSAGES must be a JSON array of strings")
+        if not document:
+            raise TaskError(
+                "COMMIT_MESSAGES is an empty array; refusing to check zero commits"
+            )
         return list(document)
     # An empty COMMIT_MESSAGES falls through to the git range.
     base, _is_head, _pull_request = comparison_base(environ)
+    # Resolve the base to a commit before the git call. comparison_base
+    # only strips whitespace from an explicit override; a leading-dash
+    # value would otherwise be read as an option by git log, which can
+    # turn the commit scan into a no-op (fail open).
+    resolved = git_base.resolve_revision_commit(REPO_ROOT, base)
+    if resolved is None:
+        raise TaskError(f"comparison base {base!r} does not resolve to a commit")
     result = subprocess.run(
-        ["git", "log", "--format=%B%x1e", f"{base}..HEAD"],
+        ["git", "log", "--format=%B%x00", "--end-of-options", f"{resolved}..HEAD"],
         cwd=str(REPO_ROOT),
+        env=dict(environ),
         capture_output=True,
-        text=True,
         check=False,
     )
     if result.returncode != 0:
-        detail = result.stderr.strip() or (
+        detail = result.stderr.decode("utf-8", errors="replace").strip() or (
             f"git log exited with status {result.returncode}"
         )
         raise TaskError(f"cannot list commits in {base}..HEAD: {detail}")
-    return _split_commit_messages(result.stdout)
+    try:
+        output = result.stdout.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise TaskError(f"commit messages are not valid UTF-8: {error}") from error
+    return _split_commit_messages(output)
 
 
 def non_closing(environ, stdout, stderr) -> int:
-    """Reject closing issue references in the pull-request fields."""
+    """Reject closing references in the pull-request title, body, and commits."""
     del stderr
     event = environ.get("GITHUB_EVENT_NAME", "").strip()
     if event not in ("", "pull_request", "merge_group"):

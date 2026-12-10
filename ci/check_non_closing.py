@@ -25,12 +25,21 @@ format character (Unicode category ``Cf``, such as a zero-width space) is
 dropped. The closing-keyword vocabulary follows the same source: GitHub's
 nine keywords ``close``, ``closes``, ``closed``, ``fix``, ``fixes``,
 ``fixed``, ``resolve``, ``resolves``, and ``resolved``, in any letter
-case, preceded by a word boundary, followed by an optional colon and at
-least one whitespace character, then a reference: ``#12``, ``GH-12``,
-``owner/repo#12``, or a GitHub issue URL (``http`` and ``https``, with
-extra path suffixes such as ``#issuecomment-1`` tolerated; the
-``issues/N`` prefix is what matches). ``closes#1`` (no whitespace) does
-not match. There is no code-span or fenced-block exemption: a closing
+case, preceded by a word boundary, followed by an optional colon with
+optional surrounding whitespace, then a reference: ``#12``, ``GH-12``,
+``owner/repo#12``, or a GitHub issue or pull-request URL (``http`` and
+``https``, any host, with extra path suffixes such as ``#issuecomment-1``
+tolerated). No whitespace between the keyword and the reference is
+required: ``closes#1`` and ``fixes#12`` match.
+
+Each field is matched twice: once on the raw normalized text, and once on
+a rendered approximation (HTML entities unescaped, tags replaced with
+spaces, emphasis and code punctuation removed). The second pass catches
+references hidden behind markup or entities, which the plain pass cannot
+see. This is wider than documented GitHub behavior on purpose; every
+match fails closed.
+
+There is no code-span or fenced-block exemption: a closing
 reference anywhere in the four fields is rejected, fail closed.
 
 Exit codes (used by the ``non-closing`` task in ``ci/run.py``):
@@ -50,6 +59,7 @@ importable without side effects.
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -69,15 +79,16 @@ KEYWORDS = (
 
 _SEGMENT = r"[A-Za-z0-9_.-]+"
 _NUMBER = r"[0-9]+"
+_URL_PATH = r"(?:issues|pull)/[0-9]+"
 _REFERENCE = (
     rf"(?:#{_NUMBER}"
     rf"|GH-{_NUMBER}"
     rf"|{_SEGMENT}/{_SEGMENT}#{_NUMBER}"
-    rf"|https?://github\.com/{_SEGMENT}/{_SEGMENT}/issues/{_NUMBER}"
+    rf"|https?://\S+/{_URL_PATH}"
     r")"
 )
 _CLOSING_PATTERN = re.compile(
-    r"\b(?:" + "|".join(KEYWORDS) + r")\b:?\s+" + _REFERENCE,
+    r"\b(?:" + "|".join(KEYWORDS) + r")\b\s*:?\s*" + _REFERENCE,
     re.IGNORECASE,
 )
 
@@ -99,8 +110,12 @@ _LINE_ENDINGS = (
 class CheckResult:
     """The outcome of a closing-reference check."""
 
-    is_valid: bool
     violations: tuple[str, ...]
+
+    @property
+    def is_valid(self) -> bool:
+        """True when no closing reference was found."""
+        return not self.violations
 
 
 def _normalize_text(text: str) -> str:
@@ -118,18 +133,37 @@ def _normalize_text(text: str) -> str:
     return "".join(out)
 
 
-def iter_violations(text: str, field: str) -> list[str]:
+def _render_text(text: str) -> str:
+    """Return an approximate rendering of *text* for the second pass.
+
+    Unescapes HTML entities, replaces tags with spaces, and drops
+    emphasis and code punctuation. Applied to the normalized text; the
+    result is normalized again so unescaped Unicode spaces are handled
+    by the same wide match.
+    """
+    rendered = re.sub(r"<[^>\n]*>", " ", _normalize_text(text))
+    rendered = html.unescape(rendered)
+    rendered = rendered.translate(str.maketrans("", "", "*_~`"))
+    return _normalize_text(rendered)
+
+
+def find_violations(text: str, field: str) -> list[str]:
     """Return one violation per closing reference in *text*.
 
-    *field* names the field in each violation, for example ``PR title``
-    or ``commit message 1``. The matched text is reported as found in
-    the normalized text.
+    Matches the raw normalized text and the rendered approximation, and
+    returns each distinct violation once. *field* names the field in
+    each violation, for example ``PR title`` or ``commit message 1``.
+    The matched text is reported as found in the normalized text.
     """
-    normalized = _normalize_text(text)
-    return [
-        f"{field} contains closing reference {match.group(0)!r}"
-        for match in _CLOSING_PATTERN.finditer(normalized)
-    ]
+    violations: list[str] = []
+    seen: set[str] = set()
+    for variant in (_normalize_text(text), _render_text(text)):
+        for match in _CLOSING_PATTERN.finditer(variant):
+            violation = f"{field} contains closing reference {match.group(0)!r}"
+            if violation not in seen:
+                seen.add(violation)
+                violations.append(violation)
+    return violations
 
 
 def check_references(
@@ -139,8 +173,8 @@ def check_references(
 ) -> CheckResult:
     """Check the title, body, and commit messages for closing references."""
     violations: list[str] = []
-    violations.extend(iter_violations(title, "PR title"))
-    violations.extend(iter_violations(body, "PR body"))
+    violations.extend(find_violations(title, "PR title"))
+    violations.extend(find_violations(body, "PR body"))
     for index, commit in enumerate(commits, start=1):
-        violations.extend(iter_violations(commit, f"commit message {index}"))
-    return CheckResult(is_valid=not violations, violations=tuple(violations))
+        violations.extend(find_violations(commit, f"commit message {index}"))
+    return CheckResult(violations=tuple(violations))

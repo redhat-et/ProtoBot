@@ -175,6 +175,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^ci/(aggregate|test_aggregate)\.py$
+      - id: test-check-non-closing
+        name: test-check-non-closing
+        entry: python3 ci/test_check_non_closing.py
+        language: system
+        pass_filenames: false
+        files: ^ci/(check_non_closing|test_check_non_closing|run|test_run)\.py$
       # Behavioral parity between the offline Markdown checks and
       # markdownlint-cli2 (issue #884). The hook installs the same
       # markdownlint-cli2 version frozen above, so CI is the

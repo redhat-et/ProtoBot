@@ -700,8 +700,9 @@ report is a view of the Finding Ledger.
     must supply a base that differs from the checked-out commit. A
     self-comparison fails closed.
   - On a tag push, CI runs the comparison-based gate (`pre-commit` and
-    `validator`), along with the build, `evidence`, and `gate-rehearsal`
-    jobs. The `split-gate` job still skips a tag push because a
+    `validator`), along with the build, `evidence`,
+    `gate-rehearsal`, and `non-closing` jobs. The `split-gate` job
+    still skips a tag push because a
     release-to-release diff is a mixed diff by construction, and the
     split gate cannot classify it.
     - A release tag (`v<major>.<minor>.<patch>`) uses the highest
