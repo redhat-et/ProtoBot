@@ -8,6 +8,7 @@
 package steps
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -55,12 +56,13 @@ var coordWorld coordinatorWorld
 // resetCoordinatorWorld starts each scenario with an empty snapshot. The
 // default status issue number (999999) never collides with a scenario's
 // managed issue numbers unless a scenario explicitly overrides it.
-func resetCoordinatorWorld(*godog.Scenario) {
+func resetCoordinatorWorld(ctx context.Context, _ *godog.Scenario) (context.Context, error) {
 	coordWorld = coordinatorWorld{statusIssue: 999999}
+	return ctx, nil
 }
 
 func registerCoordinatorSteps(ctx *godog.ScenarioContext) {
-	ctx.BeforeScenario(resetCoordinatorWorld)
+	ctx.Before(resetCoordinatorWorld)
 
 	ctx.Given(`^managed issue (\d+) requires "([^"]+)" and has no dependencies$`, managedIssueRequires)
 	ctx.Given(`^managed issue (\d+) requires "([^"]+)" and depends on issue (\d+)$`, managedIssueRequiresAndDependsOn)
@@ -317,7 +319,7 @@ func theAdmissionPlanIsComputed() error {
 	if err != nil {
 		return fmt.Errorf("creating snapshot dir: %w", err)
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 
 	if err := writeSnapshot(dir); err != nil {
 		return err
@@ -358,7 +360,7 @@ func settlementIsCheckedForIssue(number int) error {
 	if err != nil {
 		return fmt.Errorf("creating settlement fixture dir: %w", err)
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 
 	pulls := []map[string]any{}
 	runs := []map[string]any{}
