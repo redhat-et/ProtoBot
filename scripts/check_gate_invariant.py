@@ -97,6 +97,13 @@ Rules (ADR-0005):
   Candidate checks inspect top-level ``scripts/*.py`` files. A hook
   with no hook-level ``files:`` key, or with ``always_run: true``, is
   exempt: neither names a specific script at the hook level.
+* Every top-level ``scripts/test_*.py`` file runs from a hook entry in
+  ``.pre-commit-config.yaml`` or ``.github/pre-commit-ci.yaml``, or is
+  named in ``ALLOWED_UNREGISTERED_TEST_SCRIPTS`` (issue #958). A
+  checker's own companion test is already covered by the companion-hook
+  rule above; this rule catches a standalone test suite with no checker
+  to pair against, which can otherwise be committed without ever being
+  wired to a hook in either configuration.
 
 PyYAML is used because this script runs only in CI, where the rehearsal
 environment installs it; the script is not itself a gate hook.
@@ -118,6 +125,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_NAME = ".pre-commit-config.yaml"
+CI_CONFIG_RELATIVE = ".github/pre-commit-ci.yaml"
 ALLOWED_LANGUAGES = ("python", "pygrep", "system")
 ENTRY_EXAMPLE = 'for example "python3 scripts/check_foo.py --flag"'
 MAX_SUBJECT_CHARS = 80
@@ -204,6 +212,15 @@ ALLOWED_DEFERRED_IMPORTS: dict[str, set[str]] = {
     "scripts/check_gate_invariant.py": {"yaml"},
     "scripts/test_check_agents_governance.py": {"yaml"},
 }
+# Issue #958: a standalone scripts/test_*.py suite has no scripts/check_NAME.py
+# checker to pair with, so _check_companions never requires a hook for it, and
+# it can be committed without ever being wired into either pre-commit
+# configuration (scripts/test_coordinator_admission.py went unhooked for
+# multiple releases this way). Every top-level scripts/test_*.py file must
+# either run from a hook entry in .pre-commit-config.yaml or
+# .github/pre-commit-ci.yaml, or be named here with a comment stating what
+# already exercises it. Keep this allowlist small and documented.
+ALLOWED_UNREGISTERED_TEST_SCRIPTS: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -1165,6 +1182,160 @@ def _hook_entry_script(hook: object) -> str | None:
     return _parse_entry_script(entry, ENTRY_INTERPRETERS)
 
 
+def _registration_entry_script(
+    entry: str,
+    interpreters: tuple[str, ...] = ENTRY_INTERPRETERS,
+) -> str | None:
+    """Return the ``scripts/`` path *entry* runs, tolerating interpreter flags.
+
+    Unlike ``_parse_entry_script``, a flag token (such as ``-B`` in
+    ``python -B scripts/test_check_harness_integrity.py``) between the
+    interpreter and the script does not disqualify the entry: a
+    ``language: python`` hook may pass interpreter flags, while the
+    structural ``language: system`` rule (``_check_system_hook``) still
+    requires ``_parse_entry_script``'s stricter "plain arguments only"
+    form.
+    """
+    try:
+        tokens = shlex.split(entry)
+    except ValueError:
+        return None
+    if not tokens or tokens[0] not in interpreters:
+        return None
+    if _contains_shell_metacharacters(tokens):
+        return None
+    for token in tokens[1:]:
+        if token.startswith("-"):
+            continue
+        script = Path(token).as_posix()
+        if script.startswith(f"{SCRIPTS_DIRECTORY}/") and script.endswith(".py"):
+            return script
+        return None
+    return None
+
+
+def _discover_test_scripts(repo_root: Path) -> list[str]:
+    """Return every top-level ``scripts/test_*.py`` file's repo-relative path.
+
+    Only the top-level ``scripts/`` directory is scanned: an existing
+    ``scripts/test_*.py`` file always sits there, and a nested one (such
+    as a tool subpackage's own ``test_*.py`` fixture) belongs to that
+    subpackage, not the top-level gate suite this invariant protects.
+    """
+    scripts_dir = repo_root / SCRIPTS_DIRECTORY
+    if not scripts_dir.is_dir():
+        return []
+    return sorted(
+        f"{SCRIPTS_DIRECTORY}/{path.name}"
+        for path in scripts_dir.glob("test_*.py")
+        if path.is_file()
+    )
+
+
+def _config_hook_entries(data: object) -> list[object]:
+    """Return every hook mapping across *data*'s ``repos`` entries.
+
+    Unlike ``_check_repo_entry``, a non-``local`` ``repo:`` entry still
+    contributes its hooks here: test-script registration counts a hook
+    wherever its entry runs, including a third-party repo's hooks in
+    ``.github/pre-commit-ci.yaml`` alongside that file's own
+    ``repo: local`` entry.
+    """
+    hooks: list[object] = []
+    if not isinstance(data, dict):
+        return hooks
+    repos = data.get("repos")
+    if not isinstance(repos, list):
+        return hooks
+    for entry in repos:
+        if not isinstance(entry, dict):
+            continue
+        entry_hooks = entry.get("hooks")
+        if isinstance(entry_hooks, list):
+            hooks.extend(entry_hooks)
+    return hooks
+
+
+def _registered_test_scripts(data: object) -> set[str]:
+    """Return every ``scripts/`` path a hook entry in *data* runs."""
+    scripts: set[str] = set()
+    for hook in _config_hook_entries(data):
+        if not isinstance(hook, dict):
+            continue
+        entry = hook.get("entry")
+        if not isinstance(entry, str):
+            continue
+        script = _registration_entry_script(entry)
+        if script is not None:
+            scripts.add(script)
+    return scripts
+
+
+def _test_script_registry(
+    data: dict[str, object],
+    config_path: Path,
+    repo_root: Path,
+) -> set[str]:
+    """Return every ``scripts/`` path registered across both gate configs.
+
+    ADR-0005 splits the hook set across ``.pre-commit-config.yaml`` and
+    ``.github/pre-commit-ci.yaml``; a suite hooked only in the other file
+    from *config_path* must not be flagged as unregistered. *data* is
+    *config_path*'s own already-parsed content, so it is reused instead
+    of reread. A missing sibling file (merge skew, or an isolated test
+    fixture with no CI configuration) contributes no extra scripts.
+    """
+    registered = _registered_test_scripts(data)
+    try:
+        resolved_config = config_path.resolve()
+    except OSError:
+        resolved_config = config_path
+    for name in (DEFAULT_CONFIG_NAME, CI_CONFIG_RELATIVE):
+        candidate = repo_root / name
+        if not candidate.exists():
+            continue
+        try:
+            if candidate.resolve() == resolved_config:
+                continue
+        except OSError:
+            continue
+        sibling_data, error = _load_config(candidate)
+        if error is None and sibling_data is not None:
+            registered |= _registered_test_scripts(sibling_data)
+    return registered
+
+
+def _check_test_script_registration(
+    registered: set[str],
+    repo_root: Path,
+    display: str,
+) -> list[str]:
+    """Require every top-level ``scripts/test_*.py`` file to run from a hook.
+
+    ADR-0005's companion rule (``_check_companions``) only pairs a
+    ``scripts/check_NAME.py`` checker with its own test
+    (``scripts/test_check_NAME.py``); a standalone ``scripts/test_*.py``
+    suite with no checker to pair against can be committed without ever
+    being wired to a hook in either configuration, so it silently stops
+    running in CI and pre-commit (issue #958). *registered* is every
+    ``scripts/`` path a hook in either configuration executes
+    (``_test_script_registry``), so a suite hooked only in
+    ``.github/pre-commit-ci.yaml`` still counts.
+    """
+    diagnostics: list[str] = []
+    for script in _discover_test_scripts(repo_root):
+        if script in registered or script in ALLOWED_UNREGISTERED_TEST_SCRIPTS:
+            continue
+        message = (
+            "has no gate hook in .pre-commit-config.yaml or "
+            ".github/pre-commit-ci.yaml; add a hook that runs it, or add it "
+            "to ALLOWED_UNREGISTERED_TEST_SCRIPTS with a comment naming what "
+            "already exercises it"
+        )
+        diagnostics.append(_violation(display, script, message))
+    return diagnostics
+
+
 def _name_bindings(tree: ast.Module) -> dict[str, list[ast.expr]]:
     """Return every value bound to each plain name in the script.
 
@@ -1889,6 +2060,10 @@ def check_config(config_path: Path, repo_root: Path = REPO_ROOT) -> GateReport:
                 checkers.append((subject, script))
     diagnostics.extend(
         _check_companions(checkers, entry_scripts, entry_script_ids, display)
+    )
+    test_script_registry = _test_script_registry(data, config_path, repo_root)
+    diagnostics.extend(
+        _check_test_script_registration(test_script_registry, repo_root, display)
     )
     if hooks_checked == 0:
         diagnostics.append(
