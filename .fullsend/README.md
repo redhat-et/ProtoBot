@@ -191,8 +191,9 @@ body names the base branch (when the ref matches `[A-Za-z0-9._/-]+`) and base
 commit, and sends the reader to `rebase-pr`. The body omits conflicting file
 names because the router runs no git probe. Repeat runs with the same
 `(head SHA, base SHA)` pair post no second comment. The router labels and
-comments. It does not start a fix run. A fix run starts from the fullsend
-shim's pull request or comment triggers.
+comments. When the two dispatch App secrets are present, it also requests a
+fix run through conflict dispatch (see "Conflict dispatch" below). A fix run
+otherwise starts from the fullsend shim's pull request or comment triggers.
 
 When a pull request becomes `MERGEABLE` and holds no merge commit, the router
 removes `merge-conflict` and keeps `needs-human`. On a `pull_request`
@@ -207,9 +208,9 @@ The workflow skips fork pull requests for `pull_request` events when
 `head.repo.id` differs from `github.repository_id`, and uses `pull_request`
 instead of `pull_request_target`. During the scan, the router also skips any
 pull request whose head repository is not this repository. Job permissions are
-`contents: read`, `pull-requests: write`, and `issues: write` with
-`GITHUB_TOKEN`. The workflow does not trigger on comments or labels, so its
-writes cannot start a loop.
+`actions: read`, `contents: read`, `pull-requests: write`, and `issues: write`
+with `GITHUB_TOKEN`. The workflow does not trigger on comments or labels, so
+its writes cannot start a loop.
 
 ### Conflict recovery instructions
 
@@ -223,6 +224,99 @@ Keep `/fs-fix rebase` for a stale but mergeable branch. If a fix run is
 already in flight on a conflicting pull request, the branch-sync handoff lets
 the agent reconcile a non-governed conflict. A governed-path conflict still
 stops the run.
+
+## Conflict dispatch
+
+The router can also start a fix run by itself. Issue #880 adds this
+chain: the router labels an actionable `agent/*` pull request, then requests
+a fix run through a `workflow_dispatch` on `conflict-dispatch.yaml`. The
+request is a `gh api` call to
+`repos/{repo}/actions/workflows/conflict-dispatch.yaml/dispatches` with
+`ref: refs/heads/main` and `pr_number` as the input. The call goes out with a
+scoped GitHub App token. `GITHUB_TOKEN` is never used for the dispatch.
+
+The App token comes from `actions/create-github-app-token`, pinned in
+`.github/workflows/conflict-router.yaml` to the same action and SHA as the
+Renovate workflow. The mint step requests `actions: write`, `issues: write`,
+`pull-requests: write`, and `contents: read`. The App must grant all four, or
+the mint fails. The `CONFLICT_DISPATCH_APP_CLIENT_ID` and
+`CONFLICT_DISPATCH_APP_PRIVATE_KEY` secrets hold the App credentials. An
+administrator must create the App and place the two secrets in the repository
+before dispatch works. Until the two secrets are present, the router skips
+the dispatch with a notice. Labels and comments are still applied, identical
+to the behavior before #880. Secrets that are present but invalid fail the
+token mint. The router run then fails before it labels or comments. The
+workflow mints the token for one run and passes it as `DISPATCH_TOKEN` to the
+router step. The script redacts the value like `GH_TOKEN`.
+
+The router does not dispatch twice for the same pair. After a successful
+dispatch call, it posts one comment with the hidden marker
+`<!-- protobot:conflict-dispatch:<head-sha>:<base-sha> -->`. A later run that
+sees that marker (authored by `github-actions[bot]`) posts no second request.
+The marker comment is a request record, not a guarantee that a run started;
+see the failure behavior below. Two guards also stop a dispatch: the handoff
+cap and an active-run check.
+The handoff cap counts comments that start with `<!-- protobot:fix-handoff -->`
+authored by a Bot account on the pull request. The cap is three by default,
+and `FIX_HANDOFF_CAP` overrides it. In the router, the value must be a plain
+positive integer, and an invalid value fails a run that attempts a
+dispatch. `FIX_HANDOFF_CAP` does not reach the branch-sync gate on this
+path, so the gate keeps its fixed default cap of three handoffs. The
+branch-sync gate's own count applies no author filter. The active-run
+check lists queued and
+in-progress `conflict-dispatch.yaml` and `fullsend.yaml` runs on the head
+branch. The probe sees `pull_request`-triggered `fullsend.yaml` runs;
+comment-triggered `/fs-fix` runs also carry `head_branch: main` and are not
+visible to it. A router-dispatched `conflict-dispatch.yaml` run carries
+`head_branch: main`, so the probe does not see it either. Same-pull-request
+serialization has two layers. The `conflict-dispatch.yaml` caller's own
+concurrency group for one pull request queues a new run behind the running
+one (`cancel-in-progress: false`). The reusable workflow's per-(agent,
+status_number) harness-run group is last-wins and is not configurable here.
+The router's marker comment is what stops a repeat dispatch for the same
+pair; same-pair serialization
+relies on the queueing group plus the marker. The router requests a dispatch
+only when both guards pass, and only for a pull request whose `mergeable` is
+`CONFLICTING`; a merge-commit-only actionable pull request gets labels and
+the router comment but no dispatch.
+
+`conflict-dispatch.yaml` runs only on `workflow_dispatch` from `main`, with
+only a `pr_number` input. It has no checkout and no App token in any native
+job. Fullsend mints inside the reusable-dispatch call, mirroring the
+coordinator caller. Its `prepare` job skips the dispatch on any failed
+check. The pull request is not open, the head branch is not `agent/*`, the
+pull request comes from a fork, `mergeable` is not `CONFLICTING`, the
+`merge-conflict` label is missing, the handoff cap is reached, `FIX_HANDOFF_CAP`
+is not a plain positive integer (a skip here, not an error), or an active fix
+run exists. In all these cases the job prints a notice and dispatches nothing.
+A malformed `pr_number` fails the run.
+
+The dispatch starts the `conflict-fix` agent
+(`.fullsend/harness/conflict-fix.yaml`, `agent: agents/conflict-fix.md`).
+The harness composes the pinned upstream
+`fix.yaml` base and replaces `pre_script` with `scripts/pre-conflict-fix.sh`.
+That script builds a fresh clone of the pull request head branch with full
+history, moves it into place at `${GITHUB_WORKSPACE}/target-repo`, and hands
+off to `pre-fix-branch-sync.sh`. The branch-sync gate still applies: a
+conflict in a governed path stops the run before the agent starts, and
+nothing is pushed. The agent rebases onto the base branch and resolves the
+conflict outside governed paths. The upstream `post-fix.sh` then pushes the
+branch. The agent's rebase rewrote history, so the plain push is rejected
+and the retry pushes with `--force-with-lease`.
+
+Failure behavior: if the App secrets are absent, the dispatch is skipped with
+a notice (labels and comments are still applied). If the run-list lookup
+fails, the dispatch is skipped with a warning and no fix run is requested;
+labels and comments are still applied. If the dispatch API call
+fails, the router run fails and no marker comment is posted, so a later scan
+can retry. If the dispatched workflow's `prepare` job skips (transient or
+deterministic), the pair still carries the marker and no harness run
+starts. If the dispatch API call succeeded but the marker comment post
+failed, the router run fails; a later scan may dispatch the same pair
+again. The router posts no second dispatch request for a pair whose marker
+comment exists. If the harness run fails, the failure is visible as a failed
+`conflict-dispatch` workflow run. Re-dispatch a pair manually with
+`gh workflow run conflict-dispatch.yaml -f pr_number=N` when needed.
 
 ## Human fix-iteration cap override (#548)
 
@@ -274,10 +368,12 @@ absence of a bot-cap override in `env.runner`.
 ## Inherited script pins
 
 Every local harness overlay except `harness/fix.yaml`,
-`harness/triage.yaml`, and `harness/code.yaml` sets no `pre_script` or
-`post_script`, so the pinned base harness values apply. `harness/fix.yaml`
-replaces the base `pre_script` with `scripts/pre-fix-branch-sync.sh`, whose
-wrapper runs the pinned upstream script. `harness/triage.yaml` and
+`harness/triage.yaml`, `harness/code.yaml`, and `harness/conflict-fix.yaml`
+sets no `pre_script` or `post_script`, so the pinned base harness values
+apply. `harness/fix.yaml` and `harness/conflict-fix.yaml` replace the base
+`pre_script` with `scripts/pre-fix-branch-sync.sh` and
+`scripts/pre-conflict-fix.sh`. The latter hands off to the former; that
+branch-sync wrapper runs the pinned upstream script. `harness/triage.yaml` and
 `harness/code.yaml` replace it with `scripts/pre-coordinator-guard.sh`; the
 guard runs the pinned upstream script itself (see "Status issue guard"). A
 local `pre_script` replaces the base value instead of chaining, so a new
@@ -317,16 +413,17 @@ Every `.fullsend/agents/*.md` file must be named by at least one harness
 file's top-level `agent:` field under `.fullsend/harness/` (issue #814).
 `scripts/check_harness_integrity.py` rejects an unreferenced agent
 definition outright, since it serves no operational purpose. Today
-`.fullsend/agents/` holds three files: `protobot-coordinator.md`, named by
-`harness/protobot-coordinator.yaml`, and `code.md` and `fix.md`, named by
-`harness/code.yaml` and `harness/fix.yaml`. Both copies reproduce the
-upstream v0.58.0 agent definitions and add a "ProtoBot override" section
-covering non-closing issue references (issue #384). Both also add the
-`tools` frontmatter declaration that
-`scripts/check_harness_integrity.py` requires and that upstream omits.
-Re-sync them from upstream when the base pin moves, then re-apply the
-provenance comment, the `tools` line, and the override section, and let
-the formatter re-wrap.
+`.fullsend/agents/` holds four files: `protobot-coordinator.md`,
+`code.md` and `fix.md`, and `conflict-fix.md`, named by
+`harness/protobot-coordinator.yaml`, `harness/code.yaml`,
+`harness/fix.yaml`, and `harness/conflict-fix.yaml`. The `code.md` and
+`fix.md` copies reproduce the upstream v0.58.0 agent definitions and add
+a "ProtoBot override" section covering non-closing issue references
+(issue #384). All four files add the `tools` frontmatter declaration
+that `scripts/check_harness_integrity.py` requires and that upstream
+omits. Re-sync `code.md` and `fix.md` from upstream when the base pin
+moves, then re-apply the provenance comment, the `tools` line, and the
+override section, and let the formatter re-wrap.
 
 A harness that declares a local `agent:` must also declare a local
 `privilege_levels` block, and that block must declare a recognized
@@ -340,12 +437,13 @@ YAML falsy or null literal (`false`, `null`, `~`, `none`, `no`, `off`),
 is rejected because the runtime cannot be determined. An unrecognized value
 (such as `disabled`, `invalid`, or a typo like `raed`) is likewise
 rejected with an explicit diagnostic (`expected 'read' or 'write'`).
-The other three harness files set `base:` and no local `agent:`, so this
-requirement applies to `harness/protobot-coordinator.yaml` (`runtime:
-read`) and to `harness/code.yaml` and `harness/fix.yaml` (`runtime:
-write`). When the same agent is named by more
-than one harness, its tools are restricted if any naming harness resolves
-`privilege_levels.runtime: read`.
+The other three harness files set `base:` and no local `agent:`
+(`retro.yaml`, `review.yaml`, and `triage.yaml`), so this requirement
+applies to every harness that declares a local agent:
+`harness/protobot-coordinator.yaml` and `harness/conflict-fix.yaml`, and
+also `harness/code.yaml` and `harness/fix.yaml` (`runtime: write`). When the
+same agent is named by more than one harness, its tools are restricted if
+any naming harness resolves `privilege_levels.runtime: read`.
 
 ## Coordinator preflight
 

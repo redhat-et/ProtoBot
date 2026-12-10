@@ -18,6 +18,15 @@
 # never post the same comment. A closed cleanup gets its own group and is
 # never cancelled. A fork pull request event gets its own per-pull-request
 # group and never joins a scan.
+#
+# After an actionable pull request has been labeled, the router also
+# requests a fix run through `conflict-dispatch.yaml` using a scoped GitHub
+# App token (`secrets.CONFLICT_DISPATCH_APP_CLIENT_ID` /
+# `CONFLICT_DISPATCH_APP_PRIVATE_KEY`, minimum `actions: write`,
+# `issues: write`, `pull-requests: write`, `contents: read`). If the secrets
+# are absent the dispatch is skipped with a notice and only labels and
+# comments are applied, identical to the pre-#880 behavior. `GITHUB_TOKEN`
+# is never used for the dispatch.
 name: conflict-router
 
 on:  # yamllint disable-line rule:truthy
@@ -55,6 +64,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      # The `gh run list` probes in scripts/conflict_router.py need the
+      # Actions read permission (`GET /repos/.../actions/runs`); an
+      # unstated scope is `none`.
+      actions: read
       contents: read
       issues: write
       pull-requests: write
@@ -73,15 +86,46 @@ jobs:
             || github.sha }}
           persist-credentials: false
 
+      - name: Check dispatch App secrets
+        id: check-app
+        # Secret values pass through the environment, never through the
+        # script text.
+        env:
+          CONFLICT_DISPATCH_APP_CLIENT_ID: ${{ secrets.CONFLICT_DISPATCH_APP_CLIENT_ID }}
+          CONFLICT_DISPATCH_APP_PRIVATE_KEY: ${{ secrets.CONFLICT_DISPATCH_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "${CONFLICT_DISPATCH_APP_CLIENT_ID}" ] && [ -n "${CONFLICT_DISPATCH_APP_PRIVATE_KEY}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::CONFLICT_DISPATCH_APP_CLIENT_ID or CONFLICT_DISPATCH_APP_PRIVATE_KEY is absent or empty; the dispatch is skipped"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint the dispatch App token
+        id: dispatch-token
+        if: steps.check-app.outputs.present == 'true'
+        # https://github.com/actions/create-github-app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ secrets.CONFLICT_DISPATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CONFLICT_DISPATCH_APP_PRIVATE_KEY }}
+          permission-actions: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-contents: read
+
       - name: Run the conflict router
         # Event data passes through the environment. It is never interpolated
-        # into the shell command.
+        # into the shell command. DISPATCH_TOKEN is empty when the mint step
+        # was skipped; the script treats empty as dispatch-disabled.
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
           EVENT_PR: ${{ github.event.pull_request.number }}
+          DISPATCH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
+          FIX_HANDOFF_CAP: ${{ vars.FIX_HANDOFF_CAP }}
         run: |
           if [ -f scripts/conflict_router.py ]; then
             python3 scripts/conflict_router.py
