@@ -45,8 +45,10 @@
 # per-(agent, status_number) harness-run group is last-wins and is not
 # configurable here. A repeat dispatch for the same (head SHA, base SHA)
 # pair is prevented by the router's marker comment before this workflow
-# is reached. The active-run probes match `conflict-dispatch` runs by
-# run name (the `run-name:` below): a `workflow_dispatch` run carries
+# is reached. The active-run probes list the queued and in-progress
+# `conflict-dispatch` runs (up to 20 each) matched by run name (the
+# `run-name:` below), minus the current run, which is excluded by
+# `databaseId`: a `workflow_dispatch` run carries
 # `head_branch: main`, so `--branch` cannot match it. Only
 # `pull_request`-triggered `fullsend.yaml` runs are matched by branch.
 name: conflict-dispatch
@@ -111,8 +113,19 @@ jobs:
             echo "matrix=" >> "${GITHUB_OUTPUT}"
             exit 0
           }
-          pr_json="$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json state,headRefName,headRefOid,headRepository,headRepositoryOwner,baseRefName,mergeable,labels,url,isCrossRepository)" \
-            || skip "gh pr view failed for #${PR_NUMBER}"
+          # Retry the forge lookup before failing: a transient API error
+          # is not a skip decision. Only a persistent failure is an error.
+          pr_json=""
+          attempt=0
+          while [ "${attempt}" -lt 3 ]; do
+            attempt=$((attempt + 1))
+            pr_json="$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json state,headRefName,headRefOid,headRepository,headRepositoryOwner,baseRefName,mergeable,labels,url,isCrossRepository)" && break
+            sleep 1
+          done
+          if [ -z "${pr_json}" ]; then
+            echo "::error::gh pr view failed for #${PR_NUMBER} after 3 attempts"
+            exit 1
+          fi
           state="$(jq -r '.state' <<<"${pr_json}")"
           [ "${state}" = "OPEN" ] || skip "pull request #${PR_NUMBER} is ${state}, not OPEN"
           head_ref="$(jq -r '.headRefName' <<<"${pr_json}")"
@@ -147,14 +160,20 @@ jobs:
             skip "handoff cap of ${cap} is reached for #${PR_NUMBER}"
           fi
           # A workflow_dispatch run carries head_branch: main, so the
-          # conflict-dispatch probe matches on the run name instead of
-          # the branch; the fullsend.yaml probe keeps the branch filter.
-          runs="$(gh run list --repo "${REPO}" --workflow conflict-dispatch.yaml --limit 20 \
-            --json displayTitle,status)" \
-            || skip "cannot list conflict-dispatch.yaml runs"
-          active="$(jq --arg want "conflict-dispatch #${PR_NUMBER}" \
-            '[.[] | select(.displayTitle == $want and (.status == "queued" or .status == "in_progress"))] | length' \
-            <<<"${runs}")" || skip "cannot parse conflict-dispatch.yaml run list"
+          # conflict-dispatch probe lists the queued and in-progress runs
+          # (up to 20 each) matched by run name, minus the current run,
+          # which is excluded by databaseId; the fullsend.yaml probe keeps
+          # the branch filter.
+          active=0
+          for status in queued in_progress; do
+            runs="$(gh run list --repo "${REPO}" --workflow conflict-dispatch.yaml --status "${status}" --limit 20 \
+              --json databaseId,displayTitle,status)" \
+              || skip "cannot list conflict-dispatch.yaml runs"
+            count="$(jq --arg want "conflict-dispatch #${PR_NUMBER}" --arg self "${GITHUB_RUN_ID}" \
+              '[.[] | select(.displayTitle == $want and (.status == "queued" or .status == "in_progress") and .databaseId != ($self | tonumber))] | length' \
+              <<<"${runs}")" || skip "cannot parse conflict-dispatch.yaml run list"
+            active=$((active + count))
+          done
           if [ "${active}" != "0" ]; then
             skip "an active conflict-dispatch.yaml run exists for #${PR_NUMBER}"
           fi

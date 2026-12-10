@@ -214,9 +214,13 @@ class DispatchWorkflowTest(unittest.TestCase):
         probe = next(
             ln for ln in text.splitlines() if "--workflow conflict-dispatch.yaml" in ln
         )
+        self.assertIn("--status", probe)
         self.assertNotIn("--branch", probe)
-        self.assertIn("--limit 20", probe)
-        self.assertIn("--json displayTitle,status", text)
+        self.assertIn('--status "${status}"', text)
+        self.assertIn("for status in queued in_progress", text)
+        self.assertIn("databaseId,displayTitle,status", text)
+        # The self-exclusion keeps the current run from counting.
+        self.assertIn("databaseId != ($self | tonumber)", text)
 
     def test_fullsend_probe_keeps_branch_filter(self) -> None:
         text = DISPATCH.read_text(encoding="utf-8")
@@ -416,6 +420,7 @@ class PrepareStepTest(unittest.TestCase):
         (bin_dir / "wc").symlink_to(host_tool.require_host_binary("wc"))
         (bin_dir / "cat").symlink_to(host_tool.require_host_binary("cat"))
         (bin_dir / "tr").symlink_to(host_tool.require_host_binary("tr"))
+        (bin_dir / "sleep").symlink_to(host_tool.require_host_binary("sleep"))
         self.path = str(bin_dir)
         self.output = tmp / "github_output"
         self.output.touch()
@@ -432,6 +437,9 @@ class PrepareStepTest(unittest.TestCase):
             "FAKE_GH_DIR": str(self.fixtures),
             "FAKE_GH_LOG": str(Path(self._tmp.name) / "gh.log"),
             "GITHUB_OUTPUT": str(self.output),
+            # Production always sets GITHUB_RUN_ID; the self-exclusion
+            # test pins it to 987654321.
+            "GITHUB_RUN_ID": "987654321",
         }
         env.update(extra)
         return env
@@ -503,10 +511,16 @@ class PrepareStepTest(unittest.TestCase):
         dispatch_lines = [
             ln for ln in log.splitlines() if "conflict-dispatch.yaml" in ln
         ]
-        self.assertEqual(len(dispatch_lines), 1)
-        self.assertIn("--limit 20", dispatch_lines[0])
-        self.assertIn("displayTitle,status", dispatch_lines[0])
-        self.assertNotIn("--branch", dispatch_lines[0])
+        self.assertEqual(len(dispatch_lines), 2)
+        statuses = []
+        for line in dispatch_lines:
+            self.assertIn("--status", line)
+            self.assertIn("--limit 20", line)
+            self.assertIn("databaseId,displayTitle,status", line)
+            self.assertNotIn("--branch", line)
+            marker = "--status "
+            statuses.append(line.split(marker, 1)[1].split()[0])
+        self.assertEqual(statuses, ["queued", "in_progress"])
 
     def _assert_skipped(self, result: subprocess.CompletedProcess[str]) -> None:
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -562,24 +576,42 @@ class PrepareStepTest(unittest.TestCase):
     def test_active_dispatch_run_is_skipped(self) -> None:
         self._happy()
         self._write_json(
-            "runs_conflict-dispatch.yaml.json",
-            [{"displayTitle": "conflict-dispatch #42", "status": "in_progress"}],
+            "runs_conflict-dispatch.yaml_in_progress.json",
+            [
+                {
+                    "databaseId": 555555,
+                    "displayTitle": "conflict-dispatch #42",
+                    "status": "in_progress",
+                }
+            ],
         )
         self._assert_skipped(self._run_step(self.matrix_script))
 
     def test_queued_dispatch_run_is_skipped(self) -> None:
         self._happy()
         self._write_json(
-            "runs_conflict-dispatch.yaml.json",
-            [{"displayTitle": "conflict-dispatch #42", "status": "queued"}],
+            "runs_conflict-dispatch.yaml_queued.json",
+            [
+                {
+                    "databaseId": 555555,
+                    "displayTitle": "conflict-dispatch #42",
+                    "status": "queued",
+                }
+            ],
         )
         self._assert_skipped(self._run_step(self.matrix_script))
 
     def test_dispatch_run_for_a_different_pr_does_not_skip(self) -> None:
         self._happy()
         self._write_json(
-            "runs_conflict-dispatch.yaml.json",
-            [{"displayTitle": "conflict-dispatch #99", "status": "in_progress"}],
+            "runs_conflict-dispatch.yaml_in_progress.json",
+            [
+                {
+                    "databaseId": 555555,
+                    "displayTitle": "conflict-dispatch #99",
+                    "status": "in_progress",
+                }
+            ],
         )
 
         result = self._run_step(self.matrix_script)
@@ -588,11 +620,40 @@ class PrepareStepTest(unittest.TestCase):
         self.assertIn("matrix=", self._matrix_output())
         self.assertNotIn("::notice::", result.stdout)
 
+    def test_self_run_is_not_counted(self) -> None:
+        """The current run carries the probe title; prepare must not skip itself."""
+        self._happy()
+        for status in ("queued", "in_progress"):
+            self._write_json(
+                f"runs_conflict-dispatch.yaml_{status}.json",
+                [
+                    {
+                        "databaseId": 987654321,  # GITHUB_RUN_ID from _env
+                        "displayTitle": "conflict-dispatch #42",
+                        "status": status,
+                    }
+                ],
+            )
+
+        result = self._run_step(self.matrix_script)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("matrix=", self._matrix_output())
+        self.assertNotIn("::notice::", result.stdout)
+
     def test_finished_dispatch_run_does_not_skip(self) -> None:
+        # The fake does not filter by --status; the workflow-side jq status
+        # check is what keeps a completed run from counting as active.
         self._happy()
         self._write_json(
-            "runs_conflict-dispatch.yaml.json",
-            [{"displayTitle": "conflict-dispatch #42", "status": "completed"}],
+            "runs_conflict-dispatch.yaml_in_progress.json",
+            [
+                {
+                    "databaseId": 555555,
+                    "displayTitle": "conflict-dispatch #42",
+                    "status": "completed",
+                }
+            ],
         )
 
         result = self._run_step(self.matrix_script)
@@ -614,9 +675,19 @@ class PrepareStepTest(unittest.TestCase):
         self._happy()
         self._assert_skipped(self._run_step(self.matrix_script, FIX_HANDOFF_CAP="1001"))
 
-    def test_view_failure_is_skipped(self) -> None:
+    def test_view_failure_exits_one(self) -> None:
         self._happy()
-        self._assert_skipped(self._run_step(self.matrix_script, FAKE_GH_FAIL_VIEW="1"))
+
+        result = self._run_step(self.matrix_script, FAKE_GH_FAIL_VIEW="1")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("::error::", result.stdout)
+        self.assertNotIn("::notice::", result.stdout)
+        log = (Path(self._tmp.name) / "gh.log").read_text(encoding="utf-8")
+        self.assertEqual(
+            len([ln for ln in log.splitlines() if "pr view" in ln]),
+            3,
+        )
 
     def test_run_list_failure_is_skipped(self) -> None:
         self._happy()

@@ -853,7 +853,7 @@ class BranchSyncTests(unittest.TestCase):
     def test_invalid_handoff_cap_fails_closed(self) -> None:
         """An invalid FIX_HANDOFF_CAP fails the handoff and records nothing."""
         self._make_conflict("feature.txt")
-        for value in ("abc", "0", "07", "1001"):
+        for value in ("abc", "0", "07", "1001", "18446744073709551617"):
             with self.subTest(value=value):
                 self.marker.unlink(missing_ok=True)
                 result = self._run(FIX_HANDOFF_CAP=value)

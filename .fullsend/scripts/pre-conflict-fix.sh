@@ -136,10 +136,25 @@ if [ "${final_head}" != "${head_sha}" ]; then
   exit 1
 fi
 
-# The harness-run checkout at ${GITHUB_WORKSPACE}/target-repo is disposable on
-# this runner; replace it with the fresh clone.
-rm -rf -- "${target_repo}"
-mv -- "${work_clone}" "${target_repo}"
+# The harness-run checkout at ${GITHUB_WORKSPACE}/target-repo is disposable
+# on this runner; replace it with the fresh clone. Stage the swap through a
+# backup so that a failed move leaves the workspace intact: the EXIT trap
+# removes the fresh clone, and the original checkout is restored.
+backup="${GITHUB_WORKSPACE}/target-repo.conflict-fix-backup"
+rm -rf -- "${backup}"
+if ! mv -- "${target_repo}" "${backup}"; then
+  log_error "Cannot move ${target_repo} aside to ${backup}; nothing was moved."
+  exit 1
+fi
+if ! mv -- "${work_clone}" "${target_repo}"; then
+  log_error "Cannot move the fresh clone into place at ${target_repo}; restoring the backup."
+  if ! mv -- "${backup}" "${target_repo}"; then
+    log_error "Cannot restore the backup ${backup} to ${target_repo}"
+    exit 1
+  fi
+  exit 1
+fi
+rm -rf -- "${backup}"
 moved=1
 
 # --- 4. Hand off to the branch-sync pre-script -----------------------------

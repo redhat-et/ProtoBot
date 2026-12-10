@@ -115,6 +115,7 @@ class PreConflictFixTests(unittest.TestCase):
         self.placeholder = self.workspace / "target-repo"
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
+        self.bin_dir = bin_dir
         for tool in HOST_TOOLS:
             (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
         (bin_dir / "git").write_text(FAKE_GIT)
@@ -279,6 +280,33 @@ class PreConflictFixTests(unittest.TestCase):
         result = self._run()
         self.assertEqual(result.returncode, 1)
         self.assertEqual(_git(self.placeholder, "rev-parse", "HEAD"), before)
+
+    def test_failed_swap_restores_the_original_checkout(self) -> None:
+        """A failed move into place restores the backup and exits 1."""
+        real_mv = host_tool.require_host_binary("mv")
+        workspace = str(self.workspace)
+        (self.bin_dir / "mv").unlink()
+        (self.bin_dir / "mv").write_text(
+            "#!/usr/bin/env bash\n"
+            f'if [ "${{1:-}}" = "--" ] && [ "$2" = "{workspace}/target-repo.conflict-fix" ] && [ "$3" = "{workspace}/target-repo" ]; then\n'
+            '  echo "fake mv: forced failure" >&2\n'
+            "  exit 1\n"
+            "fi\n"
+            f'exec "{real_mv}" "$@"\n',
+            encoding="utf-8",
+        )
+        (self.bin_dir / "mv").chmod(0o755)
+        before = _git(self.placeholder, "rev-parse", "HEAD")
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Cannot move the fresh clone into place", result.stderr)
+        self.assertEqual(_git(self.placeholder, "rev-parse", "HEAD"), before)
+        # The EXIT trap removed the fresh clone; the backup was restored.
+        self.assertFalse((self.workspace / "target-repo.conflict-fix").exists())
+        self.assertFalse((self.workspace / "target-repo.conflict-fix-backup").exists())
+        self.assertNotIn(TOKEN, result.stdout + result.stderr)
 
     # -- happy path -------------------------------------------------------------
 

@@ -177,7 +177,7 @@ is_governed() {
 # override. An invalid value fails closed: log the error and exit 1.
 handoff_cap() {
   local cap="${FIX_HANDOFF_CAP:-3}"
-  if ! [[ "${cap}" =~ ^[1-9][0-9]*$ ]] || [ "${cap}" -gt 1000 ]; then
+  if ! [[ "${cap}" =~ ^[1-9][0-9]*$ ]] || ! [ "${cap}" -le 1000 ]; then
     log_error "FIX_HANDOFF_CAP must be a plain positive integer at most 1000"
     exit 1
   fi

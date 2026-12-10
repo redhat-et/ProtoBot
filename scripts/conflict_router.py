@@ -161,7 +161,7 @@ def _redact(text: str) -> str:
     return text
 
 
-PR_VIEW_FIELDS = "mergeable,headRefOid,baseRefOid,baseRefName,labels,state,headRefName"
+PR_VIEW_FIELDS = "mergeable,headRefOid,baseRefOid,baseRefName,labels,state"
 
 DISPATCH_MARKER_PREFIX = "<!-- protobot:conflict-dispatch:"
 FIX_HANDOFF_MARKER = "<!-- protobot:fix-handoff -->"
@@ -466,39 +466,43 @@ def _has_active_fix_run(repo: str, head_ref: str, pr_number: int) -> bool | None
     """Return ``True`` when an active fix run exists for the pull request.
 
     A ``workflow_dispatch`` run carries ``head_branch: main``, so the
-    ``conflict-dispatch.yaml`` probe matches on the run name instead of
-    the branch (``conflict-dispatch #<number>``, set by the caller
-    workflow's ``run-name``). ``pull_request``-triggered ``fullsend.yaml``
-    runs carry the head branch, so the ``--branch`` probe stays valid for
-    them. Return ``None`` when the lookup fails; the caller fails closed
-    and does not dispatch.
+    ``conflict-dispatch.yaml`` probe lists the queued and in-progress
+    runs (up to 20 each) matched by run name instead of the branch
+    (``conflict-dispatch #<number>``, set by the caller workflow's
+    ``run-name``). ``pull_request``-triggered ``fullsend.yaml`` runs carry
+    the head branch, so the ``--branch`` probe stays valid for them.
+    Return ``None`` when the lookup fails; the caller fails closed and
+    does not dispatch.
     """
-    proc = _gh_run(
-        [
-            "run",
-            "list",
-            "--repo",
-            repo,
-            "--workflow",
-            "conflict-dispatch.yaml",
-            "--limit",
-            "20",
-            "--json",
-            "displayTitle,status",
-        ]
-    )
-    runs = _parse_run_list("conflict-dispatch.yaml", proc, "")
-    if runs is None:
-        return None
     want = f"conflict-dispatch #{pr_number}"
-    for run in runs:
-        if not isinstance(run, dict):
-            continue
-        if run.get("displayTitle") == want and run.get("status") in (
-            "queued",
-            "in_progress",
-        ):
-            return True
+    for status in ("queued", "in_progress"):
+        proc = _gh_run(
+            [
+                "run",
+                "list",
+                "--repo",
+                repo,
+                "--workflow",
+                "conflict-dispatch.yaml",
+                "--status",
+                status,
+                "--limit",
+                "20",
+                "--json",
+                "databaseId,displayTitle,status",
+            ]
+        )
+        runs = _parse_run_list("conflict-dispatch.yaml", proc, "")
+        if runs is None:
+            return None
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            if run.get("displayTitle") == want and run.get("status") in (
+                "queued",
+                "in_progress",
+            ):
+                return True
     for status in ("queued", "in_progress"):
         proc = _gh_run(
             [
@@ -593,7 +597,12 @@ def _request_fix_run(
         " run started; see the dispatch workflow for the outcome)."
         " The branch-sync pre-script blocks governed-path conflicts."
     )
-    _post_comment(repo, pr_number, body)
+    # The marker is the only record of the request; retry the post once
+    # before failing the run.
+    try:
+        _post_comment(repo, pr_number, body)
+    except GhError:
+        _post_comment(repo, pr_number, body)
     return True
 
 
@@ -602,9 +611,9 @@ def _request_dispatch(
     repo: str,
     number: int,
     head_ref: str,
-    mergeable: str,
     head_sha: str,
     base_sha: str,
+    mergeable: str,
     comments: list[tuple[str, str, str | None]],
 ) -> None:
     """Request a fix run for the pull request and account for it in *summary*."""
@@ -747,9 +756,9 @@ def _process_open_pull_request(
                 repo,
                 number,
                 head_ref,
-                mergeable if isinstance(mergeable, str) else "",
                 head_sha,
                 base_sha,
+                mergeable if isinstance(mergeable, str) else "",
                 comments,
             )
             return

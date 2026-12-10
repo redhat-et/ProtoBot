@@ -269,8 +269,9 @@ skips the dispatch with a notice, and the branch-sync pre-script fails the
 handoff. `FIX_HANDOFF_CAP` does not reach the branch-sync gate on
 this path, so the gate keeps its fixed default cap of three handoffs. The
 branch-sync gate's own count applies no author filter. The active-run
-check probes `conflict-dispatch.yaml` runs by run name
-(`conflict-dispatch #<number>`) with no branch filter, because a
+check lists queued and in-progress `conflict-dispatch.yaml` runs (up to 20
+each) matched by run name (`conflict-dispatch #<number>`) minus the current
+run, which is excluded by `databaseId`, with no branch filter — a
 `workflow_dispatch` run carries `head_branch: main`; it also lists queued
 and in-progress `fullsend.yaml` runs on the head branch. The branch probe
 sees only `pull_request`-triggered `fullsend.yaml` runs; comment-triggered

@@ -65,6 +65,16 @@ case "$cmd" in
     if [ "$method" = "POST" ]; then
       case "$path" in
         repos/*/issues/*/comments)
+          # Fail only the dispatch marker comment when asked, so the
+          # router comment still lands and the dispatch POST still runs.
+          if [ "${FAKE_GH_FAIL_COMMENT:-0}" = "1" ]; then
+            case "${body}" in
+              *conflict-dispatch*)
+                echo "fake gh: comment failed" >&2
+                exit 1
+                ;;
+            esac
+          fi
           rest="${path#*issues/}"
           n="${rest%%/comments*}"
           python3 -c '
@@ -353,9 +363,6 @@ class ConflictRouterTests(unittest.TestCase):
 
     def _write_runs(self, workflow: str, status: str, runs: list[dict]) -> None:
         self._write_json(f"runs_{workflow}_{status}.json", runs)
-
-    def _write_run_list(self, workflow: str, runs: list[dict]) -> None:
-        self._write_json(f"runs_{workflow}.json", runs)
 
     def _dispatches(self) -> list[dict]:
         return [entry["payload"] for entry in self._dispatch_entries()]
@@ -824,7 +831,7 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
             "pr view 7 --repo o/r"
-            " --json mergeable,headRefOid,baseRefOid,baseRefName,labels,state,headRefName",
+            " --json mergeable,headRefOid,baseRefOid,baseRefName,labels,state",
             self._log(),
         )
 
@@ -1091,9 +1098,16 @@ class ConflictRouterTests(unittest.TestCase):
         """An active dispatch run on the pull request suppresses the dispatch."""
         self._conflicting_pr()
         self._write_comments(7, [])
-        self._write_run_list(
+        self._write_runs(
             "conflict-dispatch.yaml",
-            [{"displayTitle": "conflict-dispatch #7", "status": "in_progress"}],
+            "in_progress",
+            [
+                {
+                    "databaseId": 555555,
+                    "displayTitle": "conflict-dispatch #7",
+                    "status": "in_progress",
+                }
+            ],
         )
 
         result = self._run(**self.DISPATCH_ENV)
@@ -1106,9 +1120,16 @@ class ConflictRouterTests(unittest.TestCase):
         """A queued dispatch run for the pull request suppresses the dispatch."""
         self._conflicting_pr()
         self._write_comments(7, [])
-        self._write_run_list(
+        self._write_runs(
             "conflict-dispatch.yaml",
-            [{"displayTitle": "conflict-dispatch #7", "status": "queued"}],
+            "queued",
+            [
+                {
+                    "databaseId": 555555,
+                    "displayTitle": "conflict-dispatch #7",
+                    "status": "queued",
+                }
+            ],
         )
 
         result = self._run(**self.DISPATCH_ENV)
@@ -1120,9 +1141,16 @@ class ConflictRouterTests(unittest.TestCase):
         """A dispatch run for another pull request does not suppress the dispatch."""
         self._conflicting_pr()
         self._write_comments(7, [])
-        self._write_run_list(
+        self._write_runs(
             "conflict-dispatch.yaml",
-            [{"displayTitle": "conflict-dispatch #8", "status": "queued"}],
+            "queued",
+            [
+                {
+                    "databaseId": 555555,
+                    "displayTitle": "conflict-dispatch #8",
+                    "status": "queued",
+                }
+            ],
         )
 
         result = self._run(**self.DISPATCH_ENV)
@@ -1134,9 +1162,16 @@ class ConflictRouterTests(unittest.TestCase):
         """A completed dispatch run for the pull request does not suppress the dispatch."""
         self._conflicting_pr()
         self._write_comments(7, [])
-        self._write_run_list(
+        self._write_runs(
             "conflict-dispatch.yaml",
-            [{"displayTitle": "conflict-dispatch #7", "status": "completed"}],
+            "in_progress",
+            [
+                {
+                    "databaseId": 555555,
+                    "displayTitle": "conflict-dispatch #7",
+                    "status": "completed",
+                }
+            ],
         )
 
         result = self._run(**self.DISPATCH_ENV)
@@ -1149,9 +1184,16 @@ class ConflictRouterTests(unittest.TestCase):
         self._conflicting_pr()
         self._write_comments(7, [])
         # No active dispatch run; suppression comes from the fullsend probe.
-        self._write_run_list(
+        self._write_runs(
             "conflict-dispatch.yaml",
-            [{"displayTitle": "conflict-dispatch #7", "status": "completed"}],
+            "in_progress",
+            [
+                {
+                    "databaseId": 555555,
+                    "displayTitle": "conflict-dispatch #7",
+                    "status": "completed",
+                }
+            ],
         )
         # No queued runs (fixture absent); the in_progress probe finds one.
         self._write_runs("fullsend.yaml", "in_progress", [{"status": "in_progress"}])
@@ -1164,12 +1206,18 @@ class ConflictRouterTests(unittest.TestCase):
         dispatch_lines = [
             line for line in log.splitlines() if "conflict-dispatch.yaml" in line
         ]
-        expected_line = (
+        expected_queued = (
             "run list --repo o/r --workflow conflict-dispatch.yaml"
-            " --limit 20 --json displayTitle,status"
+            " --status queued --limit 20 --json databaseId,displayTitle,status"
         )
-        self.assertEqual(dispatch_lines, [expected_line])
-        self.assertNotIn("--branch", dispatch_lines[0])
+        expected_in_progress = (
+            "run list --repo o/r --workflow conflict-dispatch.yaml"
+            " --status in_progress --limit 20 --json databaseId,displayTitle,status"
+        )
+        # The probe runs once per status, in order.
+        self.assertEqual(dispatch_lines, [expected_queued, expected_in_progress])
+        for line in dispatch_lines:
+            self.assertNotIn("--branch", line)
         fullsend_lines = [line for line in log.splitlines() if "fullsend.yaml" in line]
         # Queued finds nothing, so the in_progress probe also runs.
         self.assertEqual(len(fullsend_lines), 2)
@@ -1204,6 +1252,28 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertEqual(marker_comments, [])
         # The labels and the router comment are still applied.
         self.assertEqual(sorted(self._labels(7)), ["merge-conflict", "needs-human"])
+
+    def test_marker_comment_failure_fails_and_next_scan_redispatches(self) -> None:
+        """A failed marker comment post fails the run; a later scan dispatches."""
+        self._conflicting_pr()
+        self._write_comments(7, [])
+
+        first = self._run(**self.DISPATCH_ENV, FAKE_GH_FAIL_COMMENT="1")
+
+        self.assertNotEqual(first.returncode, 0)
+        self.assertEqual(len(self._dispatches()), 1)
+        self.assertIn("pull request #7: dispatch", first.stderr)
+        marker_comments = [
+            c for c in self._comments(7) if self.DISPATCH_MARKER in c.get("body", "")
+        ]
+        self.assertEqual(marker_comments, [])
+        # The labels and the router comment are still applied.
+        self.assertEqual(sorted(self._labels(7)), ["merge-conflict", "needs-human"])
+
+        second = self._run(**self.DISPATCH_ENV)
+
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(len(self._dispatches()), 2)
 
     def test_dispatch_disabled_without_token(self) -> None:
         """Without DISPATCH_TOKEN no dispatch call happens at all."""
