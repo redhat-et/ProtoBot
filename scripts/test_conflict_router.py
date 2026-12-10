@@ -209,11 +209,12 @@ with open(path, "w", encoding="utf-8") as fh:
     fi
     workflow=""
     status=""
+    branch=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --repo) shift 2 ;;
         --workflow) workflow="$2"; shift 2 ;;
-        --branch) shift 2 ;;
+        --branch) branch="$2"; shift 2 ;;
         --status) status="$2"; shift 2 ;;
         --limit) shift 2 ;;
         --json) shift 2 ;;
@@ -226,10 +227,31 @@ with open(path, "w", encoding="utf-8") as fh:
       fixture="${FAKE_GH_DIR}/runs_${workflow}_${status}.json"
     fi
     if [ -f "${fixture}" ]; then
-      cat "${fixture}"
+      runs="$(cat "${fixture}")"
     else
-      printf '[]'
+      runs='[]'
     fi
+    if [ -n "${branch}" ]; then
+      case "${workflow}" in
+        conflict-dispatch.yaml)
+          # A workflow_dispatch run carries head_branch "main"; GitHub
+          # Actions returns empty for a --branch query against it, so
+          # the fake must not fall back to the canned fixture. Note:
+          # conflict_router does not currently query conflict-dispatch.yaml
+          # with --branch; this handling is forward-guarding for future
+          # workflow_dispatch workflows.
+          runs='[]'
+          ;;
+        *)
+          runs="$(python3 -c '
+import json, sys
+runs, branch = json.loads(sys.argv[1]), sys.argv[2]
+print(json.dumps([r for r in runs if r.get("head_branch", branch) == branch]))
+' "${runs}" "${branch}")"
+          ;;
+      esac
+    fi
+    printf '%s' "${runs}"
     ;;
   *)
     echo "fake gh: unsupported command: ${cmd}" >&2
@@ -390,6 +412,17 @@ class ConflictRouterTests(unittest.TestCase):
         return subprocess.run(
             [host_tool.require_host_binary("python3"), str(SCRIPT)],
             env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _run_gh(self, *args: str) -> subprocess.CompletedProcess[str]:
+        """Invoke the fake ``gh`` binary directly, bypassing conflict_router.py."""
+        gh = Path(self.env["PATH"]) / "gh"
+        return subprocess.run(
+            [str(gh), *args],
+            env=self.env,
             capture_output=True,
             text=True,
             check=False,
@@ -1223,6 +1256,139 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertEqual(len(fullsend_lines), 2)
         for line in fullsend_lines:
             self.assertIn("--branch agent/7-fix", line)
+
+    def test_fake_gh_run_list_honors_branch_filtering(self) -> None:
+        """Verify fake_gh faithfully models GitHub Actions branch query behavior.
+
+        1. When ``gh run list`` is called with ``--branch`` for a workflow
+           that supports branch filtering (e.g. ``fullsend.yaml``), returned
+           runs must match ``head_branch == queried branch``; non-matching
+           runs must be excluded.
+        2. When a fixture entry omits ``head_branch``, fake_gh retains it for
+           backward compatibility with pre-existing fixtures that do not set
+           the key.
+        3. When ``gh run list`` is called with ``--branch`` for
+           ``workflow_dispatch``-only workflows (e.g. ``conflict-dispatch.yaml``)
+           where GitHub Actions returns empty results in production, fake_gh
+           must return empty results rather than returning canned fixture runs.
+        """
+        self._write_runs(
+            "fullsend.yaml",
+            "in_progress",
+            [
+                {"status": "in_progress", "head_branch": "agent/7-fix"},
+                {"status": "in_progress", "head_branch": "agent/9-fix"},
+                {"status": "in_progress"},
+            ],
+        )
+
+        result = self._run_gh(
+            "run",
+            "list",
+            "--repo",
+            REPO,
+            "--workflow",
+            "fullsend.yaml",
+            "--branch",
+            "agent/7-fix",
+            "--status",
+            "in_progress",
+            "--json",
+            "status",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            [
+                {"status": "in_progress", "head_branch": "agent/7-fix"},
+                {"status": "in_progress"},
+            ],
+        )
+
+        # Fixture entries with no head_branch key are returned even when the
+        # queried branch matches no entry with an explicit head_branch.
+        result_unmatched = self._run_gh(
+            "run",
+            "list",
+            "--repo",
+            REPO,
+            "--workflow",
+            "fullsend.yaml",
+            "--branch",
+            "agent/other",
+            "--status",
+            "in_progress",
+            "--json",
+            "status",
+        )
+
+        self.assertEqual(result_unmatched.returncode, 0, result_unmatched.stderr)
+        self.assertEqual(
+            json.loads(result_unmatched.stdout),
+            [{"status": "in_progress"}],
+        )
+
+        # When all fixture entries specify head_branch and none match the
+        # queried branch, the generic filter returns an empty array.
+        self._write_runs(
+            "fullsend.yaml",
+            "in_progress",
+            [
+                {"status": "in_progress", "head_branch": "agent/7-fix"},
+                {"status": "in_progress", "head_branch": "agent/9-fix"},
+            ],
+        )
+
+        result_none_matching = self._run_gh(
+            "run",
+            "list",
+            "--repo",
+            REPO,
+            "--workflow",
+            "fullsend.yaml",
+            "--branch",
+            "agent/other",
+            "--status",
+            "in_progress",
+            "--json",
+            "status",
+        )
+
+        self.assertEqual(
+            result_none_matching.returncode, 0, result_none_matching.stderr
+        )
+        self.assertEqual(json.loads(result_none_matching.stdout), [])
+
+        self._write_runs(
+            "conflict-dispatch.yaml",
+            "in_progress",
+            [
+                {
+                    "databaseId": 555555,
+                    "displayTitle": "conflict-dispatch #7",
+                    "status": "in_progress",
+                }
+            ],
+        )
+
+        result = self._run_gh(
+            "run",
+            "list",
+            "--repo",
+            REPO,
+            "--workflow",
+            "conflict-dispatch.yaml",
+            "--branch",
+            "main",
+            "--status",
+            "in_progress",
+            "--json",
+            "databaseId,displayTitle,status",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [])
 
     def test_dispatch_skipped_when_fullsend_run_is_queued(self) -> None:
         """An active fullsend run on the branch suppresses the dispatch."""

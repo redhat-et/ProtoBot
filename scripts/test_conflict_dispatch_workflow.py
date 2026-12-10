@@ -348,11 +348,12 @@ case "$cmd" in
     fi
     workflow=""
     status=""
+    branch=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --repo) shift 2 ;;
         --workflow) workflow="$2"; shift 2 ;;
-        --branch) shift 2 ;;
+        --branch) branch="$2"; shift 2 ;;
         --status) status="$2"; shift 2 ;;
         --limit) shift 2 ;;
         --json) shift 2 ;;
@@ -365,10 +366,28 @@ case "$cmd" in
       fixture="${FAKE_GH_DIR}/runs_${workflow}_${status}.json"
     fi
     if [ -f "$fixture" ]; then
-      cat "$fixture"
+      runs="$(cat "$fixture")"
     else
-      printf '[]'
+      runs='[]'
     fi
+    if [ -n "${branch}" ]; then
+      case "${workflow}" in
+        conflict-dispatch.yaml)
+          # A workflow_dispatch run carries head_branch "main"; GitHub
+          # Actions returns empty for a --branch query against it, so
+          # the fake must not fall back to the canned fixture. Note:
+          # conflict_router does not currently query conflict-dispatch.yaml
+          # with --branch; this handling is forward-guarding for future
+          # workflow_dispatch workflows.
+          runs='[]'
+          ;;
+        *)
+          runs="$(printf '%s' "${runs}" | jq -c --arg branch "${branch}" \
+            '[.[] | select(if has("head_branch") then .head_branch == $branch else true end)]')"
+          ;;
+      esac
+    fi
+    printf '%s' "${runs}"
     ;;
   *)
     echo "fake gh: unsupported command: ${cmd}" >&2
@@ -665,6 +684,32 @@ class PrepareStepTest(unittest.TestCase):
     def test_active_fullsend_run_is_skipped(self) -> None:
         self._happy()
         self._write_json("runs_fullsend.yaml_queued.json", [{"status": "queued"}])
+        self._assert_skipped(self._run_step(self.matrix_script))
+
+    def test_fullsend_probe_excludes_non_matching_head_branch(self) -> None:
+        """Runs on other branches must not suppress dispatch on this branch."""
+        self._happy()
+        self._write_json(
+            "runs_fullsend.yaml_queued.json",
+            [{"status": "queued", "head_branch": "agent/other-branch"}],
+        )
+        self._write_json(
+            "runs_fullsend.yaml_in_progress.json",
+            [{"status": "in_progress", "head_branch": "agent/other-branch"}],
+        )
+
+        result = self._run_step(self.matrix_script)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("matrix=", self._matrix_output())
+        self.assertNotIn("::notice::", result.stdout)
+
+    def test_active_fullsend_run_with_matching_branch_is_skipped(self) -> None:
+        self._happy()
+        self._write_json(
+            "runs_fullsend.yaml_queued.json",
+            [{"status": "queued", "head_branch": HEAD_REF}],
+        )
         self._assert_skipped(self._run_step(self.matrix_script))
 
     def test_invalid_cap_is_skipped(self) -> None:
