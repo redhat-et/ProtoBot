@@ -482,6 +482,19 @@ func findAdmitOp(number int) map[string]any {
 	return nil
 }
 
+// readPostScript reads the coordinator's post-script from the repository.
+func readPostScript() (string, error) {
+	root, err := repoRoot()
+	if err != nil {
+		return "", err
+	}
+	source, err := os.ReadFile(filepath.Join(root, postScriptRelPath))
+	if err != nil {
+		return "", fmt.Errorf("steps: reading post-script: %w", err)
+	}
+	return string(source), nil
+}
+
 // extractBashFunction returns the literal source of one top-level bash
 // function definition (`name() { ... }`) from the post-script, the same
 // extraction scripts/test_post_protobot_coordinator.py uses to exercise
@@ -506,9 +519,12 @@ func writeHarness(dir, name, contents string) (string, error) {
 	return path, nil
 }
 
-func runCommand(dir, name string, args ...string) (stdout, stderr string, exitCode int, err error) {
+func runCommandWithEnv(dir string, env []string, name string, args ...string) (stdout, stderr string, exitCode int, err error) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
+	if env != nil {
+		cmd.Env = env
+	}
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -523,6 +539,46 @@ func runCommand(dir, name string, args ...string) (stdout, stderr string, exitCo
 	return stdout, stderr, -1, fmt.Errorf("steps: running %s: %w", name, runErr)
 }
 
+func runCommand(dir, name string, args ...string) (stdout, stderr string, exitCode int, err error) {
+	return runCommandWithEnv(dir, nil, name, args...)
+}
+
+// runExtractedHarness writes an executable bash script combining extracted
+// functions and test invocations into a temporary work directory, runs it,
+// and records stdout, stderr, and exit code into coordWorld.
+func runExtractedHarness(scriptName, scriptContents string, env []string, args ...string) error {
+	dir, err := os.MkdirTemp("", "protobot-gherkin-coordinator-")
+	if err != nil {
+		return fmt.Errorf("steps: creating work dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	harness, err := writeHarness(dir, scriptName, scriptContents)
+	if err != nil {
+		return err
+	}
+	stdout, stderr, exitCode, err := runCommandWithEnv(dir, env, "bash", append([]string{harness}, args...)...)
+	if err != nil {
+		return err
+	}
+	coordWorld.stdout, coordWorld.stderr, coordWorld.exitCode = stdout, stderr, exitCode
+	return nil
+}
+
+// runPythonCheck runs a Python snippet from the repository root and records
+// stdout, stderr, and exit code into coordWorld.
+func runPythonCheck(code string) error {
+	root, err := repoRoot()
+	if err != nil {
+		return err
+	}
+	stdout, stderr, exitCode, err := runCommand(root, "python3", "-c", code)
+	if err != nil {
+		return err
+	}
+	coordWorld.stdout, coordWorld.stderr, coordWorld.exitCode = stdout, stderr, exitCode
+	return nil
+}
+
 // --- REQ-COORD-00004: untrusted text is treated as data, not instructions --
 
 func adversarialTextWithEscapeAndWorkflowCommand() error {
@@ -533,38 +589,20 @@ func adversarialTextWithEscapeAndWorkflowCommand() error {
 }
 
 func theCoordinatorPostScriptLogsThatTextAsAnError() error {
-	root, err := repoRoot()
+	source, err := readPostScript()
 	if err != nil {
 		return err
 	}
-	source, err := os.ReadFile(filepath.Join(root, postScriptRelPath))
-	if err != nil {
-		return fmt.Errorf("steps: reading post-script: %w", err)
-	}
-	sanitize, err := extractBashFunction(string(source), "sanitize_log_text")
+	sanitize, err := extractBashFunction(source, "sanitize_log_text")
 	if err != nil {
 		return err
 	}
-	logError, err := extractBashFunction(string(source), "log_error")
+	logError, err := extractBashFunction(source, "log_error")
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "protobot-gherkin-coordinator-")
-	if err != nil {
-		return fmt.Errorf("steps: creating work dir: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
 	script := "#!/usr/bin/env bash\nset -euo pipefail\n" + sanitize + "\n" + logError + "\nlog_error \"$1\"\n"
-	harness, err := writeHarness(dir, "log_error_harness.sh", script)
-	if err != nil {
-		return err
-	}
-	stdout, stderr, exitCode, err := runCommand(dir, "bash", harness, coordWorld.adversarialText)
-	if err != nil {
-		return err
-	}
-	coordWorld.stdout, coordWorld.stderr, coordWorld.exitCode = stdout, stderr, exitCode
-	return nil
+	return runExtractedHarness("log_error_harness.sh", script, nil, coordWorld.adversarialText)
 }
 
 func theLoggedOutputIsDefused() error {
@@ -593,34 +631,29 @@ func theRestrictedGitHubAPIHelper() error {
 }
 
 func itIsAskedToDeleteALabelOnAPullRequest() error {
-	root, err := repoRoot()
+	source, err := readPostScript()
 	if err != nil {
 		return err
 	}
-	source, err := os.ReadFile(filepath.Join(root, postScriptRelPath))
-	if err != nil {
-		return fmt.Errorf("steps: reading post-script: %w", err)
-	}
-	ghIssueAPI, err := extractBashFunction(string(source), "gh_issue_api")
+	ghIssueAPI, err := extractBashFunction(source, "gh_issue_api")
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "protobot-gherkin-coordinator-")
+	binDir, err := os.MkdirTemp("", "protobot-gherkin-coordinator-bin-")
 	if err != nil {
-		return fmt.Errorf("steps: creating work dir: %w", err)
+		return fmt.Errorf("steps: creating stub bin dir: %w", err)
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	defer func() { _ = os.RemoveAll(binDir) }()
+	if err := writeRecordingGhStub(binDir); err != nil {
+		return err
+	}
 	script := "#!/usr/bin/env bash\nset -euo pipefail\n" +
 		"log_error() { echo \"error: $*\" >&2; }\n" + ghIssueAPI + "\ngh_issue_api \"$@\"\n"
-	harness, err := writeHarness(dir, "gh_issue_api_harness.sh", script)
-	if err != nil {
+	env := isolatedGhEnv(binDir)
+	if err := runExtractedHarness("gh_issue_api_harness.sh", script, env, "DELETE", "repos/octo/example/pulls/5/labels/queued"); err != nil {
 		return err
 	}
-	stdout, stderr, exitCode, err := runCommand(dir, "bash", harness, "DELETE", "repos/octo/example/pulls/5/labels/queued")
-	if err != nil {
-		return err
-	}
-	coordWorld.stdout, coordWorld.stderr, coordWorld.exitCode = stdout, stderr, exitCode
+	coordWorld.recordedCalls = readRecordedCalls(binDir)
 	return nil
 }
 
@@ -633,6 +666,10 @@ func theCallIsRefused() error {
 	}
 	if !strings.Contains(coordWorld.stderr, "pulls/5") {
 		return fmt.Errorf("expected the refusal diagnostic to name the rejected pull request path, got: %s", coordWorld.stderr)
+	}
+	if len(coordWorld.recordedCalls) > 0 {
+		return fmt.Errorf("expected no GitHub API mutations or calls for refused pull request path, but stub gh recorded %d call(s): %s",
+			len(coordWorld.recordedCalls), strings.Join(coordWorld.recordedCalls, "; "))
 	}
 	return nil
 }
@@ -675,9 +712,14 @@ func aPostScriptRunWithNoWriteToken() error {
 	if err != nil {
 		return fmt.Errorf("steps: creating target repo dir: %w", err)
 	}
-	if _, _, _, err := runCommand(dir, "git", "init", "-q", "."); err != nil {
+	_, stderr, exitCode, err := runCommand(dir, "git", "init", "-q", ".")
+	if err != nil {
 		_ = os.RemoveAll(dir)
 		return fmt.Errorf("steps: initializing target repo: %w", err)
+	}
+	if exitCode != 0 {
+		_ = os.RemoveAll(dir)
+		return fmt.Errorf("steps: git init failed with exit code %d: %s", exitCode, strings.TrimSpace(stderr))
 	}
 	binDir, err := os.MkdirTemp("", "protobot-gherkin-coordinator-bin-")
 	if err != nil {
@@ -691,6 +733,30 @@ func aPostScriptRunWithNoWriteToken() error {
 	}
 	coordWorld = coordinatorWorld{targetRepo: dir, binDir: binDir}
 	return nil
+}
+
+// isolatedGhEnv returns the current process environment with ambient GitHub
+// tokens removed and binDir (if non-empty) prepended to PATH so the recording
+// gh stub interceptor is used.
+func isolatedGhEnv(binDir string) []string {
+	drop := map[string]bool{
+		"GH_TOKEN":     true,
+		"GITHUB_TOKEN": true,
+		"PATH":         true,
+	}
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		name := strings.SplitN(kv, "=", 2)[0]
+		if !drop[name] {
+			env = append(env, kv)
+		}
+	}
+	pathVal := os.Getenv("PATH")
+	if binDir != "" {
+		pathVal = binDir + string(os.PathListSeparator) + pathVal
+	}
+	env = append(env, "PATH="+pathVal)
+	return env
 }
 
 // noWriteTokenEnv returns the current process environment with every
@@ -736,25 +802,13 @@ func thePostScriptRuns() error {
 			_ = os.RemoveAll(coordWorld.targetRepo)
 		}
 	}()
-	cmd := exec.Command("bash", filepath.Join(root, postScriptRelPath))
-	cmd.Dir = root
-	cmd.Env = noWriteTokenEnv(coordWorld.targetRepo, coordWorld.binDir)
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	runErr := cmd.Run()
+	stdout, stderr, exitCode, err := runCommandWithEnv(root, noWriteTokenEnv(coordWorld.targetRepo, coordWorld.binDir), "bash", filepath.Join(root, postScriptRelPath))
 	coordWorld.recordedCalls = readRecordedCalls(coordWorld.binDir)
-	_ = os.RemoveAll(coordWorld.targetRepo)
-	coordWorld.stdout, coordWorld.stderr = outBuf.String(), errBuf.String()
-	if runErr == nil {
-		coordWorld.exitCode = 0
-		return nil
+	coordWorld.stdout, coordWorld.stderr, coordWorld.exitCode = stdout, stderr, exitCode
+	if err != nil {
+		return fmt.Errorf("steps: running post-script: %w", err)
 	}
-	if exitErr, ok := runErr.(*exec.ExitError); ok {
-		coordWorld.exitCode = exitErr.ExitCode()
-		return nil
-	}
-	return fmt.Errorf("steps: running post-script: %w", runErr)
+	return nil
 }
 
 func itFailsClosedBeforeApplyingAnyMutation() error {
@@ -795,16 +849,7 @@ print("coordinator credential boundary checks passed")
 `
 
 func harnessIntegrityValidatesTheCredentialBoundary() error {
-	root, err := repoRoot()
-	if err != nil {
-		return err
-	}
-	stdout, stderr, exitCode, err := runCommand(root, "python3", "-c", credentialBoundaryCheck)
-	if err != nil {
-		return err
-	}
-	coordWorld.stdout, coordWorld.stderr, coordWorld.exitCode = stdout, stderr, exitCode
-	return nil
+	return runPythonCheck(credentialBoundaryCheck)
 }
 
 func theCheckConfirmsBashAndEditExcluded() error {
@@ -1096,7 +1141,7 @@ func settlementCheckFails() error {
 }
 
 func fixtureCoordinatorAgentDefinitionsDeclaringBashAndEdit() error {
-	coordCurrent = coordinatorWorld{}
+	coordWorld = coordinatorWorld{}
 	return nil
 }
 
@@ -1155,23 +1200,14 @@ finally:
 `
 
 func harnessIntegrityValidatesFixtureCredentialBoundary() error {
-	root, err := repoRoot()
-	if err != nil {
-		return err
-	}
-	stdout, stderr, exitCode, err := runCommand(root, "python3", "-c", fixtureCredentialBoundaryCheck)
-	if err != nil {
-		return err
-	}
-	coordCurrent.stdout, coordCurrent.stderr, coordCurrent.exitCode = stdout, stderr, exitCode
-	return nil
+	return runPythonCheck(fixtureCredentialBoundaryCheck)
 }
 
 func theCheckRejectsEachDefinitionWithMutationToolDiagnostic() error {
-	if coordCurrent.exitCode == 0 {
+	if coordWorld.exitCode == 0 {
 		return fmt.Errorf("expected harness integrity to reject fixture definitions declaring bash and edit, but it exited 0")
 	}
-	combined := coordCurrent.stdout + coordCurrent.stderr
+	combined := coordWorld.stdout + coordWorld.stderr
 	if !strings.Contains(combined, "tools declares mutation tool(s) bash not permitted under privilege_levels.runtime: read") {
 		return fmt.Errorf("expected a diagnostic rejecting bash under read runtime, got:\n%s", combined)
 	}
