@@ -1261,7 +1261,10 @@ class ConflictRouterTests(unittest.TestCase):
            that supports branch filtering (e.g. ``fullsend.yaml``), returned
            runs must match ``head_branch == queried branch``; non-matching
            runs must be excluded.
-        2. When ``gh run list`` is called with ``--branch`` for
+        2. When a fixture entry omits ``head_branch``, fake_gh retains it for
+           backward compatibility with pre-existing fixtures that do not set
+           the key.
+        3. When ``gh run list`` is called with ``--branch`` for
            ``workflow_dispatch``-only workflows (e.g. ``conflict-dispatch.yaml``)
            where GitHub Actions returns empty results in production, fake_gh
            must return empty results rather than returning canned fixture runs.
@@ -1272,6 +1275,7 @@ class ConflictRouterTests(unittest.TestCase):
             [
                 {"status": "in_progress", "head_branch": "agent/7-fix"},
                 {"status": "in_progress", "head_branch": "agent/9-fix"},
+                {"status": "in_progress"},
             ],
         )
 
@@ -1293,7 +1297,33 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             json.loads(result.stdout),
-            [{"status": "in_progress", "head_branch": "agent/7-fix"}],
+            [
+                {"status": "in_progress", "head_branch": "agent/7-fix"},
+                {"status": "in_progress"},
+            ],
+        )
+
+        # Fixture entries with no head_branch key are returned even when the
+        # queried branch matches no entry with an explicit head_branch.
+        result_unmatched = self._run_gh(
+            "run",
+            "list",
+            "--repo",
+            REPO,
+            "--workflow",
+            "fullsend.yaml",
+            "--branch",
+            "agent/other",
+            "--status",
+            "in_progress",
+            "--json",
+            "status",
+        )
+
+        self.assertEqual(result_unmatched.returncode, 0, result_unmatched.stderr)
+        self.assertEqual(
+            json.loads(result_unmatched.stdout),
+            [{"status": "in_progress"}],
         )
 
         self._write_runs(
