@@ -7,9 +7,10 @@
 # skipped with the `if:` guard below: their head repository id differs from
 # `github.repository_id`. The workflow does not use `pull_request_target`.
 #
-# The job checks out the trusted base commit (`base.sha` for a pull request
-# event) and runs `scripts/conflict_router.py` from that checkout. It never
-# runs code from the pull request.
+# The job checks out the trusted base branch ref (`refs/heads/<base.ref>`
+# for a pull request event) and runs `scripts/conflict_router.py` from that
+# checkout when the file exists there; otherwise the step logs a skip message
+# and exits 0. It never runs code from the pull request.
 #
 # The workflow does not trigger on comments or labels, so the comment and
 # label writes from the router cannot start a loop. Scans share one
@@ -63,11 +64,13 @@ jobs:
         # https://github.com/actions/checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # For a pull request event, check out the base commit, never the
-          # head. The job must not run code from the pull request.
+          # For a pull request event, check out the trusted base branch
+          # ref, never the head. The job must not run code from the pull
+          # request.
           ref: >-
             ${{ github.event_name == 'pull_request'
-                && github.event.pull_request.base.sha || github.sha }}
+            && format('refs/heads/{0}', github.event.pull_request.base.ref)
+            || github.sha }}
           persist-credentials: false
 
       - name: Run the conflict router
@@ -79,4 +82,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
           EVENT_PR: ${{ github.event.pull_request.number }}
-        run: python3 scripts/conflict_router.py
+        run: |
+          if [ -f scripts/conflict_router.py ]; then
+            python3 scripts/conflict_router.py
+          else
+            echo "scripts/conflict_router.py not found on checkout; skipping."
+          fi

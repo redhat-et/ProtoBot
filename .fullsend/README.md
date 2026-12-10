@@ -166,8 +166,11 @@ tests are the current evidence.
 `.github/workflows/conflict-router.yaml` runs on a `push` to `main`, a
 15-minute schedule (`*/15 * * * *`), and same-repository `pull_request`
 `synchronize` and `closed` events. The workflow checks out the trusted base
-commit (`base.sha` for pull request events, or `github.sha` for other events)
-with `persist-credentials: false`, and runs `scripts/conflict_router.py`.
+(`refs/heads/<base.ref>`, the base branch in the base repository, for pull
+request events, or `github.sha` for other events) with
+`persist-credentials: false`, and runs `scripts/conflict_router.py` when the
+file exists in that checkout; otherwise it logs a skip message and exits
+successfully.
 
 The router checks open pull requests whose head branch starts with `agent/`
 and whose head repository is this repository. It acts when `mergeable` is

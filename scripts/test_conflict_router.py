@@ -870,7 +870,12 @@ class ConflictRouterTests(unittest.TestCase):
 
         self.assertIn("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", text)
         self.assertIn("persist-credentials: false", text)
-        self.assertIn("github.event.pull_request.base.sha", text)
+        self.assertIn(
+            "format('refs/heads/{0}', github.event.pull_request.base.ref)", text
+        )
+        self.assertNotIn("base.sha", text)
+        self.assertIn("-f scripts/conflict_router.py", text)
+        self.assertIn("not found on checkout; skipping.", text)
         self.assertIn("python3 scripts/conflict_router.py", text)
         self.assertIn("runs-on: ubuntu-latest", text)
         self.assertIn("timeout-minutes: 10", text)
@@ -893,10 +898,19 @@ class ConflictRouterTests(unittest.TestCase):
 
         for name in ("EVENT_NAME", "EVENT_ACTION", "EVENT_PR"):
             self.assertIn(f"{name}: ${{{{ github.event", text)
+        block_indent = None
         for line in text.splitlines():
             stripped = line.strip()
+            indent = len(line) - len(line.lstrip(" "))
+            if block_indent is not None:
+                if stripped == "" or indent > block_indent:
+                    self.assertNotIn("${{", line)
+                    continue
+                block_indent = None
             if stripped.startswith("run:"):
                 self.assertNotIn("${{", line)
+                if stripped in ("run: |", "run: >-"):
+                    block_indent = indent
 
 
 if __name__ == "__main__":
