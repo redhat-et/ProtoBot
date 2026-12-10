@@ -323,6 +323,61 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         self.assertEqual(1, len(violations))
         self.assertIn("line 11", violations[0])
 
+    def test_arithmetic_expansion_cross_block_leak_detected(self) -> None:
+        # Block 1 defines a variable; block 2 references it, unset, inside a
+        # $((...)) arithmetic expansion -- a bare identifier, no $ prefix.
+        content = "```bash\nCOUNT=1\n```\n\n```bash\nNEXT=$((COUNT + 1))\n```\n"
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_evaluation_command_cross_block_leak_detected(self) -> None:
+        # Block 1 defines a variable; block 2 evaluates it, unset, inside a
+        # standalone ((...)) arithmetic command.
+        content = (
+            "```bash\n"
+            "RETRIES=0\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "if (( RETRIES > 3 )); then exit 1; fi\n"
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("RETRIES", violations[0])
+
+    def test_arithmetic_expression_non_variable_tokens_ignored(self) -> None:
+        # Integer literals and operators are never mistaken for variable
+        # names; a block with only literals in arithmetic context is clean.
+        content = "```bash\nRESULT=$(( 42 + 10 * 2 ))\n(( 100 > 50 ))\n```\n"
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_expansion_redefined_in_same_block_allowed(self) -> None:
+        # COUNT is both referenced and redefined in the same block (the
+        # common `COUNT=$((COUNT + 1))` counter-increment idiom), so it is
+        # not flagged -- consistent with the existing redefinition rule.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "COUNT=$((COUNT + 1))\n"
+            'echo "$COUNT"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_command_substitution_not_mistaken_for_arithmetic(
+        self,
+    ) -> None:
+        # A plain $(...) command substitution is not treated as a $((...))
+        # arithmetic expansion: the identifiers it contains are ordinary
+        # command text, not bare arithmetic variable references.
+        content = "```bash\nCOUNT=1\n```\n\n```bash\necho $(date +%s)\n```\n"
+        self.assertEqual([], checker.check_skill_markdown(content))
+
 
 class RepositorySkillFilesTests(unittest.TestCase):
     """The repository's own skill Markdown files pass the check cleanly."""
@@ -505,6 +560,33 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
         self.assertEqual(1, exit_code)
         self.assertIn("widget-triage/SKILL.md", stderr.getvalue())
         self.assertIn("LEAKED_VAR", stderr.getvalue())
+
+    def test_arithmetic_expansion_fixture_flags_unrepaired_leak(self) -> None:
+        # Reproduces the gap noted in issue #966: a counter defined in one
+        # block is referenced, unset, via bare-identifier arithmetic in a
+        # later block.
+        self._write_skill(
+            "widget-triage",
+            (
+                "# Widget Triage\n"
+                "\n"
+                "```bash\n"
+                "COUNT=1\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                "NEXT=$((COUNT + 1))\n"
+                "```\n"
+            ),
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = checker.check(None)
+        self.assertEqual(1, exit_code)
+        self.assertIn("widget-triage/SKILL.md", stderr.getvalue())
+        self.assertIn("COUNT", stderr.getvalue())
 
     def test_read_prompt_assignment_fixture_flags_unrepaired_leak(self) -> None:
         self._write_skill(

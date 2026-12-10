@@ -228,10 +228,78 @@ def _extract_read_definitions(text: str) -> set[str]:
 # identifier character.
 _REFERENCE_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 
+# A bare identifier inside a Bash arithmetic expression, e.g. the `COUNT` in
+# `$((COUNT + 1))` or `(( COUNT > 0 ))`. Arithmetic contexts evaluate
+# identifiers directly as variable names without a leading `$`, so this is
+# matched separately from `_REFERENCE_RE` against the expression text that
+# `_extract_arithmetic_expressions` pulls out of `$((...))`/`((...))`.
+_ARITH_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
 # A `source <file>` or `. <file>` statement. When present, the block is
 # trusted to have loaded whatever variables it needs from disk; see the
 # module docstring.
 _SOURCE_RE = re.compile(r"^\s*(?:source|\.)\s+\S", re.MULTILINE)
+
+
+def _extract_arithmetic_expressions(text: str) -> list[str]:
+    """Return the inner expression text of each arithmetic construct.
+
+    Matches both ``$(( ... ))`` arithmetic expansions and standalone
+    ``(( ... ))`` arithmetic commands (e.g. ``(( RETRIES > 3 ))``); a
+    ``let "..."`` arithmetic command is not covered. This distinguishes
+    the matched constructs from a plain ``$( ... )`` command substitution,
+    which opens with only one paren after the ``$``. Parentheses inside
+    the expression itself (for example
+    grouping, as in ``$(( (a + b) * c ))``) are balanced by hand, since a
+    fixed-width regex cannot match arbitrarily nested parens; a Bash
+    arithmetic expression is always internally balanced, so the two
+    literal closing parens that end the construct are always adjacent.
+    """
+    expressions: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        if text.startswith("$((", index):
+            open_index = index + 3
+        elif text.startswith("((", index) and not (
+            index > 0 and text[index - 1] == "$"
+        ):
+            open_index = index + 2
+        else:
+            index += 1
+            continue
+        depth = 2  # the two opening parens already consumed above
+        cursor = open_index
+        while cursor < length and depth > 0:
+            if text[cursor] == "(":
+                depth += 1
+            elif text[cursor] == ")":
+                depth -= 1
+            cursor += 1
+        if depth == 0:
+            expressions.append(text[open_index : cursor - 2])
+        index = cursor
+    return expressions
+
+
+def _arithmetic_references(block_text: str) -> set[str]:
+    """Return variable names referenced via bare identifiers in arithmetic.
+
+    Covers ``$((...))`` arithmetic expansions and ``((...))`` arithmetic
+    commands, where Bash evaluates identifiers as variable names without a
+    leading ``$`` (e.g. ``TOTAL=$((COUNT + STEP))`` or
+    ``(( RETRIES > 3 ))``). Integer literals never match, since they do not
+    start with a letter or underscore. An identifier immediately followed
+    by ``(`` is skipped, since that shape is a function call rather than a
+    variable reference.
+    """
+    names: set[str] = set()
+    for expression in _extract_arithmetic_expressions(block_text):
+        for match in _ARITH_IDENTIFIER_RE.finditer(expression):
+            if expression[match.end() : match.end() + 1] == "(":
+                continue
+            names.add(match.group(0))
+    return names
 
 
 def _local_definitions(block_text: str) -> set[str]:
@@ -244,8 +312,14 @@ def _local_definitions(block_text: str) -> set[str]:
 
 
 def _references(block_text: str) -> set[str]:
-    """Return variable names *block_text* references via $VAR or ${VAR}."""
-    return {match.group(1) for match in _REFERENCE_RE.finditer(block_text)}
+    """Return variable names *block_text* references.
+
+    Covers ``$VAR``/``${VAR}`` references and bare identifiers inside
+    ``$((...))`` arithmetic expansions or ``((...))`` arithmetic commands.
+    """
+    names = {match.group(1) for match in _REFERENCE_RE.finditer(block_text)}
+    names.update(_arithmetic_references(block_text))
+    return names
 
 
 def extract_bash_blocks(lines: list[str]) -> list[tuple[int, list[str]]]:
