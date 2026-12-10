@@ -53,6 +53,8 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Given(`^a specification checkout with no base-relative drift$`, aSpecificationCheckoutWithNoBaseRelativeDrift)
 	ctx.When(`^a contributor requests a specification check$`, aContributorRequestsASpecificationCheck)
 	ctx.Then(`^the validator exits successfully$`, theValidatorExitsSuccessfully)
+
+	registerCoordinatorSteps(ctx)
 }
 
 func aSpecificationCheckoutWithNoBaseRelativeDrift() error {
