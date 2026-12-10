@@ -334,16 +334,21 @@ def check_preconditions(
     open_pull_requests = snapshot.get("open_pull_requests")
     live_runs = snapshot.get("live_runs")
 
-    staged_main_sha = snapshot.get("snapshot", {}).get("main_sha")
-    if staged_main_sha and proposal.get("evaluated_main_sha") != staged_main_sha:
+    staged_snapshot = snapshot.get("snapshot") or {}
+    staged_main_sha = staged_snapshot.get("main_sha")
+    if not staged_main_sha:
+        errors.append("evaluated_main_sha: staged snapshot is missing main_sha")
+    elif proposal.get("evaluated_main_sha") != staged_main_sha:
         errors.append(
             "evaluated_main_sha: proposal evaluated "
             f"{proposal.get('evaluated_main_sha')!r}, but the staged snapshot was taken at "
             f"{staged_main_sha!r}"
         )
 
-    staged_status_issue = snapshot.get("snapshot", {}).get("status_issue_number")
-    if staged_status_issue is not None and staged_status_issue != status_issue_number:
+    staged_status_issue = staged_snapshot.get("status_issue_number")
+    if staged_status_issue is None:
+        errors.append("status_issue: staged snapshot is missing status_issue_number")
+    elif staged_status_issue != status_issue_number:
         errors.append(
             "status_issue: caller-supplied status issue "
             f"#{status_issue_number} does not match the staged snapshot's "

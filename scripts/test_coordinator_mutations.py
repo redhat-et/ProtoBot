@@ -70,6 +70,32 @@ class CheckPreconditionsTests(unittest.TestCase):
         errors = mutations.check_preconditions(proposal, _snapshot(), STATUS_ISSUE)
         self.assertTrue(any("evaluated_main_sha" in e for e in errors))
 
+    def test_missing_staged_main_sha_is_rejected(self) -> None:
+        snapshot = _snapshot()
+        del snapshot["snapshot"]["main_sha"]
+        errors = mutations.check_preconditions(
+            _valid_proposal(), snapshot, STATUS_ISSUE
+        )
+        self.assertTrue(any("staged snapshot is missing main_sha" in e for e in errors))
+
+    def test_empty_staged_main_sha_is_rejected(self) -> None:
+        snapshot = _snapshot()
+        snapshot["snapshot"]["main_sha"] = ""
+        errors = mutations.check_preconditions(
+            _valid_proposal(), snapshot, STATUS_ISSUE
+        )
+        self.assertTrue(any("staged snapshot is missing main_sha" in e for e in errors))
+
+    def test_missing_staged_status_issue_is_rejected(self) -> None:
+        snapshot = _snapshot()
+        del snapshot["snapshot"]["status_issue_number"]
+        errors = mutations.check_preconditions(
+            _valid_proposal(), snapshot, STATUS_ISSUE
+        )
+        self.assertTrue(
+            any("staged snapshot is missing status_issue_number" in e for e in errors)
+        )
+
     def test_status_issue_mismatch_is_rejected(self) -> None:
         snapshot = _snapshot()
         snapshot["snapshot"]["status_issue_number"] = 999
@@ -1054,6 +1080,46 @@ class CheckPreconditionsTests(unittest.TestCase):
                 self.assertTrue(
                     any("#10: scope could not be verified" in e for e in errors)
                 )
+
+    def test_unverified_existing_managed_issue_scope_rejects_non_overlapping_claim(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "new",
+                    "requirements": ["REQ-API-00001"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 10,
+                    "title": "valid managed issue",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-STORAGE-00001\n",
+                },
+                {
+                    "number": 11,
+                    "title": "malformed managed issue",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: INVALID_REQ_ID\n",
+                },
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(any("#11: scope could not be verified" in e for e in errors))
 
     def test_unmanaged_open_issue_without_requirements_is_skipped(self) -> None:
         proposal = _valid_proposal(
