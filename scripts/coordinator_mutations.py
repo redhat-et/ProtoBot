@@ -101,7 +101,10 @@ def load_snapshot(snapshot_dir: Path) -> dict[str, Any]:
         path = snapshot_dir / name
         if not path.exists():
             return default
-        return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return default
 
     digest_path = snapshot_dir / "state-digest.txt"
     digest = (
@@ -111,8 +114,8 @@ def load_snapshot(snapshot_dir: Path) -> dict[str, Any]:
     return {
         "snapshot": _read_json("snapshot.json", {}),
         "open_issues": _read_json("open-issues.json", []),
-        "open_pull_requests": _read_json("open-pull-requests.json", []),
-        "live_runs": _read_json("live-runs.json", []),
+        "open_pull_requests": _read_json("open-pull-requests.json", None),
+        "live_runs": _read_json("live-runs.json", None),
         "evidence_report": _read_json("evidence-report.json", {}),
         "review_comments": _read_json("review-comments.json", []),
         "state_digest": digest,
@@ -139,10 +142,22 @@ def _branch_linked_issue(branch: str | None) -> int | None:
 
 def check_settled_status(
     issues: set[int],
-    open_pull_requests: list[dict[str, Any]],
-    live_runs: list[dict[str, Any]],
+    open_pull_requests: list[dict[str, Any]] | None,
+    live_runs: list[dict[str, Any]] | None,
 ) -> str | None:
-    """Return a diagnostic string if any issue in *issues* is unsettled, or None."""
+    """Return a diagnostic string if any issue in *issues* is unsettled, or None.
+
+    Fails closed: if either *open_pull_requests* or *live_runs* is None
+    (indicating the backing snapshot file was missing or could not be read),
+    settled status cannot be confirmed and a diagnostic is returned.
+    """
+    if open_pull_requests is None or live_runs is None:
+        missing: list[str] = []
+        if open_pull_requests is None:
+            missing.append("open_pull_requests")
+        if live_runs is None:
+            missing.append("live_runs")
+        return f"unsettled: snapshot is missing or unreadable for {', '.join(missing)}"
     for pull_request in open_pull_requests:
         head = pull_request.get("head")
         branch = head.get("ref") if isinstance(head, dict) else head
@@ -162,8 +177,8 @@ def check_settled_status(
 
 def _is_settled(
     number: int,
-    open_pull_requests: list[dict[str, Any]],
-    live_runs: list[dict[str, Any]],
+    open_pull_requests: list[dict[str, Any]] | None,
+    live_runs: list[dict[str, Any]] | None,
 ) -> bool:
     """Return whether no open pull request or live run is linked to *number*."""
     return check_settled_status({number}, open_pull_requests, live_runs) is None
@@ -200,8 +215,8 @@ def check_preconditions(
     """
     errors: list[str] = []
     open_issues = snapshot.get("open_issues", [])
-    open_pull_requests = snapshot.get("open_pull_requests", [])
-    live_runs = snapshot.get("live_runs", [])
+    open_pull_requests = snapshot.get("open_pull_requests")
+    live_runs = snapshot.get("live_runs")
 
     staged_main_sha = snapshot.get("snapshot", {}).get("main_sha")
     if staged_main_sha and proposal.get("evaluated_main_sha") != staged_main_sha:
@@ -431,8 +446,8 @@ def build_plan(
     if errors:
         raise PlanError("; ".join(errors))
 
-    open_pull_requests = snapshot.get("open_pull_requests", [])
-    live_runs = snapshot.get("live_runs", [])
+    open_pull_requests = snapshot.get("open_pull_requests")
+    live_runs = snapshot.get("live_runs")
 
     issue_mutations: list[dict[str, Any]] = []
     closure_candidates: list[dict[str, Any]] = []

@@ -1549,5 +1549,30 @@ class CliTests(unittest.TestCase):
             self.assertIn("unsettled: live workflow run linked to #43", result.stderr)
 
 
+class CheckSettledStatusSnapshotPresenceTests(unittest.TestCase):
+    def test_check_settled_fails_closed_when_pulls_is_none(self) -> None:
+        diagnostic = mutations.check_settled_status({1}, None, [])
+        self.assertIsNotNone(diagnostic)
+        self.assertIn("open_pull_requests", diagnostic or "")
+
+    def test_check_settled_fails_closed_when_runs_is_none(self) -> None:
+        diagnostic = mutations.check_settled_status({1}, [], None)
+        self.assertIsNotNone(diagnostic)
+        self.assertIn("live_runs", diagnostic or "")
+
+    def test_load_snapshot_distinguishes_missing_from_empty_snapshots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            snapshot = mutations.load_snapshot(tmp)
+            self.assertIsNone(snapshot["open_pull_requests"])
+            self.assertIsNone(snapshot["live_runs"])
+
+            (tmp / "open-pull-requests.json").write_text("[]", encoding="utf-8")
+            (tmp / "live-runs.json").write_text("[]", encoding="utf-8")
+            snapshot_loaded = mutations.load_snapshot(tmp)
+            self.assertEqual(snapshot_loaded["open_pull_requests"], [])
+            self.assertEqual(snapshot_loaded["live_runs"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

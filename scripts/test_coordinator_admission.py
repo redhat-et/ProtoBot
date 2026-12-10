@@ -486,6 +486,26 @@ class RedMainRepairTests(unittest.TestCase):
         self.assertEqual(len(update_ops), 1)
         self.assertIn("REQ-AAA-00001", update_ops[0]["body"])
 
+    def test_missing_snapshots_defer_repair_fold(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                ),
+                _repair_issue(2, [admission.REPAIR_LABEL, "queued"], requirements=[]),
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        snapshot["open_pull_requests"] = None
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any("paused, not yet settled" in note for note in plan["notes"])
+        )
+
     def test_existing_queued_repair_issue_is_dispatched(self) -> None:
         snapshot = _snapshot(
             open_issues=[
@@ -977,6 +997,88 @@ class CompletionClosureTests(unittest.TestCase):
             m["issue"]: m for m in plan["issue_mutations"] if m["op"] == "relabel_issue"
         }
         self.assertEqual(set(relabels), {1, 2})
+
+    def test_active_assignment_without_a_coordination_label_is_closed(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(
+            plan["closure_candidates"],
+            [
+                {
+                    "issue": 1,
+                    "reason": "completion",
+                    "replacement_issues": [],
+                    "rationale": (
+                        "Evidence-driven completion: every scoped requirement "
+                        "['REQ-AAA-00001'] has adequate tests that execute and pass "
+                        "in the latest main evidence report."
+                    ),
+                    "reviewer_links": [],
+                }
+            ],
+        )
+
+    def test_missing_open_pull_requests_snapshot_defers_completion_closure(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        snapshot["open_pull_requests"] = None
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any(
+                "deferring completion closure" in note
+                and "missing or unreadable" in note
+                for note in plan["notes"]
+            )
+        )
+
+    def test_missing_live_runs_snapshot_defers_completion_closure(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        snapshot["live_runs"] = None
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any(
+                "deferring completion closure" in note
+                and "missing or unreadable" in note
+                for note in plan["notes"]
+            )
+        )
 
 
 class PassingRequirementIdsTests(unittest.TestCase):

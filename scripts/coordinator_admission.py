@@ -78,7 +78,8 @@ they are implementation detail, not specification (the same convention
   recheck, and evaluated-SHA/evidence/reviewer-link comment mechanics the
   post-script already applies to `supersede` and `repair-fold`
   candidates -- an unsettled candidate (live run or open pull request
-  linked) is reported as deferred, the same as those two.
+  linked, or when settledness cannot be confirmed from the staged
+  snapshot) is reported as deferred, the same as those two.
 * Dispatch applies two labels together (`assignment-active` and the
   coordination label `ready-to-code`, replacing `queued`) as one
   `admit_issue` mutation op; the post-script applies both with the same
@@ -329,8 +330,8 @@ def build_admission_plan(
     `scripts/coordinator_mutations.py`'s `build_plan` emits for `supersede`.
     """
     open_issues = snapshot.get("open_issues", [])
-    open_pull_requests = snapshot.get("open_pull_requests", [])
-    live_runs = snapshot.get("live_runs", [])
+    open_pull_requests = snapshot.get("open_pull_requests")
+    live_runs = snapshot.get("live_runs")
     evidence_report = snapshot.get("evidence_report", {})
     main_sha = snapshot.get("snapshot", {}).get("main_sha")
 
@@ -439,12 +440,13 @@ def build_admission_plan(
     for number in completion_candidates:
         info = active[number]
         requirements = sorted(info["requirements"])
-        if check_settled_status({number}, open_pull_requests, live_runs) is not None:
+        settled_err = check_settled_status({number}, open_pull_requests, live_runs)
+        if settled_err is not None:
             notes.append(
                 f"#{number}: every scoped requirement {requirements} has "
-                "adequate passing evidence, but a live run or open pull "
-                "request is linked; deferring completion closure until it "
-                "settles"
+                "adequate passing evidence, but settledness cannot be "
+                f"confirmed ({settled_err}); deferring completion closure "
+                "until it settles"
             )
             continue
         closure_candidates.append(
