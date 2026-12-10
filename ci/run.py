@@ -16,6 +16,9 @@ Tasks:
     Run the existing repository scripts with the current interpreter.
 ``rehearse-gate``
     Run the gate invariant check, then the gate rehearsal.
+``non-closing``
+    Reject closing issue references in the pull-request title, body,
+    and commit messages.
 
 ``profile`` and ``classify`` read the comparison base from
 ``PROTOBOT_SPLIT_GATE_BASE``, then ``GITHUB_BASE_SHA``. Outside CI,
@@ -42,7 +45,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from ci import aggregate, go_module
+from ci import aggregate, check_non_closing, go_module
 from scripts import git_base
 from scripts.ci import ci_is_enabled
 
@@ -414,6 +417,86 @@ def aggregate_task(environ, stdout, stderr) -> int:
         raise TaskError(str(error)) from error
 
 
+def _split_commit_messages(output: str) -> list[str]:
+    """Split ``git log --format=%B%x1e`` output into commit messages.
+
+    ``%B`` prints the raw message (subject and body) and ``%x1e`` emits
+    ASCII RS after it, so splitting on RS yields one chunk per commit.
+    Git prints a newline after each entry, so chunks are stripped and
+    empties dropped; an empty range yields an empty list.
+    """
+    messages: list[str] = []
+    for chunk in output.split("\x1e"):
+        message = chunk.strip()
+        if message:
+            messages.append(message)
+    return messages
+
+
+def _commit_messages(environ: Mapping[str, str]) -> list[str]:
+    """Return the commit messages to check, from ``COMMIT_MESSAGES`` or git.
+
+    Commit order follows ``git log`` (newest first), so ``commit
+    message 1`` is the tip commit.
+    """
+    raw = environ.get("COMMIT_MESSAGES")
+    if raw is not None and raw.strip():
+        try:
+            document = json.loads(raw)
+        except json.JSONDecodeError as error:
+            raise TaskError(
+                f"COMMIT_MESSAGES must be a JSON array of strings: {error}"
+            ) from error
+        if not isinstance(document, list) or any(
+            not isinstance(item, str) for item in document
+        ):
+            raise TaskError("COMMIT_MESSAGES must be a JSON array of strings")
+        return list(document)
+    # An empty COMMIT_MESSAGES falls through to the git range.
+    base, _is_head, _pull_request = comparison_base(environ)
+    result = subprocess.run(
+        ["git", "log", "--format=%B%x1e", f"{base}..HEAD"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip() or (
+            f"git log exited with status {result.returncode}"
+        )
+        raise TaskError(f"cannot list commits in {base}..HEAD: {detail}")
+    return _split_commit_messages(result.stdout)
+
+
+def non_closing(environ, stdout, stderr) -> int:
+    """Reject closing issue references in the pull-request fields."""
+    del stderr
+    event = environ.get("GITHUB_EVENT_NAME", "").strip()
+    if event not in ("", "pull_request", "merge_group"):
+        stdout.write(
+            f"non-closing: no pull request context for event '{event}'; "
+            "nothing to check\n"
+        )
+        return 0
+    title = environ.get("PR_TITLE")
+    body = environ.get("PR_BODY")
+    if event == "pull_request" and (title is None or not title.strip()):
+        raise TaskError("PR_TITLE is required for pull_request runs")
+    commits = _commit_messages(environ)
+    result = check_non_closing.check_references(
+        title=title or "",
+        body=body or "",
+        commits=commits,
+    )
+    for violation in result.violations:
+        stdout.write(f"::error::{violation}\n")
+    if result.is_valid:
+        stdout.write("non-closing: no closing references found\n")
+        return 0
+    return 1
+
+
 TASKS: dict[str, Callable] = {
     "classify": classify,
     "profile": profile,
@@ -425,6 +508,7 @@ TASKS: dict[str, Callable] = {
     "discover": discover,
     "go-module": go_module_task,
     "aggregate": aggregate_task,
+    "non-closing": non_closing,
 }
 
 

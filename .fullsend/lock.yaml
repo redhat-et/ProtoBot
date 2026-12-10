@@ -10,12 +10,12 @@
 # file with a complete, tool-generated lock covering every remote dependency.
 # yamllint disable rule:line-length
 version: 1
-generated_at: 2026-12-04T00:43:39Z
+generated_at: 2026-12-09T00:00:00Z
 harnesses:
     code:
         source: harness/code.yaml
-        sha256: 6a0ad7e74b80f869fbeecda9ea4f333c913602fc6edf7cad4ef6b363a63debc6  # pragma: allowlist secret
-        resolved_at: 2026-12-04T00:43:39Z
+        sha256: c208886c3d586430ab840223c357c108e95b815fafbcfa5a2abb406dcb5a9ab7  # pragma: allowlist secret
+        resolved_at: 2026-12-09T00:00:00Z
         dependencies:
             - field: pre_script
               url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/pre-code.sh
@@ -39,8 +39,8 @@ harnesses:
               fetched_at: 2026-12-04T00:43:39Z
     fix:
         source: harness/fix.yaml
-        sha256: 0d09af2a2dce8c97a666b2d776a77a8f27efbef02b626902eb9e3f22f60015fc  # pragma: allowlist secret
-        resolved_at: 2026-12-04T00:43:39Z
+        sha256: 7e5313358fc0311aeba0fd26b7e23010b7666baf83a21630e1aace544d9c5609  # pragma: allowlist secret
+        resolved_at: 2026-12-09T00:00:00Z
         dependencies:
             - field: pre_script
               url: https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/scripts/pre-fix.sh

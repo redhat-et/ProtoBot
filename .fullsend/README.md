@@ -314,8 +314,12 @@ Every `.fullsend/agents/*.md` file must be named by at least one harness
 file's top-level `agent:` field under `.fullsend/harness/` (issue #814).
 `scripts/check_harness_integrity.py` rejects an unreferenced agent
 definition outright, since it serves no operational purpose. Today
-`.fullsend/agents/` holds one file, `protobot-coordinator.md`, named by
-`harness/protobot-coordinator.yaml`.
+`.fullsend/agents/` holds three files: `protobot-coordinator.md`, named by
+`harness/protobot-coordinator.yaml`, and `code.md` and `fix.md`, named by
+`harness/code.yaml` and `harness/fix.yaml`. Both copies reproduce the
+upstream v0.58.0 agent definitions and add a "ProtoBot override" section
+covering non-closing issue references (issue #384); re-sync them from
+upstream when the base pin moves.
 
 A harness that declares a local `agent:` must also declare a local
 `privilege_levels` block, and that block must declare a recognized
@@ -329,9 +333,10 @@ YAML falsy or null literal (`false`, `null`, `~`, `none`, `no`, `off`),
 is rejected because the runtime cannot be determined. An unrecognized value
 (such as `disabled`, `invalid`, or a typo like `raed`) is likewise
 rejected with an explicit diagnostic (`expected 'read' or 'write'`).
-The other five harness files set `base:` and no local `agent:`, so this
-requirement currently applies only to `harness/protobot-coordinator.yaml`,
-which sets `privilege_levels` locally. When the same agent is named by more
+The other four harness files set `base:` and no local `agent:`, so this
+requirement applies to `harness/protobot-coordinator.yaml` (`runtime:
+read`) and to `harness/code.yaml` and `harness/fix.yaml` (`runtime:
+write`). When the same agent is named by more
 than one harness, its tools are restricted if any naming harness resolves
 `privilege_levels.runtime: read`.
 

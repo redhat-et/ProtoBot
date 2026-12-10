@@ -6,6 +6,16 @@ base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/harness/code
 # upstream pre-code.sh itself. See .fullsend/README.md.
 pre_script: scripts/pre-coordinator-guard.sh
 
+# Non-closing references: the local agent definition always emits
+# 'Related to #N' and never a closing directive (issue #384). A local
+# agent: requires a local privilege_levels block (issue #748). The coder
+# writes to the workspace; the pre-script only reads runner state.
+agent: agents/code.md
+privilege_levels:
+  pre_script: read
+  runtime: write
+  post_script: write
+
 env:
-    runner:
-        COORDINATOR_GUARD_UPSTREAM: code
+  runner:
+    COORDINATOR_GUARD_UPSTREAM: code

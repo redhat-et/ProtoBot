@@ -11,9 +11,20 @@ timeout_minutes: 45
 # base value. See .fullsend/README.md.
 pre_script: scripts/pre-fix-branch-sync.sh
 
+# Non-closing references: the local agent definition never proposes closing
+# directives (issue #384). A local agent: requires a local privilege_levels
+# block (issue #748). The fix agent writes to the workspace; the pre-script
+# only reads runner state.
+agent: agents/fix.md
+privilege_levels:
+  pre_script: read
+  runtime: write
+  post_script: write
+
 # The wrapper refuses a branch that holds merge commits, so reconcile a forge
 # reported conflict by rebase instead of the upstream default, merge. The
 # runner and sandbox values must match.
+# yamllint disable rule:indentation
 env:
     runner:
         FIX_CONFLICT_UPDATE_STRATEGY: rebase
@@ -32,3 +43,4 @@ env:
         TIMEOUT_SECONDS: "2700"
         FIX_CONFLICT_UPDATE_STRATEGY: rebase
         ITERATION_CAP_HUMAN: "20"
+# yamllint enable rule:indentation

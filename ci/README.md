@@ -24,6 +24,7 @@ make -f ci/Makefile TARGET
 | `discover` | Run `scripts/discover_go_modules.py` and publish the module matrix. |
 | `go-module` | Run the shared checks for the module named by `PROTOBOT_GO_MODULE`. |
 | `aggregate` | Evaluate the `ci-success` aggregate gate from a trusted checkout using `NEEDS_JSON`, the profile, and the event. |
+| `non-closing` | Reject closing issue references in the pull-request title, body, and commit messages. Exit 1 on a violation, 2 on a configuration error. |
 | `run-specification` | Run `lint` and `validate`. |
 | `run-implementation` | Run `lint`, `validate`, and `evidence`. |
 
@@ -36,9 +37,12 @@ Process-class, and Implementation-class paths and select the check profile.
 
 | Variable | Targets | Purpose | Default |
 | --- | --- | --- | --- |
-| `PROTOBOT_SPLIT_GATE_BASE` | `classify`, `profile` | Primary comparison base override. | Unset |
-| `GITHUB_BASE_SHA` | `classify`, `profile`, `lint`, `validate` | Fallback comparison base. | Unset |
-| `GITHUB_EVENT_NAME` | `classify`, `profile` | Event that determines pull-request merge-commit isolation. | Unset |
+| `PROTOBOT_SPLIT_GATE_BASE` | `classify`, `profile`, `non-closing` | Primary comparison base override. | Unset |
+| `GITHUB_BASE_SHA` | `classify`, `profile`, `lint`, `validate`, `non-closing` | Fallback comparison base. | Unset |
+| `GITHUB_EVENT_NAME` | `classify`, `profile`, `non-closing` | Event that determines pull-request merge-commit isolation (`classify`, `profile`) and whether the pull-request fields are required (`non-closing`). | Unset |
+| `PR_TITLE` | `non-closing` | Pull-request title. Required for a `pull_request` run. | Unset |
+| `PR_BODY` | `non-closing` | Pull-request body. May be absent; treated as empty. | Unset |
+| `COMMIT_MESSAGES` | `non-closing` | JSON array of commit messages. Overrides the git range when set and non-empty. | Unset |
 | `GHERKIN_REPORT` | `test` | Output path for `--out`. | Unset (stdout) |
 | `EVIDENCE_REPORT` | `evidence` | Output path for `--out`. | `evidence-report.json` |
 | `GATE_PYTHON` | `rehearse-gate` | Python executable for the invariant check and the `--python` override. | Unset |
@@ -52,16 +56,47 @@ Process-class, and Implementation-class paths and select the check profile.
 | `NEEDS_JSON` | `aggregate` | JSON object from `${{ toJSON(needs) }}`. | Required |
 | `PYTHON` | All except `help` | Python interpreter that runs `ci/run.py`. | `python3` |
 
-`PROTOBOT_SPLIT_GATE_BASE` overrides `GITHUB_BASE_SHA` for `classify` and
-`profile`. Outside CI, when both variables are unset, `classify` and `profile`
-use `scripts/git_base.py` to resolve a comparison base. When no comparison base
-resolves, both targets fail closed with exit status 2. They never compare a
-tree with itself silently.
+`PROTOBOT_SPLIT_GATE_BASE` overrides `GITHUB_BASE_SHA` for `classify`,
+`profile`, and `non-closing`. Outside CI, when both variables are unset,
+`classify`, `profile`, and `non-closing` use `scripts/git_base.py` to
+resolve a comparison base. When no comparison base resolves, they fail
+closed with exit status 2. They never compare a tree with itself silently.
 
 `GATE_PYTHON` and `GATE_PRE_COMMIT` are unset by default. The `rehearse-gate`
 task then runs the invariant check with the resolved `python3` and lets
 `scripts/rehearse_gate.py` build its pinned virtual environment. Set one or
 both variables to use an existing toolchain.
+
+## Non-closing references
+
+The `non-closing` target runs the deterministic template checker from
+ProtoBotV2.md ("Completion and closure"). It scans the pull-request
+title, the pull-request body, and the commit messages that feed the
+default-branch merge commit, and rejects any of GitHub's nine closing
+keywords (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`,
+`resolve`, `resolves`, `resolved`, any letter case, with or without a
+colon) followed by a reference (`#12`, `GH-12`, `owner/repo#12`, or a
+GitHub issue URL). There is no code-span or fenced-block exemption.
+Before matching, every line ending becomes a line feed, every remaining
+Unicode space becomes an ASCII space, and every invisible format
+character (such as a zero-width space) is dropped. Non-closing
+references, such as `related to #1`, `issue #1`, or `refs #1`, pass
+cleanly, as does a keyword with no following reference.
+
+On a `pull_request` or `merge_group` event the checker requires
+`PR_TITLE` (for `pull_request`) and scans the fields; absent `PR_BODY`
+is treated as empty. On any other event it prints a notice and exits 0,
+so it is safe to run on every event. When `COMMIT_MESSAGES` is set and
+non-empty it must be a JSON array of strings and is used instead of the
+git range; otherwise the task resolves the comparison base the same way
+`classify` and `profile` do (pull-request merge-commit isolation
+applies) and reads `git log --format=%B BASE..HEAD`. The checker exits 0
+when no closing reference is found, 1 when at least one is found (one
+`::error::` line per violation, naming the field), and 2 on a
+configuration or input error. It fails closed: an unresolvable base, or
+a `git log` failure, is a 2, never a silent pass. The workflow runs it
+on every event; it does real work on `pull_request` and `merge_group`
+and exits 0 without pull-request context.
 
 ## Profiles
 
@@ -72,7 +107,7 @@ class and require human review.
 
 | Check profile | Selected when | Jobs |
 | --- | --- | --- |
-| Specification | Diff has Specification-class and no Implementation-class paths. | `pre-commit`, `split-gate`, `validator`, `gate-rehearsal`, `scm`, and `wms`; skips `discover-go-modules`, `go-module-checks`, and `evidence`. |
+| Specification | Diff has Specification-class and no Implementation-class paths. | `pre-commit`, `split-gate`, `validator`, `gate-rehearsal`, `scm`, `wms`, and `non-closing`; skips `discover-go-modules`, `go-module-checks`, and `evidence`. |
 | Implementation | Diff has no Specification-class paths (including Process-class-only). | All jobs. |
 
 The `validator` runs in both profiles because it checks test-tag references. The
@@ -80,7 +115,8 @@ split gate already prevents Specification-class paths in the implementation
 profile. The specification profile skips the product suite. The implementation
 profile runs the full suite and produces the evidence report. The `scm` and
 `wms` jobs stay always-running because issues #391 and #393 leave those legacy
-jobs unchanged.
+jobs unchanged. The `non-closing` job also stays always-running; it exits 0
+without pull-request context, like `scm` and `wms`.
 
 The `evidence` task is the CI wiring for the Gherkin runner
 (`scripts/run_gherkin_tests.py`) through `scripts/generate_evidence_report.py`.
