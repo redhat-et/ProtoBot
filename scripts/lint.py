@@ -50,6 +50,7 @@ edit the YAML files.
 from __future__ import annotations
 
 import argparse
+import codecs
 import os
 import re
 import shutil
@@ -246,7 +247,12 @@ def _child_env() -> dict[str, str]:
 
     A piped child would drop colour and fall back to 80 columns. When
     this process writes to a terminal, ask for colour and pass the
-    terminal's width, unless the caller already set either.
+    terminal's width, unless the caller already set either. Setting
+    ``COLUMNS`` does not change pre-commit's own hook-name column
+    width: ``pre_commit.commands.run._compute_cols`` derives it solely
+    from hook name lengths and fixed constants, ignoring ``COLUMNS``.
+    Child tools invoked by a hook may still read ``COLUMNS`` from the
+    environment to size their own output, which is why it is set here.
     """
     env = dict(os.environ)
     if sys.stdout.isatty():
@@ -256,12 +262,40 @@ def _child_env() -> dict[str, str]:
 
 
 def _forward_and_count(read_fd: int, counts: _HookCounts) -> None:
-    """Forward each line from *read_fd* to stdout as it arrives and tally it."""
-    with os.fdopen(read_fd, "r", errors="replace") as reader:
-        for line in reader:
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            counts.add_line(line)
+    """Forward each chunk from *read_fd* to stdout as it arrives and tally it.
+
+    Reads raw, unbuffered chunks with ``os.read`` instead of iterating
+    lines over a text-mode stream. ``pre-commit`` writes a hook's name
+    and dot padding without a trailing newline before the hook runs,
+    then writes the outcome and a newline only once the hook finishes.
+    Line iteration (``for line in reader:``) blocks until that trailing
+    newline arrives, so a running hook's name never appears until it is
+    already done. Writing each chunk to stdout immediately keeps that
+    in-progress prefix visible. An incremental UTF-8 decoder carries
+    any multi-byte sequence split across a chunk boundary into the next
+    chunk instead of replacing it early. Complete lines are tallied
+    into *counts* as they are found; a trailing partial line with no
+    newline is tallied once at EOF.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    buffer = ""
+    try:
+        while True:
+            chunk = os.read(read_fd, 4096)
+            text = decoder.decode(chunk, final=not chunk)
+            if text:
+                sys.stdout.write(text)
+                sys.stdout.flush()
+                buffer += text
+                *complete_lines, buffer = buffer.split("\n")
+                for line in complete_lines:
+                    counts.add_line(line + "\n")
+            if not chunk:
+                break
+        if buffer:
+            counts.add_line(buffer)
+    finally:
+        os.close(read_fd)
 
 
 def _run_pre_commit(argv: list[str], counts: _HookCounts | None = None) -> int | None:
@@ -272,7 +306,7 @@ def _run_pre_commit(argv: list[str], counts: _HookCounts | None = None) -> int |
     that failure once per wrapper run, not once per configuration.
     Without *counts*, the child inherits this process's streams. With
     *counts*, the child's stdout goes through a pipe that a reader
-    thread forwards line by line as it arrives, so long runs still
+    thread forwards unbuffered as chunks arrive, so long runs still
     show live progress, and tallies into *counts*; stderr stays
     inherited and the exit code is unchanged.
     """
