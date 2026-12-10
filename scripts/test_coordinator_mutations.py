@@ -1034,9 +1034,10 @@ class CheckPreconditionsTests(unittest.TestCase):
         )
         snapshot = _snapshot(
             evidence_report={
+                "status": "complete",
                 "requirements": [
                     {"requirement_id": "REQ-API-00001", "status": "failing"}
-                ]
+                ],
             }
         )
         errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
@@ -1063,14 +1064,73 @@ class CheckPreconditionsTests(unittest.TestCase):
             mutations.check_preconditions(proposal, _snapshot(), STATUS_ISSUE), []
         )
 
+    def test_requirement_reference_and_gap_accounting_skipped_when_evidence_report_incomplete(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "new",
+                    "requirements": ["REQ-ZZZ-00001"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            evidence_report={
+                "status": "incomplete",
+                "requirements": [
+                    {"requirement_id": "REQ-API-00001", "status": "incomplete"}
+                ],
+            }
+        )
+        self.assertEqual(
+            mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE), []
+        )
+
+    def test_requirement_reference_and_gap_accounting_skipped_when_evidence_report_malformed(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "new",
+                    "requirements": ["REQ-ZZZ-00001"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ]
+        )
+        for malformed in (
+            "not-a-dict",
+            {"status": "complete", "requirements": "not-a-list"},
+            {"status": "complete", "requirements": ["not-a-dict"]},
+        ):
+            with self.subTest(malformed=malformed):
+                snapshot = _snapshot(evidence_report=malformed)
+                self.assertEqual(
+                    mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE),
+                    [],
+                )
+
     def test_gap_accounting_missing_entry_for_failing_requirement_is_rejected(
         self,
     ) -> None:
         snapshot = _snapshot(
             evidence_report={
+                "status": "complete",
                 "requirements": [
                     {"requirement_id": "REQ-API-00001", "status": "failing"}
-                ]
+                ],
             }
         )
         errors = mutations.check_preconditions(
@@ -1086,9 +1146,10 @@ class CheckPreconditionsTests(unittest.TestCase):
     def test_gap_accounting_not_required_for_passing_requirement(self) -> None:
         snapshot = _snapshot(
             evidence_report={
+                "status": "complete",
                 "requirements": [
                     {"requirement_id": "REQ-API-00001", "status": "passing"}
-                ]
+                ],
             }
         )
         self.assertEqual(
@@ -1116,9 +1177,10 @@ class CheckPreconditionsTests(unittest.TestCase):
         )
         snapshot = _snapshot(
             evidence_report={
+                "status": "complete",
                 "requirements": [
                     {"requirement_id": "REQ-API-00001", "status": "failing"}
-                ]
+                ],
             }
         )
         errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
@@ -1138,9 +1200,10 @@ class CheckPreconditionsTests(unittest.TestCase):
         )
         snapshot = _snapshot(
             evidence_report={
+                "status": "complete",
                 "requirements": [
                     {"requirement_id": "REQ-API-00001", "status": "failing"}
-                ]
+                ],
             }
         )
         errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)

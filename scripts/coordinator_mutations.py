@@ -216,17 +216,24 @@ def _active_requirement_statuses(
 
     `scripts/generate_evidence_report.py` lists every currently active
     requirement under ``requirements``, regardless of whether its status is
-    ``passing`` or something else. An absent or empty list means the
-    pre-script could not stage a usable report; per REQ-COORD-00005, absent
-    evidence is unknown, not an all-clear, so callers must skip the checks
-    this backs rather than treat an empty mapping as "no active
-    requirements".
+    ``passing`` or something else. A report whose status is not ``complete``
+    or with an absent, empty, or malformed list means the pre-script could not
+    stage a usable report; per REQ-COORD-00005, absent or incomplete evidence is
+    unknown, not an all-clear, so callers must skip the checks this backs rather
+    than treat an incomplete report as authoritative or an empty mapping as "no
+    active requirements".
     """
+    if not isinstance(evidence_report, dict):
+        return None
+    if evidence_report.get("status") != "complete":
+        return None
     requirements = evidence_report.get("requirements")
     if not isinstance(requirements, list) or not requirements:
         return None
     statuses: dict[str, str] = {}
     for entry in requirements:
+        if not isinstance(entry, dict):
+            return None
         requirement_id = entry.get("requirement_id")
         if isinstance(requirement_id, str):
             statuses[requirement_id] = entry.get("status")
