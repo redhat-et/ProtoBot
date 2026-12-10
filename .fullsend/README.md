@@ -638,9 +638,11 @@ against its strict schema
 (`scripts/validate_coordinator_proposal.py`), applying zero mutations on
 failure; runs the deterministic wrapper
 (`scripts/coordinator_mutations.py`) to check preconditions (status issue
-exclusion, requirement scope overlap, the queued-only rewrite rule) over the
-already-staged snapshot and build an ordered mutation plan, again applying
-zero mutations on any precondition failure; applies the plan's issue
+exclusion, requirement references against the staged evidence report, scope
+overlap within the proposal and against existing managed issues,
+current-evidence gap-accounting completeness, and the queued-only rewrite rule)
+over the already-staged snapshot and build an ordered mutation plan, again
+applying zero mutations on any precondition failure; applies the plan's issue
 mutations through a GitHub API helper hard-restricted to issue endpoints,
 refusing any pull request write; and, for each closure candidate, re-verifies
 current main HEAD and every replacement issue live immediately before
