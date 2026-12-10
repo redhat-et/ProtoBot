@@ -111,8 +111,9 @@ For `docs/` documents:
    for example, hard-wrapping a line to satisfy a line-length limit —
    is a separate, authorized exemption: it is permitted only when it
    preserves non-whitespace token ordering within a single Markdown
-   block and does not alter a status line, a fenced code block, a
-   heading, a list item, or a dated amendment block. Review agents
+   block, does not alter a status line, a fenced code block, a
+   heading, or a dated amendment block, and does not merge or split
+   list items, or begin a replace range mid-item. Review agents
    must verify no in-place rewrite or replacement, deletion, or
    rename beyond this rewrap exemption, and amendments and
    transitions match it, including an amendment's supersession-clause
