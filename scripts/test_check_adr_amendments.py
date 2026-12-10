@@ -3231,6 +3231,7 @@ class PushToMainRewrapRepairTests(unittest.TestCase):
         _git(self.root, "config", "user.email", "adr-test@example.com")
         _git(self.root, "config", "commit.gpgsign", "false")
         self.adr_rel = Path("docs") / "decisions" / "0001-example.md"
+        (self.root / self.adr_rel).parent.mkdir(parents=True)
         self.overlong_line = (
             "Use one file per record for every architecture decision "
             "because it keeps each change small, reviewable, and "
@@ -3240,7 +3241,6 @@ class PushToMainRewrapRepairTests(unittest.TestCase):
 
     def _commit_adr(self, decision_line: str, message: str) -> str:
         path = self.root / self.adr_rel
-        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             _ACCEPTED_ADR.replace("Use one file per record.", decision_line),
             encoding="utf-8",
@@ -3248,6 +3248,22 @@ class PushToMainRewrapRepairTests(unittest.TestCase):
         _git(self.root, "add", self.adr_rel.as_posix())
         _git(self.root, "commit", "--no-gpg-sign", "-m", message)
         return _git(self.root, "rev-parse", "HEAD").stdout.strip()
+
+    def _check(
+        self,
+        *rel_paths: str,
+        baseline_ref: str | None = None,
+    ) -> tuple[int, str]:
+        """Run the checker in the temporary repository and capture stdout."""
+        stdout = io.StringIO()
+        paths = list(rel_paths) if rel_paths else None
+        with contextlib.redirect_stdout(stdout):
+            rc = checker.check(
+                paths,
+                repo_root=self.root,
+                baseline_ref=baseline_ref,
+            )
+        return rc, stdout.getvalue()
 
     def test_md013_rewrap_and_adr_amendments_both_pass_on_push_to_main(self) -> None:
         """A word-for-word MD013 rewrap passes both checks against the previous tip."""
@@ -3272,15 +3288,12 @@ class PushToMainRewrapRepairTests(unittest.TestCase):
             "the repair commit must satisfy MD013 on its own",
         )
 
-        stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout):
-            rc = checker.check(
-                [self.adr_rel.as_posix()],
-                repo_root=self.root,
-                baseline_ref=previous_tip,
-            )
-        self.assertEqual(0, rc, stdout.getvalue())
-        self.assertEqual("", stdout.getvalue())
+        rc, output = self._check(
+            self.adr_rel.as_posix(),
+            baseline_ref=previous_tip,
+        )
+        self.assertEqual(0, rc, output)
+        self.assertEqual("", output)
 
     def test_semantic_edit_disguised_as_rewrap_still_fails(self) -> None:
         """Control: a wording change folded into the same rewrap still fails.
@@ -3298,15 +3311,12 @@ class PushToMainRewrapRepairTests(unittest.TestCase):
         )
         self._commit_adr(altered_rewrap, "re-wrap and reword in the same commit")
 
-        stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout):
-            rc = checker.check(
-                [self.adr_rel.as_posix()],
-                repo_root=self.root,
-                baseline_ref=previous_tip,
-            )
+        rc, output = self._check(
+            self.adr_rel.as_posix(),
+            baseline_ref=previous_tip,
+        )
         self.assertEqual(1, rc)
-        self.assertIn("rewritten or replaced in place", stdout.getvalue())
+        self.assertIn("rewritten or replaced in place", output)
 
 
 class LiveRepoTests(unittest.TestCase):
