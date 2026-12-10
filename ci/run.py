@@ -16,6 +16,9 @@ Tasks:
     Run the existing repository scripts with the current interpreter.
 ``rehearse-gate``
     Run the gate invariant check, then the gate rehearsal.
+``non-closing``
+    Reject closing issue references in the pull-request title, body,
+    and commit messages.
 
 ``profile`` and ``classify`` read the comparison base from
 ``PROTOBOT_SPLIT_GATE_BASE``, then ``GITHUB_BASE_SHA``. Outside CI,
@@ -42,7 +45,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from ci import aggregate, go_module
+from ci import aggregate, check_non_closing, go_module
 from scripts import git_base
 from scripts.ci import ci_is_enabled
 
@@ -414,6 +417,105 @@ def aggregate_task(environ, stdout, stderr) -> int:
         raise TaskError(str(error)) from error
 
 
+def _split_commit_messages(output: str) -> list[str]:
+    """Split ``git log --format=%B%x00`` output into commit messages.
+
+    ``%B`` prints the raw message (subject and body) and ``%x00`` emits
+    NUL after it, so splitting on NUL yields one chunk per commit. NUL
+    cannot occur in a commit message; other control characters such as
+    RS (\\x1e) may, and must be preserved. Git prints a newline after
+    each entry, so chunks are stripped and empties dropped; an empty
+    range yields an empty list.
+    """
+    messages: list[str] = []
+    for chunk in output.split("\x00"):
+        message = chunk.strip()
+        if message:
+            messages.append(message)
+    return messages
+
+
+def _commit_messages(environ: Mapping[str, str]) -> list[str]:
+    """Return the commit messages to check, from ``COMMIT_MESSAGES`` or git.
+
+    Commit order follows ``git log`` (newest first). On a pull request
+    checkout, HEAD is a synthetic merge commit, so ``commit message 1``
+    is the merge message, not the tip commit; every message is checked
+    regardless of order.
+    """
+    raw = environ.get("COMMIT_MESSAGES")
+    if raw is not None and raw.strip():
+        try:
+            document = json.loads(raw)
+        except json.JSONDecodeError as error:
+            raise TaskError(
+                f"COMMIT_MESSAGES must be a JSON array of strings: {error}"
+            ) from error
+        if not isinstance(document, list) or any(
+            not isinstance(item, str) for item in document
+        ):
+            raise TaskError("COMMIT_MESSAGES must be a JSON array of strings")
+        if not document:
+            raise TaskError(
+                "COMMIT_MESSAGES is an empty array; refusing to check zero commits"
+            )
+        return list(document)
+    # An empty COMMIT_MESSAGES falls through to the git range.
+    base, _is_head, _pull_request = comparison_base(environ)
+    # Resolve the base to a commit before the git call. comparison_base
+    # only strips whitespace from an explicit override; a leading-dash
+    # value would otherwise be read as an option by git log, which can
+    # turn the commit scan into a no-op (fail open).
+    resolved = git_base.resolve_revision_commit(REPO_ROOT, base)
+    if resolved is None:
+        raise TaskError(f"comparison base {base!r} does not resolve to a commit")
+    result = subprocess.run(
+        ["git", "log", "--format=%B%x00", "--end-of-options", f"{resolved}..HEAD"],
+        cwd=str(REPO_ROOT),
+        env=dict(environ),
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip() or (
+            f"git log exited with status {result.returncode}"
+        )
+        raise TaskError(f"cannot list commits in {base}..HEAD: {detail}")
+    try:
+        output = result.stdout.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise TaskError(f"commit messages are not valid UTF-8: {error}") from error
+    return _split_commit_messages(output)
+
+
+def non_closing(environ, stdout, stderr) -> int:
+    """Reject closing references in the pull-request title, body, and commits."""
+    del stderr
+    event = environ.get("GITHUB_EVENT_NAME", "").strip()
+    if event not in ("", "pull_request", "merge_group"):
+        stdout.write(
+            f"non-closing: no pull request context for event '{event}'; "
+            "nothing to check\n"
+        )
+        return 0
+    title = environ.get("PR_TITLE")
+    body = environ.get("PR_BODY")
+    if event == "pull_request" and (title is None or not title.strip()):
+        raise TaskError("PR_TITLE is required for pull_request runs")
+    commits = _commit_messages(environ)
+    result = check_non_closing.check_references(
+        title=title or "",
+        body=body or "",
+        commits=commits,
+    )
+    for violation in result.violations:
+        stdout.write(f"::error::{violation}\n")
+    if result.is_valid:
+        stdout.write("non-closing: no closing references found\n")
+        return 0
+    return 1
+
+
 TASKS: dict[str, Callable] = {
     "classify": classify,
     "profile": profile,
@@ -425,6 +527,7 @@ TASKS: dict[str, Callable] = {
     "discover": discover,
     "go-module": go_module_task,
     "aggregate": aggregate_task,
+    "non-closing": non_closing,
 }
 
 

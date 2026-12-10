@@ -9,6 +9,10 @@ PYTHON ?= python3
 
 export PROTOBOT_SPLIT_GATE_BASE
 export GITHUB_BASE_SHA
+export GITHUB_EVENT_NAME
+export PR_TITLE
+export PR_BODY
+export COMMIT_MESSAGES
 export GHERKIN_REPORT
 export EVIDENCE_REPORT
 export GATE_PYTHON
@@ -21,7 +25,7 @@ export EVENT_NAME
 export BEFORE
 export NEEDS_JSON
 
-.PHONY: help classify profile lint validate test evidence rehearse-gate discover go-module aggregate run-specification run-implementation
+.PHONY: help classify profile lint validate test evidence rehearse-gate discover go-module aggregate non-closing run-specification run-implementation
 
 help:
 	@printf '%s\n' \
@@ -37,10 +41,12 @@ help:
 	  '  make -f ci/Makefile discover            Discover the Go module matrix' \
 	  '  make -f ci/Makefile go-module           Run the shared Go module checks' \
 	  '  make -f ci/Makefile aggregate           Evaluate the ci-success aggregate gate' \
+	  '  make -f ci/Makefile non-closing         Reject closing issue references in pull-request text' \
 	  '  make -f ci/Makefile run-specification   Run lint and validate' \
 	  '  make -f ci/Makefile run-implementation  Run lint, validate, and evidence' \
 	  '' \
-	  'Environment: PROTOBOT_SPLIT_GATE_BASE or GITHUB_BASE_SHA (profile, classify);' \
+	  'Environment: PROTOBOT_SPLIT_GATE_BASE or GITHUB_BASE_SHA (profile, classify, non-closing);' \
+	  'GITHUB_EVENT_NAME, PR_TITLE, PR_BODY, COMMIT_MESSAGES (non-closing);' \
 	  'GHERKIN_REPORT (test); EVIDENCE_REPORT (evidence);' \
 	  'GATE_PYTHON and GATE_PRE_COMMIT (rehearse-gate);' \
 	  'PROTOBOT_GO_MODULE (go-module);' \
@@ -75,6 +81,9 @@ go-module:
 
 aggregate:
 	@$(PYTHON) ci/run.py aggregate
+
+non-closing:
+	@$(PYTHON) ci/run.py non-closing
 
 run-specification: lint validate
 

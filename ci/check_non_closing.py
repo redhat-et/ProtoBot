@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Reject closing issue references in pull-request text and commit messages.
+
+ProtoBotV2.md ("Completion and closure") requires a deterministic template
+checker that rejects source and managed issue closing directives in the
+pull-request title, the pull-request body, and commit messages whose text
+feeds the default-branch merge commit. Closing an issue from a merge is a
+lifecycle change; the capability never needs to happen.
+
+Scope: the specification and implementation pull requests.
+
+Fields scanned, in order:
+
+``PR title``
+    The pull-request title.
+``PR body``
+    The pull-request body.
+``commit message N``
+    The N-th commit message (1-based) in the caller-supplied sequence.
+
+Normalization before matching (wide match, same as the source-control
+manager's "Text that GitHub acts on"): every line ending becomes LF,
+every remaining Unicode space becomes an ASCII space, and every invisible
+format character (Unicode category ``Cf``, such as a zero-width space) is
+dropped. The closing-keyword vocabulary follows the same source: GitHub's
+nine keywords ``close``, ``closes``, ``closed``, ``fix``, ``fixes``,
+``fixed``, ``resolve``, ``resolves``, and ``resolved``, in any letter
+case, preceded by a word boundary, followed by an optional colon with
+optional surrounding whitespace, then a reference: ``#12``, ``GH-12``,
+``owner/repo#12``, or a GitHub issue or pull-request URL (``http`` and
+``https``, any host, with extra path suffixes such as ``#issuecomment-1``
+tolerated). No whitespace between the keyword and the reference is
+required: ``closes#1`` and ``fixes#12`` match.
+
+Each field is matched twice: once on the raw normalized text, and once on
+a rendered approximation (Markdown inline links reduced to their text,
+``<url>`` autolinks reduced to the bare URL, HTML tags and comments
+removed whole, HTML entities unescaped, emphasis and code punctuation
+removed). The second pass catches references hidden behind markup or
+entities, which the plain pass cannot see. This is wider than documented
+GitHub behavior on purpose; every match fails closed.
+
+There is no code-span or fenced-block exemption: a closing
+reference anywhere in the four fields is rejected, fail closed.
+
+Exit codes (used by the ``non-closing`` task in ``ci/run.py``):
+
+``0``
+    No closing references found.
+``1``
+    At least one closing reference was found; one ``::error::`` line per
+    violation is printed to stdout, and each violation names the field.
+``2``
+    Configuration or input failure (for example, the git range cannot be
+    resolved or ``COMMIT_MESSAGES`` is not a JSON array of strings).
+
+This module is pure: no environment access, no subprocess, no git. It is
+importable without side effects.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+KEYWORDS = (
+    "close",
+    "closes",
+    "closed",
+    "fix",
+    "fixes",
+    "fixed",
+    "resolve",
+    "resolves",
+    "resolved",
+)
+
+_SEGMENT = r"[A-Za-z0-9_.-]+"
+_NUMBER = r"[0-9]+"
+_URL_PATH = r"(?:issues|pull)/[0-9]+"
+_REFERENCE = (
+    rf"(?:#{_NUMBER}"
+    rf"|GH-{_NUMBER}"
+    rf"|{_SEGMENT}/{_SEGMENT}#{_NUMBER}"
+    rf"|https?://\S+/{_URL_PATH}"
+    r")"
+)
+_CLOSING_PATTERN = re.compile(
+    r"\b(?:" + "|".join(KEYWORDS) + r")\b\s*(?::\s*)?" + _REFERENCE,
+    re.IGNORECASE,
+)
+
+_INLINE_LINK = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
+_AUTOLINK = re.compile(r"<(https?://[^>\s]+)>")
+
+_LINE_ENDINGS = (
+    "\r\n",
+    "\r",
+    "\v",
+    "\f",
+    "\x1c",
+    "\x1d",
+    "\x1e",
+    "\x85",
+    "\u2028",
+    "\u2029",
+)
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """The outcome of a closing-reference check."""
+
+    violations: tuple[str, ...]
+
+    @property
+    def is_valid(self) -> bool:
+        """True when no closing reference was found."""
+        return not self.violations
+
+
+def _normalize_text(text: str) -> str:
+    """Return *text* with line endings, Unicode spaces, and format characters fixed."""
+    for ending in _LINE_ENDINGS:
+        text = text.replace(ending, "\n")
+    out: list[str] = []
+    for char in text:
+        if unicodedata.category(char) == "Cf":
+            continue
+        if char != "\n" and char.isspace():
+            out.append(" ")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def _strip_tags(text: str) -> str:
+    """Return *text* with every ``<...>`` span removed, in one pass.
+
+    Tags and comments spanning multiple lines are removed whole. An
+    unterminated ``<`` drops the remainder of the text: the alternative
+    (keeping it) can only hide text GitHub does not see either, but
+    dropping matches the tag grammar GitHub itself exercises, and it
+    keeps this pass linear on adversarial input.
+    """
+    out: list[str] = []
+    in_tag = False
+    for char in text:
+        if char == "<":
+            in_tag = True
+        elif char == ">":
+            in_tag = False
+        elif not in_tag:
+            out.append(char)
+    return "".join(out)
+
+
+def _render_text(text: str) -> str:
+    """Return an approximate rendering of *text* for the second pass.
+
+    Markdown inline links become their link text, ``<url>`` autolinks
+    become the bare URL, HTML tags and comments are removed, HTML
+    entities are unescaped, and emphasis and code punctuation is
+    dropped. Applied to the normalized text; the result is normalized
+    again so unescaped Unicode spaces are handled by the same wide
+    match.
+    """
+    rendered = _normalize_text(text)
+    rendered = _INLINE_LINK.sub(r"\1", rendered)
+    rendered = _AUTOLINK.sub(r"\1", rendered)
+    rendered = _strip_tags(rendered)
+    rendered = html.unescape(rendered)
+    rendered = rendered.translate(str.maketrans("", "", "*_~`"))
+    return _normalize_text(rendered)
+
+
+def find_violations(text: str, field: str) -> list[str]:
+    """Return one violation per closing reference in *text*.
+
+    Matches the raw normalized text and the rendered approximation, and
+    returns each distinct violation once. *field* names the field in
+    each violation, for example ``PR title`` or ``commit message 1``.
+    The matched text is reported as found in the normalized text.
+    """
+    violations: list[str] = []
+    seen: set[str] = set()
+    for variant in (_normalize_text(text), _render_text(text)):
+        for match in _CLOSING_PATTERN.finditer(variant):
+            violation = f"{field} contains closing reference {match.group(0)!r}"
+            if violation not in seen:
+                seen.add(violation)
+                violations.append(violation)
+    return violations
+
+
+def check_references(
+    title: str = "",
+    body: str = "",
+    commits: Sequence[str] = (),
+) -> CheckResult:
+    """Check the title, body, and commit messages for closing references."""
+    violations: list[str] = []
+    violations.extend(find_violations(title, "PR title"))
+    violations.extend(find_violations(body, "PR body"))
+    for index, commit in enumerate(commits, start=1):
+        violations.extend(find_violations(commit, f"commit message {index}"))
+    return CheckResult(violations=tuple(violations))
