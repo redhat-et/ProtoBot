@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Trusted post-processing for the standalone repository-owned coordinator
-# harness (issue #369; docs/architecture.md "Repository-owned coordinator
+# harness (issue #369; Architecture.md "Repository-owned coordinator
 # and Fullsend integration" and "Completion and closure"). Runs on the
 # trusted runner after the sandbox tears down, at
 # `privilege_levels.post_script: write`
@@ -15,7 +15,7 @@
 #   2. Validates the coordinator agent's proposal (`agent-result.json`,
 #      located per the three-step resolution below) against its strict
 #      schema (scripts/validate_coordinator_proposal.py). A schema failure
-#      applies zero *proposal-driven* mutations (docs/architecture.md,
+#      applies zero *proposal-driven* mutations (Architecture.md,
 #      "Repository-owned coordinator and Fullsend integration", item 5);
 #      admission mutations from step 3 are unaffected. This runs before
 #      admission so admission's proposal-derived skip list is read only
@@ -38,7 +38,7 @@
 #   5. Applies each plan's issue mutations (create, label, comment, or
 #      admission's own `admit_issue` dispatch) through a GitHub API helper
 #      that is hard-restricted to issue endpoints, refusing anything else,
-#      including any pull request write (docs/architecture.md, "Trusted
+#      including any pull request write (Architecture.md, "Trusted
 #      state and credential boundary").
 #   6. For each closure candidate (`supersede`, once its replacement issues
 #      exist and it is settled; admission's red-main `repair-fold`, once the
@@ -51,7 +51,7 @@
 #      scripts/coordinator_admission.py's module docstrings for the scope
 #      decisions), re-verifies current main HEAD and every replacement issue
 #      live, immediately before closing, deferring instead of closing on any
-#      mismatch (docs/architecture.md, "Completion and closure": "Recheck
+#      mismatch (Architecture.md, "Completion and closure": "Recheck
 #      HEAD before each issue closure, not just once per batch"), and posts
 #      a closure comment recording the evaluated commit, the commit checks
 #      link, and any reviewer links. A `completion` or `source-completion`
@@ -140,7 +140,7 @@ fi
 # --- Write-privileged token check ------------------------------------------
 # Existing phase privilege handling remints a write-level token for
 # post_script and fails closed on the host if that level cannot be obtained
-# (docs/architecture.md, "Trusted state and credential boundary"). This is a
+# (Architecture.md, "Trusted state and credential boundary"). This is a
 # defensive restatement at the script level: refuse to proceed with no
 # usable token at all, rather than letting every `gh api` call fail one at a
 # time.
@@ -258,7 +258,7 @@ gh_issue_api() {
 }
 
 # The four coordination labels are mutually exclusive on a managed issue
-# (docs/architecture.md, "Managed implementation issue": "Coordination
+# (Architecture.md, "Managed implementation issue": "Coordination
 # label: queued, ready-to-code, needs-replan, or superseded"); admission
 # (scripts/coordinator_admission.py, #370) promotes `queued` to
 # `ready-to-code` on dispatch, so it is part of this rotation even though no

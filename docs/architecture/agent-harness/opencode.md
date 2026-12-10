@@ -594,9 +594,9 @@ documented `apply_patch` hook shape against the built guard directly.
 - [Claude Code Harness Binding](claude-code.md) — The sibling binding
   for Claude Code.
 - [Codex Harness Binding](codex.md) — The sibling binding for Codex.
-- [Vision](../../vision.md) — Purpose, intended users, desired
+- [Vision](../../../Vision.md) — Purpose, intended users, desired
   outcomes, prototype scope, and non-goals.
-- [Architecture](../../architecture.md) — The Drafting Table Boundary and
+- [Architecture](../../../Architecture.md) — The Drafting Table Boundary and
   the OpenCode-plus-skill strawman.
 - [Overview](../overview.md) — Single-player and multi-player modes, and
   platform.

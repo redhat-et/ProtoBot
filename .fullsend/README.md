@@ -498,7 +498,7 @@ any naming harness resolves `privilege_levels.runtime: read`.
 
 `harness/protobot-coordinator.yaml` sets `pre_script` to
 `scripts/pre-protobot-coordinator.sh` (issue #367), implementing the trusted
-preflight from docs/architecture.md "Appendix C: Coordinator execution
+preflight from Architecture.md "Appendix C: Coordinator execution
 contract" and "Repository-owned coordinator and Fullsend integration". It
 runs at `privilege_levels.pre_script: read` and, in order: verifies the
 coordinator harness files against a recorded digest pin; verifies caller
@@ -523,7 +523,7 @@ against a fake `gh` CLI.
 
 Three design decisions this script makes, where the architecture document
 leaves an implementation detail open, are documented here rather than in
-`docs/architecture.md` because they are process detail, not specification:
+`Architecture.md` because they are process detail, not specification:
 
 - **Harness digest pin.** Appendix C describes a prototype repository
   recording "the digest of the harness version it runs" on its registered
@@ -551,7 +551,7 @@ leaves an implementation detail open, are documented here rather than in
   (`OWNER`, `MEMBER`, `COLLABORATOR`) or the trusted post-script bot
   identity (by default `fullsend-ai-retro[bot]`, `fullsend-ai-coder[bot]`,
   `fullsend-ai[bot]`, or configured via `FULLSEND_COORDINATOR_BOT_LOGIN`).
-  A match defers the run without invoking inference (docs/architecture.md,
+  A match defers the run without invoking inference (Architecture.md,
   "Repository-owned coordinator and Fullsend integration", item 4 and its
   Notes). Only a write-privileged stage can post that marker; the
   post-script (`scripts/post-protobot-coordinator.sh`, #369) adopts this
@@ -606,7 +606,7 @@ The preflight writes the credential-free snapshot to
 
 ### Source-ask exclusion verification
 
-docs/architecture.md "Source provenance" requires that every source ask in a
+Architecture.md "Source provenance" requires that every source ask in a
 specification pull request's source-ask checklist map to a new or existing
 active requirement or to an explicit human-approved exclusion, and that an
 exclusion link an explicit GitHub human review or comment identifying the
@@ -793,7 +793,7 @@ pre/post scripts) and was recomputed when these scripts changed.
 
 `harness/protobot-coordinator.yaml` sets `post_script` to
 `scripts/post-protobot-coordinator.sh` (issue #369), implementing the trusted
-post-processing from docs/architecture.md "Repository-owned coordinator and
+post-processing from Architecture.md "Repository-owned coordinator and
 Fullsend integration" and "Completion and closure". It runs at
 `privilege_levels.post_script: write` and, in order: verifies a
 write-privileged GitHub token and the staged proposal
@@ -832,7 +832,7 @@ itself against a fake `gh` CLI, following the same pattern
 
 Three scope decisions this script makes, where the architecture document
 leaves implementation details open, are documented here rather than in
-`docs/architecture.md` because they are process details, not specification:
+`Architecture.md` because they are process details, not specification:
 
 1. The coordinator agent definition (`agents/protobot-coordinator.md`,
    "Non-goals") is planning-only and never proposes closing a managed issue
@@ -842,7 +842,7 @@ leaves implementation details open, are documented here rather than in
    evaluated-SHA/evidence/reviewer-link comment) completely and applies them
    to the one case the current proposal schema supports end to end for a
    coordinator-agent proposal: `supersede`. Full evidence-driven completion
-   closure (docs/architecture.md, "Completion and closure": "A managed issue
+   closure (Architecture.md, "Completion and closure": "A managed issue
    closes only when every still-active scoped requirement has adequate
    tests"; REQ-COORD-00022, REQ-COORD-00023) evaluates the scope of
    `assignment-active` issues. The proposal schema `requirements` fields carry
@@ -875,7 +875,7 @@ leaves implementation details open, are documented here rather than in
 
 `scripts/coordinator_admission.py` (issue #370) implements [Scoped parallel
 admission and assignment
-lifetime](../docs/architecture.md#scoped-parallel-admission-and-assignment-lifetime).
+lifetime](../Architecture.md#scoped-parallel-admission-and-assignment-lifetime).
 The post-script runs it unconditionally, right after the live status-issue
 check and the schema-validation pass, so it still runs when this run's
 coordinator proposal is empty or invalid -- admission acts on the staged
@@ -978,11 +978,11 @@ proposal-driven rewrite, relabel, or supersede of the same issue cannot
 happen, and a schema-invalid proposal cannot suppress admission.
 
 Four scope decisions this module makes, not covered by
-`docs/architecture.md`:
+`Architecture.md`:
 
 1. The single serialized repair assignment is identified by a dedicated
    `repair-assignment` label _and_ an admission marker this module writes
-   into its own repair issues; it is not a `docs/architecture.md`
+   into its own repair issues; it is not a `Architecture.md`
    coordination label. A `repair-assignment`-labeled issue without the
    marker is reported as a conflict and never rewritten, dispatched, or
    folded into. If more than one open issue carries both (which correct

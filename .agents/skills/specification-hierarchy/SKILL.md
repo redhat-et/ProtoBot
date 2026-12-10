@@ -19,11 +19,12 @@ description: >
 
 # Specification Document Hierarchy
 
-Every `docs/` Markdown file is a governed hierarchy member; prefix
-defines membership.
+Every `docs/` Markdown file, plus the root `Vision.md` and
+`Architecture.md`, is a governed hierarchy member; prefix or root
+placement defines membership.
 
-- `docs/vision.md` — Vision artifact (purpose, users, outcomes).
-- `docs/architecture.md` — Architecture artifact (external interfaces,
+- `Vision.md` — Vision artifact (purpose, users, outcomes).
+- `Architecture.md` — Architecture artifact (external interfaces,
   persistent state, environmental constraints).
 - `docs/architecture/overview.md` — guiding principles, EARS
   format, workflow, and platform.
@@ -72,7 +73,7 @@ For `docs/` documents:
 
 2. **Verify deployment topology, security posture, and
    persistent state coverage.** Cross-check
-   `docs/architecture/overview.md` and `docs/architecture.md`:
+   `docs/architecture/overview.md` and `Architecture.md`:
    deployment topology (single-player, multi-player, web),
    security posture (credential isolation, sandbox
    constraints), and persistent state (all Architecture stores)

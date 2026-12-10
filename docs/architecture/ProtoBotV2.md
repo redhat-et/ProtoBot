@@ -1729,8 +1729,8 @@ configuration.
 
 ## Related Documents
 
-- [Vision](../vision.md) — Purpose, intended users, and desired outcomes.
-- [Architecture](../architecture.md) — External interfaces, persistent
+- [Vision](../../Vision.md) — Purpose, intended users, and desired outcomes.
+- [Architecture](../../Architecture.md) — External interfaces, persistent
   state, and environmental constraints.
 - [Overview](overview.md) — Guiding principles, workflow, and platform.
 - [System Components](components.md) — Component architecture, interfaces,
