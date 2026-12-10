@@ -236,7 +236,10 @@ with open(path, "w", encoding="utf-8") as fh:
         conflict-dispatch.yaml)
           # A workflow_dispatch run carries head_branch "main"; GitHub
           # Actions returns empty for a --branch query against it, so
-          # the fake must not fall back to the canned fixture.
+          # the fake must not fall back to the canned fixture. Note:
+          # conflict_router does not currently query conflict-dispatch.yaml
+          # with --branch; this handling is forward-guarding for future
+          # workflow_dispatch workflows.
           runs='[]'
           ;;
         *)
@@ -1325,6 +1328,37 @@ class ConflictRouterTests(unittest.TestCase):
             json.loads(result_unmatched.stdout),
             [{"status": "in_progress"}],
         )
+
+        # When all fixture entries specify head_branch and none match the
+        # queried branch, the generic filter returns an empty array.
+        self._write_runs(
+            "fullsend.yaml",
+            "in_progress",
+            [
+                {"status": "in_progress", "head_branch": "agent/7-fix"},
+                {"status": "in_progress", "head_branch": "agent/9-fix"},
+            ],
+        )
+
+        result_none_matching = self._run_gh(
+            "run",
+            "list",
+            "--repo",
+            REPO,
+            "--workflow",
+            "fullsend.yaml",
+            "--branch",
+            "agent/other",
+            "--status",
+            "in_progress",
+            "--json",
+            "status",
+        )
+
+        self.assertEqual(
+            result_none_matching.returncode, 0, result_none_matching.stderr
+        )
+        self.assertEqual(json.loads(result_none_matching.stdout), [])
 
         self._write_runs(
             "conflict-dispatch.yaml",
