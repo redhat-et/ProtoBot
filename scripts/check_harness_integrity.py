@@ -61,12 +61,13 @@ This module also validates that the standalone coordinator harness
 (``protobot-coordinator.yaml``) declares all three ADR-0006 Scoped WIF
 credential-transport entries in ``host_files``: ``env/gcp-vertex.env``,
 ``${GOOGLE_APPLICATION_CREDENTIALS}``, and ``${GCP_OIDC_TOKEN_FILE}``
-(issue #964). Issue #937 (``host_files`` omitted entirely) and issue #961
-(``host_files[0].src`` pointing at a file absent from disk) both passed
-every existing gate check because nothing asserted the credential-transport
-entries themselves; this check fails closed when any of the three required
-``src`` values is missing, independent of entry order or other entries
-present.
+(issue #964). The division of responsibility between the two host-files
+checks is explicit: ``check_standalone_host_files`` covers the absent-file
+shape (issue #961, where ``env/gcp-vertex.env`` was absent from disk);
+``check_coordinator_wif_host_files`` covers the missing-declaration shape
+(issue #937, where ``host_files`` was omitted entirely). This check fails
+closed when any of the three required ``src`` values is missing, independent
+of entry order or other entries present.
 
 This module also validates every ``.fullsend/agents/*.md`` repository-owned
 agent definition (issue #748): each file must begin with YAML frontmatter
@@ -2450,7 +2451,7 @@ def check_coordinator_wif_host_files(
     path: Path,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
 ) -> list[str]:
-    """Validate that the coordinator harness declares every ADR-0006 WIF entry.
+    """Validate that the standalone coordinator harness declares every ADR-0006 WIF entry.
 
     The standalone coordinator harness (``protobot-coordinator.yaml``) must
     deliver its Vertex AI inference credential through Scoped WIF per
@@ -2458,15 +2459,20 @@ def check_coordinator_wif_host_files(
     a static ``env/gcp-vertex.env`` template, the host-side GCP
     service-account credential (``${GOOGLE_APPLICATION_CREDENTIALS}``), and
     the short-lived GitHub-issued OIDC token for the WIF provider audience
-    (``${GCP_OIDC_TOKEN_FILE}``). Issue #937 (``host_files`` omitted
-    entirely) and issue #961 (``host_files[0].src`` naming a file absent from
-    disk) both passed every existing gate check because nothing asserted the
-    credential-transport entries themselves; this fails closed when any of
-    the three required ``src`` values is missing from ``host_files``,
-    regardless of entry order or any additional entries present. Harness
-    files other than the standalone coordinator return no diagnostics.
+    (``${GCP_OIDC_TOKEN_FILE}``). The division of responsibility between the
+    two host-files checks is explicit: ``check_standalone_host_files`` covers
+    the absent-file shape (issue #961, where ``env/gcp-vertex.env`` was absent
+    from disk); ``check_coordinator_wif_host_files`` covers the
+    missing-declaration shape (issue #937, where ``host_files`` was omitted
+    entirely). This fails closed when any of the three required ``src`` values
+    is missing from ``host_files``, regardless of entry order or any additional
+    entries present. Harness files other than the standalone coordinator
+    (including coordinator harnesses declaring a top-level ``base:`` that
+    inherits entries from an upstream base) return no diagnostics.
     """
     if not _is_standalone_harness(path, harness_root=harness_root):
+        return []
+    if _has_top_level_base(path):
         return []
 
     display_path = _display_path(path)
@@ -2485,6 +2491,8 @@ def check_coordinator_wif_host_files(
 
     if not isinstance(data, dict):
         return [f"{display_path}: harness YAML must be a mapping"]
+    if "base" in data:
+        return []
 
     host_files = data.get("host_files")
     declared_sources: set[str] = set()

@@ -1826,6 +1826,22 @@ class CoordinatorWifHostFilesIntegrityTests(unittest.TestCase):
             ),
         )
 
+    def test_coordinator_harness_with_base_is_skipped(self) -> None:
+        """A base-backed coordinator harness inherits host_files from upstream and is skipped."""
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/harness/retro.yaml#sha256=3e384fb6fbf87663e673472bad43486082b6ff1e7379904e1e9229deb5a2aa5e"\n'
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n",
+            filename="protobot-coordinator.yaml",
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_coordinator_wif_host_files(
+                path, harness_root=self.harness_dir
+            ),
+        )
+
     def test_real_protobot_coordinator_wif_host_files_pass(self) -> None:
         """The committed protobot-coordinator.yaml declares all three WIF entries."""
         real_coordinator = (
