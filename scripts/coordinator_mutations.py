@@ -45,21 +45,28 @@ it is implementation detail, not specification (the same convention
 definition (`.fullsend/agents/protobot-coordinator.md`, "Non-goals") is
 planning-only and never proposes closing a managed issue for *completion*
 -- only `supersede` carries an implied closure, once its replacement issues
-exist. Full evidence-driven completion closure
-(docs/architecture.md, "Completion and closure": "A managed issue closes
-only when every still-active scoped requirement has adequate tests") needs
-each managed issue's scoped requirement IDs, which live in the issue body.
-The staged `open-issues.json` snapshot
-(`.fullsend/scripts/pre-protobot-coordinator.sh`) now carries each issue's
-`body` (issue #370, for `scripts/coordinator_admission.py`), but this
-proposal-driven path has no per-issue requirement scope in the *proposal*
-itself for `update`/`create` actions. This module
-therefore implements the closure *mechanics* (HEAD recheck, settled check,
-evaluated-SHA/evidence/reviewer-link comment) completely and applies them
-to the one case the current proposal schema and snapshot support end to
-end: `supersede`. Full evidence-driven completion closure for
-`update`/`create` issues activates once a future change supplies per-issue
-requirement scope in the proposal itself; that remains #371.
+exist. This module therefore implements the closure *mechanics* (HEAD
+recheck, settled check, evaluated-SHA/evidence/reviewer-link comment)
+completely and applies them to the one case the current proposal schema
+supports end to end for a coordinator-agent proposal: `supersede`.
+
+Full evidence-driven completion closure (docs/architecture.md, "Completion
+and closure": "A managed issue closes only when every still-active scoped
+requirement has adequate tests"; REQ-COORD-00022, REQ-COORD-00023) needs
+each managed issue's scoped requirement IDs, which live in the issue body,
+not in this proposal-driven wrapper's schema for `update`/`create` actions.
+`scripts/coordinator_admission.py` (issue #370) already parses that body
+scope (`scripts/parse_managed_issue_scope.py`) independently of any
+proposal, so it -- not this module -- implements completion closure, for
+`assignment-active` issues, reusing this module's `check_settled_status`
+and the post-script's shared closure-comment mechanics with its own
+`reason: "completion"` closure candidates. See that module's docstring,
+"Evidence-driven completion closure", for the scope decision.
+Proposal-driven `update`/`create` actions in this module still carry no
+per-issue requirement scope of their own and so still never close a
+managed issue for completion themselves; a `queued` issue only becomes a
+completion candidate once admission's ordinary dispatch makes it
+`assignment-active`.
 """
 
 from __future__ import annotations

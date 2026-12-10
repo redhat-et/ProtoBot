@@ -41,8 +41,10 @@
 #      including any pull request write (docs/architecture.md, "Trusted
 #      state and credential boundary").
 #   6. For each closure candidate (`supersede`, once its replacement issues
-#      exist and it is settled; or admission's red-main `repair-fold`, once
-#      the paused assignment it covers is settled -- see
+#      exist and it is settled; admission's red-main `repair-fold`, once the
+#      paused assignment it covers is settled; or admission's
+#      evidence-driven `completion` closure, once every scoped requirement
+#      has adequate passing evidence and it is settled -- see
 #      scripts/coordinator_mutations.py's and
 #      scripts/coordinator_admission.py's module docstrings for the scope
 #      decisions), re-verifies current main HEAD and every replacement issue
@@ -50,7 +52,13 @@
 #      mismatch (docs/architecture.md, "Completion and closure": "Recheck
 #      HEAD before each issue closure, not just once per batch"), and posts
 #      a closure comment recording the evaluated commit, the commit checks
-#      link, and any reviewer adequacy links.
+#      link, and any reviewer adequacy links. A `completion` candidate
+#      closes with no new coordination label (the four coordination labels
+#      only mean something on a still-open issue) and `state_reason:
+#      completed`, distinct from `supersede`/`repair-fold`'s `superseded`
+#      label and `state_reason: not_planned` (docs/architecture.md,
+#      "Supersession and replacement": "Propose marking the old managed
+#      issue superseded -- never completed").
 #   7. Posts one status-issue summary comment carrying the
 #      `<!-- protobot-coordinator:state-digest:sha256:<hex> -->` marker the
 #      pre-script's early-exit check looks for (.fullsend/README.md,
@@ -445,8 +453,9 @@ apply_closure_candidate() {
     reviewer_link_args+=(--reviewer-link "${rlink}")
   done < <(echo "${candidate}" | jq -r '.reviewer_links[]? // empty')
 
-  local evidence_link closure_comment_file
+  local evidence_link closure_comment_file closure_reason
   evidence_link="https://github.com/${repo}/commit/${evaluated_sha}/checks"
+  closure_reason="$(echo "${candidate}" | jq -r '.reason // "supersede"')"
   closure_comment_file="$(mktemp -p "${work_dir}")"
   python3 "${target_repo}/scripts/coordinator_mutations.py" closure-comment \
     --evaluated-sha "${evaluated_sha}" \
@@ -454,9 +463,26 @@ apply_closure_candidate() {
     "${reviewer_link_args[@]+"${reviewer_link_args[@]}"}" \
     --rationale "${rationale}" >"${closure_comment_file}"
   gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -F "body=@${closure_comment_file}" >/dev/null
-  set_coordination_label "${issue}" "superseded"
-  gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/assignment-active" >/dev/null 2>&1 || true
-  gh_issue_api PATCH "repos/${repo}/issues/${issue}" -f state=closed -f state_reason=not_planned >/dev/null
+  if [ "${closure_reason}" = "completion" ]; then
+    # Evidence-driven completion (REQ-COORD-00022/REQ-COORD-00023): every
+    # scoped requirement already passes, so no coordination label applies --
+    # the four coordination labels only mean something on a still-open issue
+    # (docs/architecture.md, "Managed implementation issue"). Deliberately
+    # distinct from `supersede`/`repair-fold`'s `superseded` label and
+    # `not_planned` state reason (docs/architecture.md, "Supersession and
+    # replacement": "Propose marking the old managed issue superseded --
+    # never completed").
+    local label
+    for label in queued needs-replan superseded ready-to-code; do
+      gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/${label}" >/dev/null 2>&1 || true
+    done
+    gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/assignment-active" >/dev/null 2>&1 || true
+    gh_issue_api PATCH "repos/${repo}/issues/${issue}" -f state=closed -f state_reason=completed >/dev/null
+  else
+    set_coordination_label "${issue}" "superseded"
+    gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/assignment-active" >/dev/null 2>&1 || true
+    gh_issue_api PATCH "repos/${repo}/issues/${issue}" -f state=closed -f state_reason=not_planned >/dev/null
+  fi
   log_info "Closed #${issue}: ${rationale}"
   echo "${candidate}" | jq -c '{op: "close_issue", issue: .issue}' >>"${applied_file}"
 }

@@ -1380,6 +1380,61 @@ class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
         self.assertIn("state=closed", log)
         self.assertIn(f"repos/{REPO_SLUG}/issues/7/labels -f labels[]=superseded", log)
 
+    # -- evidence-driven completion closure (REQ-COORD-00022, REQ-COORD-00023) --
+
+    def test_completion_closes_an_active_assignment_whose_scope_fully_passes(
+        self,
+    ) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                _managed_issue(
+                    11,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                )
+            ],
+            evidence_report=_complete_evidence_report({"REQ-AAA-00001": "passing"}),
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertIn(f"PATCH repos/{REPO_SLUG}/issues/11 ", log)
+        self.assertIn("state=closed", log)
+        self.assertIn("state_reason=completed", log)
+        self.assertNotIn("state_reason=not_planned", log)
+        self.assertIn(
+            f"DELETE repos/{REPO_SLUG}/issues/11/labels/assignment-active", log
+        )
+        # Completion closure applies no new coordination label -- unlike
+        # `supersede`/`repair-fold`, it never adds `superseded`.
+        self.assertNotIn(
+            f"POST repos/{REPO_SLUG}/issues/11/labels -f labels[]=superseded", log
+        )
+        self.assertIn(f"repos/{REPO_SLUG}/issues/11/comments", log)
+        self.assertIn(MAIN_SHA, log)
+
+    def test_completion_defers_when_an_open_pull_request_is_linked(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[
+                _managed_issue(
+                    11,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                )
+            ],
+            open_pull_requests=[{"head": {"ref": "agent/11-finish-it"}}],
+            evidence_report=_complete_evidence_report({"REQ-AAA-00001": "passing"}),
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertNotIn(f"PATCH repos/{REPO_SLUG}/issues/11 ", log)
+        self.assertIn("deferring completion closure", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

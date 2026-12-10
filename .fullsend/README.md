@@ -666,21 +666,25 @@ leaves implementation details open, are documented here rather than in
 1. The coordinator agent definition (`agents/protobot-coordinator.md`,
    "Non-goals") is planning-only and never proposes closing a managed issue
    for _completion_ -- only `supersede` carries an implied closure, once its
-   replacement issues exist. Full evidence-driven completion closure
-   (docs/architecture.md, "Completion and closure": "A managed issue closes
-   only when every still-active scoped requirement has adequate tests") needs
-   each managed issue's scoped requirement IDs, which live in the issue body.
-   The staged `open-issues.json` snapshot now carries each issue's `body`
-   (issue #370, for the admission wrapper below), but this proposal-driven
-   closure path still has no per-issue requirement scope in the _proposal_
-   itself for `update`/`create` actions. This script therefore implements the
-   closure _mechanics_ (HEAD recheck, settled check,
-   evaluated-SHA/evidence/reviewer-link comment) completely and applies them to
-   the one case the current proposal schema and snapshot support end to end:
-   `supersede`. Full evidence-driven completion closure for `update`/`create`
-   issues activates once a future change supplies per-issue requirement scope
-   in the proposal itself (see `scripts/coordinator_mutations.py`'s module
-   docstring for the full rationale); that remains #371.
+   replacement issues exist. `scripts/coordinator_mutations.py` therefore
+   implements the closure _mechanics_ (HEAD recheck, settled check,
+   evaluated-SHA/evidence/reviewer-link comment) completely and applies them
+   to the one case the current proposal schema supports end to end for a
+   coordinator-agent proposal: `supersede`. Full evidence-driven completion
+   closure (docs/architecture.md, "Completion and closure": "A managed issue
+   closes only when every still-active scoped requirement has adequate
+   tests"; REQ-COORD-00022, REQ-COORD-00023) needs each managed issue's
+   scoped requirement IDs, which live in the issue body, not in this
+   proposal-driven wrapper's schema. `scripts/coordinator_admission.py`
+   (issue #370) already parses that body scope independently of any
+   proposal (using the staged `open-issues.json` snapshot's `body` field),
+   so it implements completion closure for `assignment-active` issues,
+   reusing `coordinator_mutations.py`'s settled check and the post-script's
+   shared closure-comment mechanics with its own `reason: "completion"`
+   closure candidates -- see that module's docstring, "Evidence-driven
+   completion closure", for the scope decision. A `queued` issue only
+   becomes a completion candidate once admission's ordinary dispatch makes
+   it `assignment-active`.
 2. Admission and dispatch (`assignment-active`, `ready-to-code`) are
    implemented by a separate, proposal-independent wrapper,
    `scripts/coordinator_admission.py` (issue #370), described in

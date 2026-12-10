@@ -60,6 +60,24 @@ they are implementation detail, not specification (the same convention
   never auto-closed -- retirement is a human decision (close it as
   superseded by the merged fix, or let the ordinary supersede flow close
   it).
+* Evidence-driven completion closure (docs/architecture.md, "Completion
+  and closure": "A managed issue closes only when every still-active
+  scoped requirement has adequate tests that all execute and pass in the
+  ordinary latest-main report"; REQ-COORD-00022) considers only
+  `assignment-active` issues -- a `queued` issue is ordinary dispatch
+  work regardless of what its scoped requirement IDs currently show,
+  never a closure candidate. It excludes a `repair-assignment` issue
+  (retirement is the human decision above, not a mechanical one) and a
+  `needs-replan` issue (already flagged for human or coordinator
+  replanning; auto-closing while flagged would bypass that review). An
+  issue whose scope cannot be verified, or that claims no requirements,
+  is never a candidate -- there is nothing to verify as "every scoped
+  requirement passing". It reuses the same `closure_candidates` shape
+  (`reason: "completion"`) and the live main-HEAD recheck, settled
+  recheck, and evaluated-SHA/evidence/reviewer-link comment mechanics the
+  post-script already applies to `supersede` and `repair-fold`
+  candidates -- an unsettled candidate (live run or open pull request
+  linked) is reported as deferred, the same as those two.
 * Dispatch applies two labels together (`assignment-active` and the
   coordination label `ready-to-code`, replacing `queued`) as one
   `admit_issue` mutation op; the post-script applies both with the same
@@ -198,6 +216,27 @@ def failing_requirement_ids(evidence_report: dict[str, Any]) -> set[str]:
         requirement["requirement_id"]
         for requirement in evidence_report.get("requirements", [])
         if requirement.get("status") == "failing"
+    }
+
+
+def passing_requirement_ids(evidence_report: dict[str, Any]) -> set[str]:
+    """Return the requirement IDs with adequate passing evidence.
+
+    docs/architecture.md, "Completion and closure": a requirement has
+    "adequate tests that all execute and pass in the ordinary latest-main
+    report" only when the per-requirement evidence status is ``passing``.
+    Mirrors `failing_requirement_ids`: an incomplete report is unknown, not
+    passing, and never supports closure ("Repository-owned coordinator and
+    Fullsend integration": "Missing, incomplete, or infrastructure or
+    collection-error evidence is unknown and cannot support closure or
+    evidence-driven admission.").
+    """
+    if evidence_report.get("status") != "complete":
+        return set()
+    return {
+        requirement["requirement_id"]
+        for requirement in evidence_report.get("requirements", [])
+        if requirement.get("status") == "passing"
     }
 
 
@@ -378,6 +417,51 @@ def build_admission_plan(
                         ),
                     }
                 )
+
+    # Evidence-driven completion closure (REQ-COORD-00022, REQ-COORD-00023):
+    # an `assignment-active` issue whose every scoped requirement already has
+    # adequate passing evidence is a closure candidate, independent of
+    # whether main is currently red elsewhere -- see this module's docstring,
+    # "Evidence-driven completion closure", for the full scope decision.
+    passing_ids = passing_requirement_ids(evidence_report)
+    completion_candidates = sorted(
+        number
+        for number, info in active.items()
+        if info["scope_status"] == SCOPE_STATUS_OK
+        and info["requirements"]
+        and info["requirements"] <= passing_ids
+        and REPAIR_LABEL not in info["labels"]
+        and info["coordination_label"] != "needs-replan"
+        and number not in skipped
+    )
+    for number in completion_candidates:
+        info = active[number]
+        requirements = sorted(info["requirements"])
+        if check_settled_status({number}, open_pull_requests, live_runs) is not None:
+            notes.append(
+                f"#{number}: every scoped requirement {requirements} has "
+                "adequate passing evidence, but a live run or open pull "
+                "request is linked; deferring completion closure until it "
+                "settles"
+            )
+            continue
+        closure_candidates.append(
+            {
+                "issue": number,
+                "reason": "completion",
+                "replacement_issues": [],
+                "rationale": (
+                    "Evidence-driven completion: every scoped requirement "
+                    f"{requirements} has adequate tests that execute and pass "
+                    "in the latest main evidence report."
+                ),
+                "reviewer_links": [],
+            }
+        )
+        notes.append(
+            f"#{number}: every scoped requirement {requirements} has adequate "
+            "passing evidence and is settled; proposing completion closure"
+        )
 
     failing_ids = failing_requirement_ids(evidence_report)
     repair_issue, repair_conflicts = _find_repair_issue(managed)
