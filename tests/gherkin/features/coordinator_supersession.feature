@@ -1,6 +1,6 @@
 @req:REQ-COORD-00019
 Feature: Superseding a managed issue is recorded, not treated as delivery
-  docs/architecture.md, "Completion and closure": "A superseded issue is
+  docs/architecture.md, "Planning, issue scope, and queue reconciliation": "A superseded issue is
   marked `superseded`, not completed, and only after its replacements
   exist. The coordinator then closes it; that closure records
   supersession, not delivery."
@@ -13,12 +13,12 @@ Feature: Superseding a managed issue is recorded, not treated as delivery
   the `superseded` label and `state_reason=not_planned` (instead of
   `completed`) on closure, recording supersession rather than delivery --
   while an unsettled target is deferred rather than closed.
-  scripts/validate_coordinator_proposal.py already requires at least one
-  `replacement_issues` entry before a `supersede` proposal is even
-  well-formed, enforcing "only after its replacements exist" at the
-  schema level. Applying the label and the closed state through the
-  GitHub API happens at the trusted post-script's execution layer,
-  outside this planning module.
+  scripts/validate_coordinator_proposal.py requires only a non-empty
+  `replacement_issues` list; existence of replacements is enforced by the
+  live check in .fullsend/scripts/post-protobot-coordinator.sh (around
+  lines 357-373), not by the plan module. Applying the label and the
+  closed state through the GitHub API happens at the trusted post-script's
+  execution layer, outside this planning module.
 
   Scenario: A settled supersede proposal becomes a closure candidate naming its replacement
     Given managed issue 201 requires "REQ-SUP-00001" and has no dependencies

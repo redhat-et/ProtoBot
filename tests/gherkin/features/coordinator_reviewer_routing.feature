@@ -10,13 +10,14 @@ Feature: Reviewer routing tokens open a source issue or flag a bad plan
   scripts/coordinator_mutations.py's build_plan emits the review-intent-gap
   mutation directly from the reviewer_routing entry: opening a new source
   issue, or commenting on an already-linked one. A review-bad-plan finding
-  carries no direct mutation of its own; the coordinator pairs it with a
-  `relabel` managed_issue_proposals entry targeting the same managed issue,
-  which check_preconditions validates against the same reviewer_routing
-  target. This feature exercises both halves together, as a real proposal
-  would pair them. Posting to the GitHub API and the reviewer's judgment
-  that a finding warrants routing happen outside this deterministic
-  planning module.
+  carries no direct mutation of its own; the pairing of a review-bad-plan
+  finding with a relabel of the same managed issue is an agent-side
+  convention with no module validation; check_preconditions and
+  validate_coordinator_proposal.py validate each entry in isolation. This
+  feature exercises both halves together, as a real proposal would pair
+  them. Posting to the GitHub API and the reviewer's judgment that a
+  finding warrants routing happen outside this deterministic planning
+  module.
 
   Scenario: A review-intent-gap finding opens a new source issue
     Given reviewer routing reports a review-intent-gap finding on pull request 10 opening a new issue summarizing "The requirement text is ambiguous about concurrent dispatch"
@@ -32,7 +33,12 @@ Feature: Reviewer routing tokens open a source issue or flag a bad plan
   Scenario: A review-bad-plan finding marks the managed issue needs-replan
     Given managed issue 160 requires "REQ-RTE-00001" and has no dependencies
     And reviewer routing reports a review-bad-plan finding for managed issue 160
-    And a relabel to "needs-replan" is proposed for issue 160 with rationale "reviewer flagged the plan as not matching the specification scope"
+    And a relabel is proposed for issue 160 with rationale "reviewer flagged the plan as not matching the specification scope"
     When the mutation plan is computed
     Then the plan marks issue 160 "needs-replan"
     And the needs-replan comment for issue 160 mentions "reviewer flagged the plan as not matching the specification scope"
+
+  Scenario: A review-bad-plan finding for a non-existent managed issue fails precondition check
+    Given reviewer routing reports a review-bad-plan finding for managed issue 161
+    When the mutation plan is computed
+    Then mutation planning fails with a precondition error
