@@ -471,7 +471,7 @@ repos:
         entry: python3 scripts/test_pre_protobot_coordinator.py
         language: system
         pass_filenames: false
-        files: ^(\.fullsend/scripts/pre-protobot-coordinator\.sh|\.fullsend/harness/protobot-coordinator\.yaml|\.fullsend/config\.yaml|scripts/(verify_harness_digest|verify_evidence_artifact|verify_source_exclusions|host_tool|test_pre_protobot_coordinator)\.py)$
+        files: ^(\.fullsend/scripts/(pre|post)-protobot-coordinator\.sh|\.fullsend/harness/protobot-coordinator\.yaml|\.fullsend/agents/protobot-coordinator\.md|\.fullsend/config\.yaml|scripts/(verify_harness_digest|verify_evidence_artifact|verify_source_exclusions|host_tool|test_pre_protobot_coordinator)\.py)$
       - id: test-validate-coordinator-proposal
         name: test-validate-coordinator-proposal
         entry: python3 scripts/test_validate_coordinator_proposal.py
