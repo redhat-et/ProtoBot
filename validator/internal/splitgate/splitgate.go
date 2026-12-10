@@ -288,6 +288,20 @@ func Evaluate(dir, base string, opts Options) (Decision, error) {
 // of them mixing classes itself, and that must select a profile, not
 // fail the split gate.
 //
+// EvaluateBatch operates at per-commit granularity along the
+// first-parent spine, regardless of whether spine commits are merge
+// commits or plain (non-merge) commits (for example, from a rebase-merge
+// or a direct multi-commit push). If a push contains multiple plain
+// commits where no single commit mixes classes but the commits together
+// do (e.g. one commit touches Specification-class paths and another touches
+// Implementation-class paths), EvaluateBatch evaluates each commit
+// independently and unions their paths; the batch passes and selects
+// ProfileImplementation without failing as Mixed. This is an accepted
+// risk: requiring spine commits to be merge commits would reject valid
+// batches of squash-merged or rebase-merged pull requests, and Git
+// push history does not expose pull request boundaries without forge
+// metadata.
+//
 // The returned paths are the union of every commit's changed paths across
 // the batch, or, when Decision.Mixed is true, only the offending commit's
 // own changed paths -- the full union is not relevant to that diagnostic.

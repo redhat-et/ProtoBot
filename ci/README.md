@@ -39,7 +39,7 @@ Process-class, and Implementation-class paths and select the check profile.
 | --- | --- | --- | --- |
 | `PROTOBOT_SPLIT_GATE_BASE` | `classify`, `profile`, `non-closing` | Primary comparison base override. | Unset |
 | `GITHUB_BASE_SHA` | `classify`, `profile`, `lint`, `validate`, `non-closing` | Fallback comparison base. | Unset |
-| `GITHUB_EVENT_NAME` | `classify`, `profile`, `non-closing` | Event that determines pull-request merge-commit isolation (`classify`, `profile`) and, for `non-closing`, whether the run checks the pull request, requires `PR_TITLE`, or only prints a notice and exits 0. | Unset |
+| `GITHUB_EVENT_NAME` | `classify`, `profile`, `non-closing` | Event that determines pull-request merge-commit isolation on pull request / merge group events as well as batch evaluation (`--batch`) on push events (`classify`, `profile`) and, for `non-closing`, whether the run checks the pull request, requires `PR_TITLE`, or only prints a notice and exits 0. | Unset |
 | `PR_TITLE` | `non-closing` | Pull-request title. Required for a `pull_request` run. | Unset |
 | `PR_BODY` | `non-closing` | Pull-request body. May be absent; treated as empty. | Unset |
 | `COMMIT_MESSAGES` | `non-closing` | JSON array of commit messages. Overrides the git range when set to a non-blank string. An empty JSON array is a configuration error (exit 2). | Unset |

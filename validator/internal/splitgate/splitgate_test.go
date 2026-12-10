@@ -592,6 +592,48 @@ func TestEvaluateBatchUnionsCleanMultiPRPush(t *testing.T) {
 	}
 }
 
+func TestEvaluateBatchUnionsPlainNonMergeCommitsAcrossClasses(t *testing.T) {
+	// When a push to the default branch contains multiple plain
+	// (non-merge) commits along the first-parent spine -- for example,
+	// from a rebase-merge or a direct multi-commit push -- where one
+	// commit touches only Specification-class paths and another touches
+	// only Implementation-class paths, EvaluateBatch evaluates each
+	// commit independently against its own first parent. Because neither
+	// commit is Mixed individually, the batch passes and unions the
+	// paths to select ProfileImplementation, rather than failing as
+	// Mixed. This exercises the accepted-risk behavior for plain commits
+	// on the spine.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	// Plain commit 1: touches only a Specification-class path.
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00001\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 1: specification only")
+
+	// Plain commit 2: touches only an Implementation-class path.
+	writeFile(t, root, "validator/dummy.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 2: implementation only")
+
+	decision, paths, err := EvaluateBatch(root, base, Options{})
+	if err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	if decision.Mixed {
+		t.Fatalf("EvaluateBatch(...).Mixed = true, want false for individually unmixed plain commits; offending commit %s", decision.OffendingCommit)
+	}
+	if decision.Profile != ProfileImplementation {
+		t.Fatalf("EvaluateBatch(...).Profile = %q, want %q (union includes an implementation path)", decision.Profile, ProfileImplementation)
+	}
+	if !containsAll(paths, "spec/requirements/req.yaml", "validator/dummy.go") {
+		t.Fatalf("EvaluateBatch(...) paths = %v, want the union of both plain commits' paths", paths)
+	}
+}
+
 func TestEvaluateBatchFailsOnMixedCommitAndIdentifiesIt(t *testing.T) {
 	root := gitRepo(t)
 	writeFile(t, root, "README.md", "hello\n")
