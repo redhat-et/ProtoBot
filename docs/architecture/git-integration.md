@@ -779,6 +779,31 @@ them.
   branch protection rule. GitHub exempts administrators, and roles with
   the bypass permission, by default.
 
+#### Maintainer single-PR override
+
+The administrator exemption above is also the repair path
+[issue #972](https://github.com/redhat-et/ProtoBot/issues/972)
+requires: for any repository-check violation, a single pull request
+must be able to return the default branch to green, even when that
+pull request is merged with a required check still failing. Most
+checks never need this path — see the
+[single-pr-repairability skill](../../.agents/skills/single-pr-repairability/SKILL.md)
+for the audit of which checks are base-anchored and why each one is
+still repairable by an ordinary pull request. The override applies
+only to the narrow case a base-anchored check cannot avoid: the
+repairing pull request's own diff is exactly what the check flags
+(for example, the `check_adr_amendments.py` rewrap conflict issue #972
+cites before pull request #951), so the check cannot pass on that
+commit no matter how correct the fix is. A maintainer may then merge
+with that required check failing. This does not waive review, and it
+does not authorize merging an unreviewed or incorrect change: the pull
+request still goes through the same review the mode requires, and the
+merge must leave the default branch passing every check the next time
+it runs (the push-to-`main` evaluation, base = previous tip) — a merge
+that leaves the branch red is not a repair. Reserve this override for
+that narrow case; do not use it to skip review or to land a change a
+reviewer rejected.
+
 GitHub does not enforce that the user who merges also reviewed the pull
 request, and a repository ruleset cannot limit merges to the reviewer
 group. A branch protection rule can limit pushes to the reviewer group,

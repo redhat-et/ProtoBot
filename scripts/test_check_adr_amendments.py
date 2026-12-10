@@ -11,9 +11,10 @@ from unittest import mock
 
 if __package__:
     from scripts import check_adr_amendments as checker
-    from scripts import ci
+    from scripts import check_markdown_line_length, ci
 else:
     import check_adr_amendments as checker
+    import check_markdown_line_length
 
     import ci
 
@@ -3202,6 +3203,115 @@ class GitRepoCheckTests(unittest.TestCase):
         self.assertIn(
             "baseline line 7 / HEAD lines 7-8: Use one file per record.", output
         )
+
+
+class PushToMainRewrapRepairTests(unittest.TestCase):
+    """Rehearse the push-to-main single-PR repair path (issue #972).
+
+    Before pull request #951, an overlong line in an accepted ADR
+    could not satisfy MD013 (line length) and ``adr-amendments`` in
+    the same commit: re-wrapping the line to fix MD013 looked like an
+    in-place rewrite of accepted text (issue #938, pull request #942,
+    issue #948). These tests prove the two checks now pass together on
+    exactly the comparison the real CI push-to-``main`` path uses:
+    ``scripts/select_comparison_base.py`` resolves ``PUSH_BEFORE_SHA``
+    to the exact previous tip, which ``check_adr_amendments.check``
+    receives as an explicit ``baseline_ref``.
+    """
+
+    def setUp(self) -> None:
+        environ_patcher = mock.patch.dict(os.environ, ci.clean_env(), clear=True)
+        environ_patcher.start()
+        self.addCleanup(environ_patcher.stop)
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name)
+        _git(self.root, "init", "-b", "main")
+        _git(self.root, "config", "user.name", "ADR Test")
+        _git(self.root, "config", "user.email", "adr-test@example.com")
+        _git(self.root, "config", "commit.gpgsign", "false")
+        self.adr_rel = Path("docs") / "decisions" / "0001-example.md"
+        self.overlong_line = (
+            "Use one file per record for every architecture decision "
+            "because it keeps each change small, reviewable, and "
+            "auditable."
+        )
+        self.assertGreater(len(self.overlong_line), 80)
+
+    def _commit_adr(self, decision_line: str, message: str) -> str:
+        path = self.root / self.adr_rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "# ADR-0001: Example\n\n"
+            "> Status: **Accepted** \u2014 September 2026\n\n"
+            "## Decision\n\n"
+            f"{decision_line}\n\n"
+            "## Consequences\n\n"
+            "Keep diffs small.\n",
+            encoding="utf-8",
+        )
+        _git(self.root, "add", self.adr_rel.as_posix())
+        _git(self.root, "commit", "--no-gpg-sign", "-m", message)
+        return _git(self.root, "rev-parse", "HEAD").stdout.strip()
+
+    def test_md013_rewrap_and_adr_amendments_both_pass_on_push_to_main(self) -> None:
+        """A word-for-word MD013 rewrap passes both checks against the previous tip."""
+        previous_tip = self._commit_adr(self.overlong_line, "add accepted ADR")
+        self.assertTrue(
+            check_markdown_line_length.find_violations(
+                (self.root / self.adr_rel).read_text(encoding="utf-8")
+            ),
+            "the accepted ADR must violate MD013 before the repair commit",
+        )
+
+        rewrapped = (
+            "Use one file per record for every architecture decision "
+            "because it keeps each\nchange small, reviewable, and "
+            "auditable."
+        )
+        self._commit_adr(rewrapped, "re-wrap overlong ADR decision line")
+        new_text = (self.root / self.adr_rel).read_text(encoding="utf-8")
+        self.assertEqual(
+            [],
+            check_markdown_line_length.find_violations(new_text),
+            "the repair commit must satisfy MD013 on its own",
+        )
+
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            rc = checker.check(
+                [self.adr_rel.as_posix()],
+                repo_root=self.root,
+                baseline_ref=previous_tip,
+            )
+        self.assertEqual(0, rc, stdout.getvalue())
+        self.assertEqual("", stdout.getvalue())
+
+    def test_semantic_edit_disguised_as_rewrap_still_fails(self) -> None:
+        """Control: a wording change folded into the same rewrap still fails.
+
+        Proves the previous test's green result depends on the rewrap
+        being token-identical, not merely on comparing against the
+        previous tip.
+        """
+        previous_tip = self._commit_adr(self.overlong_line, "add accepted ADR")
+
+        altered_rewrap = (
+            "Use one file per record for every architecture decision "
+            "because it keeps each\nchange small, reviewable, and "
+            "maintainable."
+        )
+        self._commit_adr(altered_rewrap, "re-wrap and reword in the same commit")
+
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            rc = checker.check(
+                [self.adr_rel.as_posix()],
+                repo_root=self.root,
+                baseline_ref=previous_tip,
+            )
+        self.assertEqual(1, rc)
+        self.assertIn("rewritten or replaced in place", stdout.getvalue())
 
 
 class LiveRepoTests(unittest.TestCase):

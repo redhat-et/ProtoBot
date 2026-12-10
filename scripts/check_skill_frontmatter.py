@@ -164,6 +164,13 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
     "pull-request": ("force-with-lease", "ancestry", "auto-merge"),
     "rebase-pr": ("force-with-lease", "ancestry", "worktree"),
     "review-pr": ("structured process", "comment format", "check_adr_amendments.py"),
+    "single-pr-repairability": (
+        "diff/content-scoped",
+        "base-anchored",
+        "check_baseline_ratchet.py",
+        "maintainer single-pr override",
+        "red-to-green",
+    ),
     "specification-hierarchy": (
         "components, interfaces, and constraints",
         "persistent-state verification",
