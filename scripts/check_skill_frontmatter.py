@@ -173,7 +173,7 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "accepted-risk",
         "check_adr_amendments.py",
     ),
-    "upgrade-fullsend": ("lock.yaml", "dry-run", "--check"),
+    "upgrade-fullsend": ("lock.yaml", "dry-run", "--check", "branch-sync"),
 }
 
 

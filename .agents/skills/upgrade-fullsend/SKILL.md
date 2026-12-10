@@ -4,7 +4,7 @@ description: >
   Use when an interactive contributor upgrades the Fullsend CLI and repository
   pins. Resolves a release, checks the CLI, previews setup, and applies
   approved repository settings. Dry-runs and writes harness `base:`, standalone
-  harness `image:` and `policy:`, workflow pins, and branch-sync wrapper pins. Updates architecture docs
+  `image:`/`policy:`, workflow, and branch-sync wrapper pins. Updates architecture docs
   and the integrity test when either pin changes, recomputes `harness_digest`,
   and aligns `FULLSEND_PRE_COMMIT_VERSION` with `PRECOMMIT_VERSION`. Refreshes
   `.fullsend/lock.yaml` via `fullsend lock`, and validates offline, online, and
@@ -15,15 +15,14 @@ description: >
 
 # Upgrading Fullsend
 
-Use this skill only in interactive contributor sessions, not in Fullsend
-GitHub workflows. GitHub App tokens lack `workflows: write`, so GitHub
-rejects workflow edits; local agents or humans make them per `AGENTS.md`.
-Do not copy this skill into another repository's `.agents/skills/`.
+Use this skill only in interactive contributor sessions, not Fullsend GitHub
+workflows: GitHub App tokens lack `workflows: write`, so local agents or
+humans edit workflows per `AGENTS.md`. Do not copy this skill into another
+repository's `.agents/skills/`.
 
 This skill upgrades the Fullsend CLI and a repository's Fullsend integration to
-one selected release. Every upgrade synchronizes every generated workflow file
-and discovered pin to that release. With `--write`, the bundled pin updater
-changes:
+one selected release, synchronizing every generated workflow file and
+discovered pin. With `--write`, the bundled pin updater changes:
 
 - `base:` URLs in `.fullsend/harness/*.yaml` or `.yml`, using the SHA-256 of
   the matching file from `fullsend-ai/agents`.
@@ -38,16 +37,18 @@ changes:
 - Fullsend reusable-workflow commit/tag references in Markdown files under
   `docs/` — workflow-file blob permalinks (under `/.github/workflows/`) and
   backtick-SHA-plus-`(vX.Y.Z)` pairs, as in `docs/architecture/ProtoBotV2.md`
-  Appendix C — to the same resolved values as the workflow pins above.
-  Repositories without these references are unaffected. Non-workflow source
-  permalinks (such as `/internal/...` with line-range anchors) are excluded
-  from automatic rewriting to prevent stale line anchors and require manual audit.
+  Appendix C — to the workflow pins' resolved values above. Non-workflow
+  source permalinks (such as `/internal/...` line-range anchors) are
+  excluded; audit manually.
 - `.fullsend/lock.yaml`, by running `fullsend lock --all --update` after the
   pin files are written.
+- `UPSTREAM_TAG` and `UPSTREAM_SHA256` in
+  `.fullsend/scripts/pre-fix-branch-sync.sh`, to the target release and the
+  SHA-256 of upstream `scripts/pre-fix.sh` (see Step 5).
 
-The pin updater does not regenerate workflows or change permissions, event
-filters, secrets, comments, or harness overlays. Update every discovered pin
-together, never a subset.
+The pin updater does not regenerate workflows, permissions, event filters,
+secrets, comments, or harness overlays. Update every discovered pin together,
+never a subset.
 
 ## Upstream data trust boundary
 
@@ -224,7 +225,8 @@ python3 "$FULLSEND_SKILL_DIR/scripts/update_fullsend_pins.py" \
 `docs/` pins resync too; `--check` covers them.
 
 The updater also rewrites `UPSTREAM_TAG` and `UPSTREAM_SHA256` in
-`.fullsend/scripts/pre-fix-branch-sync.sh` when present (exit `2` if missing).
+`.fullsend/scripts/pre-fix-branch-sync.sh`: an absent wrapper is skipped;
+a present wrapper missing either pin exits `2`.
 
 Pass `--harness-file`, `--workflow-file`, or `--doc-file` only for
 non-default paths. Discovery stays within `--root`, rejecting symlink escapes. Invalid releases, read errors, and resolution failures exit `2`
