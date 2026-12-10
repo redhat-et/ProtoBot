@@ -8,7 +8,8 @@ description: >
   cross-document coverage and cross-document staleness rules; the
   deployment-topology, security-posture, and persistent-state
   verification rules; the ADR immutability rule, its authorized
-  accepted-to-superseded status transition, and the required
+  accepted-to-superseded status transition, its formatting-only
+  whitespace rewrap exemption, and the required
   `check_adr_amendments.py` review-agent verification; and the
   accepted-risk and verification-table governance rule. A dropped
   invariant phrase from
@@ -99,22 +100,29 @@ For `docs/` documents:
 
 5. **Preserve accepted and superseded architecture decision records.**
    Accepted and superseded records under `docs/decisions/` are
-   immutable: never rewritten or replaced in place, deleted, or
-   renamed, even after supersession or component retirement. To amend a
-   record, append a dated amendment block citing the change,
-   rationale, and updated architecture documents. The only authorized
-   transition is a dated accepted-to-superseded status-line change per
-   the [supersession
-   skill](../adr-supersession/SKILL.md). Review agents must
-   verify no in-place rewrite or replacement, deletion, or rename, and
-   amendments and transitions match it, including an amendment's
-   supersession-clause subsection citations and verification table
-   evidence supersession per the supersession skill. Review agents verify
-   this by running `python3 scripts/check_adr_amendments.py <path-to-adr>`
-   against the local merge base, per the [supersession
+   immutable: never rewritten or replaced in place (except the
+   formatting rewrap exemption below), deleted, or renamed, even
+   after supersession or component retirement. To amend a record,
+   append a dated amendment block citing the change, rationale, and
+   updated architecture documents. The only authorized status
+   transition is a dated accepted-to-superseded status-line change
+   per the [supersession skill](../adr-supersession/SKILL.md). A
+   formatting rewrap of prose in an accepted or superseded record —
+   for example, hard-wrapping a line to satisfy a line-length limit —
+   is a separate, authorized exemption: it is permitted only when it
+   preserves non-whitespace token ordering within a single Markdown
+   block and does not alter a status line, a fenced code block, a
+   heading, a list item, or a dated amendment block. Review agents
+   must verify no in-place rewrite or replacement, deletion, or
+   rename beyond this rewrap exemption, and amendments and
+   transitions match it, including an amendment's supersession-clause
+   subsection citations and verification table evidence supersession
+   per the supersession skill. Review agents verify this by running
+   `python3 scripts/check_adr_amendments.py <path-to-adr>` against the
+   local merge base, per the [supersession
    skill](../adr-supersession/SKILL.md); a non-zero exit is a blocking
-   ADR-immutability finding citing the script's mutation diagnostic, not a
-   generic advisory comment.
+   ADR-immutability finding citing the script's mutation diagnostic,
+   not a generic advisory comment.
 
 6. **Accepted risks require authorization; verification tables state
    executed methods only.** Flag an unauthorized risk or unverified
