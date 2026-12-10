@@ -378,6 +378,73 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         content = "```bash\nCOUNT=1\n```\n\n```bash\necho $(date +%s)\n```\n"
         self.assertEqual([], checker.check_skill_markdown(content))
 
+    def test_arithmetic_assignment_command_treated_as_definition(self) -> None:
+        # Block 1 defines COUNT; block 2 reassigns COUNT via (( COUNT = 5 ))
+        # without referencing its prior value. Because (( VAR = ... )) is an
+        # arithmetic assignment definition, block 2 does not leak.
+        content = "```bash\nCOUNT=1\n```\n\n```bash\n(( COUNT = 5 ))\n```\n"
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_compound_assignment_treated_as_definition(self) -> None:
+        # Block 1 defines COUNT; block 2 increments it via (( COUNT += 1 )).
+        # COUNT is both referenced and redefined in block 2, so it is allowed.
+        content = (
+            '```bash\nCOUNT=1\n```\n\n```bash\n(( COUNT += 1 ))\necho "$COUNT"\n```\n'
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_assignment_flags_cross_block_leak_in_later_block(self) -> None:
+        # Block 1 defines COUNT via (( COUNT = 5 )). Block 2 references it
+        # without redefining it. The cross-block leak must be detected.
+        content = '```bash\n(( COUNT = 5 ))\n```\n\n```bash\necho "$COUNT"\n```\n'
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_comparison_not_mistaken_for_definition(self) -> None:
+        # Block 1 defines COUNT. Block 2 evaluates it in comparisons (==, <=, >=, !=).
+        # These are comparisons, not assignments, so COUNT is not defined in
+        # block 2 and the leak from block 1 is flagged.
+        for op in ("==", "<=", ">=", "!="):
+            with self.subTest(op=op):
+                content = (
+                    "```bash\n"
+                    "COUNT=1\n"
+                    "```\n"
+                    "\n"
+                    f"```bash\n"
+                    f"if (( COUNT {op} 5 )); then exit 1; fi\n"
+                    "```\n"
+                )
+                violations = checker.check_skill_markdown(content)
+                self.assertEqual(1, len(violations))
+                self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_hex_and_based_literals_ignored(self) -> None:
+        # Hexadecimal (0x1A) and based (16#1A) integer literals contain
+        # letters, but must not be extracted as variable references or
+        # trigger false-positive leaks against variables with matching names.
+        content = (
+            "```bash\n"
+            "x1A=1\n"
+            "A=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "RESULT=$(( 0x1A + 16#1A + 1 ))\n"
+            "(( 0XFF > 2#1010 ))\n"
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_let_command_unparsed_known_limitation(self) -> None:
+        # Acknowledged limitation (issue #966): `let "..."` arithmetic commands
+        # are not currently parsed for bare-identifier variable references.
+        # This test documents that a cross-block reference via `let` is
+        # currently unflagged, as noted in `_extract_arithmetic_expressions()`.
+        content = '```bash\nCOUNT=1\n```\n\n```bash\nlet "NEXT = COUNT + 1"\n```\n'
+        self.assertEqual([], checker.check_skill_markdown(content))
+
 
 class RepositorySkillFilesTests(unittest.TestCase):
     """The repository's own skill Markdown files pass the check cleanly."""

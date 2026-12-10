@@ -235,10 +235,34 @@ _REFERENCE_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 # `_extract_arithmetic_expressions` pulls out of `$((...))`/`((...))`.
 _ARITH_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
+# An assignment inside a Bash arithmetic expression, e.g. `COUNT = 5` or
+# `COUNT += 1` in `(( COUNT = 5 ))`. Matches an identifier followed by an
+# assignment operator (=, +=, -=, *=, /=, %=, <<=, >>=, &=, ^=, |=). The
+# negative lookahead on '=' rejects comparison operators (==), while single
+# < and > (and ! in !=) are excluded from the operator class so comparisons
+# like <=, >=, and != are never mistaken for assignments.
+_ARITH_ASSIGNMENT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)"
+)
+
+# Hexadecimal integer literals (0x..., 0X...) and based integer literals
+# (base#digits, e.g. 16#1A or 2#1010) inside Bash arithmetic expressions.
+# Plain decimal and octal literals contain only digits and need no masking
+# because _ARITH_IDENTIFIER_RE only matches tokens beginning with a letter or
+# underscore.
+_NUMERIC_LITERAL_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:0[xX][0-9A-Fa-f]+|\d+#[0-9A-Za-z@_]+)"
+)
+
 # A `source <file>` or `. <file>` statement. When present, the block is
 # trusted to have loaded whatever variables it needs from disk; see the
 # module docstring.
 _SOURCE_RE = re.compile(r"^\s*(?:source|\.)\s+\S", re.MULTILINE)
+
+
+def _mask_numeric_literals(expression: str) -> str:
+    """Mask hex and based integer literals in *expression* with spaces."""
+    return _NUMERIC_LITERAL_RE.sub(lambda m: " " * len(m.group(0)), expression)
 
 
 def _extract_arithmetic_expressions(text: str) -> list[str]:
@@ -288,26 +312,43 @@ def _arithmetic_references(block_text: str) -> set[str]:
     Covers ``$((...))`` arithmetic expansions and ``((...))`` arithmetic
     commands, where Bash evaluates identifiers as variable names without a
     leading ``$`` (e.g. ``TOTAL=$((COUNT + STEP))`` or
-    ``(( RETRIES > 3 ))``). Integer literals never match, since they do not
-    start with a letter or underscore. An identifier immediately followed
-    by ``(`` is skipped, since that shape is a function call rather than a
-    variable reference.
+    ``(( RETRIES > 3 ))``). Integer literals (decimal, octal, hex like
+    ``0x1A``, and based like ``16#1A``) never match. An identifier
+    immediately followed by ``(`` is skipped, since that shape is a function
+    call rather than a variable reference.
     """
     names: set[str] = set()
     for expression in _extract_arithmetic_expressions(block_text):
-        for match in _ARITH_IDENTIFIER_RE.finditer(expression):
-            if expression[match.end() : match.end() + 1] == "(":
+        cleaned = _mask_numeric_literals(expression)
+        for match in _ARITH_IDENTIFIER_RE.finditer(cleaned):
+            if cleaned[match.end() : match.end() + 1] == "(":
                 continue
             names.add(match.group(0))
     return names
 
 
+def _arithmetic_definitions(block_text: str) -> set[str]:
+    """Return variable names assigned inside arithmetic constructs.
+
+    Covers ``(( VAR = ... ))`` and compound arithmetic assignments
+    (e.g. ``(( COUNT += 1 ))``, ``$(( TOTAL = A + B ))``), consistent with
+    plain variable assignments.
+    """
+    names: set[str] = set()
+    for expression in _extract_arithmetic_expressions(block_text):
+        cleaned = _mask_numeric_literals(expression)
+        for match in _ARITH_ASSIGNMENT_RE.finditer(cleaned):
+            names.add(match.group(1))
+    return names
+
+
 def _local_definitions(block_text: str) -> set[str]:
-    """Return variable names *block_text* defines (assignments, loops, reads)."""
+    """Return variable names *block_text* defines (assignments, loops, reads, arithmetic)."""
     masked = _mask_quoted_strings(block_text)
     names = {match.group(1) for match in _ASSIGNMENT_RE.finditer(masked)}
     names.update(match.group(1) for match in _FOR_LOOP_RE.finditer(masked))
     names.update(_extract_read_definitions(masked))
+    names.update(_arithmetic_definitions(masked))
     return names
 
 
