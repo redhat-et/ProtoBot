@@ -228,6 +228,11 @@ def _extract_read_definitions(text: str) -> set[str]:
 # identifier character.
 _REFERENCE_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 
+# A `source <file>` or `. <file>` statement. When present, the block is
+# trusted to have loaded whatever variables it needs from disk; see the
+# module docstring.
+_SOURCE_RE = re.compile(r"^\s*(?:source|\.)\s+\S", re.MULTILINE)
+
 # A bare identifier inside a Bash arithmetic expression, e.g. the `COUNT` in
 # `$((COUNT + 1))` or `(( COUNT > 0 ))`. Arithmetic contexts evaluate
 # identifiers directly as variable names without a leading `$`, so this is
@@ -254,15 +259,56 @@ _NUMERIC_LITERAL_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:0[xX][0-9A-Fa-f]+|\d+#[0-9A-Za-z@_]+)"
 )
 
-# A `source <file>` or `. <file>` statement. When present, the block is
-# trusted to have loaded whatever variables it needs from disk; see the
-# module docstring.
-_SOURCE_RE = re.compile(r"^\s*(?:source|\.)\s+\S", re.MULTILINE)
-
 
 def _mask_numeric_literals(expression: str) -> str:
     """Mask hex and based integer literals in *expression* with spaces."""
     return _NUMERIC_LITERAL_RE.sub(lambda m: " " * len(m.group(0)), expression)
+
+
+def _mask_command_substitutions(expression: str) -> str:
+    """Mask nested $(...) command substitutions in *expression* with spaces."""
+    result = list(expression)
+    length = len(expression)
+    index = 0
+    while index < length:
+        if expression.startswith("$(", index) and not expression.startswith(
+            "$((", index
+        ):
+            depth = 1
+            cursor = index + 2
+            while cursor < length and depth > 0:
+                char = expression[cursor]
+                if char == '"':
+                    cursor += 1
+                    while cursor < length:
+                        if expression[cursor] == "\\":
+                            cursor += 2
+                        elif expression[cursor] == '"':
+                            cursor += 1
+                            break
+                        else:
+                            cursor += 1
+                    continue
+                if char == "'":
+                    cursor += 1
+                    while cursor < length:
+                        if expression[cursor] == "'":
+                            cursor += 1
+                            break
+                        cursor += 1
+                    continue
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                cursor += 1
+            if depth == 0:
+                for i in range(index, cursor):
+                    result[i] = " "
+                index = cursor
+                continue
+        index += 1
+    return "".join(result)
 
 
 def _extract_arithmetic_expressions(text: str) -> list[str]:
@@ -313,13 +359,16 @@ def _arithmetic_references(block_text: str) -> set[str]:
     commands, where Bash evaluates identifiers as variable names without a
     leading ``$`` (e.g. ``TOTAL=$((COUNT + STEP))`` or
     ``(( RETRIES > 3 ))``). Integer literals (decimal, octal, hex like
-    ``0x1A``, and based like ``16#1A``) never match. An identifier
-    immediately followed by ``(`` is skipped, since that shape is a function
-    call rather than a variable reference.
+    ``0x1A``, and based like ``16#1A``) never match. Nested ``$(...)``
+    command substitutions are masked so words inside them are not mistaken
+    for bare arithmetic variable references. An identifier immediately
+    followed by ``(`` is skipped, since that shape is a function call rather
+    than a variable reference.
     """
     names: set[str] = set()
     for expression in _extract_arithmetic_expressions(block_text):
-        cleaned = _mask_numeric_literals(expression)
+        cleaned = _mask_command_substitutions(expression)
+        cleaned = _mask_numeric_literals(cleaned)
         for match in _ARITH_IDENTIFIER_RE.finditer(cleaned):
             if cleaned[match.end() : match.end() + 1] == "(":
                 continue
@@ -336,7 +385,8 @@ def _arithmetic_definitions(block_text: str) -> set[str]:
     """
     names: set[str] = set()
     for expression in _extract_arithmetic_expressions(block_text):
-        cleaned = _mask_numeric_literals(expression)
+        cleaned = _mask_command_substitutions(expression)
+        cleaned = _mask_numeric_literals(cleaned)
         for match in _ARITH_ASSIGNMENT_RE.finditer(cleaned):
             names.add(match.group(1))
     return names

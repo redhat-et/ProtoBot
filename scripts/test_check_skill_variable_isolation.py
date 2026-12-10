@@ -378,6 +378,41 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         content = "```bash\nCOUNT=1\n```\n\n```bash\necho $(date +%s)\n```\n"
         self.assertEqual([], checker.check_skill_markdown(content))
 
+    def test_arithmetic_nested_command_substitution_ignored(self) -> None:
+        # Command names and arguments inside a nested $(...) command substitution
+        # within an arithmetic expression are ordinary command text, not bare
+        # arithmetic variable references.
+        content = (
+            "```bash\n"
+            "date=1\n"
+            "s=1\n"
+            "COUNT=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "COUNT=5\n"
+            "NEXT=$(( $(date +%s) + COUNT ))\n"
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+        # A real bare-identifier reference alongside the nested command
+        # substitution is still detected as a cross-block leak.
+        leak_content = (
+            "```bash\n"
+            "date=1\n"
+            "TOTAL=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "NEXT=$(( $(date +%s) + TOTAL ))\n"
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(leak_content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("TOTAL", violations[0])
+        self.assertNotIn("date", violations[0])
+
     def test_arithmetic_assignment_command_treated_as_definition(self) -> None:
         # Block 1 defines COUNT; block 2 reassigns COUNT via (( COUNT = 5 ))
         # without referencing its prior value. Because (( VAR = ... )) is an
