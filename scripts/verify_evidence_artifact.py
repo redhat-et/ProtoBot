@@ -2,7 +2,7 @@
 """Verify and extract the main evidence report artifact for the coordinator.
 
 The trusted preflight for the repository-owned coordinator (issue #367,
-docs/architecture.md "Appendix C: Coordinator execution contract" and
+Architecture.md "Appendix C: Coordinator execution contract" and
 "Repository-owned coordinator and Fullsend integration") downloads the main
 evidence report artifact (``scripts/generate_evidence_report.py``) by
 artifact ID from the latest completed main evidence run, then must check the
@@ -17,7 +17,7 @@ formatted ``sha256:<hex>``), parse the report JSON, and judge completeness.
 
 A missing, truncated, or digest-mismatched artifact and an incomplete or
 wrong-commit report are both "unknown evidence" that cannot support
-coordinator admission or closure judgments (docs/architecture.md, "Evidence
+coordinator admission or closure judgments (Architecture.md, "Evidence
 report"); the caller treats both as a reason to defer the run, not to trust
 partial data.
 """
@@ -110,7 +110,7 @@ def report_is_complete(
     or its ``commit_sha`` does not match *expected_commit_sha* (the verified
     main commit; see ``scripts/generate_evidence_report.py`` for the report
     shape). Any of these makes the evidence unusable for admission or
-    closure judgments, the same as a missing report (docs/architecture.md,
+    closure judgments, the same as a missing report (Architecture.md,
     "Evidence report").
     """
     schema_version = report.get("schema_version")

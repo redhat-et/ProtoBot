@@ -2,7 +2,7 @@
 
 Exercises the deterministic admission wrapper that implements [Scoped
 parallel admission and assignment
-lifetime](../docs/architecture.md#scoped-parallel-admission-and-assignment-lifetime):
+lifetime](../Architecture.md#scoped-parallel-admission-and-assignment-lifetime):
 dependency-cycle detection, requirement-overlap-gated dispatch, and the
 red-main serialized repair assignment lifecycle. Pure of any GitHub API
 access, following the same pattern as

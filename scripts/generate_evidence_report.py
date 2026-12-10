@@ -5,7 +5,7 @@ The report joins the active requirement records under ``spec/requirements``
 with the Gherkin test associations produced by
 ``scripts/run_gherkin_tests.py``. It records one result per active
 requirement and keeps failing, skipped, and untested results distinct from
-incomplete collection. See ``docs/architecture.md`` ("Tests and requirement
+incomplete collection. See ``Architecture.md`` ("Tests and requirement
 evidence report" and "Evidence report") for the contract.
 
 The report is derived CI output, not committed authority. A missing or

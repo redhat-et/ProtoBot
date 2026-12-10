@@ -5,7 +5,11 @@ Used as the ``validator-spec-parity`` local pre-commit hook (and via
 ``scripts/lint.py``). Every exported ``Code*`` diagnostic constant under
 ``validator/internal/`` must appear in ``validator/README.md`` and be
 listed in ``docs/architecture/ProtoBotV2.md`` and in the registered
-specification artifact ``docs/architecture.md``. Raw string literals in
+specification artifact ``Architecture.md``. Checkouts that have not moved the
+document to the repository root yet are still supported: the architecture
+spec path resolves to the first of ``Architecture.md`` or the legacy
+``docs/architecture.md`` that exists (``Architecture.md`` wins when both
+do). Raw string literals in
 ``validator/internal/specvalidation/`` that duplicate an exported
 ``Code*`` value are also rejected.
 
@@ -31,8 +35,25 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 VALIDATOR_INTERNAL = Path("validator") / "internal"
 README_RELATIVE = Path("validator") / "README.md"
 SPEC_RELATIVE = Path("docs") / "architecture" / "ProtoBotV2.md"
-ARCH_SPEC_RELATIVE = Path("docs") / "architecture.md"
+ARCH_SPEC_RELATIVE = Path("Architecture.md")
+LEGACY_ARCH_SPEC_RELATIVE = Path("docs") / "architecture.md"
 SPECVALIDATION_DIR = VALIDATOR_INTERNAL / "specvalidation"
+
+
+def _arch_spec_relative(root: Path) -> Path:
+    """Return the architecture spec path relative to *root*.
+
+    Prefers the repository-root ``Architecture.md`` and falls back to the
+    legacy ``docs/architecture.md`` so checkouts on both sides of the move
+    pass. When neither exists, returns the canonical ``Architecture.md``
+    so the read error names the current path.
+    """
+    if (root / ARCH_SPEC_RELATIVE).exists():
+        return ARCH_SPEC_RELATIVE
+    if (root / LEGACY_ARCH_SPEC_RELATIVE).exists():
+        return LEGACY_ARCH_SPEC_RELATIVE
+    return ARCH_SPEC_RELATIVE
+
 
 _CODE_VALUE = r"[a-z0-9]+(?:_[a-z0-9]+)*\.[a-z0-9]+(?:_[a-z0-9]+)*"
 _CONST_ASSIGN = re.compile(
@@ -83,6 +104,7 @@ class ParityReport:
     missing_in_architecture_md: tuple[str, ...]
     raw_string_duplicates: tuple[RawStringDuplicate, ...]
     errors: tuple[str, ...]
+    architecture_md: str = "Architecture.md"
 
     @property
     def ok(self) -> bool:
@@ -397,8 +419,9 @@ def evaluate(repo_root: Path) -> ParityReport:
     # listing every constant as absent would only bury that error.
     spec_checkable = bool(listing.strip())
 
+    arch_relative = _arch_spec_relative(repo_root)
     arch_listing = ""
-    arch_path = repo_root / ARCH_SPEC_RELATIVE
+    arch_path = repo_root / arch_relative
     try:
         arch_text = _read_text(arch_path)
     except ValidatorSpecParityError as error:
@@ -407,7 +430,7 @@ def evaluate(repo_root: Path) -> ParityReport:
         arch_listing = spec_listing_text(arch_text, require_section=True)
         if not arch_listing.strip():
             errors.append(
-                f"{ARCH_SPEC_RELATIVE.as_posix()} has no non-empty "
+                f"{arch_relative.as_posix()} has no non-empty "
                 "'Validator' section (heading levels 2-6)"
             )
     # An unreadable file or a missing section is already reported above;
@@ -436,6 +459,7 @@ def evaluate(repo_root: Path) -> ParityReport:
         missing_in_architecture_md=tuple(missing_arch),
         raw_string_duplicates=tuple(duplicates),
         errors=tuple(errors),
+        architecture_md=arch_relative.as_posix(),
     )
 
 
@@ -468,7 +492,7 @@ def format_report(report: ParityReport) -> list[str]:
         suffix = f" ({where})" if where else ""
         lines.append(
             "ERROR: diagnostic code "
-            f"{code}{suffix} is not listed in {ARCH_SPEC_RELATIVE.as_posix()}"
+            f"{code}{suffix} is not listed in {report.architecture_md}"
         )
     for duplicate in report.raw_string_duplicates:
         lines.append(
@@ -486,7 +510,7 @@ def check(repo_root: Path = REPO_ROOT) -> int:
         print(
             f"Validated {len(report.constants)} diagnostic code(s) against "
             f"{README_RELATIVE.as_posix()}, {SPEC_RELATIVE.as_posix()}, and "
-            f"{ARCH_SPEC_RELATIVE.as_posix()}."
+            f"{_arch_spec_relative(repo_root).as_posix()}."
         )
         return 0
     for line in format_report(report):

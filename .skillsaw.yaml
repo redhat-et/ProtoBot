@@ -7,6 +7,8 @@ version: "0.23.0"
 # truth for whether a given file or pattern is already exempted
 # from a rule.
 content-paths:
+  - "Vision.md"
+  - "Architecture.md"
   - "docs/vision.md"
   - "docs/architecture.md"
 strict: true

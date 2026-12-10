@@ -8,7 +8,7 @@ runs with `privilege_levels.runtime: read`: nothing it emits mutates
 anything by itself. The trusted post-script
 (`.fullsend/scripts/post-protobot-coordinator.sh`) must independently
 validate that document's shape before it drives any issue mutation
-(docs/architecture.md, "Repository-owned coordinator and Fullsend
+(Architecture.md, "Repository-owned coordinator and Fullsend
 integration", item 5: "Invalid schema permits no assignment, dispatch, or
 closure mutations").
 

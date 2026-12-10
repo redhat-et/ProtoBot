@@ -2,7 +2,7 @@
 """Deterministic admission planning for the trusted coordinator post-script.
 
 Implements [Scoped parallel admission and assignment
-lifetime](../docs/architecture.md#scoped-parallel-admission-and-assignment-lifetime)
+lifetime](../Architecture.md#scoped-parallel-admission-and-assignment-lifetime)
 (issue #370). This is separate from, and runs independently of, the
 proposal-driven wrapper in `scripts/coordinator_mutations.py`: admission acts
 on the staged GitHub state alone (which managed issues are `queued` or
@@ -17,7 +17,7 @@ over the credential-free snapshot
 (`.fullsend-coordinator-snapshot/`), so it is unit-testable without a live
 repository.
 
-Scope decisions, recorded here rather than in `docs/architecture.md` because
+Scope decisions, recorded here rather than in `Architecture.md` because
 they are implementation detail, not specification (the same convention
 `.fullsend/README.md` and this module's sibling use):
 
@@ -60,7 +60,7 @@ they are implementation detail, not specification (the same convention
   never auto-closed -- retirement is a human decision (close it as
   superseded by the merged fix, or let the ordinary supersede flow close
   it).
-* Evidence-driven completion closure (docs/architecture.md, "Completion
+* Evidence-driven completion closure (Architecture.md, "Completion
   and closure": "A managed issue closes only when every still-active
   scoped requirement has adequate tests that all execute and pass in the
   ordinary latest-main report"; REQ-COORD-00022, REQ-COORD-00023) considers only
@@ -221,7 +221,7 @@ def find_dependency_cycles(managed: dict[int, dict[str, Any]]) -> set[int]:
 def failing_requirement_ids(evidence_report: dict[str, Any]) -> set[str]:
     """Return the failing requirement IDs of a *complete* evidence report.
 
-    docs/architecture.md, "Repository-owned coordinator and Fullsend
+    Architecture.md, "Repository-owned coordinator and Fullsend
     integration": "Missing, incomplete, or infrastructure or
     collection-error evidence is unknown and cannot support closure or
     evidence-driven admission." An incomplete report therefore never
@@ -239,7 +239,7 @@ def failing_requirement_ids(evidence_report: dict[str, Any]) -> set[str]:
 def passing_requirement_ids(evidence_report: dict[str, Any]) -> set[str]:
     """Return the requirement IDs with adequate passing evidence.
 
-    docs/architecture.md, "Completion and closure": a requirement has
+    Architecture.md, "Completion and closure": a requirement has
     "adequate tests that all execute and pass in the ordinary latest-main
     report" only when the per-requirement evidence status is ``passing``.
     Mirrors `failing_requirement_ids`: an incomplete report is unknown, not
