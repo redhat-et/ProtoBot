@@ -1144,6 +1144,17 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertEqual(self._dispatches(), [])
         self.assertIn("FIX_HANDOFF_CAP", result.stderr)
 
+    def test_handoff_cap_above_1000_is_an_error(self) -> None:
+        """A FIX_HANDOFF_CAP above 1000 fails the run and dispatches nothing."""
+        self._conflicting_pr()
+        self._write_comments(7, [])
+
+        result = self._run(**self.DISPATCH_ENV, FIX_HANDOFF_CAP="1001")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self._dispatches(), [])
+        self.assertIn("1000", result.stderr)
+
     # -- workflow content ----------------------------------------------------
 
     def test_workflow_content(self) -> None:

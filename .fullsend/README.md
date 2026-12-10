@@ -261,10 +261,10 @@ see the failure behavior below. Two guards also stop a dispatch: the handoff
 cap and an active-run check.
 The handoff cap counts comments that start with `<!-- protobot:fix-handoff -->`
 authored by a Bot account on the pull request. The cap is three by default,
-and `FIX_HANDOFF_CAP` overrides it. In the router, the value must be a plain
-positive integer, and an invalid value fails a run that attempts a
-dispatch. `FIX_HANDOFF_CAP` does not reach the branch-sync gate on this
-path, so the gate keeps its fixed default cap of three handoffs. The
+and `FIX_HANDOFF_CAP` overrides it. In the router, the value must be a
+plain positive integer at most 1000, and an invalid value fails a run that
+attempts a dispatch. `FIX_HANDOFF_CAP` does not reach the branch-sync gate on
+this path, so the gate keeps its fixed default cap of three handoffs. The
 branch-sync gate's own count applies no author filter. The active-run
 check lists queued and
 in-progress `conflict-dispatch.yaml` and `fullsend.yaml` runs on the head

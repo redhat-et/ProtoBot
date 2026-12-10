@@ -127,6 +127,7 @@ jobs:
           if ! jq -e '[.labels[].name] | index("merge-conflict") != null' <<<"${pr_json}" >/dev/null; then
             skip "pull request #${PR_NUMBER} lacks the merge-conflict label"
           fi
+          # The conflict router rejects caps above 1000 the same way.
           cap="${FIX_HANDOFF_CAP:-3}"
           if ! [[ "${cap}" =~ ^[1-9][0-9]*$ ]]; then
             skip "FIX_HANDOFF_CAP is not a plain positive integer"

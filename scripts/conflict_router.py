@@ -88,8 +88,8 @@ Environment inputs:
     output.
 ``FIX_HANDOFF_CAP``
     Handoff comment count at which the fix run is not requested. Defaults
-    to 3. Must be a plain positive integer; an invalid value is an error
-    and no fix run is requested.
+    to 3. Must be a plain positive integer at most 1000; any other value
+    is an error and no fix run is requested.
 
 The script uses only the ``gh`` CLI and the Python standard library. It
 parses JSON in Python. Individual pull requests are read with
@@ -410,7 +410,10 @@ def _handoff_cap() -> int:
         return 3
     if FIX_HANDOFF_CAP_RE.fullmatch(raw) is None:
         raise GhError("FIX_HANDOFF_CAP must be a plain positive integer")
-    return int(raw)
+    cap = int(raw)
+    if cap > 1000:
+        raise GhError("FIX_HANDOFF_CAP must be at most 1000")
+    return cap
 
 
 def _count_handoff_comments(comments: list[tuple[str, str, str | None]]) -> int:
