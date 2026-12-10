@@ -1325,6 +1325,19 @@ class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
             open_issues=[_managed_issue(1, ["queued"], requirements=["REQ-AAA-00001"])],
             evidence_report=_complete_evidence_report({"REQ-BBB-00001": "failing"}),
         )
+        self._write_proposal(
+            _valid_proposal(
+                gap_accounting=[
+                    {
+                        "requirement_id": "REQ-BBB-00001",
+                        "disposition": "unassigned",
+                        "managed_issue": None,
+                        "blocking_issue": None,
+                        "note": "No managed issue holds this requirement yet.",
+                    }
+                ]
+            )
+        )
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self._gh_log_text()
@@ -1347,6 +1360,18 @@ class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
                 )
             ],
             evidence_report=_complete_evidence_report({"REQ-AAA-00001": "failing"}),
+        )
+        self._write_proposal(
+            _valid_proposal(
+                gap_accounting=[
+                    {
+                        "requirement_id": "REQ-AAA-00001",
+                        "disposition": "active",
+                        "managed_issue": 7,
+                        "blocking_issue": None,
+                    }
+                ]
+            )
         )
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1372,6 +1397,18 @@ class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
                 ),
             ],
             evidence_report=_complete_evidence_report({"REQ-AAA-00001": "failing"}),
+        )
+        self._write_proposal(
+            _valid_proposal(
+                gap_accounting=[
+                    {
+                        "requirement_id": "REQ-AAA-00001",
+                        "disposition": "active",
+                        "managed_issue": 7,
+                        "blocking_issue": None,
+                    }
+                ]
+            )
         )
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -954,6 +954,204 @@ class CheckPreconditionsTests(unittest.TestCase):
             mutations.check_preconditions(proposal, _snapshot(), STATUS_ISSUE), []
         )
 
+    def test_create_rejects_requirement_already_held_by_existing_issue(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "new",
+                    "requirements": ["REQ-API-00001"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 10,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00001\n",
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any("already held by existing managed issue #10" in e for e in errors)
+        )
+
+    def test_update_of_the_holding_issue_itself_is_not_an_overlap(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "update",
+                    "issue": 10,
+                    "intent": "x",
+                    "requirements": ["REQ-API-00001"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 10,
+                    "title": "t",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00001\n",
+                }
+            ]
+        )
+        self.assertEqual(
+            mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE), []
+        )
+
+    def test_requirement_reference_unknown_to_evidence_report_is_rejected(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "new",
+                    "requirements": ["REQ-ZZZ-00001"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            evidence_report={
+                "requirements": [
+                    {"requirement_id": "REQ-API-00001", "status": "failing"}
+                ]
+            }
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(any("not an active requirement" in e for e in errors))
+
+    def test_requirement_reference_check_skipped_when_evidence_report_empty(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "new",
+                    "requirements": ["REQ-ZZZ-00001"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ]
+        )
+        self.assertEqual(
+            mutations.check_preconditions(proposal, _snapshot(), STATUS_ISSUE), []
+        )
+
+    def test_gap_accounting_missing_entry_for_failing_requirement_is_rejected(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            evidence_report={
+                "requirements": [
+                    {"requirement_id": "REQ-API-00001", "status": "failing"}
+                ]
+            }
+        )
+        errors = mutations.check_preconditions(
+            _valid_proposal(), snapshot, STATUS_ISSUE
+        )
+        self.assertTrue(
+            any(
+                "REQ-API-00001 without passing evidence is not accounted for" in e
+                for e in errors
+            )
+        )
+
+    def test_gap_accounting_not_required_for_passing_requirement(self) -> None:
+        snapshot = _snapshot(
+            evidence_report={
+                "requirements": [
+                    {"requirement_id": "REQ-API-00001", "status": "passing"}
+                ]
+            }
+        )
+        self.assertEqual(
+            mutations.check_preconditions(_valid_proposal(), snapshot, STATUS_ISSUE), []
+        )
+
+    def test_gap_accounting_duplicate_entry_is_rejected(self) -> None:
+        proposal = _valid_proposal(
+            gap_accounting=[
+                {
+                    "requirement_id": "REQ-API-00001",
+                    "disposition": "unassigned",
+                    "managed_issue": None,
+                    "blocking_issue": None,
+                    "note": "n",
+                },
+                {
+                    "requirement_id": "REQ-API-00001",
+                    "disposition": "unassigned",
+                    "managed_issue": None,
+                    "blocking_issue": None,
+                    "note": "n",
+                },
+            ]
+        )
+        snapshot = _snapshot(
+            evidence_report={
+                "requirements": [
+                    {"requirement_id": "REQ-API-00001", "status": "failing"}
+                ]
+            }
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(any("accounted for more than once" in e for e in errors))
+
+    def test_gap_accounting_unknown_requirement_id_is_rejected(self) -> None:
+        proposal = _valid_proposal(
+            gap_accounting=[
+                {
+                    "requirement_id": "REQ-ZZZ-00001",
+                    "disposition": "unassigned",
+                    "managed_issue": None,
+                    "blocking_issue": None,
+                    "note": "n",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            evidence_report={
+                "requirements": [
+                    {"requirement_id": "REQ-API-00001", "status": "failing"}
+                ]
+            }
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any(
+                "gap_accounting[0].requirement_id" in e
+                and "not an active requirement" in e
+                for e in errors
+            )
+        )
+
 
 class BuildPlanTests(unittest.TestCase):
     def test_create_action_emits_create_issue_op(self) -> None:
