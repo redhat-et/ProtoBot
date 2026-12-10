@@ -1145,6 +1145,9 @@ func mutationPlanningFailsWithPreconditionError() error {
 	if !coordWorld.mutationPlanFailed {
 		return fmt.Errorf("expected mutation planning to fail with precondition error, but it succeeded")
 	}
+	if strings.Contains(coordWorld.mutationPlanErr, "error: proposal.") || strings.Contains(coordWorld.mutationPlanErr, "error: proposal:") {
+		return fmt.Errorf("expected precondition error, but got schema validation error: %s", coordWorld.mutationPlanErr)
+	}
 	if !strings.Contains(coordWorld.mutationPlanErr, "error:") {
 		return fmt.Errorf("expected mutation planning error output to contain %q, got: %q", "error:", coordWorld.mutationPlanErr)
 	}
