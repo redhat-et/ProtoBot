@@ -1822,3 +1822,41 @@ The allowlist `HELPER_CONSUMERS` gains
 
 This corrects the documentation added by PR #919. Affected files are
 this record alone.
+
+## Amendment (December 2026, #845)
+
+**[Amended December 2026, #845]**
+
+Issue #845 replaced `scripts/test_check_agents_governance.py`'s
+`PreCommitConfigTests` regex navigation of `.pre-commit-config.yaml`
+with structured parsing. Before this amendment,
+`_get_hook_files_pattern` located the `agents-governance` hook and
+its `files:` value with a regex lacking a negative-lookahead bound,
+and `test_agents_governance_hook_has_always_run` (added by PR #835
+for issue #829) used a second, divergent regex with a
+negative-lookahead bound for the same hook's `always_run:` key.
+Maintainer review on PR #835 noted both the fragility of regex
+navigation and the duplication between the two patterns.
+
+`PreCommitConfigTests` now has one shared helper,
+`_get_agents_governance_hook`, that loads `.pre-commit-config.yaml`
+with `yaml.safe_load` and returns the `agents-governance` hook's own
+mapping. `_get_hook_files_pattern` and
+`test_agents_governance_hook_has_always_run` both read from that
+mapping (`hook.get("files")` and `hook.get("always_run")`) instead
+of navigating hook boundaries with regular expressions, closing the
+gap where a missing `files:` key could let `_get_hook_files_pattern`
+match into a subsequent hook. The PyYAML import is deferred into
+`_get_agents_governance_hook`'s own body, the same pattern
+`scripts/lint.py`'s and `scripts/check_gate_invariant.py`'s own
+`_load_config` functions use. A third `ALLOWED_DEFERRED_IMPORTS`
+entry, `scripts/test_check_agents_governance.py: {"yaml"}`, is
+required for that deferred import, per the #854 amendment's
+documentation requirement above.
+
+Affected files are `scripts/test_check_agents_governance.py`,
+`scripts/check_gate_invariant.py`, and this record. No document
+under `docs/architecture/`, `docs/architecture.md`, or
+`docs/vision.md` describes `PreCommitConfigTests`' internal parsing
+strategy. Therefore, no architecture document changes accompany this
+amendment.

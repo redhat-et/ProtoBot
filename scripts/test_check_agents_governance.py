@@ -421,22 +421,33 @@ class DiagnosticDriftTests(unittest.TestCase):
 
 
 class PreCommitConfigTests(unittest.TestCase):
-    def _get_hook_files_pattern(self) -> re.Pattern[str]:
+    def _get_agents_governance_hook(self) -> dict[str, object]:
+        # Deferred so this module's own import stays standard-library-only
+        # at module scope; ``ALLOWED_DEFERRED_IMPORTS`` in
+        # scripts/check_gate_invariant.py vets this function body's PyYAML
+        # import (ADR-0005 item 1 amendment).
+        import yaml
+
         config_path = checker.REPO_ROOT / ".pre-commit-config.yaml"
         self.assertTrue(config_path.is_file(), f"{config_path} does not exist")
-        text = config_path.read_text(encoding="utf-8")
-        match = re.search(
-            r"- id:\s*agents-governance\s*\n(?:[ \t]+[^\n]+\n)*?[ \t]+files:\s*(.+)$",
-            text,
-            re.MULTILINE,
+        with open(config_path, encoding="utf-8") as stream:
+            data = yaml.safe_load(stream)
+        self.assertIsInstance(
+            data, dict, ".pre-commit-config.yaml must parse as a mapping"
         )
-        self.assertIsNotNone(
-            match,
-            "agents-governance hook or files pattern not found in .pre-commit-config.yaml",
+        for repo in data.get("repos", []):
+            for hook in repo.get("hooks", []):
+                if hook.get("id") == "agents-governance":
+                    return hook
+        self.fail("agents-governance hook not found in .pre-commit-config.yaml")
+
+    def _get_hook_files_pattern(self) -> re.Pattern[str]:
+        hook = self._get_agents_governance_hook()
+        files_pattern = hook.get("files")
+        self.assertIsInstance(
+            files_pattern, str, "agents-governance hook missing files pattern"
         )
-        assert match is not None
-        pattern_str = match.group(1).strip().strip("'\"")
-        return re.compile(pattern_str)
+        return re.compile(files_pattern)
 
     def test_agents_governance_hook_covers_all_diagnostic_sources(self) -> None:
         """The agents-governance hook files regex must cover every diagnostic_source in GOVERNANCE_PHRASES."""
@@ -481,17 +492,10 @@ class PreCommitConfigTests(unittest.TestCase):
         AGENTS.md is staged for deletion or renaming, silently
         reintroducing the failure mode from Issue #804.
         """
-        config_path = checker.REPO_ROOT / ".pre-commit-config.yaml"
-        self.assertTrue(config_path.is_file(), f"{config_path} does not exist")
-        text = config_path.read_text(encoding="utf-8")
-        match = re.search(
-            r"- id:\s*agents-governance\s*\n"
-            r"(?:(?![ \t]*- id:)[ \t]+[^\n]+\n)*?"
-            r"[ \t]+always_run:\s*(true|True)\b",
-            text,
-        )
-        self.assertIsNotNone(
-            match,
+        hook = self._get_agents_governance_hook()
+        self.assertIs(
+            hook.get("always_run"),
+            True,
             "agents-governance hook must specify always_run: true in "
             ".pre-commit-config.yaml",
         )
