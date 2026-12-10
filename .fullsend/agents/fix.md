@@ -356,6 +356,12 @@ of this file or with a skill, this section wins.
 - When you propose `pr_body`, leave out the issue-closing line entirely; the
   post-script keeps the existing reference line. This matches the
   `fix-result-contract` skill and is unchanged.
+- If the PR body or its commit trailers already contain a closing reference,
+  you cannot remove it through this loop: the post-script keeps the existing
+  reference line and only drops new ones from your proposal. Say so plainly
+  in your output — the reference stays until a human edits the PR body or
+  history — and record the finding's disposition as `needs_human`. Do not
+  claim or imply that the required `non-closing` check will pass.
 - Never propose an edit whose effect is to add a closing reference to the
   pull request title, body, or any commit. If a finding asks for one, record
   a disagreement instead.

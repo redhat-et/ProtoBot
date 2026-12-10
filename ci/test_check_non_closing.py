@@ -43,7 +43,7 @@ def _check(
     return check_non_closing.check_references(title=title, body=body, commits=commits)
 
 
-class TestKeywordSweep(unittest.TestCase):
+class KeywordSweepTests(unittest.TestCase):
     def test_all_nine_keywords_rejected_in_title(self) -> None:
         for keyword in KEYWORDS:
             with self.subTest(keyword=keyword):
@@ -76,7 +76,7 @@ class TestKeywordSweep(unittest.TestCase):
                 self.assertFalse(_check(body=text).is_valid)
 
 
-class TestReferenceForms(unittest.TestCase):
+class ReferenceFormsTests(unittest.TestCase):
     def test_shorthand_reference_rejected(self) -> None:
         self.assertFalse(_check(body="fixes #12").is_valid)
 
@@ -99,7 +99,7 @@ class TestReferenceForms(unittest.TestCase):
         self.assertFalse(_check(body=f"fixes {url}").is_valid)
 
 
-class TestWhitespaceHandling(unittest.TestCase):
+class WhitespaceHandlingTests(unittest.TestCase):
     def test_multiple_spaces_between_keyword_and_reference_rejected(self) -> None:
         self.assertFalse(_check(body="FIXES  #1").is_valid)
 
@@ -125,7 +125,7 @@ class TestWhitespaceHandling(unittest.TestCase):
         self.assertFalse(_check(body="fixes\u200b#1").is_valid)
 
 
-class TestNoCodeSpanExemption(unittest.TestCase):
+class NoCodeSpanExemptionTests(unittest.TestCase):
     def test_closing_reference_in_backticks_rejected(self) -> None:
         self.assertFalse(_check(body="see `fixes #1` for details").is_valid)
 
@@ -134,14 +134,14 @@ class TestNoCodeSpanExemption(unittest.TestCase):
         self.assertFalse(_check(body=body).is_valid)
 
 
-class TestWordBoundary(unittest.TestCase):
+class WordBoundaryTests(unittest.TestCase):
     def test_keyword_suffix_words_are_valid(self) -> None:
         for text in ("prefixes #1", "affixes #2", "closedown #3"):
             with self.subTest(text=text):
                 self.assertTrue(_check(body=text).is_valid)
 
 
-class TestPermittedReferences(unittest.TestCase):
+class PermittedReferencesTests(unittest.TestCase):
     def test_permitted_non_closing_references_are_valid(self) -> None:
         permitted = (
             "related to #1",
@@ -170,7 +170,7 @@ class TestPermittedReferences(unittest.TestCase):
         self.assertFalse(_check(body="fixes:#1").is_valid)
 
 
-class TestViolationReporting(unittest.TestCase):
+class ViolationReportingTests(unittest.TestCase):
     def test_multiple_violations_in_title_are_both_reported(self) -> None:
         result = _check(title="fixes #1 and closes #2")
         self.assertEqual(2, len(result.violations))
@@ -472,7 +472,7 @@ class NonClosingTaskTests(unittest.TestCase):
         self.assertIn("UTF-8", stderr)
 
 
-class TestLineEndingsAndFormatCharacters(unittest.TestCase):
+class LineEndingsAndFormatCharactersTests(unittest.TestCase):
     def test_every_line_ending_normalizes(self) -> None:
         for ending in check_non_closing._LINE_ENDINGS:
             with self.subTest(ending=repr(ending)):
@@ -500,7 +500,7 @@ class TestLineEndingsAndFormatCharacters(unittest.TestCase):
                 self.assertFalse(result.is_valid, repr(char))
 
 
-class TestRenderedTextPass(unittest.TestCase):
+class RenderedTextPassTests(unittest.TestCase):
     def test_markup_hidden_adjacency_rejected(self) -> None:
         for text in (
             "fixes **#12**",
@@ -514,6 +514,41 @@ class TestRenderedTextPass(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertFalse(_check(body=text).is_valid, text)
+
+    def test_multi_line_tags_rejected(self) -> None:
+        for text in (
+            "fixes <!--\nnote\n-->#123",
+            "fixes <img\nsrc=x>#123",
+            "fixes <span\nclass=x>#123</span>",
+            "fixes <!-- multi\nline\ncomment --> #123",
+        ):
+            with self.subTest(text=repr(text)):
+                self.assertFalse(_check(body=text).is_valid, repr(text))
+
+    def test_tag_splitting_keyword_rejected(self) -> None:
+        for text in (
+            "fix<!-- -->es #1",
+            "fixes #<wbr>1",
+            "fixes #<span></span>1",
+            "fix<b></b>es #1",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+
+    def test_link_and_autolink_references_rejected(self) -> None:
+        for text in (
+            "fixes [#1](https://example.com)",
+            "fixes [#1](https://github.com/o/r/issues/1)",
+            "fixes <https://github.com/o/r/issues/1>",
+            "fixes <https://www.github.com:443/o/r/pull/9>",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+
+    def test_tag_removal_is_linear_on_adversarial_input(self) -> None:
+        # A field of only "<" must not cause quadratic work.
+        text = "fixes " + "<" * 20000
+        self.assertTrue(_check(body=text).is_valid)
 
     def test_entity_hidden_adjacency_rejected(self) -> None:
         for text in (
@@ -535,7 +570,7 @@ class TestRenderedTextPass(unittest.TestCase):
                 self.assertTrue(_check(body=text).is_valid, text)
 
 
-class TestWideReferenceGrammar(unittest.TestCase):
+class WideReferenceGrammarTests(unittest.TestCase):
     def test_pull_request_urls_rejected(self) -> None:
         for text in (
             "fixes https://github.com/octo-org/octo-repo/pull/4",

@@ -24,7 +24,7 @@ make -f ci/Makefile TARGET
 | `discover` | Run `scripts/discover_go_modules.py` and publish the module matrix. |
 | `go-module` | Run the shared checks for the module named by `PROTOBOT_GO_MODULE`. |
 | `aggregate` | Evaluate the `ci-success` aggregate gate from a trusted checkout using `NEEDS_JSON`, the profile, and the event. |
-| `non-closing` | Reject closing issue references in the pull-request title, body, and commit messages. Exit 1 on a violation, 2 on a configuration error. |
+| `non-closing` | Reject closing issue references in the pull-request title, body, and commit messages. See [Non-closing references](#non-closing-references) for exit codes. |
 | `run-specification` | Run `lint` and `validate`. |
 | `run-implementation` | Run `lint`, `validate`, and `evidence`. |
 
@@ -85,9 +85,11 @@ URL on any host). There is no code-span or fenced-block exemption.
 Before matching, every line ending becomes a line feed, every remaining
 Unicode space becomes an ASCII space, and every invisible format
 character (such as a zero-width space) is dropped. Each field is also
-matched a second time on an approximation of its rendered text (HTML
-entities unescaped, tags removed, emphasis and code punctuation
-removed) to catch references hidden behind markup. Non-closing
+matched a second time on an approximation of its rendered text (Markdown
+inline links reduced to their text, `<url>` autolinks reduced to the bare
+URL, HTML tags and comments removed whole, entities unescaped, emphasis
+and code punctuation removed) to catch references hidden behind markup.
+Non-closing
 references, such as `related to #1`, `issue #1`, or `refs #1`, pass
 cleanly, as does a keyword with no following reference.
 
@@ -109,7 +111,10 @@ when no closing reference is found, 1 when at least one is found (one
 configuration or input error. It fails closed: an unresolvable base, or
 a `git log` failure, is a 2, never a silent pass. The workflow runs it
 on every event; it does real work on `pull_request` and `merge_group`
-and exits 0 without pull-request context.
+and exits 0 without pull-request context. Note the exit codes above
+are `ci/run.py`'s; `make` maps any failed recipe to its own exit 2, so
+scripts that need to tell a violation from a configuration error must
+call `ci/run.py` directly.
 
 ## Profiles
 

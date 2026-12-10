@@ -33,11 +33,12 @@ tolerated). No whitespace between the keyword and the reference is
 required: ``closes#1`` and ``fixes#12`` match.
 
 Each field is matched twice: once on the raw normalized text, and once on
-a rendered approximation (HTML entities unescaped, tags replaced with
-spaces, emphasis and code punctuation removed). The second pass catches
-references hidden behind markup or entities, which the plain pass cannot
-see. This is wider than documented GitHub behavior on purpose; every
-match fails closed.
+a rendered approximation (Markdown inline links reduced to their text,
+``<url>`` autolinks reduced to the bare URL, HTML tags and comments
+removed whole, HTML entities unescaped, emphasis and code punctuation
+removed). The second pass catches references hidden behind markup or
+entities, which the plain pass cannot see. This is wider than documented
+GitHub behavior on purpose; every match fails closed.
 
 There is no code-span or fenced-block exemption: a closing
 reference anywhere in the four fields is rejected, fail closed.
@@ -88,9 +89,12 @@ _REFERENCE = (
     r")"
 )
 _CLOSING_PATTERN = re.compile(
-    r"\b(?:" + "|".join(KEYWORDS) + r")\b\s*:?\s*" + _REFERENCE,
+    r"\b(?:" + "|".join(KEYWORDS) + r")\b\s*(?::\s*)?" + _REFERENCE,
     re.IGNORECASE,
 )
+
+_INLINE_LINK = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
+_AUTOLINK = re.compile(r"<(https?://[^>\s]+)>")
 
 _LINE_ENDINGS = (
     "\r\n",
@@ -133,15 +137,41 @@ def _normalize_text(text: str) -> str:
     return "".join(out)
 
 
+def _strip_tags(text: str) -> str:
+    """Return *text* with every ``<...>`` span removed, in one pass.
+
+    Tags and comments spanning multiple lines are removed whole. An
+    unterminated ``<`` drops the remainder of the text: the alternative
+    (keeping it) can only hide text GitHub does not see either, but
+    dropping matches the tag grammar GitHub itself exercises, and it
+    keeps this pass linear on adversarial input.
+    """
+    out: list[str] = []
+    in_tag = False
+    for char in text:
+        if char == "<":
+            in_tag = True
+        elif char == ">":
+            in_tag = False
+        elif not in_tag:
+            out.append(char)
+    return "".join(out)
+
+
 def _render_text(text: str) -> str:
     """Return an approximate rendering of *text* for the second pass.
 
-    Unescapes HTML entities, replaces tags with spaces, and drops
-    emphasis and code punctuation. Applied to the normalized text; the
-    result is normalized again so unescaped Unicode spaces are handled
-    by the same wide match.
+    Markdown inline links become their link text, ``<url>`` autolinks
+    become the bare URL, HTML tags and comments are removed, HTML
+    entities are unescaped, and emphasis and code punctuation is
+    dropped. Applied to the normalized text; the result is normalized
+    again so unescaped Unicode spaces are handled by the same wide
+    match.
     """
-    rendered = re.sub(r"<[^>\n]*>", " ", _normalize_text(text))
+    rendered = _normalize_text(text)
+    rendered = _INLINE_LINK.sub(r"\1", rendered)
+    rendered = _AUTOLINK.sub(r"\1", rendered)
+    rendered = _strip_tags(rendered)
     rendered = html.unescape(rendered)
     rendered = rendered.translate(str.maketrans("", "", "*_~`"))
     return _normalize_text(rendered)

@@ -175,8 +175,8 @@ repos:
         language: system
         pass_filenames: false
         files: ^ci/(aggregate|test_aggregate)\.py$
-      - id: test-check-non-closing
-        name: test-check-non-closing
+      - id: test-ci-non-closing
+        name: test-ci-non-closing
         entry: python3 ci/test_check_non_closing.py
         language: system
         pass_filenames: false
