@@ -4,6 +4,22 @@ Feature: Coordinator harness and agent definition keep GitHub credentials out of
   One requirement per feature file: this file's Feature-level @req tag is
   the only association tooling may extract from it (see tests/gherkin/README.md).
 
+  Coverage note for REQ-COORD-00008: REQ-COORD-00008 requires the coordinator
+  to keep authenticated GitHub access and GitHub provider tokens out of the
+  agent, sandbox, artifacts, logs, and untrusted content; permit no credential
+  in the sandbox except the scoped workload identity federation (WIF)
+  credential file and its OIDC token; keep coordinator credentials from the
+  independently dispatched reviewer; and require judgments based only on the
+  staged snapshot and model access.
+
+  The scenario in this file exercises the read-only sandbox boundary: harness
+  integrity verifies that the coordinator's read-only runtime declares no
+  mutation tool (excluding bash and edit), so credentials cannot be reached
+  or exfiltrated from the agent sandbox. Dynamic enforcement of WIF
+  credential-file scoping and OIDC token handling (ADR-0006), artifact and log
+  leakage prevention, and reviewer credential isolation are enforced by caller
+  and pre-script infrastructure and are not exercised by this static check.
+
   Scenario: Harness integrity confirms the coordinator runs read-only with no credential-reaching tool
     Given the coordinator harness and agent definition in this checkout
     When harness integrity validates the coordinator's credential boundary

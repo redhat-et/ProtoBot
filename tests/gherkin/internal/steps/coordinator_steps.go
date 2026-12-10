@@ -75,6 +75,7 @@ type coordinatorWorld struct {
 	mutationPlanErr    string
 
 	adversarialText string
+	targetRepo      string
 	stdout          string
 	stderr          string
 	exitCode        int
@@ -641,7 +642,7 @@ func aPostScriptRunWithNoWriteToken() error {
 		_ = os.RemoveAll(dir)
 		return fmt.Errorf("steps: initializing target repo: %w", err)
 	}
-	coordWorld = coordinatorWorld{adversarialText: dir}
+	coordWorld = coordinatorWorld{targetRepo: dir}
 	return nil
 }
 
@@ -676,12 +677,12 @@ func thePostScriptRuns() error {
 	}
 	cmd := exec.Command("bash", filepath.Join(root, postScriptRelPath))
 	cmd.Dir = root
-	cmd.Env = noWriteTokenEnv(coordWorld.adversarialText)
+	cmd.Env = noWriteTokenEnv(coordWorld.targetRepo)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	runErr := cmd.Run()
-	_ = os.RemoveAll(coordWorld.adversarialText)
+	_ = os.RemoveAll(coordWorld.targetRepo)
 	coordWorld.stdout, coordWorld.stderr = outBuf.String(), errBuf.String()
 	if runErr == nil {
 		coordWorld.exitCode = 0
