@@ -612,6 +612,7 @@ def build_admission_plan(
                 else:
                     if (
                         repair_info["coordination_label"] == "queued"
+                        and not (repair_info["labels"] & {"needs-replan", "superseded"})
                         and repair_info["requirements"] != repair_target_ids
                     ):
                         mutations.append(
@@ -632,6 +633,7 @@ def build_admission_plan(
                     if (
                         repair_number not in cyclic
                         and repair_info["coordination_label"] == "queued"
+                        and not (repair_info["labels"] & {"needs-replan", "superseded"})
                         and repair_info["scope_status"] == SCOPE_STATUS_OK
                         and effective_requirements
                     ):
@@ -667,6 +669,7 @@ def build_admission_plan(
                 number
                 for number, info in managed.items()
                 if info["coordination_label"] == "queued"
+                and not (info["labels"] & {"needs-replan", "superseded"})
                 and number not in cyclic
                 and REPAIR_LABEL not in info["labels"]
             )
