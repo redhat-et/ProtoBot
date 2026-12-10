@@ -68,11 +68,12 @@ they are implementation detail, not specification (the same convention
   work regardless of what its scoped requirement IDs currently show,
   never a closure candidate. It excludes a `repair-assignment` issue
   (retirement is the human decision above, not a mechanical one) and a
-  `needs-replan` issue (already flagged for human or coordinator
-  replanning; auto-closing while flagged would bypass that review). An
-  issue whose scope cannot be verified, or that claims no requirements,
-  is never a candidate -- there is nothing to verify as "every scoped
-  requirement passing". It reuses the same `closure_candidates` shape
+  `needs-replan` or `superseded` issue (already flagged for human or
+  coordinator replanning, or superseded; auto-closing as completed would
+  conflict with or bypass that review). An issue whose scope cannot be
+  verified, or that claims no requirements, is never a candidate -- there
+  is nothing to verify as "every scoped requirement passing". It reuses
+  the same `closure_candidates` shape
   (`reason: "completion"`) and the live main-HEAD recheck, settled
   recheck, and evaluated-SHA/evidence/reviewer-link comment mechanics the
   post-script already applies to `supersede` and `repair-fold`
@@ -431,7 +432,7 @@ def build_admission_plan(
         and info["requirements"]
         and info["requirements"] <= passing_ids
         and REPAIR_LABEL not in info["labels"]
-        and info["coordination_label"] != "needs-replan"
+        and info["coordination_label"] not in ("needs-replan", "superseded")
         and number not in skipped
     )
     for number in completion_candidates:

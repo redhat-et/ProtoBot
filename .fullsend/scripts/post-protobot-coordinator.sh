@@ -56,9 +56,10 @@
 #      closes with no new coordination label (the four coordination labels
 #      only mean something on a still-open issue) and `state_reason:
 #      completed`, distinct from `supersede`/`repair-fold`'s `superseded`
-#      label and `state_reason: not_planned` (docs/architecture.md,
-#      "Supersession and replacement": "Propose marking the old managed
-#      issue superseded -- never completed").
+#      label and `state_reason: not_planned`
+#      (.fullsend/agents/protobot-coordinator.md, "Supersession and
+#      replacement": "Propose marking the old managed issue superseded --
+#      never completed").
 #   7. Posts one status-issue summary comment carrying the
 #      `<!-- protobot-coordinator:state-digest:sha256:<hex> -->` marker the
 #      pre-script's early-exit check looks for (.fullsend/README.md,
@@ -469,9 +470,9 @@ apply_closure_candidate() {
     # the four coordination labels only mean something on a still-open issue
     # (docs/architecture.md, "Managed implementation issue"). Deliberately
     # distinct from `supersede`/`repair-fold`'s `superseded` label and
-    # `not_planned` state reason (docs/architecture.md, "Supersession and
-    # replacement": "Propose marking the old managed issue superseded --
-    # never completed").
+    # `not_planned` state reason (.fullsend/agents/protobot-coordinator.md,
+    # "Supersession and replacement": "Propose marking the old managed
+    # issue superseded -- never completed").
     local label
     for label in queued needs-replan superseded ready-to-code; do
       gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/${label}" >/dev/null 2>&1 || true

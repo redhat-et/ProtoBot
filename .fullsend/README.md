@@ -733,7 +733,16 @@ In order, each run:
    member `needs-replan` (skipping one already so labeled, to avoid
    re-commenting every run while the cycle persists, and skipping one the
    proposal already targets).
-3. If the latest main evidence report is complete and names failing
+3. Evaluates evidence-driven completion closure for `assignment-active`
+   issues: when every requirement ID parsed from an issue's body has
+   `passing` status in the latest complete main evidence report, and the
+   issue is settled (no open pull request or live run linked to it), it
+   becomes a closure candidate (`reason: "completion"`), deferring an
+   unsettled candidate; excludes `repair-assignment` issues, `needs-replan`
+   issues, and `superseded` issues. This pass runs before red-main repair
+   and ordinary queued admission, independent of whether main is red
+   elsewhere.
+4. If the latest main evidence report is complete and names failing
    requirement IDs, halts ordinary dispatch entirely and maintains one
    `repair-assignment`-labeled managed issue covering them: any existing
    `assignment-active` issue holding a now-failing requirement is paused
@@ -747,7 +756,7 @@ In order, each run:
    own repair issues (a `repair-assignment`-labeled issue without the
    marker is reported as a conflict and left untouched). A repair issue the
    proposal already targets receives no admission mutations at all.
-4. Otherwise (main evidence is green, or unknown/incomplete), admits
+5. Otherwise (main evidence is green, or unknown/incomplete), admits
    eligible `queued` issues: an issue is skipped if it is cyclic, if a
    dependency is still open and managed (including one
    targeted by this run's proposal), or if any of its
@@ -773,7 +782,7 @@ schema validation, so a same-run race between ordinary dispatch and a
 proposal-driven rewrite, relabel, or supersede of the same issue cannot
 happen, and a schema-invalid proposal cannot suppress admission.
 
-Two scope decisions this module makes, not covered by
+Three scope decisions this module makes, not covered by
 `docs/architecture.md`:
 
 1. The single serialized repair assignment is identified by a dedicated
@@ -795,6 +804,16 @@ Two scope decisions this module makes, not covered by
    uncovered by any assignment until the active repair settles; ordinary
    dispatch stays halted in the meantime because main is still red, so this
    never admits conflicting work.
+3. Evidence-driven completion closure (evaluating whether all scoped
+   requirements pass on main and emitting `reason: "completion"` closure
+   candidates for settled issues) considers only `assignment-active` issues,
+   excluding `repair-assignment` issues (retirement is a human decision),
+   `needs-replan` issues, and `superseded` issues (already flagged for
+   replanning or superseded; auto-closing as completed would conflict with
+   or bypass that review); requires verifiable, non-empty requirement
+   scope (an unparseable or empty scope is never a candidate); and defers
+   unsettled candidates (open pull request or live run linked), while a
+   `queued` issue is ordinary dispatch work, never a closure candidate.
 
 ## Version pin
 

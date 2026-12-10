@@ -812,6 +812,23 @@ class CompletionClosureTests(unittest.TestCase):
         plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
         self.assertEqual(plan["closure_candidates"], [])
 
+    def test_missing_requirement_entry_in_evidence_report_is_not_closed(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001", "REQ-AAA-00002"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
     def test_incomplete_evidence_never_closes_a_passing_assignment(self) -> None:
         snapshot = _snapshot(
             open_issues=[
@@ -852,6 +869,21 @@ class CompletionClosureTests(unittest.TestCase):
                 _issue(
                     1,
                     ["assignment-active", "needs-replan"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_superseded_active_assignment_is_not_closed(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "superseded"],
                     requirements=["REQ-AAA-00001"],
                     dependencies=[],
                 )
