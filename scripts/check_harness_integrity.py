@@ -57,6 +57,18 @@ inference starts. Entries with ``optional: true``, ``${VAR}`` runner
 expansion, absolute paths, or paths escaping ``.fullsend/`` are handled
 accordingly.
 
+This module also validates that the standalone coordinator harness
+(``protobot-coordinator.yaml``) declares all three ADR-0006 Scoped WIF
+credential-transport entries in ``host_files``: ``env/gcp-vertex.env``,
+``${GOOGLE_APPLICATION_CREDENTIALS}``, and ``${GCP_OIDC_TOKEN_FILE}``
+(issue #964). The division of responsibility between the two host-files
+checks is explicit: ``check_standalone_host_files`` covers the absent-file
+shape (issue #961, where ``env/gcp-vertex.env`` was absent from disk);
+``check_coordinator_wif_host_files`` covers the missing-declaration shape
+(issue #937, where ``host_files`` was omitted entirely). This check fails
+closed when any of the three required ``src`` values is missing, independent
+of entry order or other entries present.
+
 This module also validates every ``.fullsend/agents/*.md`` repository-owned
 agent definition (issue #748): each file must begin with YAML frontmatter
 declaring non-empty ``name``, ``description``, and ``tools`` keys, so a
@@ -212,6 +224,17 @@ _REQUIRED_STANDALONE_PRIVILEGE_LEVELS = {
     "runtime": "read",
     "post_script": "write",
 }
+# The three Scoped WIF credential-transport host_files[].src values ADR-0006
+# (docs/decisions/0006-coordinator-inference-credential-boundary.md) requires
+# the standalone coordinator harness to declare (issue #964): the static
+# Vertex AI environment template, the host-side GCP service-account
+# credential, and the short-lived GitHub-issued OIDC token for the WIF
+# provider audience.
+_REQUIRED_COORDINATOR_WIF_HOST_FILE_SOURCES = (
+    "env/gcp-vertex.env",
+    "${GOOGLE_APPLICATION_CREDENTIALS}",
+    "${GCP_OIDC_TOKEN_FILE}",
+)
 # YAML scalars that represent booleans or nulls without type coercion.
 _YAML_FALSY_SCALARS = frozenset({"false", "null", "~", "none", "no", "off"})
 # The only privilege_levels.runtime values the gate recognizes. A runtime
@@ -2424,6 +2447,78 @@ def check_standalone_host_files(
     return diagnostics
 
 
+def check_coordinator_wif_host_files(
+    path: Path,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> list[str]:
+    """Validate that the standalone coordinator harness declares every ADR-0006 WIF entry.
+
+    The standalone coordinator harness (``protobot-coordinator.yaml``) must
+    deliver its Vertex AI inference credential through Scoped WIF per
+    ADR-0006 (docs/decisions/0006-coordinator-inference-credential-boundary.md):
+    a static ``env/gcp-vertex.env`` template, the host-side GCP
+    service-account credential (``${GOOGLE_APPLICATION_CREDENTIALS}``), and
+    the short-lived GitHub-issued OIDC token for the WIF provider audience
+    (``${GCP_OIDC_TOKEN_FILE}``). The division of responsibility between the
+    two host-files checks is explicit: ``check_standalone_host_files`` covers
+    the absent-file shape (issue #961, where ``env/gcp-vertex.env`` was absent
+    from disk); ``check_coordinator_wif_host_files`` covers the
+    missing-declaration shape (issue #937, where ``host_files`` was omitted
+    entirely). This fails closed when any of the three required ``src`` values
+    is missing from ``host_files``, regardless of entry order or any additional
+    entries present. Harness files other than the standalone coordinator
+    (including coordinator harnesses declaring a top-level ``base:`` that
+    inherits entries from an upstream base) return no diagnostics.
+    """
+    if not _is_standalone_harness(path, harness_root=harness_root):
+        return []
+    if _has_top_level_base(path):
+        return []
+
+    display_path = _display_path(path)
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        return [f"{display_path}: cannot read harness YAML ({type(error).__name__})"]
+
+    if yaml is None:
+        return [f"{display_path}: PyYAML is required to validate host_files"]
+
+    try:
+        data = yaml.safe_load(content)
+    except yaml.YAMLError as error:
+        return [f"{display_path}: cannot parse harness YAML: {error}"]
+
+    if not isinstance(data, dict):
+        return [f"{display_path}: harness YAML must be a mapping"]
+    if "base" in data:
+        return []
+
+    host_files = data.get("host_files")
+    declared_sources: set[str] = set()
+    if isinstance(host_files, list):
+        for entry in host_files:
+            if not isinstance(entry, dict):
+                continue
+            src = entry.get("src")
+            if isinstance(src, str):
+                declared_sources.add(src.strip())
+
+    missing = [
+        source
+        for source in _REQUIRED_COORDINATOR_WIF_HOST_FILE_SOURCES
+        if source not in declared_sources
+    ]
+    if not missing:
+        return []
+    return [
+        (
+            f"{display_path}: host_files is missing required ADR-0006 WIF credential "
+            f"entries: {', '.join(missing)}"
+        )
+    ]
+
+
 def check_harness_file(
     path: Path,
     online: bool = False,
@@ -2447,6 +2542,9 @@ def check_harness_file(
         check_harness_local_file_references(path, harness_root=harness_root)
     )
     diagnostics.extend(check_standalone_host_files(path, harness_root=harness_root))
+    diagnostics.extend(
+        check_coordinator_wif_host_files(path, harness_root=harness_root)
+    )
 
     if pinned_base is None or not online:
         return diagnostics
