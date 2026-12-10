@@ -71,6 +71,8 @@ type coordinatorWorld struct {
 	settleFailed bool
 	settleErr    string
 
+	reviewerRouting    []map[string]any
+	managedProposals   []map[string]any
 	mutationPlanFailed bool
 	mutationPlanErr    string
 
@@ -111,10 +113,17 @@ func registerCoordinatorSteps(ctx *godog.ScenarioContext) {
 	ctx.Given(`^issue (\d+) has an open pull request on branch "([^"]+)"$`, issueHasOpenPullRequest)
 	ctx.Given(`^issue (\d+) has a live workflow run on branch "([^"]+)"$`, issueHasLiveWorkflowRun)
 	ctx.Given(`^issue (\d+) has no linked pull requests or workflow runs$`, issueHasNoLinkedActivity)
+	ctx.Given(`^issue (\d+) exists as an open issue$`, anExistingOpenIssue)
+	ctx.Given(`^reviewer routing reports a review-intent-gap finding on pull request (\d+) opening a new issue summarizing "([^"]+)"$`, reviewerRoutingIntentGapOpensNewIssue)
+	ctx.Given(`^reviewer routing reports a review-intent-gap finding on pull request (\d+) linking to issue (\d+) summarizing "([^"]+)"$`, reviewerRoutingIntentGapLinksToIssue)
+	ctx.Given(`^reviewer routing reports a review-bad-plan finding for managed issue (\d+)$`, reviewerRoutingBadPlanForManagedIssue)
+	ctx.Given(`^a relabel to "([^"]+)" is proposed for issue (\d+) with rationale "([^"]+)"$`, aRelabelIsProposedForIssue)
+	ctx.Given(`^a supersede proposal replaces issue (\d+) with issue (\d+) and rationale "([^"]+)"$`, aSupersedeProposalReplaces)
 
 	ctx.When(`^the admission plan is computed$`, theAdmissionPlanIsComputed)
 	ctx.When(`^settlement is checked for issue (\d+)$`, settlementIsCheckedForIssue)
 	ctx.When(`^an update proposal is planned for issue (\d+)$`, anUpdateProposalIsPlannedForIssue)
+	ctx.When(`^the mutation plan is computed$`, theMutationPlanIsComputed)
 
 	ctx.Then(`^the plan admits issue (\d+)$`, thePlanAdmitsIssue)
 	ctx.Then(`^the plan does not admit issue (\d+)$`, thePlanDoesNotAdmitIssue)
@@ -130,6 +139,11 @@ func registerCoordinatorSteps(ctx *godog.ScenarioContext) {
 	ctx.Then(`^the plan does not fold issue (\d+) into the repair issue$`, thePlanDoesNotFoldIssueIntoTheRepairIssue)
 	ctx.Then(`^the plan mentions issue (\d+) nowhere$`, thePlanMentionsIssueNowhere)
 	ctx.Then(`^mutation planning fails with a precondition error$`, mutationPlanningFailsWithPreconditionError)
+	ctx.Then(`^the plan opens a new issue whose body mentions "([^"]+)"$`, thePlanOpensANewIssueMentioning)
+	ctx.Then(`^the plan adds a comment on issue (\d+) mentioning "([^"]+)"$`, thePlanAddsACommentOnIssueMentioning)
+	ctx.Then(`^the needs-replan comment for issue (\d+) mentions "([^"]+)"$`, theNeedsReplanCommentForIssueMentions)
+	ctx.Then(`^the plan supersedes issue (\d+) with replacement issue (\d+)$`, thePlanSupersedesIssueWithReplacement)
+	ctx.Then(`^the plan defers closure of issue (\d+)$`, thePlanDefersClosureOfIssue)
 	ctx.Then(`^settlement check passes$`, settlementCheckPasses)
 	ctx.Then(`^settlement check fails$`, settlementCheckFails)
 
@@ -1121,6 +1135,250 @@ func mutationPlanningFailsWithPreconditionError() error {
 		return fmt.Errorf("expected mutation planning error output to contain %q, got: %q", "error:", coordWorld.mutationPlanErr)
 	}
 	return nil
+}
+
+// --- REQ-COORD-00017, REQ-COORD-00019, REQ-COORD-00020: reviewer routing, --
+// --- supersession, and requirement retirement --------------------------
+//
+// These steps build a full coordinator_mutations.py plan proposal from
+// accumulated reviewer_routing and managed_issue_proposals entries, mirroring
+// anUpdateProposalIsPlannedForIssue but parsing the resulting plan into
+// coordWorld.plan on success so Then steps can inspect its issue_mutations,
+// closure_candidates, and deferred entries the same way theAdmissionPlanIsComputed
+// does for scripts/coordinator_admission.py.
+
+// toAnySlice returns a non-nil []any so an empty *maps* still marshals to a
+// JSON array (`[]`), not `null` -- scripts/validate_coordinator_proposal.py
+// requires reviewer_routing and managed_issue_proposals to be arrays.
+func toAnySlice(maps []map[string]any) []any {
+	out := make([]any, 0, len(maps))
+	for _, m := range maps {
+		out = append(out, m)
+	}
+	return out
+}
+
+func anExistingOpenIssue(number int) error {
+	coordWorld.issues = append(coordWorld.issues, coordinatorIssue{
+		number: number,
+		labels: []string{"queued"},
+		noBody: true,
+	})
+	return nil
+}
+
+func reviewerRoutingIntentGapOpensNewIssue(pullRequest int, summary string) error {
+	coordWorld.reviewerRouting = append(coordWorld.reviewerRouting, map[string]any{
+		"token":               "review-intent-gap",
+		"pull_request":        pullRequest,
+		"review_comment_url":  fmt.Sprintf("https://example.com/pull/%d#discussion_r1", pullRequest),
+		"source_issue_action": "open",
+		"linked_source_issue": nil,
+		"summary":             summary,
+	})
+	return nil
+}
+
+func reviewerRoutingIntentGapLinksToIssue(pullRequest, linkedIssue int, summary string) error {
+	coordWorld.reviewerRouting = append(coordWorld.reviewerRouting, map[string]any{
+		"token":               "review-intent-gap",
+		"pull_request":        pullRequest,
+		"review_comment_url":  fmt.Sprintf("https://example.com/pull/%d#discussion_r2", pullRequest),
+		"source_issue_action": "link",
+		"linked_source_issue": linkedIssue,
+		"summary":             summary,
+	})
+	return nil
+}
+
+func reviewerRoutingBadPlanForManagedIssue(managedIssue int) error {
+	coordWorld.reviewerRouting = append(coordWorld.reviewerRouting, map[string]any{
+		"token":              "review-bad-plan",
+		"pull_request":       1,
+		"review_comment_url": "https://example.com/pull/1#discussion_r3",
+		"managed_issue":      managedIssue,
+		"replan_summary":     "the plan does not match the specification scope",
+	})
+	return nil
+}
+
+func aRelabelIsProposedForIssue(label string, number int, rationale string) error {
+	coordWorld.managedProposals = append(coordWorld.managedProposals, map[string]any{
+		"action":             "relabel",
+		"issue":              number,
+		"coordination_label": label,
+		"rationale":          rationale,
+	})
+	return nil
+}
+
+func aSupersedeProposalReplaces(number, replacement int, rationale string) error {
+	coordWorld.managedProposals = append(coordWorld.managedProposals, map[string]any{
+		"action":             "supersede",
+		"issue":              number,
+		"coordination_label": "superseded",
+		"replacement_issues": []int{replacement},
+		"rationale":          rationale,
+	})
+	return nil
+}
+
+// theMutationPlanIsComputed builds a proposal from the accumulated
+// reviewer_routing and managed_issue_proposals entries and runs
+// coordinator_mutations.py plan against the staged snapshot, recording a
+// successfully parsed plan into coordWorld.plan or a precondition failure
+// into coordWorld.mutationPlanFailed/mutationPlanErr, the same split
+// anUpdateProposalIsPlannedForIssue uses.
+func theMutationPlanIsComputed() error {
+	root, err := repoRoot()
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "protobot-gherkin-mutation-plan-")
+	if err != nil {
+		return fmt.Errorf("creating mutation plan dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	if err := writeSnapshot(dir); err != nil {
+		return err
+	}
+
+	proposal := map[string]any{
+		"schema_version":          1,
+		"evaluated_main_sha":      strings.Repeat("a", 40),
+		"partial":                 false,
+		"partial_reason":          nil,
+		"reviewer_routing":        toAnySlice(coordWorld.reviewerRouting),
+		"gap_accounting":          []any{},
+		"managed_issue_proposals": toAnySlice(coordWorld.managedProposals),
+		"unresolved_items":        []any{},
+	}
+	proposalFile := filepath.Join(dir, "proposal.json")
+	if err := writeJSONFile(proposalFile, proposal); err != nil {
+		return err
+	}
+
+	cmd := exec.Command(
+		"python3", filepath.Join(root, "scripts", "coordinator_mutations.py"),
+		"plan",
+		"--proposal", proposalFile,
+		"--snapshot-dir", dir,
+		"--status-issue", strconv.Itoa(coordWorld.statusIssue),
+	)
+	out, runErr := cmd.CombinedOutput()
+	if runErr == nil {
+		var plan map[string]any
+		if err := json.Unmarshal(out, &plan); err != nil {
+			return fmt.Errorf("parsing mutation plan JSON: %w\n%s", err, out)
+		}
+		coordWorld.plan = plan
+		coordWorld.mutationPlanFailed = false
+		coordWorld.mutationPlanErr = ""
+		return nil
+	}
+	if _, ok := runErr.(*exec.ExitError); ok {
+		coordWorld.mutationPlanFailed = true
+		coordWorld.mutationPlanErr = string(out)
+		return nil
+	}
+	return fmt.Errorf("running coordinator_mutations.py plan: %w\n%s", runErr, out)
+}
+
+func findCreateIssueOpMentioning(text string) map[string]any {
+	for _, raw := range mutations() {
+		op, _ := raw.(map[string]any)
+		if op == nil || op["op"] != "create_issue" {
+			continue
+		}
+		body, _ := op["body"].(string)
+		if strings.Contains(body, text) {
+			return op
+		}
+	}
+	return nil
+}
+
+func thePlanOpensANewIssueMentioning(text string) error {
+	if findCreateIssueOpMentioning(text) == nil {
+		return fmt.Errorf("expected plan to open a new issue mentioning %q, but it did not: %v", text, coordWorld.plan)
+	}
+	return nil
+}
+
+func findAddCommentOps(number int) []map[string]any {
+	var ops []map[string]any
+	for _, raw := range mutations() {
+		op, _ := raw.(map[string]any)
+		if op != nil && op["op"] == "add_comment" && issueNumberMatches(op["issue"], number) {
+			ops = append(ops, op)
+		}
+	}
+	return ops
+}
+
+func thePlanAddsACommentOnIssueMentioning(number int, text string) error {
+	for _, op := range findAddCommentOps(number) {
+		body, _ := op["body"].(string)
+		if strings.Contains(body, text) {
+			return nil
+		}
+	}
+	return fmt.Errorf("expected plan to add a comment on issue %d mentioning %q, but it did not: %v", number, text, coordWorld.plan)
+}
+
+func theNeedsReplanCommentForIssueMentions(number int, text string) error {
+	op := findRelabelOp(number, "needs-replan")
+	if op == nil {
+		return fmt.Errorf("expected plan to mark issue %d needs-replan, but it did not: %v", number, coordWorld.plan)
+	}
+	comment, _ := op["comment"].(string)
+	if !strings.Contains(comment, text) {
+		return fmt.Errorf("expected the needs-replan comment for issue %d to mention %q, got: %q", number, text, comment)
+	}
+	return nil
+}
+
+func findSupersedeCandidate(number int) map[string]any {
+	for _, raw := range closureCandidates() {
+		candidate, _ := raw.(map[string]any)
+		if candidate != nil && candidate["reason"] == "supersede" && issueNumberMatches(candidate["issue"], number) {
+			return candidate
+		}
+	}
+	return nil
+}
+
+func thePlanSupersedesIssueWithReplacement(number, replacement int) error {
+	candidate := findSupersedeCandidate(number)
+	if candidate == nil {
+		return fmt.Errorf("expected plan to supersede issue %d, but it did not: %v", number, coordWorld.plan)
+	}
+	replacements, _ := candidate["replacement_issues"].([]any)
+	for _, raw := range replacements {
+		if issueNumberMatches(raw, replacement) {
+			return nil
+		}
+	}
+	return fmt.Errorf("expected issue %d's supersede candidate to name replacement issue %d, got: %v", number, replacement, candidate)
+}
+
+func deferredEntries() []any {
+	if coordWorld.plan == nil {
+		return nil
+	}
+	deferred, _ := coordWorld.plan["deferred"].([]any)
+	return deferred
+}
+
+func thePlanDefersClosureOfIssue(number int) error {
+	for _, raw := range deferredEntries() {
+		entry, _ := raw.(map[string]any)
+		if entry != nil && issueNumberMatches(entry["issue"], number) {
+			return nil
+		}
+	}
+	return fmt.Errorf("expected plan to defer closure of issue %d, but it did not: %v", number, coordWorld.plan)
 }
 
 func settlementCheckPasses() error {
