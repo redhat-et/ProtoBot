@@ -575,6 +575,29 @@ def _request_dispatch(
         summary.dispatched += int(dispatched)
 
 
+def _apply_actionable_labels(
+    repo: str,
+    number: int,
+    present: set[str],
+    labels_ensurer: _LabelEnsurer,
+) -> bool:
+    """Apply the missing ``merge-conflict``/``needs-human`` labels.
+
+    Apply only the labels that the pull request lacks. Return ``True``
+    when labels were applied.
+    """
+    missing = [
+        name
+        for name in (MERGE_CONFLICT_LABEL, NEEDS_HUMAN_LABEL)
+        if name not in present
+    ]
+    if not missing:
+        return False
+    labels_ensurer.ensure(repo)
+    _add_labels(repo, number, ",".join(missing))
+    return True
+
+
 def _process_actionable(
     repo: str,
     number: int,
@@ -583,32 +606,22 @@ def _process_actionable(
     base_sha: str,
     conflicting: bool,
     merge_commit: bool,
-    present: set[str],
-    labels_ensurer: _LabelEnsurer,
     comments: list[tuple[str, str, str | None]],
-) -> tuple[bool, bool]:
-    """Label the pull request and post the marker comment.
+) -> bool:
+    """Post the marker comment unless the pull request already carries it.
 
-    Apply only the labels that the pull request lacks. Return
-    ``(labelled, commented)``: ``labelled`` is ``True`` when labels were
-    applied, ``commented`` is ``True`` when a comment was posted.
+    Contract: the caller applies the labels and fetches the comment list
+    exactly once before calling this function; this function only performs
+    the comment-marker deduplication and the post. Return ``True`` when a
+    comment was posted, ``False`` when a router-authored comment already
+    carries the marker.
     """
-    missing = [
-        name
-        for name in (MERGE_CONFLICT_LABEL, NEEDS_HUMAN_LABEL)
-        if name not in present
-    ]
-    labelled = False
-    if missing:
-        labels_ensurer.ensure(repo)
-        _add_labels(repo, number, ",".join(missing))
-        labelled = True
     marker = _marker(MARKER_PREFIX, head_sha, base_sha)
     if any(login == ROUTER_AUTHOR and marker in body for login, body, _ in comments):
-        return labelled, False
+        return False
     body = _comment_body(marker, base_ref, base_sha, conflicting, merge_commit)
     _post_comment(repo, number, body)
-    return labelled, True
+    return True
 
 
 def _head_ref(pr: object) -> str:
@@ -670,8 +683,12 @@ def _process_open_pull_request(
         merge_commit = _detect_merge_commit(mergeable, repo, number)
         decision = _classify(mergeable, merge_commit)
         if decision == "action":
+            labelled = _apply_actionable_labels(
+                repo, number, set(labels), labels_ensurer
+            )
+            summary.labelled += int(labelled)
             comments = _comment_bodies(repo, number)
-            labelled, commented = _process_actionable(
+            commented = _process_actionable(
                 repo,
                 number,
                 head_sha,
@@ -679,11 +696,8 @@ def _process_open_pull_request(
                 base_sha,
                 mergeable == "CONFLICTING",
                 merge_commit,
-                set(labels),
-                labels_ensurer,
                 comments,
             )
-            summary.labelled += int(labelled)
             summary.commented += int(commented)
             _request_dispatch(
                 summary,

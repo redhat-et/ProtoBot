@@ -197,6 +197,7 @@ class DispatchWorkflowTest(unittest.TestCase):
     def test_fix_handoff_cap_uses_router_regex(self) -> None:
         text = DISPATCH.read_text(encoding="utf-8")
         self.assertIn("^[1-9][0-9]*$", text)
+        self.assertIn("-le 1000", text)
 
 
 CONFLICT_FIX_HARNESS = REPO_ROOT / ".fullsend" / "harness" / "conflict-fix.yaml"
@@ -445,26 +446,23 @@ class PrepareStepTest(unittest.TestCase):
         )
         matrix = json.loads(line.removeprefix("matrix="))
         self.assertEqual(list(matrix), ["include"])
-        entry = matrix["include"][0]
-        self.assertEqual(
-            entry,
-            {
-                "agent": "conflict-fix",
-                "role": "coder",
-                "source_repo": REPO_SLUG,
-                "event_type": "workflow_dispatch",
-                "event_payload": {
-                    "pull_request": {
-                        "number": int(PR_NUMBER),
-                        "html_url": f"https://github.com/{REPO_SLUG}/pull/{PR_NUMBER}",
-                        "head": {"ref": HEAD_REF, "sha": HEAD_SHA},
-                        "base": {"ref": BASE_REF},
-                    }
-                },
-                "status_repo": REPO_SLUG,
-                "status_number": PR_NUMBER,
+        expected_entry = {
+            "agent": "conflict-fix",
+            "role": "coder",
+            "source_repo": REPO_SLUG,
+            "event_type": "workflow_dispatch",
+            "event_payload": {
+                "pull_request": {
+                    "number": int(PR_NUMBER),
+                    "html_url": f"https://github.com/{REPO_SLUG}/pull/{PR_NUMBER}",
+                    "head": {"ref": HEAD_REF, "sha": HEAD_SHA},
+                    "base": {"ref": BASE_REF},
+                }
             },
-        )
+            "status_repo": REPO_SLUG,
+            "status_number": PR_NUMBER,
+        }
+        self.assertEqual(matrix["include"], [expected_entry])
 
     def _assert_skipped(self, result: subprocess.CompletedProcess[str]) -> None:
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -533,6 +531,10 @@ class PrepareStepTest(unittest.TestCase):
     def test_invalid_cap_is_skipped(self) -> None:
         self._happy()
         self._assert_skipped(self._run_step(self.matrix_script, FIX_HANDOFF_CAP="abc"))
+
+    def test_cap_above_supported_range_is_skipped(self) -> None:
+        self._happy()
+        self._assert_skipped(self._run_step(self.matrix_script, FIX_HANDOFF_CAP="1001"))
 
     def test_view_failure_is_skipped(self) -> None:
         self._happy()

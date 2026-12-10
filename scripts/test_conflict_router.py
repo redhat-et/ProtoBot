@@ -1198,6 +1198,18 @@ class ConflictRouterTests(unittest.TestCase):
             text,
         )
         self.assertIsNotNone(check_app, "Check dispatch App secrets step not found")
+        mint_if = (
+            "if: steps.check-app.outputs.present == 'true' && !(github.event_name"
+            " == 'pull_request' && github.event.action == 'closed')"
+        )
+        self.assertIn(mint_if, mint.group(0))
+        self.assertIn("continue-on-error: true", mint.group(0))
+        router_step = re.search(
+            r"(?ms)^      - name: Run the conflict router\n.*?(?=^      - name: |\Z)",
+            text,
+        )
+        self.assertIsNotNone(router_step, "Run the conflict router step not found")
+        self.assertIn("if: always()", router_step.group(0))
         self.assertIn("persist-credentials: false", text)
         self.assertIn(
             "format('refs/heads/{0}', github.event.pull_request.base.ref)", text

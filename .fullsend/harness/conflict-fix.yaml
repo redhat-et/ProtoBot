@@ -12,6 +12,13 @@ trigger: "false"
 
 pre_script: scripts/pre-conflict-fix.sh
 
+host_files:
+    # Replaces the pinned base's `${REVIEW_BODY_FILE}` mount (expanded from
+    # the CLI process env, which the matrix path does not populate) with a
+    # literal stub, by last-writer-wins dedup on dest.
+    - src: env/conflict-review-body.txt
+      dest: /sandbox/workspace/review-body.txt
+
 # The offline integrity gate requires a harness that names a local agent to
 # declare local privilege_levels (issue #814), and Fullsend merges
 # privilege_levels over the pinned base with child keys winning. The
@@ -31,9 +38,9 @@ env:
         TRIGGER_SOURCE: "conflict-dispatch"
         HUMAN_INSTRUCTION: "Resolve the merge conflict with a rebase onto base."
         FIX_ITERATION: "1"
-        # Base host_files mounts ${REVIEW_BODY_FILE} into the sandbox;
-        # a conflict fix has no review body, so this stub file
-        # satisfies the mount.
+        # The runner scripts read REVIEW_BODY_FILE; the host_files
+        # override above mounts this stub into the sandbox in place of
+        # the base's `${REVIEW_BODY_FILE}` mount.
         REVIEW_BODY_FILE: "env/conflict-review-body.txt"
         # Matrix runtime cannot know the pre-agent SHA at start. An
         # all-zeros SHA is never an ancestor of HEAD, so the pinned

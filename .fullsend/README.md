@@ -245,9 +245,12 @@ administrator must create the App and place the two secrets in the repository
 before dispatch works. Until the two secrets are present, the router skips
 the dispatch with a notice. Labels and comments are still applied, identical
 to the behavior before #880. Secrets that are present but invalid fail the
-token mint. The router run then fails before it labels or comments. The
-workflow mints the token for one run and passes it as `DISPATCH_TOKEN` to the
-router step. The script redacts the value like `GH_TOKEN`.
+token mint with an error annotation; the router still labels and comments
+with dispatch disabled. The mint is skipped on a `pull_request` `closed`
+event, and cleanup of `merge-conflict` on close happens on `GITHUB_TOKEN`
+alone. The workflow mints the token for one run and passes it as
+`DISPATCH_TOKEN` to the router step. The script redacts the value like
+`GH_TOKEN`.
 
 The router does not dispatch twice for the same pair. After a successful
 dispatch call, it posts one comment with the hidden marker
@@ -305,18 +308,22 @@ branch. The agent's rebase rewrote history, so the plain push is rejected
 and the retry pushes with `--force-with-lease`.
 
 Failure behavior: if the App secrets are absent, the dispatch is skipped with
-a notice (labels and comments are still applied). If the run-list lookup
-fails, the dispatch is skipped with a warning and no fix run is requested;
-labels and comments are still applied. If the dispatch API call
-fails, the router run fails and no marker comment is posted, so a later scan
-can retry. If the dispatched workflow's `prepare` job skips (transient or
-deterministic), the pair still carries the marker and no harness run
-starts. If the dispatch API call succeeded but the marker comment post
-failed, the router run fails; a later scan may dispatch the same pair
-again. The router posts no second dispatch request for a pair whose marker
-comment exists. If the harness run fails, the failure is visible as a failed
-`conflict-dispatch` workflow run. Re-dispatch a pair manually with
-`gh workflow run conflict-dispatch.yaml -f pr_number=N` when needed.
+a notice (labels and comments are still applied). If the dispatch token mint
+fails, the run continues with dispatch disabled (an error annotation is
+printed); labels and comments are still applied. The mint is skipped on a
+`pull_request` `closed` event, and cleanup runs on `GITHUB_TOKEN` alone.
+If the run-list lookup fails, the dispatch is skipped with a warning and no
+fix run is requested; labels and comments are still applied. If the dispatch
+API call fails, the router run fails and no marker comment is posted, so a
+later scan can retry. If the dispatched workflow's `prepare` job skips
+(transient or deterministic), the pair still carries the marker and no
+harness run starts. If the dispatch API call succeeded but the marker
+comment post failed, the router run fails; a later scan may dispatch the
+same pair again. The router posts no second dispatch request for a pair
+whose marker comment exists. If the harness run fails, the failure is
+visible as a failed `conflict-dispatch` workflow run. Re-dispatch a pair
+manually with `gh workflow run conflict-dispatch.yaml -f pr_number=N` when
+needed.
 
 ## Human fix-iteration cap override (#548)
 

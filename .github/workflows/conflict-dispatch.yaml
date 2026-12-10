@@ -131,6 +131,9 @@ jobs:
           if ! [[ "${cap}" =~ ^[1-9][0-9]*$ ]]; then
             skip "FIX_HANDOFF_CAP is not a plain positive integer"
           fi
+          if ! [ "${cap}" -le 1000 ]; then
+            skip "FIX_HANDOFF_CAP is above the supported range"
+          fi
           handoff_count="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
             --jq '.[] | select(.user.type == "Bot") | select(.body | startswith("<!-- protobot:fix-handoff -->")) | .id' | wc -l)" \
             || skip "cannot count the handoff comments on #${PR_NUMBER}"

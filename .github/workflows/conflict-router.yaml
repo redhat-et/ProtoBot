@@ -25,8 +25,12 @@
 # `CONFLICT_DISPATCH_APP_PRIVATE_KEY`, minimum `actions: write`,
 # `issues: write`, `pull-requests: write`, `contents: read`). If the secrets
 # are absent the dispatch is skipped with a notice and only labels and
-# comments are applied, identical to the pre-#880 behavior. `GITHUB_TOKEN`
-# is never used for the dispatch.
+# comments are applied, identical to the pre-#880 behavior. On a closed
+# `pull_request` event the mint is skipped and the cleanup runs on
+# `GITHUB_TOKEN` alone. On other events a mint failure does not block
+# labeling, commenting, or closed-event cleanup; the run continues with
+# dispatch disabled and a warning is printed (the router's notice already
+# covers this). `GITHUB_TOKEN` is never used for the dispatch.
 name: conflict-router
 
 on:  # yamllint disable-line rule:truthy
@@ -103,7 +107,13 @@ jobs:
 
       - name: Mint the dispatch App token
         id: dispatch-token
-        if: steps.check-app.outputs.present == 'true'
+        # On a closed pull_request event no mint is needed: the cleanup
+        # runs on GITHUB_TOKEN alone, so the mint is skipped. Elsewhere a
+        # mint failure is not allowed to block labeling, commenting, or
+        # closed-event cleanup: the run continues with dispatch disabled
+        # and the router prints a notice.
+        if: steps.check-app.outputs.present == 'true' && !(github.event_name == 'pull_request' && github.event.action == 'closed')
+        continue-on-error: true
         # https://github.com/actions/create-github-app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
         with:
@@ -114,7 +124,10 @@ jobs:
           permission-pull-requests: write
           permission-contents: read
 
+      # Runs with `if: always()` so labels, comments, and closed-event
+      # cleanup still run when the mint failed or was skipped.
       - name: Run the conflict router
+        if: always()
         # Event data passes through the environment. It is never interpolated
         # into the shell command. DISPATCH_TOKEN is empty when the mint step
         # was skipped; the script treats empty as dispatch-disabled.

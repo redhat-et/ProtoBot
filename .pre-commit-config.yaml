@@ -16,6 +16,9 @@
 # must pass with a fresh PRE_COMMIT_HOME when VCS access is denied
 # and PyPI (pypi.org/files.pythonhosted.org) is reachable.
 #
+# Host binaries used by the suites: git, bash, cat, python3, jq. Suites that
+# need them call host_tool.require_host_binary and fail loudly when absent.
+#
 # The gate contains only `repo: local` hooks: `language: python`
 # hooks pin their dependencies via `additional_dependencies`, and
 # `language: system` hooks use only the Python standard library.

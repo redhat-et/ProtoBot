@@ -40,7 +40,7 @@ harnesses:
               fetched_at: 2026-12-04T00:43:39Z
     conflict-fix:
         source: harness/conflict-fix.yaml
-        sha256: b19b6f8ef9e435fa1d79d0d719839d1bc0225589a511906825ccf181a967e7d4  # pragma: allowlist secret
+        sha256: 9b41fbfdccdc51e752d1756d8749a88b3e9b5a8d70310f052fab719e1c1280b5  # pragma: allowlist secret
         resolved_at: 2026-12-09T00:00:00Z
         dependencies:
             - field: pre_script
