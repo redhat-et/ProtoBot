@@ -12,7 +12,7 @@ Feature: Coordinator harness and agent definition keep GitHub credentials out of
   independently dispatched reviewer; and require judgments based only on the
   staged snapshot and model access.
 
-  The scenario in this file exercises the read-only sandbox boundary: harness
+  The scenarios in this file exercise the read-only sandbox boundary: harness
   integrity verifies that the coordinator's read-only runtime excludes bash
   and edit (permitting only read-runtime allowlist tools such as read and
   write), so credentials cannot be reached or exfiltrated from the agent
@@ -25,3 +25,8 @@ Feature: Coordinator harness and agent definition keep GitHub credentials out of
     Given the coordinator harness and agent definition in this checkout
     When harness integrity validates the coordinator's credential boundary
     Then the check confirms the read-only runtime excludes bash and edit
+
+  Scenario: Harness integrity rejects a coordinator agent definition that declares bash or edit
+    Given fixture coordinator agent definitions declaring bash and edit
+    When harness integrity validates the credential boundary of the fixture definitions
+    Then the check rejects each definition and reports the mutation tool is not permitted

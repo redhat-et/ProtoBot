@@ -148,6 +148,10 @@ func registerCoordinatorSteps(ctx *godog.ScenarioContext) {
 	ctx.Given(`^the coordinator harness and agent definition in this checkout$`, theCoordinatorHarnessAndAgentDefinition)
 	ctx.When(`^harness integrity validates the coordinator's credential boundary$`, harnessIntegrityValidatesTheCredentialBoundary)
 	ctx.Then(`^the check confirms the read-only runtime excludes bash and edit$`, theCheckConfirmsBashAndEditExcluded)
+
+	ctx.Given(`^fixture coordinator agent definitions declaring bash and edit$`, fixtureCoordinatorAgentDefinitionsDeclaringBashAndEdit)
+	ctx.When(`^harness integrity validates the credential boundary of the fixture definitions$`, harnessIntegrityValidatesFixtureCredentialBoundary)
+	ctx.Then(`^the check rejects each definition and reports the mutation tool is not permitted$`, theCheckRejectsEachDefinitionWithMutationToolDiagnostic)
 }
 
 func splitList(raw string) []string {
@@ -1087,6 +1091,92 @@ func settlementCheckFails() error {
 	}
 	if !strings.Contains(coordWorld.settleErr, "unsettled:") {
 		return fmt.Errorf("expected settlement error to contain %q, got: %q", "unsettled:", coordWorld.settleErr)
+	}
+	return nil
+}
+
+func fixtureCoordinatorAgentDefinitionsDeclaringBashAndEdit() error {
+	coordCurrent = coordinatorWorld{}
+	return nil
+}
+
+// fixtureCredentialBoundaryCheck runs check_harness_file against the real
+// coordinator harness and check_agent_files against temporary fixture agent
+// definitions declaring bash and edit under privilege_levels.runtime: read,
+// confirming that the checker rejects each credential-reaching tool.
+const fixtureCredentialBoundaryCheck = `
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, "scripts")
+import check_harness_integrity as c
+
+tmp = Path(tempfile.mkdtemp(prefix="protobot-gherkin-fixture-"))
+try:
+    h_dir = tmp / "harness"
+    a_dir = tmp / "agents"
+    h_dir.mkdir()
+    a_dir.mkdir()
+
+    harness = c.REPO_ROOT / c.HARNESS_DIRECTORY / "protobot-coordinator.yaml"
+    harness_diags = c.check_harness_file(harness)
+    if harness_diags:
+        print("harness error:\n" + "\n".join(harness_diags))
+        sys.exit(2)
+
+    results = []
+    for tool in ["bash", "edit"]:
+        a_file = a_dir / f"protobot-coordinator-{tool}.md"
+        a_file.write_text(f"""---
+name: protobot-coordinator
+description: Fixture coordinator agent definition declaring {tool}
+tools: Read, {tool}
+---
+
+# Fixture coordinator
+""")
+        h_file = h_dir / f"protobot-coordinator-{tool}.yaml"
+        h_file.write_text(f"""agent: agents/protobot-coordinator-{tool}.md
+privilege_levels:
+  runtime: read
+""")
+        diags = c.check_agent_files([a_file], harness_root=h_dir)
+        if not diags:
+            print(f"FAILED: tool {tool} was not rejected")
+            sys.exit(3)
+        results.extend(diags)
+
+    print("\n".join(results))
+    sys.exit(1)
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+`
+
+func harnessIntegrityValidatesFixtureCredentialBoundary() error {
+	root, err := repoRoot()
+	if err != nil {
+		return err
+	}
+	stdout, stderr, exitCode, err := runCommand(root, "python3", "-c", fixtureCredentialBoundaryCheck)
+	if err != nil {
+		return err
+	}
+	coordCurrent.stdout, coordCurrent.stderr, coordCurrent.exitCode = stdout, stderr, exitCode
+	return nil
+}
+
+func theCheckRejectsEachDefinitionWithMutationToolDiagnostic() error {
+	if coordCurrent.exitCode == 0 {
+		return fmt.Errorf("expected harness integrity to reject fixture definitions declaring bash and edit, but it exited 0")
+	}
+	combined := coordCurrent.stdout + coordCurrent.stderr
+	if !strings.Contains(combined, "tools declares mutation tool(s) bash not permitted under privilege_levels.runtime: read") {
+		return fmt.Errorf("expected a diagnostic rejecting bash under read runtime, got:\n%s", combined)
+	}
+	if !strings.Contains(combined, "tools declares mutation tool(s) edit not permitted under privilege_levels.runtime: read") {
+		return fmt.Errorf("expected a diagnostic rejecting edit under read runtime, got:\n%s", combined)
 	}
 	return nil
 }
