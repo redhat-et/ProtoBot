@@ -222,18 +222,19 @@ def _active_requirement_statuses(
     `scripts/generate_evidence_report.py` lists every currently active
     requirement under ``requirements``, regardless of whether its status is
     ``passing`` or something else. A report whose status is not ``complete``
-    or with an absent, empty, or malformed list means the pre-script could not
-    stage a usable report; per REQ-COORD-00005, absent or incomplete evidence is
+    or with an absent or malformed list means the pre-script could not stage
+    a usable report; per REQ-COORD-00005, absent or incomplete evidence is
     unknown, not an all-clear, so callers must skip the checks this backs rather
-    than treat an incomplete report as authoritative or an empty mapping as "no
-    active requirements".
+    than treat an incomplete report as authoritative. A complete report with an
+    explicitly empty ``requirements`` list authoritatively reports zero active
+    requirements.
     """
     if not isinstance(evidence_report, dict):
         return None
     if evidence_report.get("status") != "complete":
         return None
     requirements = evidence_report.get("requirements")
-    if not isinstance(requirements, list) or not requirements:
+    if not isinstance(requirements, list):
         return None
     statuses: dict[str, str] = {}
     for entry in requirements:
@@ -446,6 +447,62 @@ def check_preconditions(
                 errors.append(
                     f"{locations[0]}: {requirement_id} is already held by existing "
                     f"managed issue #{holder}"
+                )
+
+    proposal_update_holders: dict[str, int] = {}
+    for entry in proposal.get("managed_issue_proposals", []):
+        if entry.get("action") == "update" and isinstance(entry.get("issue"), int):
+            for req in entry.get("requirements") or []:
+                if isinstance(req, str):
+                    proposal_update_holders[req] = entry["issue"]
+
+    for index, entry in enumerate(proposal.get("gap_accounting", [])):
+        requirement_id = entry.get("requirement_id")
+        managed = entry.get("managed_issue")
+        blocking = entry.get("blocking_issue")
+        if managed is not None:
+            _reject_status_issue(managed, f"gap_accounting[{index}].managed_issue")
+            issue = _issue_by_number(open_issues, managed)
+            if issue is None:
+                errors.append(
+                    f"gap_accounting[{index}].managed_issue: #{managed} is not an existing open issue"
+                )
+            elif issue.get("pull_request"):
+                errors.append(
+                    f"gap_accounting[{index}].managed_issue: #{managed} is a pull request, not a managed issue"
+                )
+            elif isinstance(requirement_id, str):
+                proposal_holder = proposal_update_holders.get(requirement_id)
+                if proposal_holder is not None and proposal_holder != managed:
+                    errors.append(
+                        f"gap_accounting[{index}].managed_issue: #{managed} does not "
+                        f"match proposal update #{proposal_holder} claiming {requirement_id}"
+                    )
+                elif proposal_holder is None and requirement_id in proposal_claims:
+                    errors.append(
+                        f"gap_accounting[{index}].managed_issue: #{managed} contradicts "
+                        f"proposal claiming {requirement_id} in a new issue"
+                    )
+                elif proposal_holder is None:
+                    scope = parse_scope(issue.get("body"))
+                    if scope.get("status") == SCOPE_STATUS_OK:
+                        held_reqs = set(scope.get("requirements") or [])
+                        if requirement_id not in held_reqs:
+                            errors.append(
+                                f"gap_accounting[{index}].managed_issue: #{managed} does not "
+                                f"hold requirement {requirement_id}"
+                            )
+
+        if blocking is not None:
+            _reject_status_issue(blocking, f"gap_accounting[{index}].blocking_issue")
+            issue = _issue_by_number(open_issues, blocking)
+            if issue is None:
+                errors.append(
+                    f"gap_accounting[{index}].blocking_issue: #{blocking} is not an existing open issue"
+                )
+            elif issue.get("pull_request"):
+                errors.append(
+                    f"gap_accounting[{index}].blocking_issue: #{blocking} is a pull request, not a managed issue"
                 )
 
     # Requirement references and current-evidence gap accounting, both
