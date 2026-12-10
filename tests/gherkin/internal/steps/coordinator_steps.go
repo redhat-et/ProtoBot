@@ -1,24 +1,42 @@
-// Steps in this file drive scripts/coordinator_admission.py and
+// Steps in this file drive the coordinator's executable surfaces from
+// crafted fixtures, following this package's documented convention of
+// shelling out to the relevant module rather than importing it directly.
+//
+// The first set drives scripts/coordinator_admission.py and
 // scripts/coordinator_mutations.py (the deterministic, network-free
-// coordinator planning modules) from crafted fixture snapshots, following
-// this package's documented convention of shelling out to the relevant
-// module rather than importing it directly. They demonstrate the
-// requirements under docs/architecture.md, "Scoped parallel admission and
-// assignment lifetime" and "Completion and closure".
+// coordinator planning modules) from crafted fixture snapshots. They
+// demonstrate the requirements under docs/architecture.md, "Scoped
+// parallel admission and assignment lifetime" and "Completion and
+// closure".
+//
+// The second set defines the coordinator security feature files
+// (coordinator_untrusted_text_is_data.feature,
+// coordinator_restricted_issue_writes.feature,
+// coordinator_fails_closed_without_write_token.feature, and
+// coordinator_credential_boundary.feature). Each of those scenarios
+// exercises the real production code the coordinator harness
+// (.fullsend/harness/protobot-coordinator.yaml) runs -- the trusted
+// post-script's functions and scripts/check_harness_integrity.py -- rather
+// than reimplementing the behavior under test, following the pattern
+// steps.go already uses for the validator binary.
 package steps
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/cucumber/godog"
 )
+
+const postScriptRelPath = ".fullsend/scripts/post-protobot-coordinator.sh"
 
 // coordinatorIssue is one managed (or status, or repair) issue staged into
 // an admission snapshot fixture.
@@ -39,6 +57,9 @@ type linkedActivity struct {
 	isRun  bool
 }
 
+// coordinatorWorld holds state threaded between the steps of one
+// coordinator scenario. Scenarios run sequentially, so a package-level
+// instance reset per scenario is sufficient (mirrors world above).
 type coordinatorWorld struct {
 	statusIssue int
 	issues      []coordinatorIssue
@@ -52,6 +73,14 @@ type coordinatorWorld struct {
 
 	mutationPlanFailed bool
 	mutationPlanErr    string
+
+	adversarialText string
+	targetRepo      string
+	binDir          string
+	recordedCalls   []string
+	stdout          string
+	stderr          string
+	exitCode        int
 }
 
 var coordWorld coordinatorWorld
@@ -64,6 +93,8 @@ func resetCoordinatorWorld(ctx context.Context, _ *godog.Scenario) (context.Cont
 	return ctx, nil
 }
 
+// registerCoordinatorSteps adds the coordinator step definitions to the
+// shared scenario context. Called from InitializeScenario.
 func registerCoordinatorSteps(ctx *godog.ScenarioContext) {
 	ctx.Before(resetCoordinatorWorld)
 
@@ -101,6 +132,26 @@ func registerCoordinatorSteps(ctx *godog.ScenarioContext) {
 	ctx.Then(`^mutation planning fails with a precondition error$`, mutationPlanningFailsWithPreconditionError)
 	ctx.Then(`^settlement check passes$`, settlementCheckPasses)
 	ctx.Then(`^settlement check fails$`, settlementCheckFails)
+
+	ctx.Given(`^adversarial text containing a terminal escape sequence and a GitHub Actions workflow command$`, adversarialTextWithEscapeAndWorkflowCommand)
+	ctx.When(`^the coordinator post-script logs that text as an error$`, theCoordinatorPostScriptLogsThatTextAsAnError)
+	ctx.Then(`^the logged output contains no raw terminal escape sequence and no line starts with the injected workflow command$`, theLoggedOutputIsDefused)
+
+	ctx.Given(`^the coordinator's restricted GitHub API helper$`, theRestrictedGitHubAPIHelper)
+	ctx.When(`^it is asked to delete a label on a pull request$`, itIsAskedToDeleteALabelOnAPullRequest)
+	ctx.Then(`^the call is refused and no pull request write occurs$`, theCallIsRefused)
+
+	ctx.Given(`^a coordinator post-script run with no write-privileged GitHub token$`, aPostScriptRunWithNoWriteToken)
+	ctx.When(`^the post-script runs$`, thePostScriptRuns)
+	ctx.Then(`^it fails closed before applying any coordination mutation$`, itFailsClosedBeforeApplyingAnyMutation)
+
+	ctx.Given(`^the coordinator harness and agent definition in this checkout$`, theCoordinatorHarnessAndAgentDefinition)
+	ctx.When(`^harness integrity validates the coordinator's credential boundary$`, harnessIntegrityValidatesTheCredentialBoundary)
+	ctx.Then(`^the check confirms the read-only runtime excludes bash and edit$`, theCheckConfirmsBashAndEditExcluded)
+
+	ctx.Given(`^fixture coordinator agent definitions declaring bash and edit$`, fixtureCoordinatorAgentDefinitionsDeclaringBashAndEdit)
+	ctx.When(`^harness integrity validates the credential boundary of the fixture definitions$`, harnessIntegrityValidatesFixtureCredentialBoundary)
+	ctx.Then(`^the check rejects each definition and reports the mutation tool is not permitted$`, theCheckRejectsEachDefinitionWithMutationToolDiagnostic)
 }
 
 func splitList(raw string) []string {
@@ -431,6 +482,386 @@ func findAdmitOp(number int) map[string]any {
 	return nil
 }
 
+// readPostScript reads the coordinator's post-script from the repository.
+func readPostScript() (string, error) {
+	root, err := repoRoot()
+	if err != nil {
+		return "", err
+	}
+	source, err := os.ReadFile(filepath.Join(root, postScriptRelPath))
+	if err != nil {
+		return "", fmt.Errorf("steps: reading post-script: %w", err)
+	}
+	return string(source), nil
+}
+
+// extractBashFunction returns the literal source of one top-level bash
+// function definition (`name() { ... }`) from the post-script, the same
+// extraction scripts/test_post_protobot_coordinator.py uses to exercise
+// gh_issue_api in isolation.
+func extractBashFunction(source, name string) (string, error) {
+	pattern := regexp.MustCompile(`(?s)` + regexp.QuoteMeta(name) + `\(\) \{.*?\n\}\n`)
+	match := pattern.FindString(source)
+	if match == "" {
+		return "", fmt.Errorf("steps: could not find function %q in %s", name, postScriptRelPath)
+	}
+	return match, nil
+}
+
+// writeHarness writes an executable bash script combining the given
+// snippets into a temporary file under the scenario's work directory and
+// returns its path.
+func writeHarness(dir, name, contents string) (string, error) {
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(contents), 0o755); err != nil { //nolint:gosec
+		return "", fmt.Errorf("steps: writing harness %s: %w", name, err)
+	}
+	return path, nil
+}
+
+func runCommandWithEnv(dir string, env []string, name string, args ...string) (stdout, stderr string, exitCode int, err error) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	if env != nil {
+		cmd.Env = env
+	}
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	runErr := cmd.Run()
+	stdout, stderr = outBuf.String(), errBuf.String()
+	if runErr == nil {
+		return stdout, stderr, 0, nil
+	}
+	if exitErr, ok := runErr.(*exec.ExitError); ok {
+		return stdout, stderr, exitErr.ExitCode(), nil
+	}
+	return stdout, stderr, -1, fmt.Errorf("steps: running %s: %w", name, runErr)
+}
+
+func runCommand(dir, name string, args ...string) (stdout, stderr string, exitCode int, err error) {
+	return runCommandWithEnv(dir, nil, name, args...)
+}
+
+// runExtractedHarness writes an executable bash script combining extracted
+// functions and test invocations into a temporary work directory, runs it,
+// and records stdout, stderr, and exit code into coordWorld.
+func runExtractedHarness(scriptName, scriptContents string, env []string, args ...string) error {
+	dir, err := os.MkdirTemp("", "protobot-gherkin-coordinator-")
+	if err != nil {
+		return fmt.Errorf("steps: creating work dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	harness, err := writeHarness(dir, scriptName, scriptContents)
+	if err != nil {
+		return err
+	}
+	stdout, stderr, exitCode, err := runCommandWithEnv(dir, env, "bash", append([]string{harness}, args...)...)
+	if err != nil {
+		return err
+	}
+	coordWorld.stdout, coordWorld.stderr, coordWorld.exitCode = stdout, stderr, exitCode
+	return nil
+}
+
+// runPythonCheck runs a Python snippet from the repository root and records
+// stdout, stderr, and exit code into coordWorld.
+func runPythonCheck(code string) error {
+	root, err := repoRoot()
+	if err != nil {
+		return err
+	}
+	stdout, stderr, exitCode, err := runCommand(root, "python3", "-c", code)
+	if err != nil {
+		return err
+	}
+	coordWorld.stdout, coordWorld.stderr, coordWorld.exitCode = stdout, stderr, exitCode
+	return nil
+}
+
+// --- REQ-COORD-00004: untrusted text is treated as data, not instructions --
+
+func adversarialTextWithEscapeAndWorkflowCommand() error {
+	coordWorld = coordinatorWorld{
+		adversarialText: "\x1b[31mSimulated Error\x1b[0m\n::error::injected workflow command",
+	}
+	return nil
+}
+
+func theCoordinatorPostScriptLogsThatTextAsAnError() error {
+	source, err := readPostScript()
+	if err != nil {
+		return err
+	}
+	sanitize, err := extractBashFunction(source, "sanitize_log_text")
+	if err != nil {
+		return err
+	}
+	logError, err := extractBashFunction(source, "log_error")
+	if err != nil {
+		return err
+	}
+	script := "#!/usr/bin/env bash\nset -euo pipefail\n" + sanitize + "\n" + logError + "\nlog_error \"$1\"\n"
+	return runExtractedHarness("log_error_harness.sh", script, nil, coordWorld.adversarialText)
+}
+
+func theLoggedOutputIsDefused() error {
+	if coordWorld.exitCode != 0 {
+		return fmt.Errorf("log_error harness exited %d:\n%s", coordWorld.exitCode, coordWorld.stderr)
+	}
+	if strings.ContainsRune(coordWorld.stderr, '\x1b') {
+		return fmt.Errorf("sanitized output still contains a raw terminal escape sequence: %q", coordWorld.stderr)
+	}
+	for _, line := range strings.Split(coordWorld.stderr, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "::error::injected") {
+			return fmt.Errorf("sanitized output still starts a line with the injected workflow command: %q", coordWorld.stderr)
+		}
+	}
+	if !strings.Contains(coordWorld.stderr, "Simulated Error") {
+		return fmt.Errorf("sanitized output lost the legitimate error text: %q", coordWorld.stderr)
+	}
+	return nil
+}
+
+// --- REQ-COORD-00027: writes restricted to issues, excluding pull requests -
+
+func theRestrictedGitHubAPIHelper() error {
+	coordWorld = coordinatorWorld{}
+	return nil
+}
+
+func itIsAskedToDeleteALabelOnAPullRequest() error {
+	source, err := readPostScript()
+	if err != nil {
+		return err
+	}
+	ghIssueAPI, err := extractBashFunction(source, "gh_issue_api")
+	if err != nil {
+		return err
+	}
+	binDir, err := os.MkdirTemp("", "protobot-gherkin-coordinator-bin-")
+	if err != nil {
+		return fmt.Errorf("steps: creating stub bin dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(binDir) }()
+	if err := writeRecordingGhStub(binDir); err != nil {
+		return err
+	}
+	script := "#!/usr/bin/env bash\nset -euo pipefail\n" +
+		"log_error() { echo \"error: $*\" >&2; }\n" + ghIssueAPI + "\ngh_issue_api \"$@\"\n"
+	env := isolatedGhEnv(binDir)
+	if err := runExtractedHarness("gh_issue_api_harness.sh", script, env, "DELETE", "repos/octo/example/pulls/5/labels/queued"); err != nil {
+		return err
+	}
+	coordWorld.recordedCalls = readRecordedCalls(binDir)
+	return nil
+}
+
+func theCallIsRefused() error {
+	if coordWorld.exitCode == 0 {
+		return fmt.Errorf("expected the restricted API helper to refuse a pull request path, but it exited 0")
+	}
+	if !strings.Contains(coordWorld.stderr, "Refusing restricted GitHub API call outside the issues allowlist") {
+		return fmt.Errorf("expected a refusal diagnostic, got: %s", coordWorld.stderr)
+	}
+	if !strings.Contains(coordWorld.stderr, "pulls/5") {
+		return fmt.Errorf("expected the refusal diagnostic to name the rejected pull request path, got: %s", coordWorld.stderr)
+	}
+	if len(coordWorld.recordedCalls) > 0 {
+		return fmt.Errorf("expected no GitHub API mutations or calls for refused pull request path, but stub gh recorded %d call(s): %s",
+			len(coordWorld.recordedCalls), strings.Join(coordWorld.recordedCalls, "; "))
+	}
+	return nil
+}
+
+// --- REQ-COORD-00028: fail closed with no write-level authorization --------
+
+// writeRecordingGhStub creates an executable gh stub script in binDir that
+// records any invocations into gh_calls.log.
+func writeRecordingGhStub(binDir string) error {
+	logPath := filepath.Join(binDir, "gh_calls.log")
+	stubScript := fmt.Sprintf("#!/usr/bin/env bash\nif [ $# -eq 0 ]; then\n  printf '<no args>\\n' >> %q\nelse\n  printf '%%s\\n' \"$*\" >> %q\nfi\nexit 0\n", logPath, logPath)
+	if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte(stubScript), 0o755); err != nil { //nolint:gosec
+		return fmt.Errorf("steps: writing stub gh: %w", err)
+	}
+	return nil
+}
+
+// readRecordedCalls reads non-empty lines from gh_calls.log in binDir if present.
+func readRecordedCalls(binDir string) []string {
+	if binDir == "" {
+		return nil
+	}
+	logFile := filepath.Join(binDir, "gh_calls.log")
+	data, err := os.ReadFile(logFile)
+	if err != nil || len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	var calls []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			calls = append(calls, line)
+		}
+	}
+	return calls
+}
+
+func aPostScriptRunWithNoWriteToken() error {
+	dir, err := os.MkdirTemp("", "protobot-gherkin-coordinator-repo-")
+	if err != nil {
+		return fmt.Errorf("steps: creating target repo dir: %w", err)
+	}
+	_, stderr, exitCode, err := runCommand(dir, "git", "init", "-q", ".")
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return fmt.Errorf("steps: initializing target repo: %w", err)
+	}
+	if exitCode != 0 {
+		_ = os.RemoveAll(dir)
+		return fmt.Errorf("steps: git init failed with exit code %d: %s", exitCode, strings.TrimSpace(stderr))
+	}
+	binDir, err := os.MkdirTemp("", "protobot-gherkin-coordinator-bin-")
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return fmt.Errorf("steps: creating stub bin dir: %w", err)
+	}
+	if err := writeRecordingGhStub(binDir); err != nil {
+		_ = os.RemoveAll(binDir)
+		_ = os.RemoveAll(dir)
+		return err
+	}
+	coordWorld = coordinatorWorld{targetRepo: dir, binDir: binDir}
+	return nil
+}
+
+// isolatedGhEnv returns the current process environment with ambient GitHub
+// tokens removed and binDir (if non-empty) prepended to PATH so the recording
+// gh stub interceptor is used.
+func isolatedGhEnv(binDir string) []string {
+	drop := map[string]bool{
+		"GH_TOKEN":     true,
+		"GITHUB_TOKEN": true,
+		"PATH":         true,
+	}
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		name := strings.SplitN(kv, "=", 2)[0]
+		if !drop[name] {
+			env = append(env, kv)
+		}
+	}
+	pathVal := os.Getenv("PATH")
+	if binDir != "" {
+		pathVal = binDir + string(os.PathListSeparator) + pathVal
+	}
+	env = append(env, "PATH="+pathVal)
+	return env
+}
+
+// noWriteTokenEnv returns the current process environment with every
+// GitHub write-token and output-location variable removed, prepending
+// binDir (if set) to PATH so the recording stub gh interceptor is used,
+// so the post-script cannot pick up ambient credentials or a stray
+// proposal location from this test process's own environment.
+func noWriteTokenEnv(targetRepo, binDir string) []string {
+	drop := map[string]bool{
+		"GH_TOKEN":                         true,
+		"GITHUB_TOKEN":                     true,
+		"FULLSEND_OUTPUT_DIR":              true,
+		"FULLSEND_VALIDATED_ITERATION_DIR": true,
+		"REPO_DIR":                         true,
+		"GITHUB_REPOSITORY":                true,
+		"PATH":                             true,
+	}
+	env := make([]string, 0, len(os.Environ())+3)
+	for _, kv := range os.Environ() {
+		name := strings.SplitN(kv, "=", 2)[0]
+		if !drop[name] {
+			env = append(env, kv)
+		}
+	}
+	pathVal := os.Getenv("PATH")
+	if binDir != "" {
+		pathVal = binDir + string(os.PathListSeparator) + pathVal
+	}
+	env = append(env, "REPO_DIR="+targetRepo, "GITHUB_REPOSITORY=octo/example", "PATH="+pathVal)
+	return env
+}
+
+func thePostScriptRuns() error {
+	root, err := repoRoot()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if coordWorld.binDir != "" {
+			_ = os.RemoveAll(coordWorld.binDir)
+		}
+		if coordWorld.targetRepo != "" {
+			_ = os.RemoveAll(coordWorld.targetRepo)
+		}
+	}()
+	stdout, stderr, exitCode, err := runCommandWithEnv(root, noWriteTokenEnv(coordWorld.targetRepo, coordWorld.binDir), "bash", filepath.Join(root, postScriptRelPath))
+	coordWorld.recordedCalls = readRecordedCalls(coordWorld.binDir)
+	coordWorld.stdout, coordWorld.stderr, coordWorld.exitCode = stdout, stderr, exitCode
+	if err != nil {
+		return fmt.Errorf("steps: running post-script: %w", err)
+	}
+	return nil
+}
+
+func itFailsClosedBeforeApplyingAnyMutation() error {
+	if coordWorld.exitCode == 0 {
+		return fmt.Errorf("expected the post-script to fail closed without a write token, but it exited 0")
+	}
+	if !strings.Contains(coordWorld.stderr, "No write-privileged GitHub token available") {
+		return fmt.Errorf("expected a fail-closed diagnostic naming the missing token, got: %s", coordWorld.stderr)
+	}
+	if len(coordWorld.recordedCalls) > 0 {
+		return fmt.Errorf("expected no GitHub API mutations or calls before failing closed, but stub gh recorded %d call(s): %s",
+			len(coordWorld.recordedCalls), strings.Join(coordWorld.recordedCalls, "; "))
+	}
+	return nil
+}
+
+// --- REQ-COORD-00008: credentials kept out of the coordinator's sandbox ----
+
+func theCoordinatorHarnessAndAgentDefinition() error {
+	coordWorld = coordinatorWorld{}
+	return nil
+}
+
+// credentialBoundaryCheck re-runs the same checker functions
+// scripts/check_harness_integrity.py's CLI entry point runs, scoped to the
+// coordinator's harness and agent definition files alone.
+const credentialBoundaryCheck = `
+import sys
+sys.path.insert(0, "scripts")
+import check_harness_integrity as c
+harness = c.REPO_ROOT / c.HARNESS_DIRECTORY / "protobot-coordinator.yaml"
+agent = c.REPO_ROOT / c.AGENT_DIRECTORY / "protobot-coordinator.md"
+diagnostics = c.check_harness_file(harness) + c.check_agent_files([agent])
+if diagnostics:
+    print("\n".join(diagnostics))
+    sys.exit(1)
+print("coordinator credential boundary checks passed")
+`
+
+func harnessIntegrityValidatesTheCredentialBoundary() error {
+	return runPythonCheck(credentialBoundaryCheck)
+}
+
+func theCheckConfirmsBashAndEditExcluded() error {
+	if coordWorld.exitCode != 0 {
+		return fmt.Errorf("harness integrity rejected the coordinator's credential boundary:\n%s%s", coordWorld.stdout, coordWorld.stderr)
+	}
+	if !strings.Contains(coordWorld.stdout, "coordinator credential boundary checks passed") {
+		return fmt.Errorf("expected a confirmation of the credential boundary, got: %s", coordWorld.stdout)
+	}
+	return nil
+}
+
 func findRelabelOp(number int, label string) map[string]any {
 	for _, raw := range mutations() {
 		op, _ := raw.(map[string]any)
@@ -705,6 +1136,83 @@ func settlementCheckFails() error {
 	}
 	if !strings.Contains(coordWorld.settleErr, "unsettled:") {
 		return fmt.Errorf("expected settlement error to contain %q, got: %q", "unsettled:", coordWorld.settleErr)
+	}
+	return nil
+}
+
+func fixtureCoordinatorAgentDefinitionsDeclaringBashAndEdit() error {
+	coordWorld = coordinatorWorld{}
+	return nil
+}
+
+// fixtureCredentialBoundaryCheck runs check_harness_file against the real
+// coordinator harness and check_agent_files against temporary fixture agent
+// definitions declaring bash and edit under privilege_levels.runtime: read,
+// confirming that the checker rejects each credential-reaching tool.
+const fixtureCredentialBoundaryCheck = `
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, "scripts")
+import check_harness_integrity as c
+
+tmp = Path(tempfile.mkdtemp(prefix="protobot-gherkin-fixture-"))
+try:
+    h_dir = tmp / "harness"
+    a_dir = tmp / "agents"
+    h_dir.mkdir()
+    a_dir.mkdir()
+
+    harness = c.REPO_ROOT / c.HARNESS_DIRECTORY / "protobot-coordinator.yaml"
+    harness_diags = c.check_harness_file(harness)
+    if harness_diags:
+        print("harness error:\n" + "\n".join(harness_diags))
+        sys.exit(2)
+
+    results = []
+    for tool in ["bash", "edit"]:
+        a_file = a_dir / f"protobot-coordinator-{tool}.md"
+        a_file.write_text(f"""---
+name: protobot-coordinator
+description: Fixture coordinator agent definition declaring {tool}
+tools: Read, {tool}
+---
+
+# Fixture coordinator
+""")
+        h_file = h_dir / f"protobot-coordinator-{tool}.yaml"
+        h_file.write_text(f"""agent: agents/protobot-coordinator-{tool}.md
+privilege_levels:
+  runtime: read
+""")
+        diags = c.check_agent_files([a_file], harness_root=h_dir)
+        if not diags:
+            print(f"FAILED: tool {tool} was not rejected")
+            sys.exit(3)
+        results.extend(diags)
+
+    print("\n".join(results))
+    sys.exit(1)
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+`
+
+func harnessIntegrityValidatesFixtureCredentialBoundary() error {
+	return runPythonCheck(fixtureCredentialBoundaryCheck)
+}
+
+func theCheckRejectsEachDefinitionWithMutationToolDiagnostic() error {
+	if coordWorld.exitCode == 0 {
+		return fmt.Errorf("expected harness integrity to reject fixture definitions declaring bash and edit, but it exited 0")
+	}
+	combined := coordWorld.stdout + coordWorld.stderr
+	if !strings.Contains(combined, "tools declares mutation tool(s) bash not permitted under privilege_levels.runtime: read") {
+		return fmt.Errorf("expected a diagnostic rejecting bash under read runtime, got:\n%s", combined)
+	}
+	if !strings.Contains(combined, "tools declares mutation tool(s) edit not permitted under privilege_levels.runtime: read") {
+		return fmt.Errorf("expected a diagnostic rejecting edit under read runtime, got:\n%s", combined)
 	}
 	return nil
 }
