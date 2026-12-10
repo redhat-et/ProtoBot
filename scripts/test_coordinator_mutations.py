@@ -2370,6 +2370,7 @@ class CheckPreconditionsTests(unittest.TestCase):
                     "state": "open",
                     "labels": ["queued"],
                     "pull_request": False,
+                    "body": "Requirements: REQ-API-00002\nDependencies: none\n",
                 },
             ],
             evidence_report={
@@ -2388,7 +2389,7 @@ class CheckPreconditionsTests(unittest.TestCase):
             )
         )
 
-    def test_gap_accounting_dependency_blocked_unparseable_dependency_line_is_rejected(
+    def test_gap_accounting_dependency_blocked_unresolvable_dependency_line_is_rejected(
         self,
     ) -> None:
         proposal = _valid_proposal(
@@ -2418,6 +2419,7 @@ class CheckPreconditionsTests(unittest.TestCase):
                     "state": "open",
                     "labels": ["queued"],
                     "pull_request": False,
+                    "body": "Requirements: REQ-API-00002\nDependencies: none\n",
                 },
             ],
             evidence_report={
@@ -2430,7 +2432,7 @@ class CheckPreconditionsTests(unittest.TestCase):
         errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
         self.assertTrue(
             any(
-                "gap_accounting[0].managed_issue: #42 has an unparseable Dependencies: line ('invalid-deps')"
+                "gap_accounting[0].blocking_issue: #43 does not appear in #42 Dependencies: list"
                 in e
                 for e in errors
             )
@@ -2466,6 +2468,7 @@ class CheckPreconditionsTests(unittest.TestCase):
                     "state": "open",
                     "labels": ["queued"],
                     "pull_request": False,
+                    "body": "Requirements: REQ-API-00002\nDependencies: none\n",
                 },
             ],
             evidence_report={
@@ -2514,6 +2517,7 @@ class CheckPreconditionsTests(unittest.TestCase):
                     "state": "open",
                     "labels": ["queued"],
                     "pull_request": False,
+                    "body": "Requirements: REQ-API-00002\nDependencies: none\n",
                 },
             ],
             evidence_report={
@@ -2575,6 +2579,215 @@ class CheckPreconditionsTests(unittest.TestCase):
         self.assertTrue(
             any(
                 "gap_accounting[0].blocking_issue: #43 is not a managed issue" in e
+                for e in errors
+            )
+        )
+
+    def test_gap_accounting_dependency_blocked_annotated_dependency_line_is_accepted(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            gap_accounting=[
+                {
+                    "requirement_id": "REQ-API-00001",
+                    "disposition": "dependency-blocked",
+                    "managed_issue": 42,
+                    "blocking_issue": 43,
+                    "note": "blocked",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "managed",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00001\nDependencies: blocked by #43 (external)\n",
+                },
+                {
+                    "number": 43,
+                    "title": "blocker",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+            ],
+            evidence_report={
+                "status": "complete",
+                "requirements": [
+                    {"requirement_id": "REQ-API-00001", "status": "failing"}
+                ],
+            },
+        )
+        self.assertEqual(
+            mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE), []
+        )
+
+    def test_gap_accounting_dependency_blocked_empty_dependency_line_is_rejected(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            gap_accounting=[
+                {
+                    "requirement_id": "REQ-API-00001",
+                    "disposition": "dependency-blocked",
+                    "managed_issue": 42,
+                    "blocking_issue": 43,
+                    "note": "blocked",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "managed",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00001\nDependencies:\n",
+                },
+                {
+                    "number": 43,
+                    "title": "blocker",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00002\nDependencies: none\n",
+                },
+            ],
+            evidence_report={
+                "status": "complete",
+                "requirements": [
+                    {"requirement_id": "REQ-API-00001", "status": "failing"}
+                ],
+            },
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any(
+                "gap_accounting[0].blocking_issue: #43 does not appear in #42 Dependencies: list"
+                in e
+                for e in errors
+            )
+        )
+
+    def test_gap_accounting_dependency_blocked_proposal_update_blocker_listed_is_accepted(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "update",
+                    "issue": 42,
+                    "intent": "x",
+                    "requirements": ["REQ-API-00001"],
+                    "dependencies": [43],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ],
+            gap_accounting=[
+                {
+                    "requirement_id": "REQ-API-00001",
+                    "disposition": "dependency-blocked",
+                    "managed_issue": 42,
+                    "blocking_issue": 43,
+                    "note": "blocked",
+                }
+            ],
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "managed",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00001\n",
+                },
+                {
+                    "number": 43,
+                    "title": "blocker",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00002\nDependencies: none\n",
+                },
+            ],
+            evidence_report={
+                "status": "complete",
+                "requirements": [
+                    {"requirement_id": "REQ-API-00001", "status": "failing"}
+                ],
+            },
+        )
+        self.assertEqual(
+            mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE), []
+        )
+
+    def test_gap_accounting_dependency_blocked_proposal_update_missing_blocker_is_rejected(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "update",
+                    "issue": 42,
+                    "intent": "x",
+                    "requirements": ["REQ-API-00001"],
+                    "dependencies": [99],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ],
+            gap_accounting=[
+                {
+                    "requirement_id": "REQ-API-00001",
+                    "disposition": "dependency-blocked",
+                    "managed_issue": 42,
+                    "blocking_issue": 43,
+                    "note": "blocked",
+                }
+            ],
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 42,
+                    "title": "managed",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00001\n",
+                },
+                {
+                    "number": 43,
+                    "title": "blocker",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00002\nDependencies: none\n",
+                },
+            ],
+            evidence_report={
+                "status": "complete",
+                "requirements": [
+                    {"requirement_id": "REQ-API-00001", "status": "failing"}
+                ],
+            },
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any(
+                "gap_accounting[0].blocking_issue: #43 does not appear in proposal update #42 dependencies"
+                in e
                 for e in errors
             )
         )

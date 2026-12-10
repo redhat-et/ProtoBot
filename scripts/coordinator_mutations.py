@@ -576,34 +576,24 @@ def check_preconditions(
                         )
                 else:
                     m_body = m_issue.get("body")
-                    match = _DEPENDENCIES_LINE_RE.search(m_body or "")
-                    if match is None:
+                    # Existence probe only: parse_scope() reports a missing
+                    # Dependencies: line identically to "none" and to an empty
+                    # list, so the line's presence must be checked here to keep
+                    # the distinct missing-line error. Content parsing is owned
+                    # by parse_scope() -- tolerant of annotated lines such as
+                    # "Dependencies: blocked by #12" -- so the two parsers in
+                    # this module never diverge.
+                    if _DEPENDENCIES_LINE_RE.search(m_body or "") is None:
                         errors.append(
                             f"gap_accounting[{index}].managed_issue: #{managed} is missing a Dependencies: line"
                         )
                     else:
-                        dep_line = match.group(1).strip()
-                        if dep_line.lower() == "none":
+                        parsed_deps = parse_scope(m_body)["dependencies"]
+                        if blocking is not None and blocking not in parsed_deps:
                             errors.append(
                                 f"gap_accounting[{index}].blocking_issue: #{blocking} does not "
                                 f"appear in #{managed} Dependencies: list"
                             )
-                        else:
-                            items = [item.strip() for item in dep_line.split(",")]
-                            if not items or any(
-                                not re.fullmatch(r"#\d+", item) for item in items
-                            ):
-                                errors.append(
-                                    f"gap_accounting[{index}].managed_issue: #{managed} has an "
-                                    f"unparseable Dependencies: line ({dep_line!r})"
-                                )
-                            else:
-                                parsed_deps = [int(item[1:]) for item in items]
-                                if blocking is not None and blocking not in parsed_deps:
-                                    errors.append(
-                                        f"gap_accounting[{index}].blocking_issue: #{blocking} does not "
-                                        f"appear in #{managed} Dependencies: list"
-                                    )
 
     # Requirement references and current-evidence gap accounting, both
     # gated on the staged evidence report carrying active requirement data
