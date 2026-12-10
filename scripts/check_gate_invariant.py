@@ -125,7 +125,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_NAME = ".pre-commit-config.yaml"
-CI_CONFIG_RELATIVE = os.path.join(".github", "pre-commit-ci.yaml")
+CI_CONFIG_RELATIVE = ".github/pre-commit-ci.yaml"
 ALLOWED_LANGUAGES = ("python", "pygrep", "system")
 ENTRY_EXAMPLE = 'for example "python3 scripts/check_foo.py --flag"'
 MAX_SUBJECT_CHARS = 80
