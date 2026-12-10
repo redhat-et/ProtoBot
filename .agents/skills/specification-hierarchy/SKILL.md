@@ -112,13 +112,15 @@ For `docs/` documents:
    is a separate, authorized exemption: it is permitted only when it
    preserves non-whitespace token ordering within a single Markdown
    block, does not alter a status line, a fenced code block, a
-   heading, or a dated amendment block, and does not merge or split
-   list items, or begin a replace range mid-item. Review agents
-   must verify no in-place rewrite or replacement, deletion, or
-   rename beyond this rewrap exemption, and amendments and
-   transitions match it, including an amendment's supersession-clause
-   subsection citations and verification table evidence supersession
-   per the supersession skill. Review agents verify this by running
+   heading, or a dated amendment block, does not merge or split list
+   items, or begin a replace range mid-item, and does not change
+   blockquote nesting depth or mix blockquoted and non-blockquoted
+   lines within the replaced range. Review agents must verify no
+   in-place rewrite or replacement, deletion, or rename beyond this
+   rewrap exemption, and amendments and transitions match it,
+   including an amendment's supersession-clause subsection citations
+   and verification table evidence supersession per the supersession
+   skill. Review agents verify this by running
    `python3 scripts/check_adr_amendments.py <path-to-adr>` against the
    local merge base, per the [supersession
    skill](../adr-supersession/SKILL.md); a non-zero exit is a blocking
