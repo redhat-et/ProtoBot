@@ -3,7 +3,7 @@ module github.com/redhat-et/protobot/source-control-manager
 go 1.25.12
 
 require (
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
