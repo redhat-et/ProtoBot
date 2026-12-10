@@ -26,6 +26,25 @@ _STUB_AGENT_FRONTMATTER = (
     "tools: Read, Write\n---\nstub body\n"
 )
 
+# A minimal host_files block declaring all three ADR-0006 Scoped WIF
+# credential-transport entries (issue #964), for standalone coordinator
+# harness fixtures that expect a clean check_harness_file() pass. Callers
+# that use this must also stage ".fullsend/env/gcp-vertex.env" on disk
+# (check_standalone_host_files requires the non-optional, non-expanded
+# entry to exist).
+_STUB_COORDINATOR_WIF_HOST_FILES = (
+    "host_files:\n"
+    "  - src: env/gcp-vertex.env\n"
+    "    dest: /sandbox/workspace/.env.d/gcp-vertex.env\n"
+    "    expand: true\n"
+    "  - src: ${GOOGLE_APPLICATION_CREDENTIALS}\n"
+    "    dest: /tmp/.gcp-credentials.json\n"
+    "    optional: true\n"
+    "  - src: ${GCP_OIDC_TOKEN_FILE}\n"
+    "    dest: /sandbox/workspace/.gcp-oidc-token\n"
+    "    optional: true\n"
+)
+
 
 class _TestResponse(io.BytesIO):
     """A byte response with a configurable final URL for isolated tests."""
@@ -90,6 +109,13 @@ class HarnessIntegrityTests(unittest.TestCase):
         """Write one harness entry and return its path."""
         target_path = self.harness_dir / filename
         target_path.write_text(content, encoding="utf-8")
+        return target_path
+
+    def write_local_file(self, relative_path: str) -> Path:
+        """Create one file relative to .fullsend/ and return its path."""
+        target_path = self.harness_dir.parent / relative_path
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text("", encoding="utf-8")
         return target_path
 
     def test_valid_base_entry_is_accepted_offline(self) -> None:
@@ -225,9 +251,10 @@ class HarnessIntegrityTests(unittest.TestCase):
             "privilege_levels:\n"
             "  pre_script: read\n"
             "  runtime: read\n"
-            "  post_script: write\n",
+            "  post_script: write\n" + _STUB_COORDINATOR_WIF_HOST_FILES,
             filename="protobot-coordinator.yaml",
         )
+        self.write_local_file("env/gcp-vertex.env")
 
         self.assertIsNone(checker.load_pinned_base(path, harness_root=self.harness_dir))
         self.assertEqual(
@@ -330,9 +357,10 @@ class HarnessIntegrityTests(unittest.TestCase):
             "privilege_levels:\n"
             "  pre_script: read\n"
             "  runtime: read\n"
-            "  post_script: write\n",
+            "  post_script: write\n" + _STUB_COORDINATOR_WIF_HOST_FILES,
             filename="protobot-coordinator.yaml",
         )
+        self.write_local_file("env/gcp-vertex.env")
 
         with patch.object(checker.urllib.request, "build_opener") as build_opener:
             self.assertEqual(
@@ -404,9 +432,11 @@ class HarnessIntegrityTests(unittest.TestCase):
         path = self.write_harness(
             "role: retro\n"
             "agent: agents/protobot-coordinator.md\n"
-            "privilege_levels: {pre_script: read, runtime: read, post_script: write}\n",
+            "privilege_levels: {pre_script: read, runtime: read, post_script: write}\n"
+            + _STUB_COORDINATOR_WIF_HOST_FILES,
             filename="protobot-coordinator.yaml",
         )
+        self.write_local_file("env/gcp-vertex.env")
         self.assertEqual(
             [],
             checker.check_standalone_privilege_levels(
@@ -425,9 +455,10 @@ class HarnessIntegrityTests(unittest.TestCase):
             "privilege_levels:\n"
             "  pre_script: read\n"
             "  runtime: read\n"
-            "  post_script: write\n",
+            "  post_script: write\n" + _STUB_COORDINATOR_WIF_HOST_FILES,
             filename="protobot-coordinator.yaml",
         )
+        self.write_local_file("env/gcp-vertex.env")
         self.assertEqual(
             [],
             checker.check_harness_files([path], harness_root=self.harness_dir),
@@ -1690,6 +1721,154 @@ class StandaloneHostFilesIntegrityTests(unittest.TestCase):
                 for d in diagnostics
             ),
             f"Expected host_files diagnostic, got: {diagnostics}",
+        )
+
+
+class CoordinatorWifHostFilesIntegrityTests(unittest.TestCase):
+    """Tests for coordinator ADR-0006 WIF host_files validation (issue #964)."""
+
+    def setUp(self) -> None:
+        """Create an isolated .fullsend/ directory for each test."""
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name)
+        self.harness_dir = self.root / ".fullsend" / "harness"
+        self.harness_dir.mkdir(parents=True)
+
+    def write_harness(
+        self, content: str, filename: str = "protobot-coordinator.yaml"
+    ) -> Path:
+        """Write one harness entry and return its path."""
+        target_path = self.harness_dir / filename
+        target_path.write_text(content, encoding="utf-8")
+        return target_path
+
+    def write_local_file(self, relative_path: str) -> Path:
+        """Create one file relative to .fullsend/ and return its path."""
+        target_path = self.harness_dir.parent / relative_path
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text("", encoding="utf-8")
+        return target_path
+
+    def test_missing_all_wif_entries_is_rejected(self) -> None:
+        """Reject a coordinator harness declaring no host_files at all."""
+        path = self.write_harness(
+            "role: retro\nagent: agents/protobot-coordinator.md\n"
+        )
+
+        diagnostics = checker.check_coordinator_wif_host_files(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("host_files is missing required ADR-0006 WIF", diagnostics[0])
+        self.assertIn("env/gcp-vertex.env", diagnostics[0])
+        self.assertIn("${GOOGLE_APPLICATION_CREDENTIALS}", diagnostics[0])
+        self.assertIn("${GCP_OIDC_TOKEN_FILE}", diagnostics[0])
+
+    def test_missing_one_wif_entry_is_rejected(self) -> None:
+        """Reject a coordinator harness missing exactly one required entry."""
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "host_files:\n"
+            "  - src: env/gcp-vertex.env\n"
+            "    dest: /sandbox/workspace/.env.d/gcp-vertex.env\n"
+            "    expand: true\n"
+            "  - src: ${GOOGLE_APPLICATION_CREDENTIALS}\n"
+            "    dest: /tmp/.gcp-credentials.json\n"
+            "    optional: true\n"
+        )
+
+        diagnostics = checker.check_coordinator_wif_host_files(
+            path, harness_root=self.harness_dir
+        )
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("${GCP_OIDC_TOKEN_FILE}", diagnostics[0])
+        self.assertNotIn("env/gcp-vertex.env,", diagnostics[0])
+        self.assertNotIn("${GOOGLE_APPLICATION_CREDENTIALS},", diagnostics[0])
+
+    def test_all_wif_entries_present_passes(self) -> None:
+        """Accept a coordinator harness declaring all three required entries."""
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "host_files:\n"
+            "  - src: env/gcp-vertex.env\n"
+            "    dest: /sandbox/workspace/.env.d/gcp-vertex.env\n"
+            "    expand: true\n"
+            "  - src: ${GOOGLE_APPLICATION_CREDENTIALS}\n"
+            "    dest: /tmp/.gcp-credentials.json\n"
+            "    optional: true\n"
+            "  - src: ${GCP_OIDC_TOKEN_FILE}\n"
+            "    dest: /sandbox/workspace/.gcp-oidc-token\n"
+            "    optional: true\n"
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_coordinator_wif_host_files(
+                path, harness_root=self.harness_dir
+            ),
+        )
+
+    def test_non_coordinator_harness_skips_check(self) -> None:
+        """A non-coordinator harness name is not held to the WIF requirement."""
+        path = self.write_harness(
+            "role: retro\nagent: agents/retro.md\n", filename="retro.yaml"
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_coordinator_wif_host_files(
+                path, harness_root=self.harness_dir
+            ),
+        )
+
+    def test_real_protobot_coordinator_wif_host_files_pass(self) -> None:
+        """The committed protobot-coordinator.yaml declares all three WIF entries."""
+        real_coordinator = (
+            checker.REPO_ROOT / checker.HARNESS_DIRECTORY / "protobot-coordinator.yaml"
+        )
+
+        self.assertEqual(
+            [],
+            checker.check_coordinator_wif_host_files(
+                real_coordinator,
+                harness_root=checker.REPO_ROOT / checker.HARNESS_DIRECTORY,
+            ),
+        )
+
+    def test_check_harness_file_surfaces_coordinator_wif_diagnostic(self) -> None:
+        """check_harness_file includes check_coordinator_wif_host_files diagnostics."""
+        path = self.write_harness(
+            "role: retro\n"
+            "agent: agents/protobot-coordinator.md\n"
+            "pre_script: scripts/pre-protobot-coordinator.sh\n"
+            "post_script: scripts/post-protobot-coordinator.sh\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n"
+            "host_files:\n"
+            "  - src: env/gcp-vertex.env\n"
+            "    dest: /sandbox/workspace/.env.d/gcp-vertex.env\n"
+            "    expand: true\n"
+        )
+        self.write_local_file("agents/protobot-coordinator.md")
+        self.write_local_file("scripts/pre-protobot-coordinator.sh")
+        self.write_local_file("scripts/post-protobot-coordinator.sh")
+        self.write_local_file("env/gcp-vertex.env")
+
+        diagnostics = checker.check_harness_file(path, harness_root=self.harness_dir)
+
+        self.assertTrue(
+            any(
+                "host_files is missing required ADR-0006 WIF credential entries" in d
+                for d in diagnostics
+            ),
+            f"Expected coordinator WIF diagnostic, got: {diagnostics}",
         )
 
 
@@ -5123,6 +5302,9 @@ class StandaloneSandboxPinMainTests(unittest.TestCase):
         (agent_dir / "protobot-coordinator.md").write_text(
             _STUB_AGENT_FRONTMATTER, encoding="utf-8"
         )
+        env_dir = self.root / ".fullsend" / "env"
+        env_dir.mkdir(parents=True)
+        (env_dir / "gcp-vertex.env").write_text("", encoding="utf-8")
 
     def _write_standalone(self, image_digest: str) -> Path:
         """Write protobot-coordinator.yaml with the given image digest."""
@@ -5135,7 +5317,17 @@ class StandaloneSandboxPinMainTests(unittest.TestCase):
             "  runtime: read\n"
             "  post_script: write\n"
             f'policy: "{self.POLICY_URL}#sha256={self.POLICY_SHA256}"\n'
-            f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{image_digest}\n",
+            f"image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:{image_digest}\n"
+            "host_files:\n"
+            "  - src: env/gcp-vertex.env\n"
+            "    dest: /sandbox/workspace/.env.d/gcp-vertex.env\n"
+            "    expand: true\n"
+            "  - src: ${GOOGLE_APPLICATION_CREDENTIALS}\n"
+            "    dest: /tmp/.gcp-credentials.json\n"
+            "    optional: true\n"
+            "  - src: ${GCP_OIDC_TOKEN_FILE}\n"
+            "    dest: /sandbox/workspace/.gcp-oidc-token\n"
+            "    optional: true\n",
             encoding="utf-8",
         )
         return path

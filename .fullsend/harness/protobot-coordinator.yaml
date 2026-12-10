@@ -49,8 +49,11 @@ privilege_levels:
 # inference credential. The inference credential is delivered through the
 # host-file list below using Scoped WIF per ADR-0006
 # (docs/decisions/0006-coordinator-inference-credential-boundary.md):
-# Fullsend's runner prepares env/gcp-vertex.env and GCP_OIDC_TOKEN_FILE
-# on the host and copies them into the sandbox before the agent starts.
+# env/gcp-vertex.env is a static template committed at
+# .fullsend/env/gcp-vertex.env (issue #961), not a file the runner
+# generates; Fullsend's runner expands its ${VAR} references and copies
+# it, along with the host-side ${GOOGLE_APPLICATION_CREDENTIALS} and
+# ${GCP_OIDC_TOKEN_FILE} paths, into the sandbox before the agent starts.
 policy: "https://raw.githubusercontent.com/fullsend-ai/agents/v0.58.0/policies/base.yaml#sha256=3ed634401d87a1327fffe5e266272d930321484ce8a91dfa5fe447d4f2e00470"
 image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:bbad1fb38a2345a232bf49b6edb24ac63c4210780ea63ea89f820ba328e0dea4
 providers:
