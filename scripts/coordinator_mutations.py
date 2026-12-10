@@ -265,7 +265,7 @@ def _existing_requirement_holders(
     open_issues: list[dict[str, Any]],
     status_issue_number: int,
     exclude_numbers: set[int],
-) -> dict[str, int]:
+) -> tuple[dict[str, int], list[str]]:
     """Map each requirement ID an existing open managed issue already holds.
 
     Parses each issue's body with `scripts/parse_managed_issue_scope.py`,
@@ -275,10 +275,11 @@ def _existing_requirement_holders(
     dispatch does. Issues in *exclude_numbers* (ones this proposal itself
     rewrites or retires) and the coordinator status issue are skipped. An
     issue whose body does not parse to a usable `Requirements:` line (scope
-    status other than `ok`) claims nothing here, the same as admission's
-    unparsable-scope case.
+    status other than `ok`) produces a hard precondition error so an issue
+    with unparseable scope is never treated as holding no requirements.
     """
     holders: dict[str, int] = {}
+    errors: list[str] = []
     for issue in open_issues:
         number = issue.get("number")
         if (
@@ -290,10 +291,11 @@ def _existing_requirement_holders(
             continue
         scope = parse_scope(issue.get("body"))
         if scope["status"] != SCOPE_STATUS_OK:
+            errors.append(f"#{number}: scope could not be verified ({scope['status']})")
             continue
         for requirement_id in scope["requirements"]:
             holders.setdefault(requirement_id, number)
-    return holders
+    return holders, errors
 
 
 def check_preconditions(
@@ -417,16 +419,18 @@ def check_preconditions(
     # Scope overlap against existing, untouched managed issues: a proposal
     # must not claim a requirement ID an existing managed issue this
     # proposal does not rewrite or retire already holds.
-    existing_holders = _existing_requirement_holders(
-        open_issues, status_issue_number, _rewritten_issue_numbers(proposal)
-    )
-    for requirement_id, locations in proposal_claims.items():
-        holder = existing_holders.get(requirement_id)
-        if holder is not None:
-            errors.append(
-                f"{locations[0]}: {requirement_id} is already held by existing "
-                f"managed issue #{holder}"
-            )
+    if proposal_claims:
+        existing_holders, unverified_errors = _existing_requirement_holders(
+            open_issues, status_issue_number, _rewritten_issue_numbers(proposal)
+        )
+        errors.extend(unverified_errors)
+        for requirement_id, locations in proposal_claims.items():
+            holder = existing_holders.get(requirement_id)
+            if holder is not None:
+                errors.append(
+                    f"{locations[0]}: {requirement_id} is already held by existing "
+                    f"managed issue #{holder}"
+                )
 
     # Requirement references and current-evidence gap accounting, both
     # gated on the staged evidence report carrying active requirement data

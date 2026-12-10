@@ -1017,6 +1017,240 @@ class CheckPreconditionsTests(unittest.TestCase):
             mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE), []
         )
 
+    def test_unverified_existing_issue_scope_is_rejected(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "new",
+                    "requirements": ["REQ-API-00001"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ]
+        )
+        for unverified_body in (
+            None,
+            "Intent: something\n",
+            "Requirements: INVALID_REQ\n",
+        ):
+            with self.subTest(body=unverified_body):
+                snapshot = _snapshot(
+                    open_issues=[
+                        {
+                            "number": 10,
+                            "title": "t",
+                            "state": "open",
+                            "labels": ["queued"],
+                            "pull_request": False,
+                            "body": unverified_body,
+                        }
+                    ]
+                )
+                errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+                self.assertTrue(
+                    any("#10: scope could not be verified" in e for e in errors)
+                )
+
+    def test_split_resulting_issue_rejects_requirement_held_by_other_existing_issue(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "split",
+                    "issue": 10,
+                    "resulting_issues": [
+                        {
+                            "intent": "part 1",
+                            "requirements": ["REQ-API-00001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                        {
+                            "intent": "part 2",
+                            "requirements": ["REQ-API-00002"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                    ],
+                    "rationale": "split into two",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 10,
+                    "title": "split source",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00001\n",
+                },
+                {
+                    "number": 20,
+                    "title": "other holder",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00002\n",
+                },
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any("already held by existing managed issue #20" in e for e in errors)
+        )
+
+    def test_split_resulting_issue_permits_requirement_held_by_source_issue(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "split",
+                    "issue": 10,
+                    "resulting_issues": [
+                        {
+                            "intent": "part 1",
+                            "requirements": ["REQ-API-00001"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                        {
+                            "intent": "part 2",
+                            "requirements": ["REQ-API-00002"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        },
+                    ],
+                    "rationale": "split into two",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 10,
+                    "title": "split source",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00001, REQ-API-00002\n",
+                }
+            ]
+        )
+        self.assertEqual(
+            mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE), []
+        )
+
+    def test_combine_resulting_issue_rejects_requirement_held_by_non_source_issue(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "combine",
+                    "source_issues": [10, 11],
+                    "resulting_issues": [
+                        {
+                            "intent": "combined",
+                            "requirements": ["REQ-API-00001", "REQ-API-00002"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        }
+                    ],
+                    "rationale": "combine two issues",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 10,
+                    "title": "source 1",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00001\n",
+                },
+                {
+                    "number": 11,
+                    "title": "source 2",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00003\n",
+                },
+                {
+                    "number": 20,
+                    "title": "other holder",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00002\n",
+                },
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any("already held by existing managed issue #20" in e for e in errors)
+        )
+
+    def test_combine_resulting_issue_permits_requirements_held_by_source_issues(
+        self,
+    ) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "combine",
+                    "source_issues": [10, 11],
+                    "resulting_issues": [
+                        {
+                            "intent": "combined",
+                            "requirements": ["REQ-API-00001", "REQ-API-00002"],
+                            "dependencies": [],
+                            "coordination_label": "queued",
+                            "evidence_links": [],
+                        }
+                    ],
+                    "rationale": "combine two issues",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 10,
+                    "title": "source 1",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00001\n",
+                },
+                {
+                    "number": 11,
+                    "title": "source 2",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00002\n",
+                },
+            ]
+        )
+        self.assertEqual(
+            mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE), []
+        )
+
     def test_requirement_reference_unknown_to_evidence_report_is_rejected(self) -> None:
         proposal = _valid_proposal(
             managed_issue_proposals=[
