@@ -463,7 +463,7 @@ repos:
         entry: python3 scripts/test_verify_harness_digest.py
         language: system
         pass_filenames: false
-        files: ^scripts/(verify_harness_digest|test_verify_harness_digest)\.py$
+        files: ^(\.fullsend/(harness/protobot-coordinator\.yaml|agents/protobot-coordinator\.md|scripts/(pre|post)-protobot-coordinator\.sh|config\.yaml)|scripts/(verify_harness_digest|test_verify_harness_digest)\.py)$
       - id: test-verify-evidence-artifact
         name: test-verify-evidence-artifact
         entry: python3 scripts/test_verify_evidence_artifact.py

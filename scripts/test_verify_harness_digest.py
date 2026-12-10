@@ -301,5 +301,89 @@ agents:
         self.assertIn("ERROR:", output)
 
 
+class RealCoordinatorHarnessDigestTests(unittest.TestCase):
+    """Live checks against the checked-in protobot-coordinator harness files.
+
+    Unlike ``ComputeHarnessDigestTests`` and ``MainTests``, which exercise
+    synthetic fixtures in a temporary directory, these tests read the real
+    ``.fullsend/config.yaml`` pin and the four checked-in coordinator
+    harness files, closing the blind spot noted in issue #962: a stale pin
+    previously passed every pre-commit hook and CI gate check, only
+    failing closed at coordinator runtime.
+    """
+
+    REPO_ROOT = Path(__file__).resolve().parent.parent
+    CONFIG_PATH = REPO_ROOT / ".fullsend" / "config.yaml"
+    HARNESS_FILES = (
+        ".fullsend/harness/protobot-coordinator.yaml",
+        ".fullsend/agents/protobot-coordinator.md",
+        ".fullsend/scripts/pre-protobot-coordinator.sh",
+        ".fullsend/scripts/post-protobot-coordinator.sh",
+    )
+
+    def _recorded_pin(self) -> str:
+        """Return the recorded ``harness_digest`` pin, failing if absent."""
+        config_text = self.CONFIG_PATH.read_text(encoding="utf-8")
+        pin = checker.read_agent_field(
+            config_text, "protobot-coordinator", "harness_digest"
+        )
+        self.assertIsNotNone(
+            pin,
+            f"protobot-coordinator must define harness_digest in {self.CONFIG_PATH}",
+        )
+        assert pin is not None  # narrowed by assertIsNotNone above
+        return pin
+
+    def test_real_coordinator_harness_digest_matches_pin(self) -> None:
+        """Assert checked-in coordinator harness files match .fullsend/config.yaml."""
+        recorded_pin = self._recorded_pin()
+        computed_digest = checker.compute_harness_digest(
+            self.REPO_ROOT, self.HARNESS_FILES
+        )
+        self.assertEqual(
+            recorded_pin,
+            computed_digest,
+            "Committed coordinator harness files do not match pin in "
+            f"{self.CONFIG_PATH}. Update harness_digest if harness files "
+            "were intentionally modified.",
+        )
+
+    def test_tampering_a_harness_file_produces_a_mismatch(self) -> None:
+        """Modifying a checked-in harness file's content changes its digest.
+
+        Copies the real harness files into an isolated directory so the
+        checked-in files on disk are never modified, then tampers with
+        each copy in turn to confirm the digest is sensitive to content,
+        not only to the recorded pin value.
+        """
+        recorded_pin = self._recorded_pin()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            for relative_path in self.HARNESS_FILES:
+                source = self.REPO_ROOT / relative_path
+                destination = tmp_root / relative_path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(source.read_bytes())
+
+            baseline_digest = checker.compute_harness_digest(
+                tmp_root, self.HARNESS_FILES
+            )
+            self.assertEqual(recorded_pin, baseline_digest)
+
+            for relative_path in self.HARNESS_FILES:
+                tampered_path = tmp_root / relative_path
+                original_bytes = tampered_path.read_bytes()
+                tampered_path.write_bytes(original_bytes + b"\n# tampered\n")
+                tampered_digest = checker.compute_harness_digest(
+                    tmp_root, self.HARNESS_FILES
+                )
+                self.assertNotEqual(
+                    recorded_pin,
+                    tampered_digest,
+                    f"Tampering with {relative_path} did not change the digest",
+                )
+                tampered_path.write_bytes(original_bytes)
+
+
 if __name__ == "__main__":
     unittest.main()
