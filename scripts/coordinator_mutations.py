@@ -104,7 +104,9 @@ def load_snapshot(snapshot_dir: Path) -> dict[str, Any]:
         try:
             return json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            return default
+            if name in ("open-pull-requests.json", "live-runs.json"):
+                return default
+            raise
 
     digest_path = snapshot_dir / "state-digest.txt"
     digest = (

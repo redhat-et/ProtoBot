@@ -1573,6 +1573,38 @@ class CheckSettledStatusSnapshotPresenceTests(unittest.TestCase):
             self.assertEqual(snapshot_loaded["open_pull_requests"], [])
             self.assertEqual(snapshot_loaded["live_runs"], [])
 
+    def test_load_snapshot_fails_closed_on_corrupted_pull_requests_and_runs(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            (tmp / "open-pull-requests.json").write_text("{corrupted", encoding="utf-8")
+            (tmp / "live-runs.json").write_text("{corrupted", encoding="utf-8")
+            snapshot = mutations.load_snapshot(tmp)
+            self.assertIsNone(snapshot["open_pull_requests"])
+            self.assertIsNone(snapshot["live_runs"])
+
+    def test_load_snapshot_raises_on_corrupted_snapshot_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            (tmp / "snapshot.json").write_text("{corrupted", encoding="utf-8")
+            with self.assertRaises(json.JSONDecodeError):
+                mutations.load_snapshot(tmp)
+
+    def test_load_snapshot_raises_on_corrupted_open_issues(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            (tmp / "open-issues.json").write_text("{corrupted", encoding="utf-8")
+            with self.assertRaises(json.JSONDecodeError):
+                mutations.load_snapshot(tmp)
+
+    def test_load_snapshot_raises_on_corrupted_evidence_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            (tmp / "evidence-report.json").write_text("{corrupted", encoding="utf-8")
+            with self.assertRaises(json.JSONDecodeError):
+                mutations.load_snapshot(tmp)
+
 
 if __name__ == "__main__":
     unittest.main()
