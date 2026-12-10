@@ -92,6 +92,11 @@ except ImportError:  # imported as ``scripts.<module>``
 # settled-state signal available without a live API call.
 _LINKED_BRANCH_PATTERN = re.compile(r"^(?:agent|issue)/(\d+)-")
 
+COORDINATION_LABELS = frozenset(
+    {"queued", "ready-to-code", "needs-replan", "superseded"}
+)
+ASSIGNMENT_ACTIVE_LABEL = "assignment-active"
+
 STATUS_DIGEST_MARKER_PREFIX = "<!-- protobot-coordinator:state-digest:"
 
 
@@ -273,10 +278,13 @@ def _existing_requirement_holders(
     already uses for its own overlap and cycle detection, so proposal-time
     scope overlap is checked against the same source of truth admission-time
     dispatch does. Issues in *exclude_numbers* (ones this proposal itself
-    rewrites or retires) and the coordinator status issue are skipped. An
-    issue whose body does not parse to a usable `Requirements:` line (scope
-    status other than `ok`) produces a hard precondition error so an issue
-    with unparseable scope is never treated as holding no requirements.
+    rewrites or retires) and the coordinator status issue are skipped. Only
+    managed issues (carrying a coordination label `queued`, `ready-to-code`,
+    `needs-replan`, `superseded`, or `assignment-active`) are checked;
+    unmanaged open issues are skipped. An issue whose body does not parse
+    to a usable `Requirements:` line (scope status other than `ok`) produces
+    a hard precondition error so an issue with unparseable scope is never
+    treated as holding no requirements.
     """
     holders: dict[str, int] = {}
     errors: list[str] = []
@@ -288,6 +296,9 @@ def _existing_requirement_holders(
             or number in exclude_numbers
             or issue.get("pull_request")
         ):
+            continue
+        labels = set(issue.get("labels") or [])
+        if not (labels & COORDINATION_LABELS or ASSIGNMENT_ACTIVE_LABEL in labels):
             continue
         scope = parse_scope(issue.get("body"))
         if scope["status"] != SCOPE_STATUS_OK:

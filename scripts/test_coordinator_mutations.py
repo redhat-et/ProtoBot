@@ -1055,6 +1055,81 @@ class CheckPreconditionsTests(unittest.TestCase):
                     any("#10: scope could not be verified" in e for e in errors)
                 )
 
+    def test_unmanaged_open_issue_without_requirements_is_skipped(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "new",
+                    "requirements": ["REQ-API-00001"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 10,
+                    "title": "Bug report",
+                    "state": "open",
+                    "labels": ["bug", "triage"],
+                    "pull_request": False,
+                    "body": "This is an unmanaged open issue with no Requirements line.\n",
+                }
+            ]
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertEqual(errors, [])
+
+    def test_existing_requirement_holders_skips_unmanaged_issues(self) -> None:
+        holders, errors = mutations._existing_requirement_holders(
+            open_issues=[
+                {
+                    "number": 10,
+                    "title": "Bug report",
+                    "state": "open",
+                    "labels": ["bug"],
+                    "pull_request": False,
+                    "body": None,
+                },
+                {
+                    "number": 11,
+                    "title": "Discussion",
+                    "state": "open",
+                    "labels": [],
+                    "pull_request": False,
+                    "body": "No scope here",
+                },
+                {
+                    "number": 12,
+                    "title": "Managed issue",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00001\n",
+                },
+                {
+                    "number": 13,
+                    "title": "Active assignment issue",
+                    "state": "open",
+                    "labels": ["assignment-active"],
+                    "pull_request": False,
+                    "body": "Requirements: REQ-API-00002\n",
+                },
+            ],
+            status_issue_number=STATUS_ISSUE,
+            exclude_numbers=set(),
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            holders,
+            {"REQ-API-00001": 12, "REQ-API-00002": 13},
+        )
+
     def test_split_resulting_issue_rejects_requirement_held_by_other_existing_issue(
         self,
     ) -> None:
