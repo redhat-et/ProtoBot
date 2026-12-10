@@ -69,7 +69,7 @@ Checks named in issue #972's initial audit list:
 | `check_adr_amendments.py` | Candidate vs merge-base, or `PUSH_BEFORE_SHA` (exact previous tip) on push-to-`main`; any `replace`/`delete` on accepted or superseded text is an illegal rewrite, except a token-identical rewrap (`_is_token_identical_rewrap`) that also preserves Markdown block structure | (b) |
 | `check_baseline_ratchet.py` | Working-tree `.skillsaw-baseline.json` vs base; ceiling entries may only decrease or stay level | (b) |
 | `check_spec_validator.py` | Candidate vs merge-base, or `PUSH_BEFORE_SHA` on push-to-`main`; approved requirement text is immutable (`requirement.text_immutable`); deletion and unretired supersession are rejected | (b) |
-| `scripts/git_base.py`, `scripts/select_comparison_base.py` | Shared base-selection primitives; fail closed when no base resolves | Infrastructure |
+| `git_base.py`, `select_comparison_base.py` | Shared base-selection primitives; fail closed when no base resolves | Infrastructure |
 | `check_agents_governance.py`, `check_markdown_line_length.py`, `check_markdown_atx_headings.py`, `check_markdown_emphasis_style.py`, `check_harness_integrity.py`, `check_gate_invariant.py`, `check_skill_frontmatter.py`, `check_skill_variable_isolation.py` | Working tree or declared phrase/table only; a base, where used at all, only enumerates changed files | (a) |
 
 No check named in the issue's audit list is (c): the deadlock that

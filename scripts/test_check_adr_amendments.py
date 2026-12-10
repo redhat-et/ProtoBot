@@ -3242,12 +3242,7 @@ class PushToMainRewrapRepairTests(unittest.TestCase):
         path = self.root / self.adr_rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            "# ADR-0001: Example\n\n"
-            "> Status: **Accepted** \u2014 September 2026\n\n"
-            "## Decision\n\n"
-            f"{decision_line}\n\n"
-            "## Consequences\n\n"
-            "Keep diffs small.\n",
+            _ACCEPTED_ADR.replace("Use one file per record.", decision_line),
             encoding="utf-8",
         )
         _git(self.root, "add", self.adr_rel.as_posix())
