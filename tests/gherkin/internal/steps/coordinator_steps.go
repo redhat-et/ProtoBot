@@ -76,6 +76,8 @@ type coordinatorWorld struct {
 
 	adversarialText string
 	targetRepo      string
+	binDir          string
+	recordedCalls   []string
 	stdout          string
 	stderr          string
 	exitCode        int
@@ -145,7 +147,7 @@ func registerCoordinatorSteps(ctx *godog.ScenarioContext) {
 
 	ctx.Given(`^the coordinator harness and agent definition in this checkout$`, theCoordinatorHarnessAndAgentDefinition)
 	ctx.When(`^harness integrity validates the coordinator's credential boundary$`, harnessIntegrityValidatesTheCredentialBoundary)
-	ctx.Then(`^the check confirms the read-only runtime declares no mutation tool$`, theCheckConfirmsNoMutationTool)
+	ctx.Then(`^the check confirms the read-only runtime excludes bash and edit$`, theCheckConfirmsBashAndEditExcluded)
 }
 
 func splitList(raw string) []string {
@@ -633,6 +635,37 @@ func theCallIsRefused() error {
 
 // --- REQ-COORD-00028: fail closed with no write-level authorization --------
 
+// writeRecordingGhStub creates an executable gh stub script in binDir that
+// records any invocations into gh_calls.log.
+func writeRecordingGhStub(binDir string) error {
+	logPath := filepath.Join(binDir, "gh_calls.log")
+	stubScript := fmt.Sprintf("#!/usr/bin/env bash\nif [ $# -eq 0 ]; then\n  printf '<no args>\\n' >> %q\nelse\n  printf '%%s\\n' \"$*\" >> %q\nfi\nexit 0\n", logPath, logPath)
+	if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte(stubScript), 0o755); err != nil { //nolint:gosec
+		return fmt.Errorf("steps: writing stub gh: %w", err)
+	}
+	return nil
+}
+
+// readRecordedCalls reads non-empty lines from gh_calls.log in binDir if present.
+func readRecordedCalls(binDir string) []string {
+	if binDir == "" {
+		return nil
+	}
+	logFile := filepath.Join(binDir, "gh_calls.log")
+	data, err := os.ReadFile(logFile)
+	if err != nil || len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	var calls []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			calls = append(calls, line)
+		}
+	}
+	return calls
+}
+
 func aPostScriptRunWithNoWriteToken() error {
 	dir, err := os.MkdirTemp("", "protobot-gherkin-coordinator-repo-")
 	if err != nil {
@@ -642,15 +675,26 @@ func aPostScriptRunWithNoWriteToken() error {
 		_ = os.RemoveAll(dir)
 		return fmt.Errorf("steps: initializing target repo: %w", err)
 	}
-	coordWorld = coordinatorWorld{targetRepo: dir}
+	binDir, err := os.MkdirTemp("", "protobot-gherkin-coordinator-bin-")
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return fmt.Errorf("steps: creating stub bin dir: %w", err)
+	}
+	if err := writeRecordingGhStub(binDir); err != nil {
+		_ = os.RemoveAll(binDir)
+		_ = os.RemoveAll(dir)
+		return err
+	}
+	coordWorld = coordinatorWorld{targetRepo: dir, binDir: binDir}
 	return nil
 }
 
 // noWriteTokenEnv returns the current process environment with every
-// GitHub write-token and output-location variable removed, so the
-// post-script cannot pick up ambient credentials or a stray proposal
-// location from this test process's own environment.
-func noWriteTokenEnv(targetRepo string) []string {
+// GitHub write-token and output-location variable removed, prepending
+// binDir (if set) to PATH so the recording stub gh interceptor is used,
+// so the post-script cannot pick up ambient credentials or a stray
+// proposal location from this test process's own environment.
+func noWriteTokenEnv(targetRepo, binDir string) []string {
 	drop := map[string]bool{
 		"GH_TOKEN":                         true,
 		"GITHUB_TOKEN":                     true,
@@ -658,15 +702,20 @@ func noWriteTokenEnv(targetRepo string) []string {
 		"FULLSEND_VALIDATED_ITERATION_DIR": true,
 		"REPO_DIR":                         true,
 		"GITHUB_REPOSITORY":                true,
+		"PATH":                             true,
 	}
-	env := make([]string, 0, len(os.Environ())+2)
+	env := make([]string, 0, len(os.Environ())+3)
 	for _, kv := range os.Environ() {
 		name := strings.SplitN(kv, "=", 2)[0]
 		if !drop[name] {
 			env = append(env, kv)
 		}
 	}
-	env = append(env, "REPO_DIR="+targetRepo, "GITHUB_REPOSITORY=octo/example")
+	pathVal := os.Getenv("PATH")
+	if binDir != "" {
+		pathVal = binDir + string(os.PathListSeparator) + pathVal
+	}
+	env = append(env, "REPO_DIR="+targetRepo, "GITHUB_REPOSITORY=octo/example", "PATH="+pathVal)
 	return env
 }
 
@@ -675,13 +724,22 @@ func thePostScriptRuns() error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if coordWorld.binDir != "" {
+			_ = os.RemoveAll(coordWorld.binDir)
+		}
+		if coordWorld.targetRepo != "" {
+			_ = os.RemoveAll(coordWorld.targetRepo)
+		}
+	}()
 	cmd := exec.Command("bash", filepath.Join(root, postScriptRelPath))
 	cmd.Dir = root
-	cmd.Env = noWriteTokenEnv(coordWorld.targetRepo)
+	cmd.Env = noWriteTokenEnv(coordWorld.targetRepo, coordWorld.binDir)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	runErr := cmd.Run()
+	coordWorld.recordedCalls = readRecordedCalls(coordWorld.binDir)
 	_ = os.RemoveAll(coordWorld.targetRepo)
 	coordWorld.stdout, coordWorld.stderr = outBuf.String(), errBuf.String()
 	if runErr == nil {
@@ -701,6 +759,10 @@ func itFailsClosedBeforeApplyingAnyMutation() error {
 	}
 	if !strings.Contains(coordWorld.stderr, "No write-privileged GitHub token available") {
 		return fmt.Errorf("expected a fail-closed diagnostic naming the missing token, got: %s", coordWorld.stderr)
+	}
+	if len(coordWorld.recordedCalls) > 0 {
+		return fmt.Errorf("expected no GitHub API mutations or calls before failing closed, but stub gh recorded %d call(s): %s",
+			len(coordWorld.recordedCalls), strings.Join(coordWorld.recordedCalls, "; "))
 	}
 	return nil
 }
@@ -741,7 +803,7 @@ func harnessIntegrityValidatesTheCredentialBoundary() error {
 	return nil
 }
 
-func theCheckConfirmsNoMutationTool() error {
+func theCheckConfirmsBashAndEditExcluded() error {
 	if coordWorld.exitCode != 0 {
 		return fmt.Errorf("harness integrity rejected the coordinator's credential boundary:\n%s%s", coordWorld.stdout, coordWorld.stderr)
 	}
