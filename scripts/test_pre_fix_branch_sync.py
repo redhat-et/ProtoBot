@@ -850,6 +850,20 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
         self.assertNotIn("dummy-token", second.stdout + second.stderr)
 
+    def test_invalid_handoff_cap_fails_closed(self) -> None:
+        """An invalid FIX_HANDOFF_CAP fails the handoff and records nothing."""
+        self._make_conflict("feature.txt")
+        for value in ("abc", "0", "07", "1001"):
+            with self.subTest(value=value):
+                self.marker.unlink(missing_ok=True)
+                result = self._run(FIX_HANDOFF_CAP=value)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn(
+                    "FIX_HANDOFF_CAP must be a plain positive integer at most 1000",
+                    result.stderr,
+                )
+                self.assertFalse(self.marker.exists(), "upstream script must not run")
+
     def test_upstream_failure_on_a_handoff_records_nothing(self) -> None:
         """An upstream failure on a handoff stops the run without recording it."""
         self._make_conflict("feature.txt")

@@ -432,55 +432,95 @@ def _has_dispatch_marker(
     return any(login == ROUTER_AUTHOR and marker in body for login, body, _ in comments)
 
 
-def _has_active_fix_run(repo: str, head_ref: str) -> bool | None:
-    """Return ``True`` when an active fix run exists on the branch.
+def _parse_run_list(
+    workflow: str, proc: subprocess.CompletedProcess[str], context: str
+) -> list[object] | None:
+    """Return the run list from a failed or malformed probe, or ``None``."""
+    if proc.returncode != 0:
+        print(
+            f"conflict-router: warning: cannot list {workflow} runs"
+            f"{context}; not dispatching",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        runs = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        print(
+            f"conflict-router: warning: {workflow} run list{context}"
+            " is not JSON; not dispatching",
+            file=sys.stderr,
+        )
+        return None
+    if not isinstance(runs, list):
+        print(
+            f"conflict-router: warning: {workflow} run list{context}"
+            " is not an array; not dispatching",
+            file=sys.stderr,
+        )
+        return None
+    return runs
 
-    Return ``None`` when the lookup fails; the caller fails closed and does
-    not dispatch.
+
+def _has_active_fix_run(repo: str, head_ref: str, pr_number: int) -> bool | None:
+    """Return ``True`` when an active fix run exists for the pull request.
+
+    A ``workflow_dispatch`` run carries ``head_branch: main``, so the
+    ``conflict-dispatch.yaml`` probe matches on the run name instead of
+    the branch (``conflict-dispatch #<number>``, set by the caller
+    workflow's ``run-name``). ``pull_request``-triggered ``fullsend.yaml``
+    runs carry the head branch, so the ``--branch`` probe stays valid for
+    them. Return ``None`` when the lookup fails; the caller fails closed
+    and does not dispatch.
     """
-    for workflow in ("conflict-dispatch.yaml", "fullsend.yaml"):
-        for status in ("queued", "in_progress"):
-            proc = _gh_run(
-                [
-                    "run",
-                    "list",
-                    "--repo",
-                    repo,
-                    "--workflow",
-                    workflow,
-                    "--branch",
-                    head_ref,
-                    "--status",
-                    status,
-                    "--json",
-                    "status",
-                ]
-            )
-            if proc.returncode != 0:
-                print(
-                    f"conflict-router: warning: cannot list {workflow} runs"
-                    f" on {head_ref}; not dispatching",
-                    file=sys.stderr,
-                )
-                return None
-            try:
-                runs = json.loads(proc.stdout)
-            except json.JSONDecodeError:
-                print(
-                    f"conflict-router: warning: {workflow} run list on"
-                    f" {head_ref} is not JSON; not dispatching",
-                    file=sys.stderr,
-                )
-                return None
-            if not isinstance(runs, list):
-                print(
-                    f"conflict-router: warning: {workflow} run list on"
-                    f" {head_ref} is not an array; not dispatching",
-                    file=sys.stderr,
-                )
-                return None
-            if runs:
-                return True
+    proc = _gh_run(
+        [
+            "run",
+            "list",
+            "--repo",
+            repo,
+            "--workflow",
+            "conflict-dispatch.yaml",
+            "--limit",
+            "20",
+            "--json",
+            "displayTitle,status",
+        ]
+    )
+    runs = _parse_run_list("conflict-dispatch.yaml", proc, "")
+    if runs is None:
+        return None
+    want = f"conflict-dispatch #{pr_number}"
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        if run.get("displayTitle") == want and run.get("status") in (
+            "queued",
+            "in_progress",
+        ):
+            return True
+    for status in ("queued", "in_progress"):
+        proc = _gh_run(
+            [
+                "run",
+                "list",
+                "--repo",
+                repo,
+                "--workflow",
+                "fullsend.yaml",
+                "--branch",
+                head_ref,
+                "--status",
+                status,
+                "--json",
+                "status",
+            ]
+        )
+        runs = _parse_run_list("fullsend.yaml", proc, f" on {head_ref}")
+        if runs is None:
+            return None
+        if runs:
+            return True
     return False
 
 
@@ -518,7 +558,7 @@ def _request_fix_run(
         return False
     if _count_handoff_comments(comments) >= _handoff_cap():
         return False
-    if _has_active_fix_run(repo, head_ref) is not False:
+    if _has_active_fix_run(repo, head_ref, pr_number) is not False:
         return False
     payload = json.dumps(
         {"ref": "refs/heads/main", "inputs": {"pr_number": str(pr_number)}}

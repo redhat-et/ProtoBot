@@ -111,7 +111,8 @@ The handoff cap is three attempts per pull request. One
 records the `needs-human` label and the handoff comment only after the
 upstream script succeeds. At the cap, the wrapper logs an error, pushes
 nothing, and fails the run. A human then rebases with `rebase-pr`.
-`FIX_HANDOFF_CAP` overrides the cap. An invalid value falls back to three.
+`FIX_HANDOFF_CAP` overrides the cap. An invalid value fails closed; see
+"Conflict dispatch" below.
 
 The wrapper uses `PUSH_TOKEN` for the label and comment calls. The pinned
 upstream `scripts/post-fix.sh` at
@@ -261,24 +262,30 @@ see the failure behavior below. Two guards also stop a dispatch: the handoff
 cap and an active-run check.
 The handoff cap counts comments that start with `<!-- protobot:fix-handoff -->`
 authored by a Bot account on the pull request. The cap is three by default,
-and `FIX_HANDOFF_CAP` overrides it. In the router, the value must be a
-plain positive integer at most 1000, and an invalid value fails a run that
-attempts a dispatch. `FIX_HANDOFF_CAP` does not reach the branch-sync gate on
+and `FIX_HANDOFF_CAP` overrides it. The value must be a plain positive
+integer at most 1000; an invalid `FIX_HANDOFF_CAP` fails closed in all
+three places: the router fails the run before dispatching, the prepare job
+skips the dispatch with a notice, and the branch-sync pre-script fails the
+handoff. `FIX_HANDOFF_CAP` does not reach the branch-sync gate on
 this path, so the gate keeps its fixed default cap of three handoffs. The
 branch-sync gate's own count applies no author filter. The active-run
-check lists queued and
-in-progress `conflict-dispatch.yaml` and `fullsend.yaml` runs on the head
-branch. The probe sees `pull_request`-triggered `fullsend.yaml` runs;
-comment-triggered `/fs-fix` runs also carry `head_branch: main` and are not
-visible to it. A router-dispatched `conflict-dispatch.yaml` run carries
-`head_branch: main`, so the probe does not see it either. Same-pull-request
+check probes `conflict-dispatch.yaml` runs by run name
+(`conflict-dispatch #<number>`) with no branch filter, because a
+`workflow_dispatch` run carries `head_branch: main`; it also lists queued
+and in-progress `fullsend.yaml` runs on the head branch. The branch probe
+sees only `pull_request`-triggered `fullsend.yaml` runs; comment-triggered
+`/fs-fix` runs also carry `head_branch: main` and are not
+visible to it. The run-name probe is how a router-dispatched fix run for
+the same pull request is detected; it serializes the pair together with
+the caller's queueing group and the router's marker. Same-pull-request
 serialization has two layers. The `conflict-dispatch.yaml` caller's own
 concurrency group for one pull request queues a new run behind the running
 one (`cancel-in-progress: false`). The reusable workflow's per-(agent,
 status_number) harness-run group is last-wins and is not configurable here.
 The router's marker comment is what stops a repeat dispatch for the same
 pair; same-pair serialization
-relies on the queueing group plus the marker. The router requests a dispatch
+relies on the run-name probe, the queueing group, and the marker. The router
+requests a dispatch
 only when both guards pass, and only for a pull request whose `mergeable` is
 `CONFLICTING`; a merge-commit-only actionable pull request gets labels and
 the router comment but no dispatch.

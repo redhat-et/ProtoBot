@@ -45,8 +45,12 @@
 # per-(agent, status_number) harness-run group is last-wins and is not
 # configurable here. A repeat dispatch for the same (head SHA, base SHA)
 # pair is prevented by the router's marker comment before this workflow
-# is reached.
+# is reached. The active-run probes match `conflict-dispatch` runs by
+# run name (the `run-name:` below): a `workflow_dispatch` run carries
+# `head_branch: main`, so `--branch` cannot match it. Only
+# `pull_request`-triggered `fullsend.yaml` runs are matched by branch.
 name: conflict-dispatch
+run-name: "conflict-dispatch #${{ inputs.pr_number }}"
 
 on:  # yamllint disable-line rule:truthy
   workflow_dispatch:
@@ -142,17 +146,27 @@ jobs:
           if [ "${handoff_count}" -ge "${cap}" ]; then
             skip "handoff cap of ${cap} is reached for #${PR_NUMBER}"
           fi
-          for workflow in conflict-dispatch.yaml fullsend.yaml; do
-            for status in queued in_progress; do
-              runs="$(gh run list --repo "${REPO}" --workflow "${workflow}" --branch "${head_ref}" \
-                --status "${status}" --json status)" \
-                || skip "cannot list ${workflow} runs on ${head_ref}"
-              runs_len="$(jq 'length' <<<"${runs}")" \
-                || skip "cannot parse ${workflow} run list on ${head_ref}"
-              if [ "${runs_len}" != "0" ]; then
-                skip "an active ${workflow} run exists on ${head_ref}"
-              fi
-            done
+          # A workflow_dispatch run carries head_branch: main, so the
+          # conflict-dispatch probe matches on the run name instead of
+          # the branch; the fullsend.yaml probe keeps the branch filter.
+          runs="$(gh run list --repo "${REPO}" --workflow conflict-dispatch.yaml --limit 20 \
+            --json displayTitle,status)" \
+            || skip "cannot list conflict-dispatch.yaml runs"
+          active="$(jq --arg want "conflict-dispatch #${PR_NUMBER}" \
+            '[.[] | select(.displayTitle == $want and (.status == "queued" or .status == "in_progress"))] | length' \
+            <<<"${runs}")" || skip "cannot parse conflict-dispatch.yaml run list"
+          if [ "${active}" != "0" ]; then
+            skip "an active conflict-dispatch.yaml run exists for #${PR_NUMBER}"
+          fi
+          for status in queued in_progress; do
+            runs="$(gh run list --repo "${REPO}" --workflow fullsend.yaml --branch "${head_ref}" \
+              --status "${status}" --json status)" \
+              || skip "cannot list fullsend.yaml runs on ${head_ref}"
+            runs_len="$(jq 'length' <<<"${runs}")" \
+              || skip "cannot parse fullsend.yaml run list on ${head_ref}"
+            if [ "${runs_len}" != "0" ]; then
+              skip "an active fullsend.yaml run exists on ${head_ref}"
+            fi
           done
           head_sha="$(jq -r '.headRefOid' <<<"${pr_json}")"
           base_ref="$(jq -r '.baseRefName' <<<"${pr_json}")"

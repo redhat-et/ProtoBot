@@ -199,6 +199,30 @@ class DispatchWorkflowTest(unittest.TestCase):
         self.assertIn("^[1-9][0-9]*$", text)
         self.assertIn("-le 1000", text)
 
+    def test_run_name_is_set_from_pr_number(self) -> None:
+        text = DISPATCH.read_text(encoding="utf-8")
+        # Quoted: an unquoted `#` would start a YAML comment and the run
+        # name would collapse to "conflict-dispatch".
+        self.assertIn('run-name: "conflict-dispatch #${{ inputs.pr_number }}"', text)
+        self.assertEqual(
+            self.dispatch["run-name"],
+            "conflict-dispatch #${{ inputs.pr_number }}",
+        )
+
+    def test_conflict_dispatch_probe_does_not_filter_by_branch(self) -> None:
+        text = DISPATCH.read_text(encoding="utf-8")
+        probe = next(
+            ln for ln in text.splitlines() if "--workflow conflict-dispatch.yaml" in ln
+        )
+        self.assertNotIn("--branch", probe)
+        self.assertIn("--limit 20", probe)
+        self.assertIn("--json displayTitle,status", text)
+
+    def test_fullsend_probe_keeps_branch_filter(self) -> None:
+        text = DISPATCH.read_text(encoding="utf-8")
+        probe = next(ln for ln in text.splitlines() if "--workflow fullsend.yaml" in ln)
+        self.assertIn("--branch", probe)
+
 
 CONFLICT_FIX_HARNESS = REPO_ROOT / ".fullsend" / "harness" / "conflict-fix.yaml"
 FIX_HARNESS = REPO_ROOT / ".fullsend" / "harness" / "fix.yaml"
@@ -326,11 +350,16 @@ case "$cmd" in
         --workflow) workflow="$2"; shift 2 ;;
         --branch) shift 2 ;;
         --status) status="$2"; shift 2 ;;
+        --limit) shift 2 ;;
         --json) shift 2 ;;
         *) shift ;;
       esac
     done
-    fixture="${FAKE_GH_DIR}/runs_${workflow}_${status}.json"
+    if [ -z "$status" ]; then
+      fixture="${FAKE_GH_DIR}/runs_${workflow}.json"
+    else
+      fixture="${FAKE_GH_DIR}/runs_${workflow}_${status}.json"
+    fi
     if [ -f "$fixture" ]; then
       cat "$fixture"
     else
@@ -464,6 +493,21 @@ class PrepareStepTest(unittest.TestCase):
         }
         self.assertEqual(matrix["include"], [expected_entry])
 
+    def test_dispatch_probe_logs_run_name_query_without_branch(self) -> None:
+        self._happy()
+
+        result = self._run_step(self.matrix_script)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = (Path(self._tmp.name) / "gh.log").read_text(encoding="utf-8")
+        dispatch_lines = [
+            ln for ln in log.splitlines() if "conflict-dispatch.yaml" in ln
+        ]
+        self.assertEqual(len(dispatch_lines), 1)
+        self.assertIn("--limit 20", dispatch_lines[0])
+        self.assertIn("displayTitle,status", dispatch_lines[0])
+        self.assertNotIn("--branch", dispatch_lines[0])
+
     def _assert_skipped(self, result: subprocess.CompletedProcess[str]) -> None:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("::notice::", result.stdout)
@@ -518,10 +562,44 @@ class PrepareStepTest(unittest.TestCase):
     def test_active_dispatch_run_is_skipped(self) -> None:
         self._happy()
         self._write_json(
-            "runs_conflict-dispatch.yaml_in_progress.json",
-            [{"status": "in_progress"}],
+            "runs_conflict-dispatch.yaml.json",
+            [{"displayTitle": "conflict-dispatch #42", "status": "in_progress"}],
         )
         self._assert_skipped(self._run_step(self.matrix_script))
+
+    def test_queued_dispatch_run_is_skipped(self) -> None:
+        self._happy()
+        self._write_json(
+            "runs_conflict-dispatch.yaml.json",
+            [{"displayTitle": "conflict-dispatch #42", "status": "queued"}],
+        )
+        self._assert_skipped(self._run_step(self.matrix_script))
+
+    def test_dispatch_run_for_a_different_pr_does_not_skip(self) -> None:
+        self._happy()
+        self._write_json(
+            "runs_conflict-dispatch.yaml.json",
+            [{"displayTitle": "conflict-dispatch #99", "status": "in_progress"}],
+        )
+
+        result = self._run_step(self.matrix_script)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("matrix=", self._matrix_output())
+        self.assertNotIn("::notice::", result.stdout)
+
+    def test_finished_dispatch_run_does_not_skip(self) -> None:
+        self._happy()
+        self._write_json(
+            "runs_conflict-dispatch.yaml.json",
+            [{"displayTitle": "conflict-dispatch #42", "status": "completed"}],
+        )
+
+        result = self._run_step(self.matrix_script)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("matrix=", self._matrix_output())
+        self.assertNotIn("::notice::", result.stdout)
 
     def test_active_fullsend_run_is_skipped(self) -> None:
         self._happy()

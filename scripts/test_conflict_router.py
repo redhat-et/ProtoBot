@@ -205,11 +205,16 @@ with open(path, "w", encoding="utf-8") as fh:
         --workflow) workflow="$2"; shift 2 ;;
         --branch) shift 2 ;;
         --status) status="$2"; shift 2 ;;
+        --limit) shift 2 ;;
         --json) shift 2 ;;
         *) shift ;;
       esac
     done
-    fixture="${FAKE_GH_DIR}/runs_${workflow}_${status}.json"
+    if [ -z "${status}" ]; then
+      fixture="${FAKE_GH_DIR}/runs_${workflow}.json"
+    else
+      fixture="${FAKE_GH_DIR}/runs_${workflow}_${status}.json"
+    fi
     if [ -f "${fixture}" ]; then
       cat "${fixture}"
     else
@@ -348,6 +353,9 @@ class ConflictRouterTests(unittest.TestCase):
 
     def _write_runs(self, workflow: str, status: str, runs: list[dict]) -> None:
         self._write_json(f"runs_{workflow}_{status}.json", runs)
+
+    def _write_run_list(self, workflow: str, runs: list[dict]) -> None:
+        self._write_json(f"runs_{workflow}.json", runs)
 
     def _dispatches(self) -> list[dict]:
         return [entry["payload"] for entry in self._dispatch_entries()]
@@ -1080,17 +1088,93 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertEqual(self._dispatches(), [])
 
     def test_dispatch_skipped_when_fix_run_is_active(self) -> None:
-        """An active conflict-dispatch run on the branch suppresses the dispatch."""
+        """An active dispatch run on the pull request suppresses the dispatch."""
         self._conflicting_pr()
         self._write_comments(7, [])
-        self._write_runs(
-            "conflict-dispatch.yaml", "in_progress", [{"status": "in_progress"}]
+        self._write_run_list(
+            "conflict-dispatch.yaml",
+            [{"displayTitle": "conflict-dispatch #7", "status": "in_progress"}],
         )
 
         result = self._run(**self.DISPATCH_ENV)
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self._dispatches(), [])
+        self.assertIn("dispatched=0", result.stdout)
+
+    def test_dispatch_skipped_when_dispatch_run_is_queued(self) -> None:
+        """A queued dispatch run for the pull request suppresses the dispatch."""
+        self._conflicting_pr()
+        self._write_comments(7, [])
+        self._write_run_list(
+            "conflict-dispatch.yaml",
+            [{"displayTitle": "conflict-dispatch #7", "status": "queued"}],
+        )
+
+        result = self._run(**self.DISPATCH_ENV)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._dispatches(), [])
+
+    def test_dispatch_run_for_a_different_pr_does_not_suppress(self) -> None:
+        """A dispatch run for another pull request does not suppress the dispatch."""
+        self._conflicting_pr()
+        self._write_comments(7, [])
+        self._write_run_list(
+            "conflict-dispatch.yaml",
+            [{"displayTitle": "conflict-dispatch #8", "status": "queued"}],
+        )
+
+        result = self._run(**self.DISPATCH_ENV)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self._dispatches()), 1)
+
+    def test_finished_dispatch_run_does_not_suppress(self) -> None:
+        """A completed dispatch run for the pull request does not suppress the dispatch."""
+        self._conflicting_pr()
+        self._write_comments(7, [])
+        self._write_run_list(
+            "conflict-dispatch.yaml",
+            [{"displayTitle": "conflict-dispatch #7", "status": "completed"}],
+        )
+
+        result = self._run(**self.DISPATCH_ENV)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self._dispatches()), 1)
+
+    def test_dispatch_run_probes_run_name_not_branch(self) -> None:
+        """The dispatch probe matches run names; the fullsend probe uses the branch."""
+        self._conflicting_pr()
+        self._write_comments(7, [])
+        # No active dispatch run; suppression comes from the fullsend probe.
+        self._write_run_list(
+            "conflict-dispatch.yaml",
+            [{"displayTitle": "conflict-dispatch #7", "status": "completed"}],
+        )
+        # No queued runs (fixture absent); the in_progress probe finds one.
+        self._write_runs("fullsend.yaml", "in_progress", [{"status": "in_progress"}])
+
+        result = self._run(**self.DISPATCH_ENV)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._dispatches(), [])
+        log = self._log()
+        dispatch_lines = [
+            line for line in log.splitlines() if "conflict-dispatch.yaml" in line
+        ]
+        expected_line = (
+            "run list --repo o/r --workflow conflict-dispatch.yaml"
+            " --limit 20 --json displayTitle,status"
+        )
+        self.assertEqual(dispatch_lines, [expected_line])
+        self.assertNotIn("--branch", dispatch_lines[0])
+        fullsend_lines = [line for line in log.splitlines() if "fullsend.yaml" in line]
+        # Queued finds nothing, so the in_progress probe also runs.
+        self.assertEqual(len(fullsend_lines), 2)
+        for line in fullsend_lines:
+            self.assertIn("--branch agent/7-fix", line)
 
     def test_dispatch_skipped_when_fullsend_run_is_queued(self) -> None:
         """An active fullsend run on the branch suppresses the dispatch."""
