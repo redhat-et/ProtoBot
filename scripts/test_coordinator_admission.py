@@ -1157,10 +1157,10 @@ class CompletionClosureTests(unittest.TestCase):
             ],
             evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
         )
-        snapshot["reviewer_routing"] = [
+        snapshot["review_comments"] = [
             {
-                "managed_issue": 1,
-                "review_comment_url": "https://github.com/example/repo/pull/1#issuecomment-123",
+                "html_url": "https://github.com/example/repo/pull/1#issuecomment-123",
+                "body": "Reviewed: closes the gap for #1, adequate coverage confirmed.",
             }
         ]
         plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)

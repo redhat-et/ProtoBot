@@ -117,16 +117,16 @@ from typing import Any
 
 try:
     from coordinator_mutations import (
-        _reviewer_links_for_issue,
         check_settled_status,
         load_snapshot,
+        reviewer_links_for_issue,
     )
     from parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
 except ImportError:  # imported as ``scripts.<module>``
     from scripts.coordinator_mutations import (
-        _reviewer_links_for_issue,
         check_settled_status,
         load_snapshot,
+        reviewer_links_for_issue,
     )
     from scripts.parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
 
@@ -464,9 +464,12 @@ def build_admission_plan(
                 "until it settles"
             )
             continue
-        reviewer_links = _reviewer_links_for_issue(
+        # Completion-closure reviewer links come solely from the staged
+        # review comments: the `reviewer_routing` list lives in the
+        # proposal path, which never feeds this plan.
+        reviewer_links = reviewer_links_for_issue(
             {number},
-            snapshot.get("reviewer_routing") or [],
+            [],
             snapshot.get("review_comments") or [],
         )
         closure_candidates.append(

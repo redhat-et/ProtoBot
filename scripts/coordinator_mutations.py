@@ -414,7 +414,7 @@ def _issue_body(entry: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _reviewer_links_for_issue(
+def reviewer_links_for_issue(
     issue_numbers: set[int],
     reviewer_routing: list[dict[str, Any]],
     review_comments: list[dict[str, Any]],
@@ -538,7 +538,7 @@ def build_plan(
             number = entry["issue"]
             replacement_issues = list(entry.get("replacement_issues", []))
             target_set = {number, *replacement_issues}
-            reviewer_links = _reviewer_links_for_issue(
+            reviewer_links = reviewer_links_for_issue(
                 target_set,
                 proposal.get("reviewer_routing", []),
                 snapshot.get("review_comments", []),
