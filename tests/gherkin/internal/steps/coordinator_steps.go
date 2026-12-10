@@ -49,6 +49,9 @@ type coordinatorWorld struct {
 	settleIssue  int
 	settleFailed bool
 	settleErr    string
+
+	mutationPlanFailed bool
+	mutationPlanErr    string
 }
 
 var coordWorld coordinatorWorld
@@ -68,7 +71,6 @@ func registerCoordinatorSteps(ctx *godog.ScenarioContext) {
 	ctx.Given(`^managed issue (\d+) requires "([^"]+)" and depends on issue (\d+)$`, managedIssueRequiresAndDependsOn)
 	ctx.Given(`^managed issue (\d+) requires "([^"]+)" and is labeled "([^"]+)"$`, managedIssueRequiresAndIsLabeled)
 	ctx.Given(`^the repair issue (\d+) covers "([^"]+)"$`, theRepairIssueCovers)
-	ctx.Given(`^the coordinator status issue is (\d+)$`, theCoordinatorStatusIssueIs)
 	ctx.Given(`^the coordinator status issue (\d+) carries the "([^"]+)" label$`, theCoordinatorStatusIssueCarriesLabel)
 	ctx.Given(`^the main evidence report is complete with "([^"]+)" failing$`, evidenceCompleteOneFailing)
 	ctx.Given(`^the main evidence report is complete with "([^"]+)" and "([^"]+)" failing$`, evidenceCompleteTwoFailing)
@@ -81,16 +83,22 @@ func registerCoordinatorSteps(ctx *godog.ScenarioContext) {
 
 	ctx.When(`^the admission plan is computed$`, theAdmissionPlanIsComputed)
 	ctx.When(`^settlement is checked for issue (\d+)$`, settlementIsCheckedForIssue)
+	ctx.When(`^an update proposal is planned for issue (\d+)$`, anUpdateProposalIsPlannedForIssue)
 
 	ctx.Then(`^the plan admits issue (\d+)$`, thePlanAdmitsIssue)
 	ctx.Then(`^the plan does not admit issue (\d+)$`, thePlanDoesNotAdmitIssue)
 	ctx.Then(`^the plan marks issue (\d+) "needs-replan"$`, thePlanMarksIssueNeedsReplan)
 	ctx.Then(`^the plan does not mark issue (\d+) "needs-replan"$`, thePlanDoesNotMarkIssueNeedsReplan)
 	ctx.Then(`^the plan creates a repair issue covering "([^"]+)"$`, thePlanCreatesARepairIssueCovering)
+	ctx.Then(`^the repair issue does not cover "([^"]+)"$`, theRepairIssueDoesNotCover)
 	ctx.Then(`^the plan does not create a repair issue$`, thePlanDoesNotCreateARepairIssue)
+	ctx.Then(`^the plan updates the repair issue to cover "([^"]+)"$`, thePlanUpdatesTheRepairIssueToCover)
+	ctx.Then(`^the plan has no repair-fold closure candidates$`, thePlanHasNoRepairFoldClosureCandidates)
+	ctx.Then(`^the plan does not update the repair issue$`, thePlanDoesNotUpdateTheRepairIssue)
 	ctx.Then(`^the plan folds issue (\d+) into the repair issue$`, thePlanFoldsIssueIntoTheRepairIssue)
 	ctx.Then(`^the plan does not fold issue (\d+) into the repair issue$`, thePlanDoesNotFoldIssueIntoTheRepairIssue)
 	ctx.Then(`^the plan mentions issue (\d+) nowhere$`, thePlanMentionsIssueNowhere)
+	ctx.Then(`^mutation planning fails with a precondition error$`, mutationPlanningFailsWithPreconditionError)
 	ctx.Then(`^settlement check passes$`, settlementCheckPasses)
 	ctx.Then(`^settlement check fails$`, settlementCheckFails)
 }
@@ -142,11 +150,6 @@ func theRepairIssueCovers(number int, requirement string) error {
 		requirements: []string{requirement},
 		repair:       true,
 	})
-	return nil
-}
-
-func theCoordinatorStatusIssueIs(number int) error {
-	coordWorld.statusIssue = number
 	return nil
 }
 
@@ -253,6 +256,27 @@ func writeJSONFile(path string, value any) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
+func serializeActivity(activities []linkedActivity) (pulls []map[string]any, runs []map[string]any) {
+	pulls = make([]map[string]any, 0, len(activities))
+	runs = make([]map[string]any, 0, len(activities))
+	for i, activity := range activities {
+		if activity.isRun {
+			runs = append(runs, map[string]any{
+				"id":          i + 1,
+				"head_branch": activity.branch,
+				"status":      "in_progress",
+			})
+			continue
+		}
+		pulls = append(pulls, map[string]any{
+			"number": i + 1,
+			"state":  "open",
+			"head":   map[string]any{"ref": activity.branch},
+		})
+	}
+	return pulls, runs
+}
+
 // writeSnapshot stages the coordinator world into the on-disk layout
 // `scripts/coordinator_mutations.py`'s `load_snapshot` reads, matching
 // `.fullsend/scripts/pre-protobot-coordinator.sh`'s staged snapshot files.
@@ -269,23 +293,7 @@ func writeSnapshot(dir string) error {
 		})
 	}
 
-	pulls := []map[string]any{}
-	runs := []map[string]any{}
-	for i, activity := range coordWorld.activity {
-		if activity.isRun {
-			runs = append(runs, map[string]any{
-				"id":          i + 1,
-				"head_branch": activity.branch,
-				"status":      "in_progress",
-			})
-			continue
-		}
-		pulls = append(pulls, map[string]any{
-			"number": i + 1,
-			"state":  "open",
-			"head":   map[string]any{"ref": activity.branch},
-		})
-	}
+	pulls, runs := serializeActivity(coordWorld.activity)
 
 	if err := writeJSONFile(filepath.Join(dir, "snapshot.json"), map[string]any{
 		"main_sha":            strings.Repeat("a", 40),
@@ -362,18 +370,7 @@ func settlementIsCheckedForIssue(number int) error {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
-	pulls := []map[string]any{}
-	runs := []map[string]any{}
-	for i, activity := range coordWorld.activity {
-		if activity.isRun {
-			runs = append(runs, map[string]any{"id": i + 1, "head_branch": activity.branch})
-			continue
-		}
-		pulls = append(pulls, map[string]any{
-			"number": i + 1,
-			"head":   map[string]any{"ref": activity.branch},
-		})
-	}
+	pulls, runs := serializeActivity(coordWorld.activity)
 	pullsFile := filepath.Join(dir, "pulls.json")
 	runsFile := filepath.Join(dir, "runs.json")
 	if err := writeJSONFile(pullsFile, pulls); err != nil {
@@ -452,6 +449,16 @@ func findCreateRepairOp() map[string]any {
 	for _, raw := range mutations() {
 		op, _ := raw.(map[string]any)
 		if op != nil && op["op"] == "create_issue" {
+			return op
+		}
+	}
+	return nil
+}
+
+func findUpdateRepairOp() map[string]any {
+	for _, raw := range mutations() {
+		op, _ := raw.(map[string]any)
+		if op != nil && op["op"] == "update_issue" {
 			return op
 		}
 	}
@@ -540,6 +547,51 @@ func thePlanCreatesARepairIssueCovering(requirement string) error {
 	return nil
 }
 
+func theRepairIssueDoesNotCover(requirement string) error {
+	for _, raw := range mutations() {
+		op, _ := raw.(map[string]any)
+		if op == nil {
+			continue
+		}
+		if op["op"] == "create_issue" || op["op"] == "update_issue" {
+			body, _ := op["body"].(string)
+			if strings.Contains(body, requirement) {
+				return fmt.Errorf("expected repair issue body not to contain %q, but got: %s", requirement, body)
+			}
+		}
+	}
+	return nil
+}
+
+func thePlanUpdatesTheRepairIssueToCover(requirement string) error {
+	op := findUpdateRepairOp()
+	if op == nil {
+		return fmt.Errorf("expected plan to update the repair issue, but found no update_issue op: %v", coordWorld.plan)
+	}
+	body, _ := op["body"].(string)
+	if !strings.Contains(body, requirement) {
+		return fmt.Errorf("expected updated repair issue to cover %q, got body: %s", requirement, body)
+	}
+	return nil
+}
+
+func thePlanHasNoRepairFoldClosureCandidates() error {
+	for _, raw := range closureCandidates() {
+		candidate, _ := raw.(map[string]any)
+		if candidate != nil && candidate["reason"] == "repair-fold" {
+			return fmt.Errorf("expected no repair-fold closure candidates, but found: %v", candidate)
+		}
+	}
+	return nil
+}
+
+func thePlanDoesNotUpdateTheRepairIssue() error {
+	if op := findUpdateRepairOp(); op != nil {
+		return fmt.Errorf("expected plan not to update the repair issue, but found: %v", op)
+	}
+	return nil
+}
+
 func thePlanDoesNotCreateARepairIssue() error {
 	if op := findCreateRepairOp(); op != nil {
 		return fmt.Errorf("expected plan not to create a repair issue, but it did: %v", op)
@@ -568,6 +620,78 @@ func thePlanMentionsIssueNowhere(number int) error {
 	return nil
 }
 
+func anUpdateProposalIsPlannedForIssue(number int) error {
+	root, err := repoRoot()
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "protobot-gherkin-mutation-plan-")
+	if err != nil {
+		return fmt.Errorf("creating mutation plan dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	if err := writeSnapshot(dir); err != nil {
+		return err
+	}
+
+	proposal := map[string]any{
+		"schema_version":     1,
+		"evaluated_main_sha": strings.Repeat("a", 40),
+		"partial":            false,
+		"partial_reason":     nil,
+		"reviewer_routing":   []any{},
+		"gap_accounting":     []any{},
+		"unresolved_items":   []any{},
+		"managed_issue_proposals": []any{
+			map[string]any{
+				"action":             "update",
+				"issue":              number,
+				"intent":             "update scope",
+				"requirements":       []string{"REQ-FRZ-00003"},
+				"dependencies":       []int{},
+				"coordination_label": "queued",
+				"evidence_links":     []string{},
+				"rationale":          "updating scope for active issue",
+			},
+		},
+	}
+	proposalFile := filepath.Join(dir, "proposal.json")
+	if err := writeJSONFile(proposalFile, proposal); err != nil {
+		return err
+	}
+
+	cmd := exec.Command(
+		"python3", filepath.Join(root, "scripts", "coordinator_mutations.py"),
+		"plan",
+		"--proposal", proposalFile,
+		"--snapshot-dir", dir,
+		"--status-issue", strconv.Itoa(coordWorld.statusIssue),
+	)
+	out, runErr := cmd.CombinedOutput()
+	if runErr == nil {
+		coordWorld.mutationPlanFailed = false
+		coordWorld.mutationPlanErr = ""
+		return nil
+	}
+	if _, ok := runErr.(*exec.ExitError); ok {
+		coordWorld.mutationPlanFailed = true
+		coordWorld.mutationPlanErr = string(out)
+		return nil
+	}
+	return fmt.Errorf("running coordinator_mutations.py plan: %w\n%s", runErr, out)
+}
+
+func mutationPlanningFailsWithPreconditionError() error {
+	if !coordWorld.mutationPlanFailed {
+		return fmt.Errorf("expected mutation planning to fail with precondition error, but it succeeded")
+	}
+	if !strings.Contains(coordWorld.mutationPlanErr, "error:") {
+		return fmt.Errorf("expected mutation planning error output to contain %q, got: %q", "error:", coordWorld.mutationPlanErr)
+	}
+	return nil
+}
+
 func settlementCheckPasses() error {
 	if coordWorld.settleFailed {
 		return fmt.Errorf("expected settlement check for issue %d to pass, but it failed: %s", coordWorld.settleIssue, coordWorld.settleErr)
@@ -578,6 +702,9 @@ func settlementCheckPasses() error {
 func settlementCheckFails() error {
 	if !coordWorld.settleFailed {
 		return fmt.Errorf("expected settlement check for issue %d to fail, but it passed", coordWorld.settleIssue)
+	}
+	if !strings.Contains(coordWorld.settleErr, "unsettled:") {
+		return fmt.Errorf("expected settlement error to contain %q, got: %q", "unsettled:", coordWorld.settleErr)
 	}
 	return nil
 }
