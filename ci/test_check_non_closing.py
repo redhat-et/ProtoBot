@@ -554,10 +554,17 @@ class RenderedTextPassTests(unittest.TestCase):
         # An unmatched "<" must buffer the remainder of the text rather
         # than drop it, so a closing reference that follows (behind
         # Markdown emphasis or an HTML entity) is still recognized.
+        # A subsequent closed tag or HTML comment must not retroactively
+        # discard preceding buffered spans.
         for text in (
             "a < b\n\nfixes **#123**",
             "a < b\n\nfixes &#35;123",
             '<img alt="fixes &#35;123"',
+            "a < b\n\nfixes **#123**\n\n<br>",
+            "a < b\n\nfixes **#123**\n\n<code>...</code>",
+            "a < b\n\nfixes **#123**\n\n<!-- -->",
+            "a < b\n\nfixes &#35;123\n\n<br>",
+            '<img alt="fixes &#35;123"\n\n<br>',
         ):
             with self.subTest(text=text):
                 self.assertFalse(_check(body=text).is_valid, text)

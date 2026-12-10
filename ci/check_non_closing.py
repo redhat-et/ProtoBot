@@ -142,12 +142,14 @@ def _strip_tags(text: str) -> str:
 
     Tags and comments spanning multiple lines are removed whole. An
     unterminated ``<`` is buffered rather than unconditionally dropped:
-    if the input ends while still inside a span with no matching ``>``,
+    if a new ``<`` is encountered while already buffering a span, or if
+    the input ends while still inside a span with no matching ``>``,
     the buffered characters (including the opening ``<``) are emitted
     rather than discarded, so the text that follows an unmatched ``<``
-    stays visible to the matcher. This keeps the pass linear on
-    adversarial input: each character is buffered or emitted exactly
-    once.
+    stays visible to the matcher and an unrelated later ``>`` cannot
+    retroactively discard text preceding a subsequent tag. This keeps
+    the pass linear on adversarial input: each character is buffered or
+    emitted at most once.
     """
     out: list[str] = []
     buffer: list[str] = []
@@ -155,10 +157,9 @@ def _strip_tags(text: str) -> str:
     for char in text:
         if char == "<":
             if in_tag:
-                buffer.append(char)
-            else:
-                in_tag = True
-                buffer = [char]
+                out.extend(buffer)
+            in_tag = True
+            buffer = [char]
         elif char == ">":
             in_tag = False
             buffer = []
