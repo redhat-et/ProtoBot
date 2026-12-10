@@ -47,6 +47,27 @@ _NO_SHALL = _REQUIREMENT.replace(
 )
 _REWORDED = _REQUIREMENT.replace("validate the registered", "check the registered")
 
+# Issue #972's single-PR-repairability audit: a genuine wording
+# correction must retire the superseded requirement and introduce its
+# replacement in the same change, not rewrite approved text in place.
+_REQUIREMENT_RETIRED = _REQUIREMENT.replace(
+    "relationships: []\nstatus: active", "relationships: []\nstatus: retired"
+)
+_SUPERSEDING_REQUIREMENT = """---
+id: REQ-CLI-00002
+type: event-driven
+text: >-
+  When a contributor requests a specification check, the CLI shall
+  check the registered artifacts and structured records.
+applies_to:
+  interfaces:
+    - protobot-cli
+relationships:
+  - type: supersedes
+    target: REQ-CLI-00001
+status: active
+"""
+
 
 def _git(repo: Path, *args: str) -> str:
     result = subprocess.run(
@@ -159,6 +180,28 @@ class CheckEndToEndTests(unittest.TestCase):
         self.assertEqual(1, rc)
         self.assertIn("requirement.deleted", err)
         self.assertIn("REQ-CLI-00001", err)
+
+    def test_supersession_repair_passes_against_previous_tip(self) -> None:
+        """A supersede-and-retire repair passes on the push-to-main base.
+
+        Rehearses issue #972's single-PR-repairability audit for the
+        base-anchored ``requirement.text_immutable`` check: an in-place
+        wording fix fails (``test_reworded_text_fails_against_default_base``
+        above), but retiring the superseded requirement and introducing
+        its replacement in the same commit passes, including against
+        the exact previous tip the push-to-``main`` CI path compares
+        against (``PUSH_BEFORE_SHA``, modeled here with
+        ``PROTOBOT_VALIDATOR_BASE``).
+        """
+        previous_tip = _git(self.repo, "rev-parse", "HEAD")
+        self.req.write_text(_REQUIREMENT_RETIRED)
+        superseding = self.repo / "spec" / "requirements" / "REQ-CLI-00002.yaml"
+        superseding.write_text(_SUPERSEDING_REQUIREMENT)
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "supersede REQ-CLI-00001")
+
+        rc, err = _run_check(self.repo, {checker.BASE_ENV: previous_tip})
+        self.assertEqual(0, rc, err)
 
     def test_feature_branch_compares_against_merge_base(self) -> None:
         """Compare a feature branch against its merge base with the default branch."""

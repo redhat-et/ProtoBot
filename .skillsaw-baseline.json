@@ -219,6 +219,14 @@
       "severity": "warning",
       "value": 2338,
       "baseline_mode": "ceiling"
+    },
+    {
+      "fingerprint": "ead1369c2e1ddc60",
+      "rule_id": "content-inconsistent-terminology",
+      "file_path": ".agents/skills/single-pr-repairability/SKILL.md",
+      "line": 22,
+      "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
+      "severity": "info"
     }
   ]
 }
