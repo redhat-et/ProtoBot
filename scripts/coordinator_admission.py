@@ -67,10 +67,10 @@ they are implementation detail, not specification (the same convention
   `assignment-active` issues -- a `queued` issue is ordinary dispatch
   work regardless of what its scoped requirement IDs currently show,
   never a closure candidate. It excludes a `repair-assignment` issue
-  (retirement is the human decision above, not a mechanical one) and a
-  `needs-replan` or `superseded` issue (already flagged for human or
-  coordinator replanning, or superseded; auto-closing as completed would
-  conflict with or bypass that review). An issue whose scope cannot be
+  (retirement is the human decision above, not a mechanical one), a
+  cyclic issue, and a `needs-replan` or `superseded` issue (already flagged
+  for human or coordinator replanning, or superseded; auto-closing as
+  completed would conflict with or bypass that review). An issue whose scope cannot be
   verified, or that claims no requirements, is never a candidate -- there
   is nothing to verify as "every scoped requirement passing". It reuses
   the same `closure_candidates` shape
@@ -434,6 +434,7 @@ def build_admission_plan(
         and REPAIR_LABEL not in info["labels"]
         and info["coordination_label"] not in ("needs-replan", "superseded")
         and number not in skipped
+        and number not in cyclic
     )
     for number in completion_candidates:
         info = active[number]

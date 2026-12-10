@@ -738,10 +738,10 @@ In order, each run:
    `passing` status in the latest complete main evidence report, and the
    issue is settled (no open pull request or live run linked to it), it
    becomes a closure candidate (`reason: "completion"`), deferring an
-   unsettled candidate; excludes `repair-assignment` issues, `needs-replan`
-   issues, and `superseded` issues. This pass runs before red-main repair
-   and ordinary queued admission, independent of whether main is red
-   elsewhere.
+   unsettled candidate; excludes `repair-assignment` issues, cyclic issues,
+   `needs-replan` issues, and `superseded` issues. This pass runs before
+   red-main repair and ordinary queued admission, independent of whether
+   main is red elsewhere.
 4. If the latest main evidence report is complete and names failing
    requirement IDs, halts ordinary dispatch entirely and maintains one
    `repair-assignment`-labeled managed issue covering them: any existing
@@ -808,12 +808,13 @@ Three scope decisions this module makes, not covered by
    requirements pass on main and emitting `reason: "completion"` closure
    candidates for settled issues) considers only `assignment-active` issues,
    excluding `repair-assignment` issues (retirement is a human decision),
-   `needs-replan` issues, and `superseded` issues (already flagged for
-   replanning or superseded; auto-closing as completed would conflict with
-   or bypass that review); requires verifiable, non-empty requirement
-   scope (an unparseable or empty scope is never a candidate); and defers
-   unsettled candidates (open pull request or live run linked), while a
-   `queued` issue is ordinary dispatch work, never a closure candidate.
+   cyclic issues, `needs-replan` issues, and `superseded` issues (already
+   flagged for replanning or superseded; auto-closing as completed would
+   conflict with or bypass that review); requires verifiable, non-empty
+   requirement scope (an unparseable or empty scope is never a candidate);
+   and defers unsettled candidates (open pull request or live run linked),
+   while a `queued` issue is ordinary dispatch work, never a closure
+   candidate.
 
 ## Version pin
 
@@ -873,7 +874,7 @@ coordinator, and a newer pending event replaces an older pending event.
 | `ready-to-code` dispatch | Enforced. The code harness guard skips the issue for a direct label or `/fs-code`, and stops dispatch of a managed issue that fails the assignment scope check (see "Assignment scope guard"). | this configuration |
 | `assignment-active` | Enforced by `scripts/coordinator_admission.py` ("Coordinator admission and red-main repair" above): applied only by admission's `admit_issue` mutation, gated on dependency-cycle and requirement-overlap checks; the excluded coordinator status issue is never a candidate. The code harness guard also stops dispatch of a managed issue that fails the assignment scope check at run time (see "Assignment scope guard"). | this configuration |
 | Source-issue closure | Not enforced; needs reviewer adequacy verification this script does not implement. The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | #375 |
-| Managed-implementation-issue closure | Partially enforced: `supersede` closure only, gated on live main-HEAD recheck, replacement-issue existence, and settled state (`scripts/post-protobot-coordinator.sh`, #369). Completion closure needs per-issue requirement scope the staged snapshot does not carry yet. The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | #375 |
+| Managed-implementation-issue closure | Enforced: `supersede` closure (gated on live main-HEAD recheck, replacement-issue existence, and settled state; `.fullsend/scripts/post-protobot-coordinator.sh`, #369) and evidence-driven completion closure for `assignment-active` issues (gated on all scoped requirements passing on main and settled state; `scripts/coordinator_admission.py` and `.fullsend/scripts/post-protobot-coordinator.sh`). The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | this configuration |
 
 ### Status issue guard
 

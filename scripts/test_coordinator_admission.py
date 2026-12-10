@@ -951,6 +951,33 @@ class CompletionClosureTests(unittest.TestCase):
         plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
         self.assertEqual(plan["closure_candidates"], [])
 
+    def test_cyclic_active_assignments_are_not_closed(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[2],
+                ),
+                _issue(
+                    2,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-BBB-00001"],
+                    dependencies=[1],
+                ),
+            ],
+            evidence_report=_complete_report(
+                {"REQ-AAA-00001": "passing", "REQ-BBB-00001": "passing"}
+            ),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        relabels = {
+            m["issue"]: m for m in plan["issue_mutations"] if m["op"] == "relabel_issue"
+        }
+        self.assertEqual(set(relabels), {1, 2})
+
 
 class PassingRequirementIdsTests(unittest.TestCase):
     def test_incomplete_report_yields_no_passing_ids(self) -> None:
