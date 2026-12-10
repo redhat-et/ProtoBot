@@ -503,6 +503,47 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertNotIn("--pull-request", run.call_args.args[0])
 
+    def test_profile_passes_batch_flag_for_push_events(self) -> None:
+        with (
+            patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_result(stdout=_document("implementation")),
+            ) as run,
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+        ):
+            code = task_runner.main(
+                ["profile"],
+                environ={
+                    task_runner.SPLIT_GATE_BASE_ENV: "upstream/main",
+                    "GITHUB_EVENT_NAME": "push",
+                },
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+        self.assertEqual(0, code)
+        self.assertIn("--batch", run.call_args.args[0])
+
+    def test_profile_omits_batch_flag_for_other_events(self) -> None:
+        with (
+            patch.object(
+                task_runner.subprocess,
+                "run",
+                return_value=_result(stdout=_document("specification")),
+            ) as run,
+            patch.object(task_runner.git_base, "git_commit_sha", return_value=None),
+        ):
+            code = task_runner.main(
+                ["profile"],
+                environ={task_runner.SPLIT_GATE_BASE_ENV: "upstream/main"},
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+
+        self.assertEqual(0, code)
+        self.assertNotIn("--batch", run.call_args.args[0])
+
     def test_profile_fails_on_a_mixed_diff_without_writing_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "github-output"
