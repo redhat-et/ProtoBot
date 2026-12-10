@@ -374,6 +374,15 @@ class RepositorySkillFilesTests(unittest.TestCase):
     plays for harness overlays in ``scripts/test_lint.py``).
     """
 
+    def test_upgrade_fullsend_requires_branch_sync_term(self) -> None:
+        # Registering "branch-sync" for the upgrade-fullsend skill keeps
+        # its frontmatter coverage from silently regressing now that the
+        # pin updater also rewrites the pre-fix-branch-sync.sh wrapper
+        # pins (issue #970).
+        self.assertIn(
+            "branch-sync", checker.REQUIRED_DESCRIPTION_TERMS["upgrade-fullsend"]
+        )
+
     def test_every_shipped_skill_has_a_table_entry_and_passes(self) -> None:
         skill_files = sorted(
             (checker.REPO_ROOT / ".agents" / "skills").glob("*/SKILL.md")
