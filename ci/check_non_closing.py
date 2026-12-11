@@ -95,7 +95,7 @@ _CLOSING_PATTERN = re.compile(
 
 _INLINE_LINK = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>")
-_ATTR_VALUE = re.compile(r"""=\s*(?:"([^"]*)"|'([^']*)')""")
+_ATTR_VALUE = re.compile(r"""=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
 
 _LINE_ENDINGS = (
     "\r\n",
@@ -154,10 +154,10 @@ def _strip_tags(text: str) -> str:
     the pass linear on adversarial input: each character is buffered or
     emitted at most once.
 
-    When a tag is closed, any quoted attribute values inside it are
-    preserved so entity-encoded closing directives in attribute values
-    remain visible to the rendered pass. Unmatched ``>`` characters
-    outside of any tag span are emitted as text.
+    When a tag is closed, any attribute values inside it -- quoted or
+    unquoted -- are preserved so entity-encoded closing directives in
+    attribute values remain visible to the rendered pass. Unmatched
+    ``>`` characters outside of any tag span are emitted as text.
     """
     out: list[str] = []
     buffer: list[str] = []
@@ -185,7 +185,11 @@ def _strip_tags(text: str) -> str:
                         val = (
                             match.group(1)
                             if match.group(1) is not None
-                            else match.group(2)
+                            else (
+                                match.group(2)
+                                if match.group(2) is not None
+                                else match.group(3)
+                            )
                         )
                         if val:
                             preserved_attrs.append(val)
