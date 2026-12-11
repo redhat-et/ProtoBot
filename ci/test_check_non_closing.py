@@ -555,7 +555,9 @@ class RenderedTextPassTests(unittest.TestCase):
         # than drop it, so a closing reference that follows (behind
         # Markdown emphasis or an HTML entity) is still recognized.
         # A subsequent closed tag or HTML comment must not retroactively
-        # discard preceding buffered spans.
+        # discard preceding buffered spans, and a stray "<" followed
+        # later by a stray ">" must not treat the span between them as
+        # a tag.
         for text in (
             "a < b\n\nfixes **#123**",
             "a < b\n\nfixes &#35;123",
@@ -565,6 +567,8 @@ class RenderedTextPassTests(unittest.TestCase):
             "a < b\n\nfixes **#123**\n\n<!-- -->",
             "a < b\n\nfixes &#35;123\n\n<br>",
             '<img alt="fixes &#35;123"\n\n<br>',
+            "a < b fixes **#123** and x > y",
+            "1 < 2 and fixes **#123** and 3 > 2",
         ):
             with self.subTest(text=text):
                 self.assertFalse(_check(body=text).is_valid, text)
