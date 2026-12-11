@@ -164,17 +164,6 @@ def _mask_quoted_strings(text: str) -> str:
     return _QUOTED_STR_RE.sub('""', text)
 
 
-# A single-quoted string ('...'). Bash never interpolates variables or
-# arithmetic syntax inside single quotes, so literal text such as
-# ``'use (( LIMIT )) syntax'`` is not an arithmetic construct at all.
-_SINGLE_QUOTED_RE = re.compile(r"'[^']*'", re.DOTALL)
-
-# A double-quoted string ("..."), including escape sequences (\", \\).
-# Bash expands `$((...))` arithmetic inside double quotes, but standalone
-# `((...))` commands are literal text, and a '#' inside double quotes
-# is literal text rather than the start of a bash comment.
-_DOUBLE_QUOTED_RE = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
-
 # A bash comment: an unquoted '#' through the end of its line. Applied
 # after quote masking so a '#' inside a single- or double-quoted string is
 # never mistaken for the start of a comment.
@@ -220,22 +209,28 @@ def _mask_comments_and_quotes(text: str) -> str:
     Furthermore, legitimate '#' characters inside double-quoted strings
     (e.g. ``echo "note #1" ; (( count > 0 ))``) must not be mistaken for the
     start of a bash comment, which would otherwise discard the remainder of
-    the line. For double-quoted strings that contain live ``$((...))``
-    arithmetic expansions, the expansion syntax is preserved while the
-    surrounding string contents are masked. Masking preserves text length
-    (and therefore offsets) by substituting spaces, while preserving newlines.
+    the line. Single- and double-quoted strings are masked in a single
+    left-to-right pass using ``_QUOTED_STR_RE`` so that apostrophes inside
+    double quotes (e.g. contractions in ``"it's"``) are not mistaken for
+    single-quoted string boundaries. For double-quoted strings that contain
+    live ``$((...))`` arithmetic expansions, the expansion syntax is
+    preserved while the surrounding string contents are masked. Masking
+    preserves text length (and therefore offsets) by substituting spaces,
+    while preserving newlines.
     """
 
     def _blank(match: re.Match[str]) -> str:
         return "".join("\n" if c == "\n" else " " for c in match.group(0))
 
-    text = _SINGLE_QUOTED_RE.sub(_blank, text)
-    text = _DOUBLE_QUOTED_RE.sub(_mask_double_quoted_strings, text)
+    def _mask_quote(match: re.Match[str]) -> str:
+        s = match.group(0)
+        if s.startswith("'"):
+            return _blank(match)
+        return _mask_double_quoted_strings(match)
+
+    text = _QUOTED_STR_RE.sub(_mask_quote, text)
     text = _COMMENT_RE.sub(_blank, text)
     return text
-
-
-_mask_comments_and_single_quotes = _mask_comments_and_quotes
 
 
 # A `for VAR in ...` loop header binds VAR for the rest of the block.
