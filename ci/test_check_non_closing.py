@@ -569,6 +569,20 @@ class RenderedTextPassTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(_check(body=text).is_valid, text)
 
+    def test_closed_tag_attribute_entity_references_rejected(self) -> None:
+        # Validly-closed tags with entity-encoded closing references in
+        # attribute text must not be dropped before entity unescaping runs.
+        for text in (
+            '<img alt="fixes &#35;123">',
+            '<img alt="fixes &num;123">',
+            '<img alt="fixes &#x23;123">',
+            '<img alt="fixes **&#35;123**">',
+            '<a href="https://example.com" title="fixes &#35;123">link</a>',
+            "<img alt='fixes &#35;123'>",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+
     def test_entity_hidden_adjacency_rejected(self) -> None:
         for text in (
             "fixes&nbsp;#12",

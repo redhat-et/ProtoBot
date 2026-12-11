@@ -95,6 +95,7 @@ _CLOSING_PATTERN = re.compile(
 
 _INLINE_LINK = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>")
+_ATTR_VALUE = re.compile(r"""=\s*(?:"([^"]*)"|'([^']*)')""")
 
 _LINE_ENDINGS = (
     "\r\n",
@@ -150,9 +151,14 @@ def _strip_tags(text: str) -> str:
     retroactively discard text preceding a subsequent tag. This keeps
     the pass linear on adversarial input: each character is buffered or
     emitted at most once.
+
+    When a tag is closed, any quoted attribute values inside it are
+    preserved so entity-encoded closing directives in attribute values
+    remain visible to the rendered pass.
     """
     out: list[str] = []
     buffer: list[str] = []
+    preserved_attrs: list[str] = []
     in_tag = False
     for char in text:
         if char == "<":
@@ -162,6 +168,14 @@ def _strip_tags(text: str) -> str:
             buffer = [char]
         elif char == ">":
             in_tag = False
+            tag_str = "".join(buffer)
+            if not tag_str.startswith("<!--"):
+                for match in _ATTR_VALUE.finditer(tag_str):
+                    val = (
+                        match.group(1) if match.group(1) is not None else match.group(2)
+                    )
+                    if val:
+                        preserved_attrs.append(val)
             buffer = []
         elif in_tag:
             buffer.append(char)
@@ -169,6 +183,9 @@ def _strip_tags(text: str) -> str:
             out.append(char)
     if in_tag:
         out.extend(buffer)
+    if preserved_attrs:
+        out.append("\n.\n")
+        out.append("\n.\n".join(preserved_attrs))
     return "".join(out)
 
 
