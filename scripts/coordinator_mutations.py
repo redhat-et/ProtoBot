@@ -80,8 +80,13 @@ from typing import Any
 
 try:
     from parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
+    from validate_coordinator_proposal import ASSIGNMENT_ACTIVE_LABEL, is_managed_issue
 except ImportError:  # imported as ``scripts.<module>``
     from scripts.parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
+    from scripts.validate_coordinator_proposal import (
+        ASSIGNMENT_ACTIVE_LABEL,
+        is_managed_issue,
+    )
 
 # A pull request or workflow run is linked to issue N when its branch
 # follows the `agent/<N>-...` or `issue/<N>-...` convention already used
@@ -93,10 +98,13 @@ except ImportError:  # imported as ``scripts.<module>``
 _LINKED_BRANCH_PATTERN = re.compile(r"^(?:agent|issue)/(\d+)-")
 _DEPENDENCIES_LINE_RE = re.compile(r"^Dependencies:[ \t]*(.*)$", re.MULTILINE)
 
-COORDINATION_LABELS = frozenset(
-    {"queued", "ready-to-code", "needs-replan", "superseded"}
-)
-ASSIGNMENT_ACTIVE_LABEL = "assignment-active"
+# ASSIGNMENT_ACTIVE_LABEL (imported above from the canonical
+# scripts/validate_coordinator_proposal.py, issue #1024) is re-exported as
+# a module attribute of this name by the import itself, so an existing
+# caller of ``coordinator_mutations.ASSIGNMENT_ACTIVE_LABEL`` keeps working
+# unchanged. This module has no remaining use for COORDINATION_LABELS
+# itself -- every membership check it ran now goes through
+# `is_managed_issue` -- so it is not imported here.
 
 STATUS_DIGEST_MARKER_PREFIX = "<!-- protobot-coordinator:state-digest:"
 
@@ -311,7 +319,7 @@ def _existing_requirement_holders(
         ):
             continue
         labels = set(issue.get("labels") or [])
-        if not (labels & COORDINATION_LABELS or ASSIGNMENT_ACTIVE_LABEL in labels):
+        if not is_managed_issue(labels):
             continue
         scope = parse_scope(issue.get("body"))
         if scope["status"] != SCOPE_STATUS_OK:
@@ -322,31 +330,65 @@ def _existing_requirement_holders(
     return holders, errors
 
 
-def check_preconditions(
-    proposal: dict[str, Any], snapshot: dict[str, Any], status_issue_number: int
-) -> list[str]:
-    """Return hard precondition errors; an empty list means the proposal may apply.
+def _reject_status_issue(
+    number: Any, where: str, status_issue_number: int, errors: list[str]
+) -> None:
+    """Append an error when *number* names the excluded status issue."""
+    if number == status_issue_number:
+        errors.append(
+            f"{where}: targets the excluded coordinator status issue "
+            f"#{status_issue_number}"
+        )
 
-    Covers the deterministic wrapper's documented responsibilities over
-    staged data (Architecture.md, "Planning, issue scope, and queue
-    reconciliation": "validates requirement references, scope overlap,
-    current evidence, queued-only rewrites, and dispatch preconditions"):
-    status-issue exclusion; requirement references against the staged
-    evidence report's active requirement list; scope overlap, both within
-    this one proposal and against requirements an existing, untouched
-    managed issue already holds; current-evidence gap-accounting
-    completeness (every active requirement without passing evidence
-    accounted for exactly once); and the queued-only rewrite precondition
-    (exempting `relabel` to `needs-replan`). The requirement-reference and
-    gap-accounting checks are skipped entirely when the staged evidence
-    report has no active requirement data (REQ-COORD-00005: absent evidence
-    is unknown, not an all-clear).
+
+def _validate_issue_ref(
+    open_issues: list[dict[str, Any]],
+    number: Any,
+    where: str,
+    errors: list[str],
+    require_managed: bool = False,
+) -> dict[str, Any] | None:
+    """Validate that *number* names an existing, non-pull-request open issue.
+
+    Centralizes the `_issue_by_number` lookup followed by the
+    existence and pull-request checks repeated across reviewer routing,
+    managed issue proposal targets, and gap accounting (issue #1024).
+    Appends one error when no open issue carries *number*, a second,
+    mutually exclusive error when it names a pull request instead of a
+    managed issue, and -- when *require_managed* is set -- a third when
+    the found issue carries neither a coordination label nor
+    `assignment-active`. Returns the found issue dict when it passes
+    every check that applies, or None otherwise, so a caller can gate
+    further checks on a clean reference without re-deriving the same
+    verdict.
     """
-    errors: list[str] = []
-    open_issues = snapshot.get("open_issues", [])
-    open_pull_requests = snapshot.get("open_pull_requests")
-    live_runs = snapshot.get("live_runs")
+    issue = _issue_by_number(open_issues, number)
+    if issue is None:
+        errors.append(f"{where}: #{number} is not an existing open issue")
+        return None
+    if issue.get("pull_request"):
+        errors.append(f"{where}: #{number} is a pull request, not a managed issue")
+        return None
+    if require_managed and not is_managed_issue(set(issue.get("labels") or [])):
+        errors.append(f"{where}: #{number} is not a managed issue")
+        return None
+    return issue
 
+
+def _validate_snapshot_metadata(
+    proposal: dict[str, Any],
+    snapshot: dict[str, Any],
+    status_issue_number: int,
+    errors: list[str],
+) -> None:
+    """Validate the proposal's evaluated main SHA and status issue number.
+
+    Guards Architecture.md, "Planning, issue scope, and queue
+    reconciliation"'s dispatch preconditions: the proposal must have been
+    evaluated against the staged snapshot's main SHA, and the
+    caller-supplied status issue must match what the snapshot was staged
+    for.
+    """
     staged_snapshot = snapshot.get("snapshot") or {}
     staged_main_sha = staged_snapshot.get("main_sha")
     if not staged_main_sha:
@@ -368,57 +410,78 @@ def check_preconditions(
             f"#{staged_status_issue}"
         )
 
-    def _reject_status_issue(number: Any, where: str) -> None:
-        if number == status_issue_number:
-            errors.append(
-                f"{where}: targets the excluded coordinator status issue "
-                f"#{status_issue_number}"
-            )
 
+def _validate_review_intent_gap_link(
+    entry: dict[str, Any],
+    index: int,
+    open_issues: list[dict[str, Any]],
+    status_issue_number: int,
+    errors: list[str],
+) -> None:
+    """Validate a `review-intent-gap` entry's `linked_source_issue` reference."""
+    if not (
+        entry.get("token") == "review-intent-gap"
+        and entry.get("source_issue_action") == "link"
+    ):
+        return
+    linked = entry.get("linked_source_issue")
+    where = f"reviewer_routing[{index}].linked_source_issue"
+    _reject_status_issue(linked, where, status_issue_number, errors)
+    if linked is not None:
+        _validate_issue_ref(open_issues, linked, where, errors)
+
+
+def _validate_review_bad_plan(
+    entry: dict[str, Any],
+    index: int,
+    open_issues: list[dict[str, Any]],
+    status_issue_number: int,
+    errors: list[str],
+) -> None:
+    """Validate a `review-bad-plan` entry's `managed_issue` reference."""
+    if entry.get("token") != "review-bad-plan":
+        return
+    managed = entry.get("managed_issue")
+    where = f"reviewer_routing[{index}].managed_issue"
+    _reject_status_issue(managed, where, status_issue_number, errors)
+    if managed is not None:
+        _validate_issue_ref(open_issues, managed, where, errors)
+
+
+def _validate_reviewer_routing(
+    proposal: dict[str, Any],
+    open_issues: list[dict[str, Any]],
+    status_issue_number: int,
+    errors: list[str],
+) -> None:
+    """Validate every `reviewer_routing` entry's issue reference(s).
+
+    Covers the two tokens that carry an issue reference:
+    `review-intent-gap` with `source_issue_action: "link"` (its
+    `linked_source_issue`) and `review-bad-plan` (its `managed_issue`).
+    """
     for index, entry in enumerate(proposal.get("reviewer_routing", [])):
-        if (
-            entry.get("token") == "review-intent-gap"
-            and entry.get("source_issue_action") == "link"
-        ):
-            linked = entry.get("linked_source_issue")
-            _reject_status_issue(
-                linked,
-                f"reviewer_routing[{index}].linked_source_issue",
-            )
-            if linked is not None:
-                issue = _issue_by_number(open_issues, linked)
-                if issue is None:
-                    errors.append(
-                        f"reviewer_routing[{index}].linked_source_issue: "
-                        f"#{linked} is not an existing open issue"
-                    )
-                elif issue.get("pull_request"):
-                    errors.append(
-                        f"reviewer_routing[{index}].linked_source_issue: "
-                        f"#{linked} is a pull request, not a managed issue"
-                    )
-        if entry.get("token") == "review-bad-plan":
-            managed = entry.get("managed_issue")
-            _reject_status_issue(managed, f"reviewer_routing[{index}].managed_issue")
-            if managed is not None:
-                issue = _issue_by_number(open_issues, managed)
-                if issue is None:
-                    errors.append(
-                        f"reviewer_routing[{index}].managed_issue: "
-                        f"#{managed} is not an existing open issue"
-                    )
-                elif issue.get("pull_request"):
-                    errors.append(
-                        f"reviewer_routing[{index}].managed_issue: "
-                        f"#{managed} is a pull request, not a managed issue"
-                    )
+        _validate_review_intent_gap_link(
+            entry, index, open_issues, status_issue_number, errors
+        )
+        _validate_review_bad_plan(
+            entry, index, open_issues, status_issue_number, errors
+        )
 
+
+def _validate_requirement_duplicates(
+    proposal: dict[str, Any], errors: list[str]
+) -> None:
+    """Flag a requirement ID claimed more than once within one proposal entry.
+
+    `create`/`update` entries list requirements directly; `split`/`combine`
+    entries list them per `resulting_issues` entry.
+    """
     for index, entry in enumerate(proposal.get("managed_issue_proposals", [])):
         where = f"managed_issue_proposals[{index}] ({entry.get('action')})"
         if entry.get("action") in ("create", "update"):
-            reqs = entry.get("requirements") or []
             seen_reqs: set[str] = set()
-            for r in reqs:
+            for r in entry.get("requirements") or []:
                 if r in seen_reqs:
                     errors.append(
                         f"{where}.requirements: duplicate requirement ID {r!r} within entry"
@@ -429,16 +492,25 @@ def check_preconditions(
                 res_where = (
                     f"managed_issue_proposals[{index}].resulting_issues[{r_idx}]"
                 )
-                reqs = resulting.get("requirements") or []
                 seen_reqs = set()
-                for r in reqs:
+                for r in resulting.get("requirements") or []:
                     if r in seen_reqs:
                         errors.append(
                             f"{res_where}.requirements: duplicate requirement ID {r!r} within resulting issue"
                         )
                     seen_reqs.add(r)
 
-    proposal_claims = _requirement_ids_in_proposal(proposal)
+
+def _validate_requirement_claim_overlap(
+    proposal: dict[str, Any],
+    proposal_claims: dict[str, list[str]],
+    open_issues: list[dict[str, Any]],
+    status_issue_number: int,
+    errors: list[str],
+) -> None:
+    """Flag a requirement ID claimed by more than one proposal entry, or
+    already held by an existing, untouched managed issue.
+    """
     for requirement_id, locations in proposal_claims.items():
         if len(locations) > 1:
             errors.append(
@@ -448,19 +520,47 @@ def check_preconditions(
     # Scope overlap against existing, untouched managed issues: a proposal
     # must not claim a requirement ID an existing managed issue this
     # proposal does not rewrite or retire already holds.
-    if proposal_claims:
-        existing_holders, unverified_errors = _existing_requirement_holders(
-            open_issues, status_issue_number, _rewritten_issue_numbers(proposal)
-        )
-        errors.extend(unverified_errors)
-        for requirement_id, locations in proposal_claims.items():
-            holder = existing_holders.get(requirement_id)
-            if holder is not None:
-                errors.append(
-                    f"{locations[0]}: {requirement_id} is already held by existing "
-                    f"managed issue #{holder}"
-                )
+    if not proposal_claims:
+        return
+    existing_holders, unverified_errors = _existing_requirement_holders(
+        open_issues, status_issue_number, _rewritten_issue_numbers(proposal)
+    )
+    errors.extend(unverified_errors)
+    for requirement_id, locations in proposal_claims.items():
+        holder = existing_holders.get(requirement_id)
+        if holder is not None:
+            errors.append(
+                f"{locations[0]}: {requirement_id} is already held by existing "
+                f"managed issue #{holder}"
+            )
 
+
+def _validate_proposal_claims(
+    proposal: dict[str, Any],
+    open_issues: list[dict[str, Any]],
+    status_issue_number: int,
+    errors: list[str],
+) -> dict[str, list[str]]:
+    """Validate requirement-ID claims and return ``{requirement_id: [locations]}``.
+
+    Covers within-entry duplicates, claims repeated across proposal
+    entries, and overlap with requirements an existing, untouched managed
+    issue already holds. The returned map is reused by gap accounting and
+    requirement-reference validation, which both need to know what this
+    proposal claims.
+    """
+    _validate_requirement_duplicates(proposal, errors)
+    proposal_claims = _requirement_ids_in_proposal(proposal)
+    _validate_requirement_claim_overlap(
+        proposal, proposal_claims, open_issues, status_issue_number, errors
+    )
+    return proposal_claims
+
+
+def _build_proposal_update_index(
+    proposal: dict[str, Any],
+) -> tuple[dict[str, int], dict[int, dict[str, Any]]]:
+    """Return ``(requirement_id -> issue, issue -> entry)`` for `update` proposals."""
     proposal_update_holders: dict[str, int] = {}
     proposal_update_entries: dict[int, dict[str, Any]] = {}
     for entry in proposal.get("managed_issue_proposals", []):
@@ -469,262 +569,570 @@ def check_preconditions(
             for req in entry.get("requirements") or []:
                 if isinstance(req, str):
                     proposal_update_holders[req] = entry["issue"]
+    return proposal_update_holders, proposal_update_entries
 
+
+def _validate_gap_entry_managed_label(
+    index: int,
+    managed: int,
+    issue: dict[str, Any],
+    disposition: Any,
+    errors: list[str],
+) -> None:
+    """Validate a gap accounting entry's managed issue label combination.
+
+    Each disposition requires a specific coordination label; a superseded
+    issue is rejected outright as a requirement's recorded home regardless
+    of disposition, and a needs-replan issue is rejected for disposition
+    `queued`.
+    """
+    labels = set(issue.get("labels") or [])
+    if "superseded" in labels:
+        errors.append(
+            f"gap_accounting[{index}].managed_issue: #{managed} carries "
+            "'superseded'; a superseded issue must not serve as "
+            "the recorded home of a requirement"
+        )
+    elif not is_managed_issue(labels):
+        errors.append(
+            f"gap_accounting[{index}].managed_issue: #{managed} is not a managed issue"
+        )
+    elif disposition == "queued":
+        if "queued" not in labels:
+            errors.append(
+                f"gap_accounting[{index}].managed_issue: #{managed} does not "
+                "carry the 'queued' label for disposition 'queued'"
+            )
+        elif "needs-replan" in labels:
+            errors.append(
+                f"gap_accounting[{index}].managed_issue: #{managed} carries "
+                "'needs-replan'; a needs-replan issue must not serve as "
+                "the recorded home of a requirement"
+            )
+    elif disposition == "active" and ASSIGNMENT_ACTIVE_LABEL not in labels:
+        errors.append(
+            f"gap_accounting[{index}].managed_issue: #{managed} does not "
+            "carry the 'assignment-active' label for disposition 'active'"
+        )
+    elif disposition == "dependency-blocked" and "queued" not in labels:
+        errors.append(
+            f"gap_accounting[{index}].managed_issue: #{managed} does not "
+            "carry the 'queued' label for disposition 'dependency-blocked'"
+        )
+
+
+def _validate_gap_entry_requirement_consistency(
+    index: int,
+    managed: int,
+    issue: dict[str, Any],
+    requirement_id: Any,
+    proposal_claims: dict[str, list[str]],
+    proposal_update_holders: dict[str, int],
+    errors: list[str],
+) -> None:
+    """Validate a gap accounting entry's requirement_id against this proposal.
+
+    The managed issue a gap accounting entry names for a requirement must
+    agree with whatever this proposal itself says about that requirement:
+    a proposal `update` claiming it, a proposal claim elsewhere (a
+    contradiction), or -- when the proposal says nothing about it -- the
+    issue's own parsed scope.
+    """
+    if not isinstance(requirement_id, str):
+        return
+    where = f"gap_accounting[{index}].managed_issue"
+    proposal_holder = proposal_update_holders.get(requirement_id)
+    if proposal_holder is not None and proposal_holder != managed:
+        errors.append(
+            f"{where}: #{managed} does not "
+            f"match proposal update #{proposal_holder} claiming {requirement_id}"
+        )
+    elif proposal_holder is None and requirement_id in proposal_claims:
+        errors.append(
+            f"{where}: #{managed} contradicts "
+            f"proposal claiming {requirement_id} in a new issue"
+        )
+    elif proposal_holder is None:
+        scope = parse_scope(issue.get("body"))
+        if scope.get("status") != SCOPE_STATUS_OK:
+            errors.append(
+                f"{where}: #{managed} scope could "
+                f"not be verified ({scope.get('status')})"
+            )
+        else:
+            held_reqs = set(scope.get("requirements") or [])
+            if requirement_id not in held_reqs:
+                errors.append(
+                    f"{where}: #{managed} does not hold requirement {requirement_id}"
+                )
+
+
+def _validate_gap_entry_managed_issue(
+    index: int,
+    entry: dict[str, Any],
+    open_issues: list[dict[str, Any]],
+    status_issue_number: int,
+    proposal_claims: dict[str, list[str]],
+    proposal_update_holders: dict[str, int],
+    errors: list[str],
+) -> None:
+    """Validate one gap accounting entry's `managed_issue` reference."""
+    managed = entry.get("managed_issue")
+    if managed is None:
+        return
+    where = f"gap_accounting[{index}].managed_issue"
+    _reject_status_issue(managed, where, status_issue_number, errors)
+    issue = _validate_issue_ref(open_issues, managed, where, errors)
+    if issue is None:
+        return
+    _validate_gap_entry_managed_label(
+        index, managed, issue, entry.get("disposition"), errors
+    )
+    _validate_gap_entry_requirement_consistency(
+        index,
+        managed,
+        issue,
+        entry.get("requirement_id"),
+        proposal_claims,
+        proposal_update_holders,
+        errors,
+    )
+
+
+def _validate_gap_entry_blocking_issue(
+    index: int,
+    entry: dict[str, Any],
+    open_issues: list[dict[str, Any]],
+    status_issue_number: int,
+    errors: list[str],
+) -> None:
+    """Validate one gap accounting entry's `blocking_issue` reference."""
+    blocking = entry.get("blocking_issue")
+    if blocking is None:
+        return
+    where = f"gap_accounting[{index}].blocking_issue"
+    _reject_status_issue(blocking, where, status_issue_number, errors)
+    _validate_issue_ref(open_issues, blocking, where, errors, require_managed=True)
+
+
+def _validate_dependency_blocked_update_deps(
+    index: int,
+    managed: int,
+    blocking: Any,
+    update_entry: dict[str, Any],
+    errors: list[str],
+) -> None:
+    """Validate a dependency-blocked entry's blocking issue against a proposal update."""
+    update_deps = update_entry.get("dependencies") or []
+    if blocking is not None and blocking not in update_deps:
+        errors.append(
+            f"gap_accounting[{index}].blocking_issue: #{blocking} does not "
+            f"appear in proposal update #{managed} dependencies"
+        )
+
+
+def _validate_dependency_blocked_body_deps(
+    index: int,
+    managed: int,
+    blocking: Any,
+    m_body: str | None,
+    errors: list[str],
+) -> None:
+    """Validate a dependency-blocked entry's blocking issue against the
+    managed issue's own current `Dependencies:` line.
+    """
+    # Existence probe only: parse_scope() reports a missing
+    # Dependencies: line identically to "none" and to an empty
+    # list, so the line's presence must be checked here to keep
+    # the distinct missing-line error. Content parsing is owned
+    # by parse_scope() -- tolerant of annotated lines such as
+    # "Dependencies: blocked by #12" -- so the two parsers in
+    # this module never diverge.
+    if _DEPENDENCIES_LINE_RE.search(m_body or "") is None:
+        errors.append(
+            f"gap_accounting[{index}].managed_issue: #{managed} is missing a Dependencies: line"
+        )
+        return
+    parsed_deps = parse_scope(m_body)["dependencies"]
+    if blocking is not None and blocking not in parsed_deps:
+        errors.append(
+            f"gap_accounting[{index}].blocking_issue: #{blocking} does not "
+            f"appear in #{managed} Dependencies: list"
+        )
+
+
+def _validate_gap_entry_dependency_blocked(
+    index: int,
+    entry: dict[str, Any],
+    open_issues: list[dict[str, Any]],
+    proposal_update_entries: dict[int, dict[str, Any]],
+    errors: list[str],
+) -> None:
+    """Validate a `dependency-blocked` gap accounting entry's blocking issue.
+
+    The blocking issue must appear in the managed issue's dependency
+    list -- the proposal's own `update` entry when this proposal rewrites
+    it, otherwise its current `Dependencies:` line.
+    """
+    disposition = entry.get("disposition")
+    managed = entry.get("managed_issue")
+    if disposition != "dependency-blocked" or managed is None:
+        return
+    blocking = entry.get("blocking_issue")
+    m_issue = _issue_by_number(open_issues, managed)
+    if m_issue is None or m_issue.get("pull_request"):
+        return
+    if managed in proposal_update_entries:
+        _validate_dependency_blocked_update_deps(
+            index, managed, blocking, proposal_update_entries[managed], errors
+        )
+    else:
+        _validate_dependency_blocked_body_deps(
+            index, managed, blocking, m_issue.get("body"), errors
+        )
+
+
+def _validate_gap_accounting_entries(
+    proposal: dict[str, Any],
+    open_issues: list[dict[str, Any]],
+    status_issue_number: int,
+    proposal_claims: dict[str, list[str]],
+    proposal_update_holders: dict[str, int],
+    proposal_update_entries: dict[int, dict[str, Any]],
+    errors: list[str],
+) -> None:
+    """Validate every `gap_accounting` entry's issue references."""
     for index, entry in enumerate(proposal.get("gap_accounting", [])):
-        disposition = entry.get("disposition")
+        _validate_gap_entry_managed_issue(
+            index,
+            entry,
+            open_issues,
+            status_issue_number,
+            proposal_claims,
+            proposal_update_holders,
+            errors,
+        )
+        _validate_gap_entry_blocking_issue(
+            index, entry, open_issues, status_issue_number, errors
+        )
+        _validate_gap_entry_dependency_blocked(
+            index, entry, open_issues, proposal_update_entries, errors
+        )
+
+
+def _validate_gap_accounting_evidence(
+    proposal: dict[str, Any],
+    requirement_statuses: dict[str, str],
+    errors: list[str],
+) -> None:
+    """Validate gap accounting completeness against active evidence.
+
+    Every `gap_accounting` entry's `requirement_id` must name an active
+    requirement from the staged evidence report, exactly once; every
+    active requirement without passing evidence must be accounted for by
+    exactly one entry. Called only when the staged evidence report
+    carries active requirement data (REQ-COORD-00005).
+    """
+    gap_entries_by_requirement: dict[str, int] = {}
+    for index, entry in enumerate(proposal.get("gap_accounting", [])):
         requirement_id = entry.get("requirement_id")
-        managed = entry.get("managed_issue")
-        blocking = entry.get("blocking_issue")
-        if managed is not None:
-            _reject_status_issue(managed, f"gap_accounting[{index}].managed_issue")
-            issue = _issue_by_number(open_issues, managed)
-            if issue is None:
-                errors.append(
-                    f"gap_accounting[{index}].managed_issue: #{managed} is not an existing open issue"
-                )
-            elif issue.get("pull_request"):
-                errors.append(
-                    f"gap_accounting[{index}].managed_issue: #{managed} is a pull request, not a managed issue"
-                )
-            else:
-                labels = set(issue.get("labels") or [])
-                if "superseded" in labels:
-                    errors.append(
-                        f"gap_accounting[{index}].managed_issue: #{managed} carries "
-                        "'superseded'; a superseded issue must not serve as "
-                        "the recorded home of a requirement"
-                    )
-                elif not (
-                    labels & COORDINATION_LABELS or ASSIGNMENT_ACTIVE_LABEL in labels
-                ):
-                    errors.append(
-                        f"gap_accounting[{index}].managed_issue: #{managed} is not a managed issue"
-                    )
-                elif disposition == "queued":
-                    if "queued" not in labels:
-                        errors.append(
-                            f"gap_accounting[{index}].managed_issue: #{managed} does not "
-                            "carry the 'queued' label for disposition 'queued'"
-                        )
-                    elif "needs-replan" in labels:
-                        errors.append(
-                            f"gap_accounting[{index}].managed_issue: #{managed} carries "
-                            "'needs-replan'; a needs-replan issue must not serve as "
-                            "the recorded home of a requirement"
-                        )
-                elif disposition == "active" and "assignment-active" not in labels:
-                    errors.append(
-                        f"gap_accounting[{index}].managed_issue: #{managed} does not "
-                        "carry the 'assignment-active' label for disposition 'active'"
-                    )
-                elif disposition == "dependency-blocked" and "queued" not in labels:
-                    errors.append(
-                        f"gap_accounting[{index}].managed_issue: #{managed} does not "
-                        "carry the 'queued' label for disposition 'dependency-blocked'"
-                    )
+        if not isinstance(requirement_id, str):
+            continue
+        gap_entries_by_requirement[requirement_id] = (
+            gap_entries_by_requirement.get(requirement_id, 0) + 1
+        )
+        if requirement_id not in requirement_statuses:
+            errors.append(
+                f"gap_accounting[{index}].requirement_id: {requirement_id} is not "
+                "an active requirement in the staged evidence report"
+            )
+    for requirement_id, count in gap_entries_by_requirement.items():
+        if count > 1:
+            errors.append(
+                f"gap_accounting: {requirement_id} is accounted for more than once"
+            )
+    for requirement_id, status in requirement_statuses.items():
+        if (
+            status != "passing"
+            and gap_entries_by_requirement.get(requirement_id, 0) == 0
+        ):
+            errors.append(
+                f"gap_accounting: active requirement {requirement_id} without "
+                "passing evidence is not accounted for"
+            )
 
-                if isinstance(requirement_id, str):
-                    proposal_holder = proposal_update_holders.get(requirement_id)
-                    if proposal_holder is not None and proposal_holder != managed:
-                        errors.append(
-                            f"gap_accounting[{index}].managed_issue: #{managed} does not "
-                            f"match proposal update #{proposal_holder} claiming {requirement_id}"
-                        )
-                    elif proposal_holder is None and requirement_id in proposal_claims:
-                        errors.append(
-                            f"gap_accounting[{index}].managed_issue: #{managed} contradicts "
-                            f"proposal claiming {requirement_id} in a new issue"
-                        )
-                    elif proposal_holder is None:
-                        scope = parse_scope(issue.get("body"))
-                        if scope.get("status") != SCOPE_STATUS_OK:
-                            errors.append(
-                                f"gap_accounting[{index}].managed_issue: #{managed} scope could "
-                                f"not be verified ({scope.get('status')})"
-                            )
-                        else:
-                            held_reqs = set(scope.get("requirements") or [])
-                            if requirement_id not in held_reqs:
-                                errors.append(
-                                    f"gap_accounting[{index}].managed_issue: #{managed} does not "
-                                    f"hold requirement {requirement_id}"
-                                )
 
-        if blocking is not None:
-            _reject_status_issue(blocking, f"gap_accounting[{index}].blocking_issue")
-            b_issue = _issue_by_number(open_issues, blocking)
-            if b_issue is None:
-                errors.append(
-                    f"gap_accounting[{index}].blocking_issue: #{blocking} is not an existing open issue"
-                )
-            elif b_issue.get("pull_request"):
-                errors.append(
-                    f"gap_accounting[{index}].blocking_issue: #{blocking} is a pull request, not a managed issue"
-                )
-            else:
-                b_labels = set(b_issue.get("labels") or [])
-                if not (
-                    b_labels & COORDINATION_LABELS
-                    or ASSIGNMENT_ACTIVE_LABEL in b_labels
-                ):
-                    errors.append(
-                        f"gap_accounting[{index}].blocking_issue: #{blocking} is not a managed issue"
-                    )
+def _validate_gap_accounting(
+    proposal: dict[str, Any],
+    open_issues: list[dict[str, Any]],
+    status_issue_number: int,
+    proposal_claims: dict[str, list[str]],
+    requirement_statuses: dict[str, str] | None,
+    errors: list[str],
+) -> None:
+    """Validate `gap_accounting` entries' issue references and completeness.
 
-        if disposition == "dependency-blocked" and managed is not None:
-            m_issue = _issue_by_number(open_issues, managed)
-            if m_issue is not None and not m_issue.get("pull_request"):
-                if managed in proposal_update_entries:
-                    update_entry = proposal_update_entries[managed]
-                    update_deps = update_entry.get("dependencies") or []
-                    if blocking is not None and blocking not in update_deps:
-                        errors.append(
-                            f"gap_accounting[{index}].blocking_issue: #{blocking} does not "
-                            f"appear in proposal update #{managed} dependencies"
-                        )
-                else:
-                    m_body = m_issue.get("body")
-                    # Existence probe only: parse_scope() reports a missing
-                    # Dependencies: line identically to "none" and to an empty
-                    # list, so the line's presence must be checked here to keep
-                    # the distinct missing-line error. Content parsing is owned
-                    # by parse_scope() -- tolerant of annotated lines such as
-                    # "Dependencies: blocked by #12" -- so the two parsers in
-                    # this module never diverge.
-                    if _DEPENDENCIES_LINE_RE.search(m_body or "") is None:
-                        errors.append(
-                            f"gap_accounting[{index}].managed_issue: #{managed} is missing a Dependencies: line"
-                        )
-                    else:
-                        parsed_deps = parse_scope(m_body)["dependencies"]
-                        if blocking is not None and blocking not in parsed_deps:
-                            errors.append(
-                                f"gap_accounting[{index}].blocking_issue: #{blocking} does not "
-                                f"appear in #{managed} Dependencies: list"
-                            )
+    Covers the deterministic wrapper's current-evidence gap-accounting
+    responsibility (Architecture.md, "Planning, issue scope, and
+    queue reconciliation"): issue references each entry names, and (only
+    when the staged evidence report carries active requirement data,
+    REQ-COORD-00005) completeness against that report.
+    """
+    proposal_update_holders, proposal_update_entries = _build_proposal_update_index(
+        proposal
+    )
+    _validate_gap_accounting_entries(
+        proposal,
+        open_issues,
+        status_issue_number,
+        proposal_claims,
+        proposal_update_holders,
+        proposal_update_entries,
+        errors,
+    )
+    if requirement_statuses is not None:
+        _validate_gap_accounting_evidence(proposal, requirement_statuses, errors)
 
-    # Requirement references and current-evidence gap accounting, both
+
+def _validate_requirement_references(
+    proposal_claims: dict[str, list[str]],
+    requirement_statuses: dict[str, str],
+    errors: list[str],
+) -> None:
+    """Validate that every requirement this proposal claims is active.
+
+    Called only when the staged evidence report carries active
+    requirement data (REQ-COORD-00005).
+    """
+    for requirement_id, locations in proposal_claims.items():
+        if requirement_id not in requirement_statuses:
+            errors.append(
+                f"{locations[0]}: {requirement_id} is not an active requirement "
+                "in the staged evidence report"
+            )
+
+
+def _managed_issue_proposal_targets(entry: dict[str, Any]) -> list[int]:
+    """Return the existing-issue target number(s) a proposal entry names."""
+    action = entry.get("action")
+    if action in ("update", "relabel", "split", "supersede"):
+        return [entry["issue"]]
+    if action == "combine":
+        return list(entry.get("source_issues", []))
+    return []
+
+
+def _validate_supersede_replacements(
+    where: str,
+    entry: dict[str, Any],
+    open_issues: list[dict[str, Any]],
+    status_issue_number: int,
+    errors: list[str],
+) -> None:
+    """Validate a `supersede` entry's `replacement_issues`.
+
+    A replacement need not already exist -- the coordinator may name one
+    still queued for creation elsewhere in the same batch; only an
+    *existing* replacement that turns out to be a pull request is
+    rejected.
+    """
+    for replacement in entry.get("replacement_issues", []):
+        _reject_status_issue(
+            replacement, f"{where}.replacement_issues", status_issue_number, errors
+        )
+        rep = _issue_by_number(open_issues, replacement)
+        if rep is not None and rep.get("pull_request"):
+            errors.append(
+                f"{where}.replacement_issues: #{replacement} is a pull request, not a managed issue"
+            )
+
+
+def _validate_target_issues_exist(
+    action: str,
+    target_numbers: list[int],
+    open_issues: list[dict[str, Any]],
+    where: str,
+    errors: list[str],
+) -> None:
+    """Validate that every existing-issue target actually exists in the
+    staged snapshot and is a managed issue, not a pull request.
+    """
+    if action not in ("update", "relabel", "split", "combine", "supersede"):
+        return
+    for number in target_numbers:
+        _validate_issue_ref(open_issues, number, f"{where}.issue", errors)
+
+
+def _validate_queued_only_rewrite(
+    target_numbers: list[int],
+    open_issues: list[dict[str, Any]],
+    open_pull_requests: list[dict[str, Any]] | None,
+    live_runs: list[dict[str, Any]] | None,
+    where: str,
+    errors: list[str],
+) -> None:
+    """Validate the queued-only rewrite precondition for `update`/`split`/`combine`.
+
+    Each target must carry the `queued` coordination label, must not
+    carry `assignment-active`, and must have no open pull request or live
+    workflow run linked to it.
+    """
+    for number in target_numbers:
+        issue = _issue_by_number(open_issues, number)
+        if issue is None or issue.get("pull_request"):
+            continue
+        labels = set(issue.get("labels") or [])
+        if "queued" not in labels:
+            errors.append(
+                f"{where}.issue: #{number} does not carry the 'queued' coordination "
+                "label; only a queued issue may be rewritten"
+            )
+        if ASSIGNMENT_ACTIVE_LABEL in labels:
+            errors.append(
+                f"{where}.issue: #{number} carries 'assignment-active'; its scope "
+                "must not be rewritten while an assignment is active"
+            )
+        settled_err = check_settled_status({number}, open_pull_requests, live_runs)
+        if settled_err is not None:
+            errors.append(
+                f"{where}.issue: #{number} is not eligible for a queued-only "
+                f"rewrite ({settled_err})"
+            )
+
+
+def _validate_supersede_active_assignment(
+    target_numbers: list[int],
+    open_issues: list[dict[str, Any]],
+    where: str,
+    errors: list[str],
+) -> None:
+    """Validate that a `supersede` target carries no active assignment."""
+    for number in target_numbers:
+        issue = _issue_by_number(open_issues, number)
+        if issue is None or issue.get("pull_request"):
+            continue
+        labels = set(issue.get("labels") or [])
+        if ASSIGNMENT_ACTIVE_LABEL in labels:
+            errors.append(
+                f"{where}.issue: #{number} carries 'assignment-active'; an active "
+                "assignment cannot be superseded until settled"
+            )
+
+
+def _validate_managed_issue_targets(
+    proposal: dict[str, Any],
+    open_issues: list[dict[str, Any]],
+    status_issue_number: int,
+    open_pull_requests: list[dict[str, Any]] | None,
+    live_runs: list[dict[str, Any]] | None,
+    errors: list[str],
+) -> None:
+    """Validate each `managed_issue_proposals` entry's existing-issue targets.
+
+    Covers the queued-only scope rewrite precondition
+    (Architecture.md, "Planning, issue scope, and queue
+    reconciliation"), which applies to `update`, `split`, and `combine`
+    -- proposals that change a managed issue's requirement scope.
+    `create` has nothing to rewrite yet, `relabel`-to-`needs-replan` is
+    explicitly exempt, and `supersede` is a status change with a
+    conditional closure, not a scope rewrite. All five existing-issue
+    actions reject a target that is not an existing, non-pull-request
+    managed issue; `update`, `split`, `combine`, and `supersede` also
+    reject one carrying `assignment-active`.
+    """
+    for index, entry in enumerate(proposal.get("managed_issue_proposals", [])):
+        action = entry.get("action")
+        where = f"managed_issue_proposals[{index}]"
+        target_numbers = _managed_issue_proposal_targets(entry)
+
+        for number in target_numbers:
+            _reject_status_issue(number, f"{where}.issue", status_issue_number, errors)
+
+        if action == "supersede":
+            _validate_supersede_replacements(
+                where, entry, open_issues, status_issue_number, errors
+            )
+
+        _validate_target_issues_exist(
+            action, target_numbers, open_issues, where, errors
+        )
+
+        if action in ("update", "split", "combine"):
+            _validate_queued_only_rewrite(
+                target_numbers,
+                open_issues,
+                open_pull_requests,
+                live_runs,
+                where,
+                errors,
+            )
+        elif action == "supersede":
+            _validate_supersede_active_assignment(
+                target_numbers, open_issues, where, errors
+            )
+
+
+def check_preconditions(
+    proposal: dict[str, Any], snapshot: dict[str, Any], status_issue_number: int
+) -> list[str]:
+    """Return hard precondition errors; an empty list means the proposal may apply.
+
+    Covers the deterministic wrapper's documented responsibilities over
+    staged data (Architecture.md, "Planning, issue scope, and queue
+    reconciliation": "validates requirement references, scope overlap,
+    current evidence, queued-only rewrites, and dispatch preconditions"):
+    status-issue exclusion; requirement references against the staged
+    evidence report's active requirement list; scope overlap, both within
+    this one proposal and against requirements an existing, untouched
+    managed issue already holds; current-evidence gap-accounting
+    completeness (every active requirement without passing evidence
+    accounted for exactly once); and the queued-only rewrite precondition
+    (exempting `relabel` to `needs-replan`). The requirement-reference and
+    gap-accounting checks are skipped entirely when the staged evidence
+    report has no active requirement data (REQ-COORD-00005: absent evidence
+    is unknown, not an all-clear).
+
+    Delegates each phase to a focused helper (issue #1024):
+    `_validate_snapshot_metadata`, `_validate_reviewer_routing`,
+    `_validate_proposal_claims`, `_validate_gap_accounting`,
+    `_validate_requirement_references`, and `_validate_managed_issue_targets`.
+    """
+    errors: list[str] = []
+    open_issues = snapshot.get("open_issues", [])
+    open_pull_requests = snapshot.get("open_pull_requests")
+    live_runs = snapshot.get("live_runs")
+
+    _validate_snapshot_metadata(proposal, snapshot, status_issue_number, errors)
+    _validate_reviewer_routing(proposal, open_issues, status_issue_number, errors)
+    proposal_claims = _validate_proposal_claims(
+        proposal, open_issues, status_issue_number, errors
+    )
+
+    # Requirement references and current-evidence gap accounting are both
     # gated on the staged evidence report carrying active requirement data
     # (None means unknown, per REQ-COORD-00005 -- skip rather than reject).
     requirement_statuses = _active_requirement_statuses(
         snapshot.get("evidence_report", {})
     )
+    _validate_gap_accounting(
+        proposal,
+        open_issues,
+        status_issue_number,
+        proposal_claims,
+        requirement_statuses,
+        errors,
+    )
     if requirement_statuses is not None:
-        for requirement_id, locations in proposal_claims.items():
-            if requirement_id not in requirement_statuses:
-                errors.append(
-                    f"{locations[0]}: {requirement_id} is not an active requirement "
-                    "in the staged evidence report"
-                )
+        _validate_requirement_references(proposal_claims, requirement_statuses, errors)
 
-        gap_entries_by_requirement: dict[str, int] = {}
-        for index, entry in enumerate(proposal.get("gap_accounting", [])):
-            requirement_id = entry.get("requirement_id")
-            if not isinstance(requirement_id, str):
-                continue
-            gap_entries_by_requirement[requirement_id] = (
-                gap_entries_by_requirement.get(requirement_id, 0) + 1
-            )
-            if requirement_id not in requirement_statuses:
-                errors.append(
-                    f"gap_accounting[{index}].requirement_id: {requirement_id} is not "
-                    "an active requirement in the staged evidence report"
-                )
-        for requirement_id, count in gap_entries_by_requirement.items():
-            if count > 1:
-                errors.append(
-                    f"gap_accounting: {requirement_id} is accounted for more than once"
-                )
-        for requirement_id, status in requirement_statuses.items():
-            if (
-                status != "passing"
-                and gap_entries_by_requirement.get(requirement_id, 0) == 0
-            ):
-                errors.append(
-                    f"gap_accounting: active requirement {requirement_id} without "
-                    "passing evidence is not accounted for"
-                )
-
-    for index, entry in enumerate(proposal.get("managed_issue_proposals", [])):
-        action = entry.get("action")
-        where = f"managed_issue_proposals[{index}]"
-
-        target_numbers: list[int] = []
-        if action in ("update", "relabel", "split", "supersede"):
-            target_numbers = [entry["issue"]]
-        elif action == "combine":
-            target_numbers = list(entry.get("source_issues", []))
-
-        for number in target_numbers:
-            _reject_status_issue(number, f"{where}.issue")
-
-        if action == "supersede":
-            for replacement in entry.get("replacement_issues", []):
-                _reject_status_issue(replacement, f"{where}.replacement_issues")
-                rep = _issue_by_number(open_issues, replacement)
-                if rep is not None and rep.get("pull_request"):
-                    errors.append(
-                        f"{where}.replacement_issues: #{replacement} is a pull request, not a managed issue"
-                    )
-
-        # Every existing-issue target must actually exist in the staged
-        # snapshot and must be a managed issue, not a pull request.
-        if action in ("update", "relabel", "split", "combine", "supersede"):
-            for number in target_numbers:
-                issue = _issue_by_number(open_issues, number)
-                if issue is None:
-                    errors.append(
-                        f"{where}.issue: #{number} is not an existing open issue"
-                    )
-                elif issue.get("pull_request"):
-                    errors.append(
-                        f"{where}.issue: #{number} is a pull request, not a managed issue"
-                    )
-
-        # The queued-only *scope rewrite* precondition
-        # (Architecture.md, "Planning, issue scope, and queue
-        # reconciliation") applies only to update, split, and combine --
-        # proposals that change a managed issue's requirement scope.
-        # `create` has nothing to rewrite yet, `relabel`-to-`needs-replan`
-        # is explicitly exempt, and `supersede` is a status change with a
-        # conditional closure, not a scope rewrite. Preserve active
-        # assignments: update, split, combine, and supersede all reject
-        # targets carrying 'assignment-active'.
-        if action in ("update", "split", "combine"):
-            for number in target_numbers:
-                issue = _issue_by_number(open_issues, number)
-                if issue is None or issue.get("pull_request"):
-                    continue
-                labels = set(issue.get("labels") or [])
-                if "queued" not in labels:
-                    errors.append(
-                        f"{where}.issue: #{number} does not carry the 'queued' coordination "
-                        "label; only a queued issue may be rewritten"
-                    )
-                if "assignment-active" in labels:
-                    errors.append(
-                        f"{where}.issue: #{number} carries 'assignment-active'; its scope "
-                        "must not be rewritten while an assignment is active"
-                    )
-                settled_err = check_settled_status(
-                    {number}, open_pull_requests, live_runs
-                )
-                if settled_err is not None:
-                    errors.append(
-                        f"{where}.issue: #{number} is not eligible for a queued-only "
-                        f"rewrite ({settled_err})"
-                    )
-        elif action == "supersede":
-            for number in target_numbers:
-                issue = _issue_by_number(open_issues, number)
-                if issue is None or issue.get("pull_request"):
-                    continue
-                labels = set(issue.get("labels") or [])
-                if "assignment-active" in labels:
-                    errors.append(
-                        f"{where}.issue: #{number} carries 'assignment-active'; an active "
-                        "assignment cannot be superseded until settled"
-                    )
+    _validate_managed_issue_targets(
+        proposal,
+        open_issues,
+        status_issue_number,
+        open_pull_requests,
+        live_runs,
+        errors,
+    )
 
     return errors
 
