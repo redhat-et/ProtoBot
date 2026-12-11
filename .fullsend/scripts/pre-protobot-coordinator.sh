@@ -103,7 +103,12 @@ require_tool python3
 require_tool sha256sum
 
 work_dir="$(mktemp -d)"
-trap 'rm -rf "${work_dir}"' EXIT
+cleanup() {
+  local status=$?
+  rm -rf "${work_dir}"
+  exit "${status}"
+}
+trap cleanup EXIT
 
 # --- pre-script output protocol (fullsend-ai/fullsend docs/normative/prescript-output/v1) ---
 prescript_output="${FULLSEND_PRESCRIPT_OUTPUT:-}"

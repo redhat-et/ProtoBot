@@ -46,7 +46,12 @@ if [ "${GITHUB_SIGNED_COMMITS:-false}" = "true" ]; then
 fi
 
 work_dir="$(mktemp -d)"
-trap 'rm -rf "${work_dir}"' EXIT
+cleanup() {
+  local status=$?
+  rm -rf "${work_dir}"
+  exit "${status}"
+}
+trap cleanup EXIT
 
 # --- 1. Fetch and verify the pinned upstream pre-script -------------------
 upstream="${work_dir}/pre-fix.sh"
