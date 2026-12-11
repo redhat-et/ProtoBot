@@ -553,49 +553,19 @@ else
   fi
 fi
 
-# Merge-time binding (issue #983 review): a merged pull request's body is
-# editable after the merge with no new review, approval, or CI re-run. A
-# merge therefore authorizes only the body as it existed at merge time, so
-# every candidate from a merged pull request whose body was edited after
-# `merged_at` is marked `post_merge_edit` and the verifiers reject it --
-# never verified, but kept in the inventory as unverified (fail closed).
-# Any failure to fetch a candidate's timeline is treated the same way
-# (never silently trusted). The check reads the issues timeline API:
-# `edited` events whose `changes.body` is set, created after `merged_at`.
-merged_prs_flagged_file="${work_dir}/merged-prs-flagged.json"
-echo '[]' >"${merged_prs_flagged_file}"
-merged_pr_count="$(jq 'length' "${merged_prs_with_body_file}")"
-for ((merged_index = 0; merged_index < merged_pr_count; merged_index++)); do
-  pr_number="$(jq -r --argjson i "${merged_index}" '.[$i].number' "${merged_prs_with_body_file}")"
-  pr_body="$(jq -r --argjson i "${merged_index}" '.[$i].body // ""' "${merged_prs_with_body_file}")"
-  post_merge_edit=1
-  set +e
-  pr_obj="$(gh api "repos/${repo}/pulls/${pr_number}" 2>&1)"
-  pr_status=$?
-  timeline_json="$(gh api --paginate "repos/${repo}/issues/${pr_number}/timeline" 2>&1)"
-  timeline_status=$?
-  set -e
-  if [ "${pr_status}" -eq 0 ] && [ "${timeline_status}" -eq 0 ]; then
-    merged_at="$(printf '%s' "${pr_obj}" | jq -r '.merged_at // empty')"
-    if [ -n "${merged_at}" ]; then
-      post_merge_edit="$(printf '%s' "${timeline_json}" | jq -s --arg merged_at "${merged_at}" \
-        'add // [] | [.[] | select(.event == "edited" and (.changes.body != null) and (.created_at > $merged_at))] | length')"
-      if [ "${post_merge_edit}" != "0" ]; then
-        echo "WARNING: merged pull request #${pr_number} had its body edited after merge; its source-ask claims are unverified this run" >&2
-        post_merge_edit=1
-      else
-        post_merge_edit=0
-      fi
-    fi
-  else
-    echo "WARNING: could not fetch pull request #${pr_number} or its timeline; its source-ask claims are unverified this run" >&2
-  fi
-  jq -c --argjson number "${pr_number}" --arg flag "${post_merge_edit}" --arg body "${pr_body}" \
-    '. + [{number: $number, body: $body, post_merge_edit: ($flag == "1")}]' \
-    "${merged_prs_flagged_file}" >"${merged_prs_flagged_file}.tmp"
-  mv "${merged_prs_flagged_file}.tmp" "${merged_prs_flagged_file}"
-done
-merged_prs_with_body_file="${merged_prs_flagged_file}"
+# Accepted residual risk (issue #983 review, yyualvin B1): a merged
+# pull request's body is editable after the merge with no new review,
+# approval, or CI re-run, and GitHub's REST issue events API and timeline
+# API do not report issue or pull request body edits, so a claim in a
+# merged body cannot be bound to the state at merge time from here. The
+# maintainer accepts this residual risk (2026-12-11, under review): merged
+# pull requests are trusted at face value for ask attribution, the same
+# "merge is approval" model the specification flow already uses. An
+# unverified ask still keeps the issue open (REQ-COORD-00024); the
+# independent reviewer's adequacy review of the specification pull request
+# is the remaining control on mapping fidelity. A post-merge body edit can
+# therefore add or change an ask mapping; see .fullsend/README.md,
+# "Source-ask requirement verification and source-issue closure".
 
 combined_prs_with_body_file="${work_dir}/combined-prs-with-body.json"
 jq -s 'add' "${open_prs_with_body_file}" "${merged_prs_with_body_file}" >"${combined_prs_with_body_file}"

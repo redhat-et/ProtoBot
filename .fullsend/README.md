@@ -689,10 +689,20 @@ carrying an approved-but-unmapped ask must withhold closure
 carries no human-approval artifact -- the only authority behind
 attributing an ask to a source issue is the claimant's own PR body -- so
 open-PR candidates are never verified, whatever the evidence report says.
-The repository's merge gate stands behind a merged claim's attribution;
-the closing decision must not rest on attacker-controlled open-PR text.
-Exclusion discovery keeps the combined open+merged list because each
-exclusion claim is authorized by a verified human approval.
+
+**Accepted residual risk.** A merged pull request's body is editable
+after the merge with no new review, approval, or CI re-run, and GitHub
+does not report issue or pull request body edits through the issue
+events API or the timeline API, so a claim in a merged body cannot be
+bound to the state at merge time. The maintainer accepts this residual
+risk (2026-12-11, under review discussion): the repository's merge gate
+is trusted to have authorized the claim as merged, and the independent
+reviewer's adequacy review of the specification pull request is the
+remaining control on mapping fidelity. The closing decision must not
+rest on attacker-controlled open-PR text, which is why open-PR
+candidates are never verified. Exclusion discovery keeps the combined
+open+merged list because each exclusion claim is authorized by a verified
+human approval.
 
 **Verification semantics.** An ask counts as verified when EVERY requirement
 ID it names is `passing` in a `complete` latest-main evidence report -- the

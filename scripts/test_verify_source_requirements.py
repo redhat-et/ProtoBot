@@ -591,10 +591,6 @@ class ScannerParityTests(unittest.TestCase):
         self.assertEqual(items[0]["requirement_ids"], [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PostMergeEditTests(unittest.TestCase):
     def test_post_merge_edit_rejects_the_claim(self) -> None:
         candidate = _candidate(post_merge_edit=True)
@@ -615,3 +611,7 @@ class PostMergeEditTests(unittest.TestCase):
         self.assertEqual(candidates[0]["post_merge_edit"], True)
         plain = checker.discover_candidates([{"number": 7, "body": body}])
         self.assertFalse(plain[0].get("post_merge_edit", False))
+
+
+if __name__ == "__main__":
+    unittest.main()

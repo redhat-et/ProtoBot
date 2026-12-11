@@ -588,10 +588,6 @@ class ScannerParityTests(unittest.TestCase):
         self.assertEqual([item["ask_id"] for item in items], ["ASK-3"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PostMergeEditTests(unittest.TestCase):
     def test_post_merge_edit_rejects_the_claim(self) -> None:
         candidate = {
@@ -620,3 +616,7 @@ class PostMergeEditTests(unittest.TestCase):
             [{"number": 12, "body": body, "post_merge_edit": True}]
         )
         self.assertEqual(candidates[0]["post_merge_edit"], True)
+
+
+if __name__ == "__main__":
+    unittest.main()
