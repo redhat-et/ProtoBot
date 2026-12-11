@@ -311,6 +311,7 @@ def _default_targets() -> list[Path]:
 
 
 def _relative(path: Path) -> str:
+    """Return *path* as a POSIX string relative to ``REPO_ROOT``, or as given."""
     try:
         return path.resolve().relative_to(REPO_ROOT).as_posix()
     except ValueError:

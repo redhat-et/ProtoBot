@@ -37,11 +37,10 @@
     "_parse_top_level_scalar_value": 13,
     "check_branch_sync_pin": 11,
     "check_coordinator_guard_pin": 16,
-    "check_coordinator_wif_host_files": 14,
+    "check_coordinator_wif_host_files": 12,
     "check_harness_lock_online": 22,
     "check_review_protected_paths": 13,
     "check_standalone_host_files": 20,
-    "check_standalone_sandbox_pin": 11,
     "collect_base_script_fields": 18,
     "main": 12,
     "parse_pinned_base_from_content": 11
