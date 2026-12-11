@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
+import time
 import unittest
 import warnings
 from collections.abc import Iterator
@@ -1486,6 +1488,81 @@ class RunPreCommitCountingTests(unittest.TestCase):
             cwd=str(checker.REPO_ROOT),
             check=False,
         )
+
+    @staticmethod
+    def _forward(writes: list[bytes]) -> tuple[str, checker._HookCounts]:
+        """Run ``_forward_and_count`` over *writes*, pausing briefly between them.
+
+        The pause gives the reader thread time to drain each chunk
+        separately instead of coalescing them into one ``os.read``.
+        """
+        read_fd, write_fd = os.pipe()
+        counts = checker._HookCounts()
+        buf = io.StringIO()
+
+        def _target() -> None:
+            with contextlib.redirect_stdout(buf):
+                checker._forward_and_count(read_fd, counts)
+
+        reader = threading.Thread(target=_target)
+        reader.start()
+        try:
+            for chunk in writes:
+                os.write(write_fd, chunk)
+                time.sleep(0.01)
+        finally:
+            os.close(write_fd)
+            reader.join(timeout=5)
+        return buf.getvalue(), counts
+
+    def test_forwards_a_partial_line_before_the_hook_finishes(self) -> None:
+        """A hook's name and dots appear on stdout before its outcome line.
+
+        ``pre-commit`` writes this prefix without a trailing newline and
+        only writes the outcome once the hook finishes. Line-buffered
+        iteration (``for line in reader:``) would hold the prefix back
+        until the newline arrived; unbuffered chunk forwarding must not.
+        """
+        read_fd, write_fd = os.pipe()
+        counts = checker._HookCounts()
+        buf = io.StringIO()
+        prefix = "slow-hook" + "." * 60
+
+        def _target() -> None:
+            with contextlib.redirect_stdout(buf):
+                checker._forward_and_count(read_fd, counts)
+
+        reader = threading.Thread(target=_target)
+        reader.start()
+        try:
+            os.write(write_fd, prefix.encode())
+            deadline = time.monotonic() + 5
+            while prefix not in buf.getvalue():
+                if time.monotonic() > deadline:
+                    self.fail("partial line was not forwarded before EOF")
+                time.sleep(0.01)
+            # The outcome has not arrived yet, so the hook is not tallied.
+            self.assertEqual((0, 0, 0), (counts.passed, counts.skipped, counts.failed))
+            os.write(write_fd, b"Passed\n")
+        finally:
+            os.close(write_fd)
+            reader.join(timeout=5)
+        self.assertEqual(prefix + "Passed\n", buf.getvalue())
+        self.assertEqual((1, 0, 0), (counts.passed, counts.skipped, counts.failed))
+
+    def test_tallies_a_trailing_partial_line_at_eof(self) -> None:
+        forwarded, counts = self._forward([b"a....Passed"])
+        self.assertEqual("a....Passed", forwarded)
+        self.assertEqual((1, 0, 0), (counts.passed, counts.skipped, counts.failed))
+
+    def test_decodes_a_multibyte_character_split_across_chunks(self) -> None:
+        """A UTF-8 character split across two pipe reads still decodes correctly."""
+        eacute = "\u00e9".encode()  # 2-byte UTF-8 sequence: b'\xc3\xa9'
+        first_chunk = b"caf" + eacute[:1]
+        second_chunk = eacute[1:] + b"...Passed\n"
+        forwarded, counts = self._forward([first_chunk, second_chunk])
+        self.assertEqual("caf\u00e9...Passed\n", forwarded)
+        self.assertEqual((1, 0, 0), (counts.passed, counts.skipped, counts.failed))
 
     def test_child_env_requests_color_and_width_only_on_a_terminal(self) -> None:
         with (
