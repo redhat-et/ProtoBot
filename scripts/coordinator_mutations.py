@@ -318,7 +318,7 @@ def _existing_requirement_holders(
             or issue.get("pull_request")
         ):
             continue
-        labels = set(issue.get("labels") or [])
+        labels = issue.get("labels") or []
         if not is_managed_issue(labels):
             continue
         scope = parse_scope(issue.get("body"))
@@ -369,7 +369,7 @@ def _validate_issue_ref(
     if issue.get("pull_request"):
         errors.append(f"{where}: #{number} is a pull request, not a managed issue")
         return None
-    if require_managed and not is_managed_issue(set(issue.get("labels") or [])):
+    if require_managed and not is_managed_issue(issue.get("labels") or []):
         errors.append(f"{where}: #{number} is not a managed issue")
         return None
     return issue
@@ -923,10 +923,10 @@ def _managed_issue_proposal_targets(entry: dict[str, Any]) -> list[int]:
 
 
 def _validate_supersede_replacements(
-    where: str,
     entry: dict[str, Any],
     open_issues: list[dict[str, Any]],
     status_issue_number: int,
+    where: str,
     errors: list[str],
 ) -> None:
     """Validate a `supersede` entry's `replacement_issues`.
@@ -1050,7 +1050,7 @@ def _validate_managed_issue_targets(
 
         if action == "supersede":
             _validate_supersede_replacements(
-                where, entry, open_issues, status_issue_number, errors
+                entry, open_issues, status_issue_number, where, errors
             )
 
         _validate_target_issues_exist(

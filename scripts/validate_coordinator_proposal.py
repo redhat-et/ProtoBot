@@ -56,6 +56,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -104,18 +105,18 @@ _UNRESOLVED_ITEM_TYPES = frozenset(
 _UNRESOLVED_STATUSES = frozenset({"unresolved", "needs_human_decision"})
 
 
-def is_managed_issue(labels: set[str]) -> bool:
+def is_managed_issue(labels: Collection[str]) -> bool:
     """Return whether *labels* marks an issue as managed by the coordinator.
 
     True when *labels* intersects `COORDINATION_LABELS` or contains
-    `ASSIGNMENT_ACTIVE_LABEL`. Callers pass the issue's own label set
-    (typically ``set(issue.get("labels") or [])``) rather than the issue
-    dict itself, since every call site already holds that set for other
-    checks. Not used by this module's own validation logic (see
-    `COORDINATION_LABELS`); defined here, the canonical home for the label
-    constants it is built from (issue #1024).
+    `ASSIGNMENT_ACTIVE_LABEL`. Callers can pass any collection of labels
+    (sets, frozensets, lists, etc.) directly. Not used by this module's
+    own validation logic (see `COORDINATION_LABELS`); defined here, the
+    canonical home for the label constants it is built from (issue #1024).
     """
-    return bool(labels & COORDINATION_LABELS or ASSIGNMENT_ACTIVE_LABEL in labels)
+    return bool(
+        not COORDINATION_LABELS.isdisjoint(labels) or ASSIGNMENT_ACTIVE_LABEL in labels
+    )
 
 
 def _is_object(value: Any) -> bool:
