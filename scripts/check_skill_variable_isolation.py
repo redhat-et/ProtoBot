@@ -166,34 +166,76 @@ def _mask_quoted_strings(text: str) -> str:
 
 # A single-quoted string ('...'). Bash never interpolates variables or
 # arithmetic syntax inside single quotes, so literal text such as
-# ``'use (( LIMIT )) syntax'`` is not an arithmetic construct at all --
-# it is masked separately from double-quoted strings (which do still
-# undergo `$((...))` arithmetic expansion) before arithmetic extraction.
+# ``'use (( LIMIT )) syntax'`` is not an arithmetic construct at all.
 _SINGLE_QUOTED_RE = re.compile(r"'[^']*'", re.DOTALL)
 
+# A double-quoted string ("..."), including escape sequences (\", \\).
+# Bash expands `$((...))` arithmetic inside double quotes, but standalone
+# `((...))` commands are literal text, and a '#' inside double quotes
+# is literal text rather than the start of a bash comment.
+_DOUBLE_QUOTED_RE = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
+
 # A bash comment: an unquoted '#' through the end of its line. Applied
-# after single-quote masking so a '#' inside a single-quoted string is
+# after quote masking so a '#' inside a single- or double-quoted string is
 # never mistaken for the start of a comment.
 _COMMENT_RE = re.compile(r"#.*$", re.MULTILINE)
 
 
-def _mask_comments_and_single_quotes(text: str) -> str:
-    """Mask single-quoted strings, then comments, with same-length blanks.
+def _mask_double_quoted_strings(match: re.Match[str]) -> str:
+    """Mask double-quoted strings, preserving inner ``$((...))`` expansions."""
+    s = match.group(0)
+    if "$(( " not in s and "$((" not in s:
+        return "".join("\n" if c == "\n" else " " for c in s)
+    out = list("".join("\n" if c == "\n" else " " for c in s))
+    idx = 0
+    n = len(s)
+    while idx < n:
+        if s.startswith("$((", idx):
+            start = idx
+            depth = 2
+            cursor = idx + 3
+            while cursor < n and depth > 0:
+                if s[cursor] == "(":
+                    depth += 1
+                elif s[cursor] == ")":
+                    depth -= 1
+                cursor += 1
+            if depth == 0:
+                for i in range(start, cursor):
+                    out[i] = s[i]
+                idx = cursor
+                continue
+        idx += 1
+    return "".join(out)
+
+
+def _mask_comments_and_quotes(text: str) -> str:
+    """Mask single- and double-quoted strings, then comments, with same-length blanks.
 
     Explanatory comments (``# bump (( COUNT )) here``) and literal
-    single-quoted examples (``'use (( LIMIT )) syntax'``) are not real
-    Bash arithmetic constructs; without this masking,
+    quoted examples (``'use (( LIMIT )) syntax'``, ``"use (( LIMIT )) syntax"``)
+    are not real Bash arithmetic constructs; without this masking,
     ``_extract_arithmetic_expressions`` would still find the literal
-    ``((...))`` text inside them and treat it as live arithmetic. Masking
-    preserves text length (and therefore offsets) by substituting spaces.
+    ``((...))`` text inside them and treat it as live arithmetic.
+    Furthermore, legitimate '#' characters inside double-quoted strings
+    (e.g. ``echo "note #1" ; (( count > 0 ))``) must not be mistaken for the
+    start of a bash comment, which would otherwise discard the remainder of
+    the line. For double-quoted strings that contain live ``$((...))``
+    arithmetic expansions, the expansion syntax is preserved while the
+    surrounding string contents are masked. Masking preserves text length
+    (and therefore offsets) by substituting spaces, while preserving newlines.
     """
 
     def _blank(match: re.Match[str]) -> str:
-        return " " * len(match.group(0))
+        return "".join("\n" if c == "\n" else " " for c in match.group(0))
 
     text = _SINGLE_QUOTED_RE.sub(_blank, text)
+    text = _DOUBLE_QUOTED_RE.sub(_mask_double_quoted_strings, text)
     text = _COMMENT_RE.sub(_blank, text)
     return text
+
+
+_mask_comments_and_single_quotes = _mask_comments_and_quotes
 
 
 # A `for VAR in ...` loop header binds VAR for the rest of the block.
@@ -369,12 +411,13 @@ def _extract_arithmetic_expressions(text: str) -> list[str]:
     arithmetic expression is always internally balanced, so the two
     literal closing parens that end the construct are always adjacent.
 
-    Comments and single-quoted strings are masked first, so literal
+    Comments and quoted strings are masked first, so literal
     ``((...))`` text inside a comment (``# bump (( COUNT )) here``) or a
-    single-quoted example (``'use (( LIMIT )) syntax'``) is never
-    mistaken for a live arithmetic construct.
+    quoted example (``'use (( LIMIT )) syntax'``) is never
+    mistaken for a live arithmetic construct, and '#' characters inside
+    quoted strings are never mistaken for the start of a comment.
     """
-    text = _mask_comments_and_single_quotes(text)
+    text = _mask_comments_and_quotes(text)
     expressions: list[str] = []
     index = 0
     length = len(text)
@@ -453,7 +496,7 @@ def _local_definitions(block_text: str) -> set[str]:
     names = {match.group(1) for match in _ASSIGNMENT_RE.finditer(masked)}
     names.update(match.group(1) for match in _FOR_LOOP_RE.finditer(masked))
     names.update(_extract_read_definitions(masked))
-    names.update(_arithmetic_definitions(masked))
+    names.update(_arithmetic_definitions(block_text))
     return names
 
 
