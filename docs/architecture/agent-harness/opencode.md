@@ -58,7 +58,7 @@ Table harness are not version pins.
 | `eval/eliciting-requirements/scripts/run-opencode_test.sh` | Test | Mocks 1.18.30, 2.0.28, 3.0.0, a noisy version stream, a missing binary, and an unparseable version; verifies CLI flags, bwrap sandbox argv, and fallback |
 | `eval/eliciting-requirements/{eval,eval-regression}.yaml` | Config | Call the wrapper; they do not pin a binary |
 | This binding and the adapter contract | Spec | Designed against OpenCode 2.0.28; 1.18.30 notes are historical |
-| `docs/architecture.md` strawman, overview, components, UX | Spec | Name OpenCode as the first harness; not install paths |
+| `Architecture.md` strawman, overview, components, UX | Spec | Name OpenCode as the first harness; not install paths |
 | `eval/eliciting-requirements/baselines/v1/` and `/eval-run --run-id v2` | Eval | Baseline and run identifiers, not OpenCode versions |
 | Binding files under `.opencode/` | Install (issue #77) | Project-scope v2 layout; the v1 plugin (`.opencode/plugins/protobot-guard.js`) was removed to unblock sessions, leaving H8 inactive in-repo until a v2 shim is restored (#77); no repository-managed installer yet |
 | `tests/drafting-table/replay.py` | Executable | Historical #77 fixture driver; still pins 1.18.30 and v1 CLI flags until #77 ports it to v2; non-operative for v2 |
@@ -254,7 +254,7 @@ layers. See the shared
 
 OpenCode matches these patterns against the whole command text,
 here-document bodies included, but does not look inside an output
-redirection. `ears-manager --output json check > docs/vision.md`
+redirection. `ears-manager --output json check > Vision.md`
 matches `ears-manager *`, so the native copy alone would let that command
 empty the file. The active guard refuses it; a call that reaches the
 allowed command without a guard decision is not refused by the native

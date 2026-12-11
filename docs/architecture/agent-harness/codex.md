@@ -778,9 +778,9 @@ met:
   harness-neutral contract this binding implements.
 - [OpenCode Harness Binding](opencode.md) — The first binding.
 - [Claude Code Harness Binding](claude-code.md) — The second binding.
-- [Vision](../../vision.md) — Purpose, intended users, desired
+- [Vision](../../../Vision.md) — Purpose, intended users, desired
   outcomes, prototype scope, and non-goals.
-- [Architecture](../../architecture.md) — The Drafting Table Boundary
+- [Architecture](../../../Architecture.md) — The Drafting Table Boundary
   and the OpenCode-plus-skill strawman.
 - [Overview](../overview.md) — Single-player and multi-player modes, and
   platform.
