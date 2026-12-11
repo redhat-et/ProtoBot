@@ -113,7 +113,8 @@ For `docs/` documents:
    preserves non-whitespace token ordering within a single Markdown
    block, does not alter a status line, a fenced code block, a
    heading, or a dated amendment block, does not merge or split list
-   items, or begin a replace range mid-item, and does not change
+   items (a list-item-start line inside the range must be its first
+   line, by position and matching count), and does not change
    blockquote nesting depth or mix blockquoted and non-blockquoted
    lines within the replaced range. Review agents must verify no
    in-place rewrite or replacement, deletion, or rename beyond this
