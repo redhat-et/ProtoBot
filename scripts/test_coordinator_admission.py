@@ -1714,3 +1714,27 @@ class InventoryGateTests(unittest.TestCase):
         plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
         reasons = [c["reason"] for c in plan["closure_candidates"]]
         self.assertIn("repair-fold", reasons)
+
+
+class PullRequestAttributionTests(unittest.TestCase):
+    """An inventory entry without a pull-request number is unattributable."""
+
+    def test_ask_without_pull_request_withholds_completion_closure(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    50,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+            source_ask_inventory=[
+                _requirements_ask(50, "ASK-5", ["REQ-AAA-00001"], verified=True)
+                | {"pull_request": None}
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(any("fail closed" in note for note in plan["notes"]))

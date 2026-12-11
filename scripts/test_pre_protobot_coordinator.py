@@ -101,6 +101,17 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "${path}" in
+  repos/*/issues/[0-9]*/timeline)
+    if [ -n "${FAKE_GH_TIMELINE_FAIL:-}" ]; then
+      echo "fake gh: simulated timeline fetch failure" >&2
+      exit 1
+    fi
+    if [ -f "${FAKE_GH_TIMELINE_FILE}" ]; then
+      cat "${FAKE_GH_TIMELINE_FILE}"
+    else
+      cat "${FAKE_GH_DEFAULT_TIMELINE_FILE}"
+    fi
+    ;;
   search/issues)
     if [ -n "${FAKE_GH_MERGED_PRS_FAIL:-}" ]; then
       echo "fake gh: simulated merged pull request search failure" >&2
@@ -151,6 +162,17 @@ case "${path}" in
     ;;
   repos/*/collaborators/*/permission)
     cat "${FAKE_GH_COLLABORATOR_PERMISSION_FILE}"
+    ;;
+  repos/*/pulls/[0-9]*)
+    if [ -n "${FAKE_GH_PULL_FAIL:-}" ]; then
+      echo "fake gh: simulated pull fetch failure" >&2
+      exit 1
+    fi
+    if [ -f "${FAKE_GH_PULL_FILE}" ]; then
+      cat "${FAKE_GH_PULL_FILE}"
+    else
+      cat "${FAKE_GH_DEFAULT_PULL_FILE}"
+    fi
     ;;
   repos/*/pulls\?*)
     cat "${FAKE_GH_OPEN_PRS_FILE}"
@@ -375,6 +397,16 @@ class CoordinatorPreflightTests(unittest.TestCase):
         (self.fixtures / "artifact.zip").write_bytes(artifact_zip)
         self._write_jq_stream_fixture("open_issues", [])
         self._write_jq_stream_fixture("open_prs", [])
+        self._write_json_fixture(
+            "default_pull",
+            {
+                "number": 34,
+                "merged_at": "2026-12-01T00:00:00Z",
+                "updated_at": "2026-12-01T00:00:00Z",
+                "user": {"login": "spec-author", "type": "User"},
+            },
+        )
+        self._write_json_fixture("default_timeline", [])
         self._write_search_fixture("merged_prs", [])
         self._write_jq_stream_fixture("status_comments", [])
         self._write_jq_stream_fixture("live_runs", [])
@@ -403,6 +435,12 @@ class CoordinatorPreflightTests(unittest.TestCase):
             "FAKE_GH_OPEN_ISSUES_FILE": str(self.fixtures / "open_issues.jq"),
             "FAKE_GH_OPEN_PRS_FILE": str(self.fixtures / "open_prs.jq"),
             "FAKE_GH_MERGED_PRS_FILE": str(self.fixtures / "merged_prs.json"),
+            "FAKE_GH_PULL_FILE": str(self.fixtures / "pull.json"),
+            "FAKE_GH_DEFAULT_PULL_FILE": str(self.fixtures / "default_pull.json"),
+            "FAKE_GH_TIMELINE_FILE": str(self.fixtures / "timeline.json"),
+            "FAKE_GH_DEFAULT_TIMELINE_FILE": str(
+                self.fixtures / "default_timeline.json"
+            ),
             "FAKE_GH_STATUS_COMMENTS_FILE": str(self.fixtures / "status_comments.jq"),
             "FAKE_GH_LIVE_RUNS_FILE": str(self.fixtures / "live_runs.jq"),
             "FAKE_GH_QUEUED_RUNS_FILE": str(self.fixtures / "queued_runs.jq"),
@@ -1037,6 +1075,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
                     "base": {"ref": "main"},
                     "draft": False,
                     "body": body,
+                    "author_association": "MEMBER",
                 }
             ],
         )
@@ -1742,3 +1781,94 @@ class CoordinatorPreflightTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewAuthBypassTests(CoordinatorPreflightTests):
+    """Merged-PR claims are void when the body was edited after merge."""
+
+    def _merged_checklist_pr(self) -> None:
+        self._write_merged_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n",
+            number=34,
+        )
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+
+    def test_post_merge_body_edit_marks_claims_unverified(self) -> None:
+        """A body edited after merged_at makes its claims unverified."""
+        self._merged_checklist_pr()
+        self._write_json_fixture(
+            "timeline",
+            [
+                {
+                    "event": "edited",
+                    "created_at": "2026-12-02T00:00:00Z",
+                    "changes": {"body": {"from": "old body"}},
+                }
+            ],
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        requirements = json.loads(
+            (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(requirements, [])
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(len(inventory), 1)
+        self.assertFalse(inventory[0]["verified"])
+        self.assertIn("edited after merge", inventory[0]["reason"])
+
+    def test_timeline_fetch_failure_fails_closed(self) -> None:
+        """An unreadable timeline keeps the claims unverified (never trusted)."""
+        self._merged_checklist_pr()
+        result = self._run(FAKE_GH_TIMELINE_FAIL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        requirements = json.loads(
+            (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(requirements, [])
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        self.assertTrue(all(not entry["verified"] for entry in inventory))
+
+    def test_open_pr_from_untrusted_author_is_ignored(self) -> None:
+        """A fork pull request from an unaffiliated author carries no authority."""
+        self._write_jq_stream_fixture(
+            "open_prs",
+            [
+                {
+                    "number": 55,
+                    "title": "untrusted",
+                    "state": "open",
+                    "head": {"ref": "fork/thing"},
+                    "base": {"ref": "main"},
+                    "draft": False,
+                    "body": "- [ ] ASK-2: x — exclusion: https://github.com/o/r/pull/55#issuecomment-1\n",
+                    "author_association": "NONE",
+                }
+            ],
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("carry no source-ask authority", result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(inventory, [])
+        requirements = json.loads(
+            (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(requirements, [])

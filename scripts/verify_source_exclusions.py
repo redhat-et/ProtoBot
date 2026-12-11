@@ -316,6 +316,7 @@ def discover_candidates(pull_requests: list[dict[str, Any]]) -> list[dict[str, A
                     "link_repo": link["repo"] if link else None,
                     "link_number": link["number"] if link else None,
                     "link_id": link["id"] if link else None,
+                    "post_merge_edit": bool(pull_request.get("post_merge_edit")),
                 }
             )
     return candidates
@@ -338,6 +339,11 @@ def verify_candidate(
     ``(False, reason)`` -- the exclusion is rejected and must not be staged
     as verified.
     """
+    if candidate.get("post_merge_edit"):
+        return (
+            False,
+            "pull request body was edited after merge; the claims are not authorized",
+        )
     if not candidate.get("link_kind"):
         return (
             False,

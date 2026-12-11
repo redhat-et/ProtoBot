@@ -593,3 +593,25 @@ class ScannerParityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PostMergeEditTests(unittest.TestCase):
+    def test_post_merge_edit_rejects_the_claim(self) -> None:
+        candidate = _candidate(post_merge_edit=True)
+        verified, unverified = checker.verify_candidates(
+            [candidate], _complete_report()
+        )
+        self.assertEqual(verified, [])
+        self.assertEqual(
+            unverified[0]["reason"],
+            "pull request body was edited after merge; the claims are not authorized",
+        )
+
+    def test_discovery_carries_the_flag_through(self) -> None:
+        body = "- [ ] ASK-2: x — requirements: REQ-COORD-00022\n\nCloses #42\n"
+        candidates = checker.discover_candidates(
+            [{"number": 7, "body": body, "post_merge_edit": True}]
+        )
+        self.assertEqual(candidates[0]["post_merge_edit"], True)
+        plain = checker.discover_candidates([{"number": 7, "body": body}])
+        self.assertFalse(plain[0].get("post_merge_edit", False))

@@ -590,3 +590,33 @@ class ScannerParityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PostMergeEditTests(unittest.TestCase):
+    def test_post_merge_edit_rejects_the_claim(self) -> None:
+        candidate = {
+            "pull_request": 12,
+            "source_issue": 99,
+            "ask_id": "ASK-3",
+            "ask_text": "x",
+            "exclusion_url": "https://github.com/o/r/pull/12#discussion_r1",
+            "link_kind": "review_comment",
+            "link_owner": "o",
+            "link_repo": "r",
+            "link_number": 12,
+            "link_id": 1,
+            "post_merge_edit": True,
+        }
+        ok, reason = checker.verify_candidate(candidate, "o", "r")
+        self.assertFalse(ok)
+        self.assertIn("edited after merge", reason)
+
+    def test_discovery_carries_the_flag_through(self) -> None:
+        body = (
+            "- [ ] ASK-3: Support bulk import — "
+            "exclusion: https://github.com/o/r/pull/12#discussion_r1\n\nCloses #99\n"
+        )
+        candidates = checker.discover_candidates(
+            [{"number": 12, "body": body, "post_merge_edit": True}]
+        )
+        self.assertEqual(candidates[0]["post_merge_edit"], True)

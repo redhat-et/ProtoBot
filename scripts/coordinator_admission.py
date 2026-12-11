@@ -381,7 +381,8 @@ def _group_inventory_by_issue(
     integer source-issue number to its entries, and ``unattributable``
     counts entries that fail the shape checks (non-dict entries, missing or
     non-integer ``source_issue``, non-boolean ``verified``, non-string
-    ``ask_id``, an unknown ``kind``, or malformed ``requirements``). A
+    ``ask_id``, an unknown ``kind``, malformed ``requirements``, or a
+    missing or non-integer ``pull_request``). A
     non-zero ``unattributable`` count withholds every adequacy-asserting
     closure candidate, so one unattributable ask fails the pass closed.
     """
@@ -408,6 +409,15 @@ def _group_inventory_by_issue(
             not isinstance(requirements, list)
             or any(not isinstance(rid, str) for rid in requirements)
         ):
+            unattributable += 1
+            continue
+        pull_request = entry.get("pull_request")
+        if pull_request is not None and (
+            not isinstance(pull_request, int) or isinstance(pull_request, bool)
+        ):
+            unattributable += 1
+            continue
+        if pull_request is None:
             unattributable += 1
             continue
         asks_by_issue.setdefault(issue_number, []).append(entry)

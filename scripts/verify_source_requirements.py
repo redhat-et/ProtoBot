@@ -251,6 +251,8 @@ def discover_candidates(
             }
             if open_pr:
                 candidate["open_pr"] = True
+            if pull_request.get("post_merge_edit"):
+                candidate["post_merge_edit"] = True
             candidates.append(candidate)
     return candidates
 
@@ -307,6 +309,15 @@ def verify_candidates(
     verified: list[dict[str, Any]] = []
     unverified: list[dict[str, Any]] = []
     for candidate in candidates:
+        if candidate.get("post_merge_edit"):
+            unverified.append(
+                _entry(
+                    candidate,
+                    False,
+                    "pull request body was edited after merge; the claims are not authorized",
+                )
+            )
+            continue
         if candidate.get("open_pr"):
             unverified.append(
                 _entry(
