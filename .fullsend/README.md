@@ -276,7 +276,29 @@ run, which is excluded by `databaseId`, with no branch filter — a
 and in-progress `fullsend.yaml` runs on the head branch. The branch probe
 sees only `pull_request`-triggered `fullsend.yaml` runs; comment-triggered
 `/fs-fix` runs also carry `head_branch: main` and are not
-visible to it. The run-name probe is how a router-dispatched fix run for
+visible to it. Both dispatch paths also treat a Bot-authored fullsend status
+comment on the pull request that has not reached the terminal state as an
+in-flight run. Fullsend posts one status comment per agent run when it
+starts. On completion it usually edits that comment in place to add the
+`<!-- fullsend:status:terminal -->` marker. When other discussion has pushed
+the start comment down the timeline, it posts the completion as a new
+comment, and its post-job reconciler marks the start comment terminal at
+job end. A non-terminal status comment therefore means a run is in flight,
+whatever the event that triggered it. This status-comment
+check is the only guard that sees comment-triggered `/fs-fix` runs, and a
+human-authored comment quoting the markers does not satisfy it. The check
+relies on `status_notifications.comment.start: enabled` in
+`.fullsend/config.yaml`; with `disabled` no non-terminal status comment is
+posted and the check cannot match. The trust boundary is the Bot account
+type: any Bot-authored comment carrying the marker counts, so the guard
+trusts the repository's installed-app review, the same model as the
+handoff cap. An unexpected skip can be diagnosed from the pull request
+comments (look for a non-terminal `<!-- fullsend:agent-status:… -->`
+comment) and resolved by deleting an orphaned or forged status comment.
+The check runs at scan or prepare time. A run that starts after the check
+but before the fix harness starts is not seen by any guard; that window is
+accepted, and the worst case is a duplicate run whose push is rejected. The
+run-name probe is how a router-dispatched fix run for
 the same pull request is detected; it serializes the pair together with
 the caller's queueing group and the router's marker. Same-pull-request
 serialization has two layers. The `conflict-dispatch.yaml` caller's own
@@ -298,8 +320,9 @@ coordinator caller. Its `prepare` job skips the dispatch on any failed
 check. The pull request is not open, the head branch is not `agent/*`, the
 pull request comes from a fork, `mergeable` is not `CONFLICTING`, the
 `merge-conflict` label is missing, the handoff cap is reached, `FIX_HANDOFF_CAP`
-is not a plain positive integer (a skip here, not an error), or an active fix
-run exists. In all these cases the job prints a notice and dispatches nothing.
+is not a plain positive integer (a skip here, not an error), an in-flight
+fullsend run exists, or an active fix run exists. In all these cases the
+job prints a notice and dispatches nothing.
 A malformed `pr_number` fails the run.
 
 The dispatch starts the `conflict-fix` agent
@@ -331,7 +354,15 @@ same pair again. The router posts no second dispatch request for a pair
 whose marker comment exists. If the harness run fails, the failure is
 visible as a failed `conflict-dispatch` workflow run. Re-dispatch a pair
 manually with `gh workflow run conflict-dispatch.yaml -f pr_number=N` when
-needed.
+needed. A manual re-dispatch is still subject to the
+in-flight guard: if a status comment
+is left in a non-terminal state after its run ended (for example the job
+was cancelled before the post-job reconciler could finalize it), the guard
+keeps blocking until the orphan is resolved. Fullsend's post-job reconciler
+normally finalizes such orphans to `Interrupted` with the terminal marker
+automatically. If one persists, confirm from `gh run view <run-id>` that
+the owning run is over, delete the orphaned status comment on the pull
+request, and re-dispatch.
 
 ## Human fix-iteration cap override (#548)
 
@@ -362,7 +393,10 @@ repository upgrades the Fullsend pin. If either exclusion is still missing on
 2027-03-01, review by that date whether to keep or remove the override. On
 every pin bump, re-check that `pre-fix.sh` still reads
 `ITERATION_CAP_HUMAN` from `env.runner`, that the agent still reads the
-sandbox value, and that `count-fix-commits.jq` excludes both commit classes.
+sandbox value, that `count-fix-commits.jq` excludes both commit classes, and
+that the status-comment markers `<!-- fullsend:agent-status:` and
+`<!-- fullsend:status:terminal -->` still match the pinned status-comment
+contract used by the conflict-dispatch in-flight guard (issue #991).
 
 The override does not unblock a branch that is behind its base and holds a
 merge commit between the base and `HEAD`. The branch-sync pre-script refuses

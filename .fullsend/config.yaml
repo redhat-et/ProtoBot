@@ -95,5 +95,11 @@ status_notifications:
         start: enabled
         completion: enabled
     comment:
-        start: disabled
+        # Enabled so fullsend posts one status comment per agent run at
+        # start. The conflict-dispatch in-flight guard (issue #991) needs a
+        # non-terminal status comment to detect an in-flight run; with
+        # `disabled` the guard cannot match and /fs-fix runs are invisible
+        # to it. A non-terminal comment that stays after its run ended is
+        # an orphan that the post-job reconciler finalizes at job end.
+        start: enabled
         completion: enabled
