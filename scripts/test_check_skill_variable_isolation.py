@@ -511,6 +511,49 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         )
         self.assertEqual([], checker.check_skill_markdown(content))
 
+        # To isolate comment-masking from the 'never defined' pass-through
+        # rule, define 'count' in block 2 and reference it in block 3:
+        # the cross-block leak identifies block 2 (line 6) as the earliest
+        # defining block, not the comment in block 1 (line 2).
+        content_with_def = (
+            "```bash\n"
+            "# note: (( count++ )) increments the counter\n"
+            "```\n\n"
+            "```bash\n"
+            "count=1\n"
+            "```\n\n"
+            "```bash\n"
+            'echo "$count"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content_with_def)
+        self.assertEqual(1, len(violations))
+        self.assertIn("line 6", violations[0])
+        self.assertIn("count", violations[0])
+
+    def test_arithmetic_reference_between_double_quotes_with_apostrophes_detected(
+        self,
+    ) -> None:
+        # Multiple double-quoted strings containing apostrophes (e.g. "it's"
+        # and "that's") must not cause intervening or trailing arithmetic
+        # constructs to be masked as if single-quoted.
+        cases = (
+            # Arithmetic expansion between two double-quoted strings with apostrophes:
+            'echo "it\'s fine" ; echo $(( COUNT + 1 )) ; echo "that\'s all"',
+            # Arithmetic command between two double-quoted strings with apostrophes:
+            'echo "it\'s fine" ; (( COUNT > 0 )) ; echo "that\'s all"',
+            # Arithmetic expansion inside double-quoted string with apostrophes:
+            'echo "it\'s $(( COUNT + 1 ))" ; echo "that\'s all"',
+            # Arithmetic construct after double-quoted strings with apostrophes:
+            'echo "it\'s fine" ; echo "that\'s all" ; (( COUNT > 0 ))',
+        )
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                content = f"```bash\nCOUNT=1\n```\n\n```bash\n{cmd}\n```\n"
+                violations = checker.check_skill_markdown(content)
+                self.assertEqual(1, len(violations))
+                self.assertIn("COUNT", violations[0])
+
     def test_arithmetic_reference_after_double_quoted_hash_detected(self) -> None:
         # A '#' legitimately inside a double-quoted string must not cause the
         # rest of the line to be discarded as a comment; a following arithmetic
