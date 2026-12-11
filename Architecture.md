@@ -1133,20 +1133,26 @@ subsequent human edits, and no merge lock is introduced.
 
 Source issues auto-close when the system verifies that every approved source
 ask is adequately implemented on current main or has an explicit human-approved
-exclusion verified as described in [Source provenance](#source-provenance).
-The independent Fullsend reviewer ([Fullsend reviewer](#fullsend-reviewer)), not
-the implementing coder, verifies each ask against approved requirement text and
-current implementation and evidence. Use the current source issue and checklist
-reviewed with the specification, never trusting its declared mapping as proof.
-Reuse applicable merge-time adequacy review of current requirements, code, and
-tests with source mapping and mechanical checks; coordinator agent assertions
-alone do not authorize closure. Changed or unclear asks, missing mappings, or
-replaced-ID ambiguity need reassessment; absent or stale adequate review keeps
-the issue open pending review. Exclusion approval is verified through trusted
-preflight, not quoted claims ([Source provenance](#source-provenance)). Closure
-remains automatic once sufficient review and evidence exist; there is no new
-human closure gate or ledger. Retirement alone is not delivery, and neither a
-specification merge nor one implementation PR establishes completion.
+exclusion verified as described in [Source provenance](#source-provenance). Per
+the maintainer-approved MVP reading recorded in
+[ADR-0007](decisions/0007-source-closure-evidence-based-reading.md), a
+requirements-mapped ask is verified mechanically: every requirement ID it names
+must be `passing` in a complete latest-main evidence report; the coordinator
+agent's own assertion that an ask is satisfied never substitutes for this
+check. Verification reuses the applicable merge-time adequacy review ([Fullsend
+reviewer](#fullsend-reviewer)) each implementing pull request already
+received; the independent reviewer is not re-invoked to judge ask adequacy at
+closure time, and its adequacy links are recorded as supporting context in the
+closure comment, not re-verified by the closure check. Use the current source
+issue and checklist reviewed with the specification, never trusting its
+declared mapping as proof. Changed or unclear asks, missing mappings, or
+replaced-ID ambiguity need reassessment; any named requirement ID not
+`passing` in a complete evidence report keeps the issue open. Exclusion
+approval is verified through trusted preflight, not quoted claims ([Source
+provenance](#source-provenance)). Closure remains automatic once sufficient
+evidence exists; there is no new human closure gate or ledger. Retirement
+alone is not delivery, and neither a specification merge nor one
+implementation PR establishes completion.
 
 These non-closing controls apply to specification and implementation PRs.
 Manual closure of a managed issue does not permit a duplicate assignment while
@@ -1324,7 +1330,7 @@ CI mechanics:
 | At most one active assignment holds a requirement ID; scope is frozen while work is live or dispatch ambiguous | Sole native caller in fixed non-cancelling workflow-level concurrency group covering upstream pre/agent/post; `assignment-active` plus issue scope; runner preflight | Duplicate ownership and conflicting coder work |
 | When the latest main evidence report contains failures, repair of the failing requirement IDs is a single serialized assignment, and parallel dispatch resumes only from a green main | Coordinator admission rule plus the full-suite merge gate | Parallel repair PRs deadlock under the full-suite gate |
 | A managed issue closes only on adequate reviewed latest-main evidence, and issue text never overrides current specification | Coordinator, evidence report, independent review, current-candidate CI | Closure from stale scope or stale runs |
-| Source issues auto-close only after every approved ask is verified on current main as adequately implemented or explicitly human-excluded | Independent reviewer, verified exclusions, source-ask mapping, and mechanical results ([Completion and closure](#completion-and-closure)) | Retirement, stale mappings, or partial implementation mistaken for delivery |
+| Source issues auto-close only after every approved ask is verified on current main as adequately implemented or explicitly human-excluded | Evidence-report mechanical check, verified exclusions, source-ask mapping; independent-reviewer adequacy links recorded as supporting context, not re-verified at closure ([Completion and closure](#completion-and-closure), [ADR-0007](decisions/0007-source-closure-evidence-based-reading.md)) | Retirement, stale mappings, or partial implementation mistaken for delivery |
 | PR merge does not automatically close source or managed issues; the coordinator owns verified closure | Linked-PR auto-close disabled; checked squash-message inputs and procedural non-closing rule for human edits ([Completion and closure](#completion-and-closure)) | Merge bypasses evidence-based closure |
 
 ### Regeneration and delta experiment
