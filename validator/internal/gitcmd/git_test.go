@@ -231,6 +231,66 @@ func TestResolveCommitUnknownRefIncludesGitStderr(t *testing.T) {
 	}
 }
 
+func TestParentHashesRootCommitReturnsEmptySlice(t *testing.T) {
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+
+	parents, err := ParentHashes(root, "HEAD")
+	if err != nil {
+		t.Fatalf("ParentHashes(HEAD) failed: %v", err)
+	}
+	if len(parents) != 0 {
+		t.Fatalf("ParentHashes(root commit) = %v, want empty slice", parents)
+	}
+}
+
+func TestParentHashesPlainCommitReturnsOneParent(t *testing.T) {
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+	firstCommit := runTestGit(t, root, "rev-parse", "HEAD")
+	runTestGit(t, root, "commit", "--allow-empty", "-m", "second")
+	secondCommit := runTestGit(t, root, "rev-parse", "HEAD")
+
+	parents, err := ParentHashes(root, secondCommit)
+	if err != nil {
+		t.Fatalf("ParentHashes(%s) failed: %v", secondCommit, err)
+	}
+	if len(parents) != 1 || parents[0] != firstCommit {
+		t.Fatalf("ParentHashes(plain commit) = %v, want [%s]", parents, firstCommit)
+	}
+}
+
+func TestParentHashesMergeCommitReturnsBothParents(t *testing.T) {
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+	mainCommit := runTestGit(t, root, "rev-parse", "HEAD")
+
+	runTestGit(t, root, "checkout", "-b", "feature")
+	runTestGit(t, root, "commit", "--allow-empty", "-m", "feature work")
+	featureCommit := runTestGit(t, root, "rev-parse", "HEAD")
+
+	runTestGit(t, root, "checkout", "main")
+	runTestGit(t, root, "merge", "--no-ff", "-m", "merge feature", "feature")
+	mergeCommit := runTestGit(t, root, "rev-parse", "HEAD")
+
+	parents, err := ParentHashes(root, mergeCommit)
+	if err != nil {
+		t.Fatalf("ParentHashes(%s) failed: %v", mergeCommit, err)
+	}
+	if len(parents) != 2 || parents[0] != mainCommit || parents[1] != featureCommit {
+		t.Fatalf("ParentHashes(merge commit) = %v, want [%s %s]", parents, mainCommit, featureCommit)
+	}
+}
+
+func TestParentHashesUnresolvableCommitErrors(t *testing.T) {
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+
+	if _, err := ParentHashes(root, strings.Repeat("a", 40)); err == nil {
+		t.Fatal("ParentHashes(unresolvable commit): expected error, got nil")
+	}
+}
+
 func TestRequireCheckoutRoot(t *testing.T) {
 	root := t.TempDir()
 	initTestGitRepo(t, root)

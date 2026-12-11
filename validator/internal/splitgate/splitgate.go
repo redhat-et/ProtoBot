@@ -233,23 +233,26 @@ func resolveDiffBase(dir, base, baseCommit, headCommit string, opts Options) (st
 }
 
 // pullRequestFirstParent reports whether headCommit is a merge commit,
-// and when it is, returns its first parent. Both parents are resolved
-// from headCommit, not from whatever HEAD happens to name at call time,
-// so a HEAD that moves between capture and resolution cannot yield
-// parents from different commits. A synthetic pull request merge commit
-// has the base branch tip as its first parent, so diffing that parent
-// against headCommit reports only the pull request changes. Any failure
-// to resolve the second parent means a non-merge commit; the caller
-// falls back to the merge-base comparison. A merge commit whose first
-// parent cannot be resolved is an error.
+// and when it is, returns its first parent. Parent hashes are read from
+// headCommit with a single gitcmd.ParentHashes call, not resolved from
+// whatever HEAD happens to name at call time, so a HEAD that moves
+// between capture and resolution cannot yield parents from different
+// commits. A synthetic pull request merge commit has the base branch tip
+// as its first parent, so diffing that parent against headCommit reports
+// only the pull request changes. Fewer than two parents means a
+// non-merge commit; the caller falls back to the merge-base comparison.
+// A Git execution failure inspecting parents -- as distinct from
+// headCommit simply having fewer than two parents -- is an error, so an
+// unexpected failure cannot be silently misread as a non-merge commit.
 func pullRequestFirstParent(dir, headCommit string) (string, bool, error) {
-	if _, err := gitcmd.ResolveCommit(dir, headCommit+"^2"); err != nil {
+	parents, err := gitcmd.ParentHashes(dir, headCommit)
+	if err != nil {
+		return "", false, fmt.Errorf("splitgate: cannot inspect parents of %s: %w", headCommit, err)
+	}
+	if len(parents) < 2 {
 		return "", false, nil
 	}
-	firstParent, err := gitcmd.ResolveCommit(dir, headCommit+"^1")
-	if err != nil {
-		return "", false, fmt.Errorf("splitgate: cannot resolve first parent of %s: %w", headCommit, err)
-	}
+	firstParent := parents[0]
 	return firstParent, true, nil
 }
 
@@ -385,13 +388,23 @@ func partitionSpine(dir, baseCommit string, spine []string) ([]spineSegment, err
 	return segments, nil
 }
 
-// isMergeCommit reports whether commit has a second parent (a merge commit).
-// If commit has no first parent (a root commit), it errors to fail closed.
+// isMergeCommit reports whether commit has a second parent (a merge
+// commit), by inspecting commit's parent hashes with a single
+// gitcmd.ParentHashes call rather than resolving ^1 and ^2 separately. If
+// commit has no first parent (a root commit), it errors to fail closed.
+// A Git execution failure inspecting parents -- as distinct from commit
+// simply lacking a second parent -- is also an error, so an unexpected
+// failure (for example, a corrupt repository or a Git subprocess error)
+// cannot be silently misread as a plain, non-merge commit.
 func isMergeCommit(dir, commit string) (bool, error) {
-	if _, err := gitcmd.ResolveCommit(dir, commit+"^1"); err != nil {
-		return false, fmt.Errorf("splitgate: cannot resolve first parent of %s: %w", commit, err)
+	parents, err := gitcmd.ParentHashes(dir, commit)
+	if err != nil {
+		return false, fmt.Errorf("splitgate: cannot inspect parents of %s: %w", commit, err)
 	}
-	if _, err := gitcmd.ResolveCommit(dir, commit+"^2"); err != nil {
+	if len(parents) == 0 {
+		return false, fmt.Errorf("splitgate: cannot resolve first parent of %s: root commit", commit)
+	}
+	if len(parents) < 2 {
 		return false, nil
 	}
 	return true, nil

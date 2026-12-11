@@ -87,6 +87,28 @@ func ResolveCommit(dir, ref string) (string, error) {
 	return commit, nil
 }
 
+// ParentHashes returns commit's parent commit hashes, in the order Git
+// records them (first parent first), by running the plumbing command
+// git rev-list --parents -n 1. The returned slice is empty for a
+// parentless (root) commit, has one element for a plain commit, and two
+// or more elements for a merge commit. commit must already resolve to a
+// commit in dir; ParentHashes returns an error, rather than an empty
+// slice, when the underlying Git command fails for any reason -- an
+// unresolvable commit, a corrupt repository, or any other execution
+// failure -- so a caller can fail closed instead of mistaking an
+// execution error for a parentless or plain commit.
+func ParentHashes(dir, commit string) ([]string, error) {
+	out, err := Output(dir, "rev-list", "--parents", "-n", "1", commit)
+	if err != nil {
+		return nil, err
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) == 0 {
+		return nil, fmt.Errorf("gitcmd: no output resolving parents of %s", commit)
+	}
+	return fields[1:], nil
+}
+
 // RequireCheckoutRoot returns an error if dir is not the root of a Git
 // checkout.
 func RequireCheckoutRoot(dir string) error {

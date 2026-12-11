@@ -3,6 +3,7 @@ package splitgate
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -1021,6 +1022,144 @@ func TestEvaluateBatchRejectsSelfComparisonByDefault(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "self_comparison") {
 		t.Fatalf("EvaluateBatch error = %v, want it to name self_comparison", err)
+	}
+}
+
+// denyLooseObjectRead makes commit's loose object file in root unreadable,
+// simulating a Git execution failure (for example, a permission or disk
+// I/O problem) distinct from commit simply not existing or lacking a
+// second parent. It skips the test when unix permission bits are not
+// enforced: non-unix platforms, a test process that can bypass them (for
+// example running as root), or a filesystem that ignores mode 000.
+func denyLooseObjectRead(t *testing.T, root, commit string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permission bits are not portable")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode 000 files")
+	}
+	object := filepath.Join(root, ".git", "objects", commit[:2], commit[2:])
+	if _, err := os.Stat(object); err != nil {
+		t.Fatalf("loose object for %s not found at %s: %v", commit, object, err)
+	}
+	if err := os.Chmod(object, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(object, 0o644) })
+	if _, err := os.ReadFile(object); err == nil {
+		t.Skip("filesystem allows reading mode 000 files")
+	}
+}
+
+func TestIsMergeCommitRootCommitFailsClosed(t *testing.T) {
+	root := gitRepo(t)
+	rootCommit := gitcmdResolve(t, root, "HEAD")
+
+	isMerge, err := isMergeCommit(root, rootCommit)
+	if err == nil {
+		t.Fatalf("isMergeCommit(root commit) = (%v, nil), want a non-nil error", isMerge)
+	}
+	if !strings.Contains(err.Error(), "cannot resolve first parent") {
+		t.Fatalf("isMergeCommit error = %v, want it to contain 'cannot resolve first parent'", err)
+	}
+}
+
+func TestIsMergeCommitClassifiesPlainAndMergeCommits(t *testing.T) {
+	root := gitRepo(t)
+	git(t, root, "commit", "--allow-empty", "-m", "plain")
+	plainCommit := gitcmdResolve(t, root, "HEAD")
+
+	git(t, root, "checkout", "-b", "feature")
+	git(t, root, "commit", "--allow-empty", "-m", "feature work")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "-m", "merge feature", "feature")
+	mergeCommit := gitcmdResolve(t, root, "HEAD")
+
+	if isMerge, err := isMergeCommit(root, plainCommit); err != nil || isMerge {
+		t.Fatalf("isMergeCommit(plain commit) = (%v, %v), want (false, nil)", isMerge, err)
+	}
+	if isMerge, err := isMergeCommit(root, mergeCommit); err != nil || !isMerge {
+		t.Fatalf("isMergeCommit(merge commit) = (%v, %v), want (true, nil)", isMerge, err)
+	}
+}
+
+func TestIsMergeCommitPropagatesGitExecutionFailure(t *testing.T) {
+	root := gitRepo(t)
+	git(t, root, "commit", "--allow-empty", "-m", "plain commit")
+	commit := gitcmdResolve(t, root, "HEAD")
+	denyLooseObjectRead(t, root, commit)
+
+	isMerge, err := isMergeCommit(root, commit)
+	if err == nil {
+		t.Fatalf("isMergeCommit with an unreadable commit object = (%v, nil), want a non-nil error", isMerge)
+	}
+	if strings.Contains(err.Error(), "root commit") {
+		t.Fatalf("isMergeCommit error = %v, must not misreport a Git execution failure as a root commit", err)
+	}
+}
+
+func TestPullRequestFirstParentClassifiesMergeAndPlainCommits(t *testing.T) {
+	root := gitRepo(t)
+	git(t, root, "commit", "--allow-empty", "-m", "base")
+	plainCommit := gitcmdResolve(t, root, "HEAD")
+
+	git(t, root, "checkout", "-b", "feature")
+	git(t, root, "commit", "--allow-empty", "-m", "feature work")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "-m", "merge feature", "feature")
+	mergeCommit := gitcmdResolve(t, root, "HEAD")
+
+	if _, isMerge, err := pullRequestFirstParent(root, plainCommit); err != nil || isMerge {
+		t.Fatalf("pullRequestFirstParent(plain commit) = (_, %v, %v), want (_, false, nil)", isMerge, err)
+	}
+	firstParent, isMerge, err := pullRequestFirstParent(root, mergeCommit)
+	if err != nil || !isMerge {
+		t.Fatalf("pullRequestFirstParent(merge commit) = (%q, %v, %v), want (_, true, nil)", firstParent, isMerge, err)
+	}
+	if firstParent != plainCommit {
+		t.Fatalf("pullRequestFirstParent(merge commit) first parent = %s, want %s", firstParent, plainCommit)
+	}
+}
+
+func TestPullRequestFirstParentPropagatesGitExecutionFailure(t *testing.T) {
+	root := gitRepo(t)
+	git(t, root, "commit", "--allow-empty", "-m", "base")
+
+	git(t, root, "checkout", "-b", "feature")
+	git(t, root, "commit", "--allow-empty", "-m", "feature work")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "-m", "merge feature", "feature")
+	headCommit := gitcmdResolve(t, root, "HEAD")
+	denyLooseObjectRead(t, root, headCommit)
+
+	_, isMerge, err := pullRequestFirstParent(root, headCommit)
+	if err == nil {
+		t.Fatalf("pullRequestFirstParent with an unreadable HEAD object = (_, %v, nil), want a non-nil error", isMerge)
+	}
+}
+
+func TestEvaluateBatchFailsClosedOnGitExecutionFailure(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "src/main.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain change")
+	corrupted := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "src/other.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "another plain change")
+
+	denyLooseObjectRead(t, root, corrupted)
+
+	decision, _, err := EvaluateBatch(root, base, Options{})
+	if err == nil {
+		t.Fatalf("EvaluateBatch with an unreadable spine commit object = (%+v, nil error), want a non-nil error", decision)
 	}
 }
 
