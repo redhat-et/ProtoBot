@@ -41,4 +41,4 @@ Feature: Reviewer routing tokens open a source issue or flag a bad plan
   Scenario: A review-bad-plan finding for a non-existent managed issue fails precondition check
     Given reviewer routing reports a review-bad-plan finding for managed issue 161
     When the mutation plan is computed
-    Then mutation planning fails with a precondition error
+    Then mutation planning fails with a precondition error mentioning "reviewer_routing[0].managed_issue: #161 is not an existing open issue"

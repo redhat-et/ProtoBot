@@ -31,4 +31,4 @@ Feature: Scope stays frozen and live activity is inspected before acting
     Given managed issue 502 requires "REQ-FRZ-00003" and is labeled "assignment-active, ready-to-code"
     And issue 502 has an open pull request on branch "agent/502-fix"
     When an update proposal is planned for issue 502
-    Then mutation planning fails with a precondition error
+    Then mutation planning fails with a precondition error mentioning "unsettled: open pull request linked to #502"
