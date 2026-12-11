@@ -398,6 +398,12 @@ echo "${open_issues_stream}" | jq -s --arg status_issue "${status_issue_raw}" \
 # naming an issue that is not open). Empty when no open source issue
 # exists, which leaves the search unbounded below -- with nothing open,
 # no inventory entry can match anything regardless of window size.
+#
+# Known limitation: If any single source issue remains open indefinitely
+# (e.g., an epic, tracking issue, or stale backlog item), the window
+# collapses to that old date, leaving the query covering most of the
+# repository's history. The 10-page / 1,000-result cap below and the
+# page-8 warning protect against silent truncation in that scenario.
 open_issues_min_date="$(echo "${open_issues_stream}" | jq -s -r --arg status_issue "${status_issue_raw}" \
   '[.[] | select((.number | tostring) != $status_issue) | select(has("pull_request") | not) | .created_at] | map(select(. != null)) | if length > 0 then (min | sub("T.*$"; "")) else empty end')"
 
@@ -497,7 +503,8 @@ open_prs_with_body_file="${trusted_open_prs_file}"
 # #1054) -- the unbounded query has no lower date bound, so the set of
 # historical merged pull requests matching `ASK-` grows without limit over
 # the repository's lifetime, and GitHub Search API hard-caps any single
-# query at 1,000 total results (10 pages of 100). As the page count
+# query at 1,000 total results (10 pages of 100). If an old source issue
+# remains open indefinitely, the window remains broad; as the page count
 # approaches that cap, a warning diagnostic is emitted so an operator
 # sees the risk before it becomes the hard failure below. A failed
 # request, an unparseable response (including a missing or non-boolean

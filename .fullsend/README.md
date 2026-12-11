@@ -673,13 +673,19 @@ Discovery also spans merged specification pull requests, because an ask can
 be approved after its pull request merged. The preflight runs a bounded
 GitHub search for merged pull requests whose body mentions ASK-
 (`gh api -X GET search/issues` with `q="repo:<owner>/<repo> is:pr is:merged
-ASK- in:body"`, `per_page=100`). The combined open+merged list feeds the
-exclusion discovery. The requirements discovery consumes the merged list
-for verification (a requirements claim carries no human-approval artifact,
-so an open pull request's attacker-controlled body must not attribute
-asks to a source issue; the merge gate is the authorization for a merged
-claim's attribution) and the open list as well, tagged `open_pr`, only to
-preserve uncovered asks in the inventory as unverified. If the
+ASK- in:body"`, dynamically bounded with
+`merged:>=<oldest open source issue creation date>`
+(`merged:>=${open_issues_min_date}`) when open source issues exist,
+`per_page=100`). Because the bound is pinned to the oldest currently open
+source issue, a long-lived open issue keeps the query window broad; the
+search warns if pagination reaches 8 pages and fails closed if it hits the
+10-page (1,000-result) GitHub Search API cap. The combined open+merged list
+feeds the exclusion discovery. The requirements discovery consumes the
+merged list for verification (a requirements claim carries no human-approval
+artifact, so an open pull request's attacker-controlled body must not
+attribute asks to a source issue; the merge gate is the authorization for a
+merged claim's attribution) and the open list as well, tagged `open_pr`,
+only to preserve uncovered asks in the inventory as unverified. If the
 search fails, the preflight logs a warning and stages no source-ask
 inventory at all; source-issue closure is then disabled for that run
 (admission fails closed), and the run itself still succeeds. The same is

@@ -1823,6 +1823,62 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
         self.assertIn("q=repo:", log_text)
         self.assertNotIn("merged:>=", log_text)
 
+    def test_search_query_pins_bound_to_oldest_when_long_lived_issue_present(
+        self,
+    ) -> None:
+        """A long-lived open issue pins the bound to its date (known limitation)."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 5,
+                    "title": "ancient open epic",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2018-05-10T08:00:00Z",
+                    "body": "",
+                },
+                {
+                    "number": 42,
+                    "title": "recent issue",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2026-01-15T12:00:00Z",
+                    "body": "",
+                },
+            ],
+        )
+        gh_log = self.fixtures / "gh.log"
+        result = self._run(FAKE_GH_LOG=str(gh_log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log_text = gh_log.read_text(encoding="utf-8")
+        self.assertIn("q=repo:", log_text)
+        self.assertIn("merged:>=2018-05-10", log_text)
+
+    def test_search_query_omits_date_bound_when_only_status_issue_is_open(
+        self,
+    ) -> None:
+        """When the only open issue is the coordinator status issue, the bound is omitted."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": int(STATUS_ISSUE),
+                    "title": "Coordinator status",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2024-01-01T00:00:00Z",
+                    "body": "",
+                },
+            ],
+        )
+        gh_log = self.fixtures / "gh.log"
+        result = self._run(FAKE_GH_LOG=str(gh_log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log_text = gh_log.read_text(encoding="utf-8")
+        self.assertIn("q=repo:", log_text)
+        self.assertNotIn("merged:>=", log_text)
+
     def test_window_excludes_historical_prs_beyond_the_1000_result_cliff(
         self,
     ) -> None:
