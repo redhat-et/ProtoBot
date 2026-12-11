@@ -25,6 +25,20 @@ else:
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+# Type-accurate fallback tags for the coordinator harness target paths used
+# by test_verify_harness_digest_hook_triggers_on_coordinator_harness_files,
+# keyed by suffix. When ``identify`` is unavailable, resolving all five
+# target paths to the single generic set ``{"file", "non-executable",
+# "text"}`` omits the "shell" and "yaml" tags that the real files carry,
+# so a hook-level ``exclude_types: [shell]`` or ``exclude_types: [yaml]``
+# filter would silently disable the hook for those paths while
+# _assert_hook_fires kept passing (issue #1057).
+COORDINATOR_HARNESS_FALLBACK_TAGS: dict[str, frozenset[str]] = {
+    ".sh": frozenset({"file", "executable", "text", "shell"}),
+    ".yaml": frozenset({"file", "non-executable", "text", "yaml"}),
+    ".md": frozenset({"file", "non-executable", "text", "markdown"}),
+}
+
 PINNED_PYTHON_HOOKS = (
     "      - id: check-json\n"
     "        entry: check-json\n"
@@ -3014,6 +3028,34 @@ class RepositoryConfigTests(unittest.TestCase):
             target_tags,
         )
 
+    def _resolve_coordinator_target_tags(self, target_path: str) -> set[str]:
+        """Assert *target_path* exists, then resolve its identify tags.
+
+        The target must exist on disk: a deleted, renamed, or
+        misspelled path must fail loudly here rather than silently
+        falling back to generic tags and passing ``_assert_hook_fires``
+        against a path string that names no real file (issue #1057).
+
+        When ``identify`` is unavailable, the fallback tags are looked
+        up by suffix in ``COORDINATOR_HARNESS_FALLBACK_TAGS`` rather
+        than using one generic set for every path, so a filter like
+        ``exclude_types: [shell]`` or ``exclude_types: [yaml]`` is
+        still caught for the paths it actually affects (issue #1057).
+        """
+        target_full_path = checker.REPO_ROOT / target_path
+        self.assertTrue(
+            target_full_path.is_file(),
+            f"Coordinator harness target file does not exist on disk: {target_path}",
+        )
+
+        if identify is not None:
+            return identify.tags_from_path(str(target_full_path))
+        return set(
+            COORDINATOR_HARNESS_FALLBACK_TAGS.get(
+                target_full_path.suffix, frozenset({"file", "non-executable", "text"})
+            )
+        )
+
     def test_verify_harness_digest_hook_triggers_on_coordinator_harness_files(
         self,
     ) -> None:
@@ -3071,10 +3113,7 @@ class RepositoryConfigTests(unittest.TestCase):
         hook = hooks[0]
 
         for target_path in target_paths:
-            target_full_path = checker.REPO_ROOT / target_path
-            target_tags: set[str] = {"file", "non-executable", "text"}
-            if identify is not None and target_full_path.exists():
-                target_tags = identify.tags_from_path(str(target_full_path))
+            target_tags = self._resolve_coordinator_target_tags(target_path)
 
             self._assert_hook_fires(
                 hook,
@@ -3084,6 +3123,101 @@ class RepositoryConfigTests(unittest.TestCase):
                 target_tags,
                 hook_id="test-verify-harness-digest",
             )
+
+    def test_verify_harness_digest_hook_coordinator_target_must_exist(
+        self,
+    ) -> None:
+        """A missing coordinator target path must fail loudly, not silently.
+
+        Before this fix, ``target_full_path.exists()`` guarded tag
+        resolution: a deleted, renamed, or misspelled target path fell
+        back to generic tags and ``_assert_hook_fires`` passed against
+        a path string naming no real file (issue #1057). This exercises
+        ``_resolve_coordinator_target_tags`` directly against a path
+        that cannot exist on disk.
+        """
+        with self.assertRaises(AssertionError):
+            self._resolve_coordinator_target_tags(
+                ".fullsend/scripts/does-not-exist-coordinator.sh"
+            )
+
+    def test_verify_harness_digest_hook_fallback_tags_detect_exclude_types_shell(
+        self,
+    ) -> None:
+        """The shell-script fallback tags must catch ``exclude_types: [shell]``.
+
+        Before this fix, an ``identify``-unavailable fallback resolved
+        every coordinator target path to the generic
+        ``{"file", "non-executable", "text"}`` tags. A hook-level or
+        top-level ``exclude_types: ["shell"]`` filter would then
+        silently disable the ``test-verify-harness-digest`` hook for
+        the coordinator shell scripts while ``_assert_hook_fires`` kept
+        passing (issue #1057). With ``identify`` mocked unavailable,
+        the suffix-keyed fallback must still carry the ``shell`` tag so
+        this guard rejects that filter.
+        """
+        target_path = ".fullsend/scripts/pre-protobot-coordinator.sh"
+        rel_path = Path(checker.DEFAULT_CONFIG_NAME)
+        base_hook = {"files": r"pre-protobot-coordinator\.sh$"}
+
+        with unittest.mock.patch.object(sys.modules[__name__], "identify", None):
+            target_tags = self._resolve_coordinator_target_tags(target_path)
+
+        with self.assertRaises(AssertionError):
+            self._assert_hook_fires(
+                {**base_hook, "exclude_types": ["shell"]},
+                {},
+                rel_path,
+                target_path,
+                target_tags,
+            )
+
+        # A disjoint exclude_types filter must not disable the hook.
+        self._assert_hook_fires(
+            {**base_hook, "exclude_types": ["python"]},
+            {},
+            rel_path,
+            target_path,
+            target_tags,
+        )
+
+    def test_verify_harness_digest_hook_fallback_tags_detect_exclude_types_yaml(
+        self,
+    ) -> None:
+        """The YAML fallback tags must catch ``exclude_types: [yaml]``.
+
+        Mirrors
+        ``test_verify_harness_digest_hook_fallback_tags_detect_exclude_types_shell``
+        for the YAML coordinator configuration paths (issue #1057):
+        with ``identify`` mocked unavailable, the suffix-keyed fallback
+        must still carry the ``yaml`` tag so an
+        ``exclude_types: ["yaml"]`` filter is caught instead of passing
+        silently.
+        """
+        target_path = ".fullsend/config.yaml"
+        rel_path = Path(checker.DEFAULT_CONFIG_NAME)
+        base_hook = {"files": r"config\.yaml$"}
+
+        with unittest.mock.patch.object(sys.modules[__name__], "identify", None):
+            target_tags = self._resolve_coordinator_target_tags(target_path)
+
+        with self.assertRaises(AssertionError):
+            self._assert_hook_fires(
+                {**base_hook, "exclude_types": ["yaml"]},
+                {},
+                rel_path,
+                target_path,
+                target_tags,
+            )
+
+        # A disjoint exclude_types filter must not disable the hook.
+        self._assert_hook_fires(
+            {**base_hook, "exclude_types": ["python"]},
+            {},
+            rel_path,
+            target_path,
+            target_tags,
+        )
 
     def _assert_helper_consumers_documented(
         self, helper_consumers: dict[str, frozenset[str]], adr_text: str
