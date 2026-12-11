@@ -388,6 +388,50 @@ class HarnessIntegrityTests(unittest.TestCase):
             checker.load_pinned_base(path, harness_root=self.harness_dir)
         self.assertIn("missing top-level base entry", str(error.exception))
 
+    def test_is_standalone_harness_with_and_without_top_level_base(self) -> None:
+        """A base-backed coordinator is name-approved but not truly standalone."""
+        standalone_path = self.write_harness(
+            "role: coordinator\n",
+            filename="protobot-coordinator.yaml",
+        )
+        self.assertTrue(
+            checker._is_approved_standalone_basename(
+                standalone_path, harness_root=self.harness_dir
+            )
+        )
+        self.assertTrue(
+            checker._is_standalone_harness(
+                standalone_path, harness_root=self.harness_dir
+            )
+        )
+
+        base_backed_path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v1.0.0/harness/retro.yaml#sha256={"a" * 64}"\n'
+            "role: coordinator\n",
+            filename="protobot-coordinator.yaml",
+        )
+        self.assertTrue(
+            checker._is_approved_standalone_basename(
+                base_backed_path, harness_root=self.harness_dir
+            )
+        )
+        self.assertFalse(
+            checker._is_standalone_harness(
+                base_backed_path, harness_root=self.harness_dir
+            )
+        )
+
+    def test_harness_base_tags_includes_base_backed_coordinator(self) -> None:
+        """A base-backed protobot-coordinator.yaml's tag is discovered, not skipped."""
+        self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v1.2.3/harness/retro.yaml#sha256={"a" * 64}"\n',
+            filename="protobot-coordinator.yaml",
+        )
+        tags = checker._harness_base_tags(self.root)
+        self.assertIn("v1.2.3", tags)
+
     def test_standalone_harness_missing_privilege_levels_is_rejected(self) -> None:
         """Reject an approved standalone harness missing privilege_levels."""
         path = self.write_harness(
@@ -537,6 +581,21 @@ class HarnessIntegrityTests(unittest.TestCase):
             + "a" * 64
             + "\n",
             filename="code.yaml",
+        )
+        self.assertEqual(
+            [],
+            checker.check_standalone_privilege_levels(
+                path, harness_root=self.harness_dir
+            ),
+        )
+
+    def test_base_backed_coordinator_does_not_require_privilege_levels(self) -> None:
+        """A base-backed protobot-coordinator.yaml is not held to standalone privilege_levels."""
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v1.0.0/harness/retro.yaml#sha256={"a" * 64}"\n'
+            "role: coordinator\n",
+            filename="protobot-coordinator.yaml",
         )
         self.assertEqual(
             [],
