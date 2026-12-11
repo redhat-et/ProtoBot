@@ -713,9 +713,8 @@ func TestEvaluateBatchFailsOnMixedCommitAndIdentifiesIt(t *testing.T) {
 	}
 }
 
-func TestEvaluateBatchFallsBackWithoutFirstParentSpine(t *testing.T) {
-	// When base is a descendant of HEAD along HEAD's first-parent chain,
-	// or base equals HEAD with AllowSelfComparison, rev-list base..HEAD
+func TestEvaluateBatchFallsBackOnSelfComparison(t *testing.T) {
+	// When base equals HEAD with AllowSelfComparison, rev-list base..HEAD
 	// produces an empty first-parent spine. EvaluateBatch must fall back
 	// to the merge-base diff Evaluate uses outside batch mode.
 	root := gitRepo(t)
@@ -723,7 +722,6 @@ func TestEvaluateBatchFallsBackWithoutFirstParentSpine(t *testing.T) {
 	git(t, root, "add", ".")
 	git(t, root, "commit", "-m", "base")
 
-	// Case 1: base == HEAD with AllowSelfComparison
 	wantSelf, err := Evaluate(root, "HEAD", Options{AllowSelfComparison: true})
 	if err != nil {
 		t.Fatalf("Evaluate self: %v", err)
@@ -738,16 +736,25 @@ func TestEvaluateBatchFallsBackWithoutFirstParentSpine(t *testing.T) {
 	if len(pathsSelf) != 0 {
 		t.Fatalf("EvaluateBatch self paths = %v, want empty", pathsSelf)
 	}
+}
 
-	// Case 2: base is a descendant of HEAD
-	mainTip := gitcmdResolve(t, root, "HEAD")
+func TestEvaluateBatchFallsBackWhenBaseIsDescendantOfHead(t *testing.T) {
+	// When base is a descendant of HEAD along HEAD's first-parent chain,
+	// rev-list base..HEAD produces an empty first-parent spine.
+	// EvaluateBatch must fall back to the merge-base diff Evaluate uses
+	// outside batch mode.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+
 	git(t, root, "checkout", "-b", "child")
 	writeFile(t, root, "src/child.go", "package main\n")
 	git(t, root, "add", ".")
 	git(t, root, "commit", "-m", "child commit")
 	childTip := gitcmdResolve(t, root, "HEAD")
 
-	// Switch back to main so HEAD is mainTip; childTip is a descendant.
+	// Switch back to main so HEAD is the base commit; childTip is a descendant.
 	git(t, root, "checkout", "main")
 	wantDescendant, err := Evaluate(root, childTip, Options{})
 	if err != nil {
@@ -760,7 +767,132 @@ func TestEvaluateBatchFallsBackWithoutFirstParentSpine(t *testing.T) {
 	if gotDescendant != wantDescendant {
 		t.Fatalf("EvaluateBatch descendant = %+v, want %+v", gotDescendant, wantDescendant)
 	}
-	_ = mainTip
+}
+
+func TestEvaluateBatchIgnoresIsPullRequestOnEmptySpineFallback(t *testing.T) {
+	// EvaluateBatch documents that it does not consult Options.IsPullRequest.
+	// When base equals HEAD on a merge-commit HEAD with AllowSelfComparison,
+	// the first-parent spine is empty. EvaluateBatch falls back to ChangedPaths
+	// and must not consult IsPullRequest (PR isolation must not be applied).
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+
+	git(t, root, "checkout", "-b", "feature")
+	writeFile(t, root, "src/feature.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "feature commit")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "feature")
+
+	decision, paths, err := EvaluateBatch(root, "HEAD", Options{
+		AllowSelfComparison: true,
+		IsPullRequest:       true,
+	})
+	if err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	if decision.Mixed {
+		t.Fatalf("EvaluateBatch(...).Mixed = true, want false")
+	}
+	if len(paths) != 0 {
+		t.Fatalf("EvaluateBatch(...) paths = %v, want empty (Options.IsPullRequest must not be consulted)", paths)
+	}
+}
+
+func TestEvaluateBatchInterleavedSpineMergeThenPlain(t *testing.T) {
+	// partitionSpine resets plainBase to the preceding merge commit when
+	// encountering a merge commit on the spine. If plainBase were wrongly
+	// left at the comparison base, the plain run's diff would include
+	// earlier merge commits' changes, falsely producing a Mixed result.
+	// An interleaved spine of [merge A (implementation-only), plain commit B
+	// (specification-only)] must evaluate each segment from its proper
+	// baseline and return an unmixed decision.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	// Merge commit A: implementation-only pull request.
+	git(t, root, "checkout", "-b", "pr-impl")
+	writeFile(t, root, "src/main.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "pr: implementation only")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-impl")
+
+	// Plain commit B: specification-only commit directly on main.
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00001\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit: specification only")
+
+	decision, paths, err := EvaluateBatch(root, base, Options{})
+	if err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	if decision.Mixed {
+		t.Fatalf("EvaluateBatch(...).Mixed = true, want false for interleaved merge then plain commit; offending commit %s", decision.OffendingCommit)
+	}
+	if decision.Profile != ProfileImplementation {
+		t.Fatalf("EvaluateBatch(...).Profile = %q, want %q", decision.Profile, ProfileImplementation)
+	}
+	if !containsAll(paths, "src/main.go", "spec/requirements/req.yaml") {
+		t.Fatalf("EvaluateBatch(...) paths = %v, want both paths", paths)
+	}
+}
+
+func TestEvaluateBatchDeduplicatesPathsAcrossSpineSegments(t *testing.T) {
+	// When multiple spine segments modify the same path, EvaluateBatch
+	// must deduplicate the union of changed paths rather than returning
+	// duplicate entries.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	// Segment 1: merge commit modifying shared.go and a.go.
+	git(t, root, "checkout", "-b", "pr-1")
+	writeFile(t, root, "src/shared.go", "package main\n// v1\n")
+	writeFile(t, root, "src/a.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "pr 1")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-1")
+
+	// Segment 2: merge commit modifying shared.go and b.go.
+	git(t, root, "checkout", "-b", "pr-2")
+	writeFile(t, root, "src/shared.go", "package main\n// v2\n")
+	writeFile(t, root, "src/b.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "pr 2")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-2")
+
+	decision, paths, err := EvaluateBatch(root, base, Options{})
+	if err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	if decision.Mixed {
+		t.Fatalf("EvaluateBatch(...).Mixed = true, want false")
+	}
+	if decision.Profile != ProfileImplementation {
+		t.Fatalf("EvaluateBatch(...).Profile = %q, want %q", decision.Profile, ProfileImplementation)
+	}
+	sharedCount := 0
+	for _, p := range paths {
+		if p == "src/shared.go" {
+			sharedCount++
+		}
+	}
+	if sharedCount != 1 {
+		t.Fatalf("path src/shared.go appeared %d times in union, want 1 (deduplicated)", sharedCount)
+	}
+	if len(paths) != 3 {
+		t.Fatalf("paths len = %d, want 3 (deduplicated union of shared.go, a.go, b.go); got %v", len(paths), paths)
+	}
 }
 
 func TestEvaluateBatchErrorsOnParentlessSpineCommit(t *testing.T) {

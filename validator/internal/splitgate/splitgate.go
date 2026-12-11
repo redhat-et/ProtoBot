@@ -324,7 +324,7 @@ func EvaluateBatch(dir, base string, opts Options) (Decision, []string, error) {
 		return Decision{}, nil, err
 	}
 	if len(spine) == 0 {
-		paths, err := ChangedPaths(dir, base, opts)
+		paths, err := ChangedPaths(dir, base, Options{AllowSelfComparison: opts.AllowSelfComparison})
 		if err != nil {
 			return Decision{}, nil, err
 		}
@@ -403,7 +403,22 @@ func evaluateSegments(dir string, segments []spineSegment) (Decision, []string, 
 		}
 		union = append(union, paths...)
 	}
-	return decideUnion(union), union, nil
+	deduped := deduplicateStrings(union)
+	return decideUnion(deduped), deduped, nil
+}
+
+// deduplicateStrings returns a slice containing the unique elements of items,
+// preserving their first-seen order.
+func deduplicateStrings(items []string) []string {
+	seen := make(map[string]struct{}, len(items))
+	result := make([]string, 0, len(items))
+	for _, item := range items {
+		if _, ok := seen[item]; !ok {
+			seen[item] = struct{}{}
+			result = append(result, item)
+		}
+	}
+	return result
 }
 
 // evaluateSegment evaluates an isolated merge commit or a plain non-merge run.

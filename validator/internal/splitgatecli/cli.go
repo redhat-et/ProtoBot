@@ -12,12 +12,14 @@
 // --pull-request on a merge-commit HEAD (a synthetic pull request merge
 // commit), it reads the paths changed by the pull request itself
 // (HEAD^1 against HEAD) instead of the merge-base diff. With --batch, it
-// evaluates each commit along the first-parent spine between --base and
-// HEAD against its own first parent, so a push that delivers more than
-// one independently reviewed pull request in a single event (for
-// example, through GitHub Merge Queue or concurrent fast merges) is not
-// falsely reported as Mixed (redhat-et/ProtoBot#963); see
-// splitgate.EvaluateBatch. It classifies the resulting paths with the
+// diffs verified merge commits along the first-parent spine between
+// --base and HEAD against their own first parent and runs of consecutive
+// plain (non-merge) commits as combined ranges from their baseline, so
+// a push that delivers more than one independently reviewed pull request
+// in a single event (for example, through GitHub Merge Queue or
+// concurrent fast merges) is not falsely reported as Mixed
+// (redhat-et/ProtoBot#963); see splitgate.EvaluateBatch. It classifies
+// the resulting paths with the
 // shared taxonomy, reports the split gate decision and the selected
 // check profile as one JSON object on standard output, and never
 // contacts a tracker, a network service, or a daemon.
@@ -54,9 +56,10 @@ const usage = `usage:
   --allow-self-comparison    allow --base to resolve to the target checkout HEAD
   --pull-request             isolate the pull request diff (HEAD^1 against HEAD)
                              when HEAD is a merge commit
-  --batch                    evaluate each commit on the first-parent spine
-                             between --base and HEAD independently, for a push
-                             that may deliver more than one pull request
+  --batch                    evaluate the first-parent spine between --base and
+                             HEAD (merge commits independently, plain runs as
+                             combined ranges), for a push that may deliver more
+                             than one pull request
   --paths PATH               classify PATH directly; repeat for several paths
 `
 
@@ -174,7 +177,7 @@ func parseArgs(args []string) (options, bool, error) {
 	flags.StringVar(&opts.base, "base", "", "comparison base")
 	flags.BoolVar(&opts.allowSelfComparison, "allow-self-comparison", false, "allow base equal to HEAD")
 	flags.BoolVar(&opts.pullRequest, "pull-request", false, "isolate the pull request diff when HEAD is a merge commit")
-	flags.BoolVar(&opts.batch, "batch", false, "evaluate each first-parent spine commit between --base and HEAD independently")
+	flags.BoolVar(&opts.batch, "batch", false, "evaluate first-parent spine between --base and HEAD (merge commits independently, plain runs combined)")
 	flags.Var(&opts.paths, "paths", "path to classify")
 
 	if err := flags.Parse(args); err != nil {
