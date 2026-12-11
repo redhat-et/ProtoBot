@@ -208,11 +208,14 @@ class PreConflictFixTests(unittest.TestCase):
         (self.gh_dir / "view.json").write_text(json.dumps(view), encoding="utf-8")
 
     def _run(self, **extra: str | None) -> subprocess.CompletedProcess[str]:
-        env = {
-            key: value
-            for key, value in {**self.env, **extra}.items()
-            if value is not None
-        }
+        merged = {**self.env, **extra}
+        if (
+            "REPO_FULL_NAME" in extra
+            and "HTTPS_URL" not in extra
+            and extra["REPO_FULL_NAME"]
+        ):
+            merged["HTTPS_URL"] = f"https://github.com/{extra['REPO_FULL_NAME']}.git"
+        env = {key: value for key, value in merged.items() if value is not None}
         return subprocess.run(
             [host_tool.require_host_binary("bash"), str(WRAPPER)],
             env=env,
@@ -275,12 +278,19 @@ class PreConflictFixTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
 
     def test_same_repo_comparison_is_case_insensitive(self) -> None:
-        self._write_view(
-            headRepository={"name": "REPO"},
-            headRepositoryOwner={"login": "OCTO"},
+        cases = (
+            ("OCTO", "REPO", "octo/repo"),
+            ("octo", "repo", "OCTO/REPO"),
         )
-        result = self._run(REPO_FULL_NAME="octo/repo")
-        self.assertNotIn("is not octo/repo; refusing to reconcile it", result.stderr)
+        for owner, name, repo_full in cases:
+            with self.subTest(owner=owner, name=name, repo_full=repo_full):
+                self._write_view(
+                    headRepository={"name": name},
+                    headRepositoryOwner={"login": owner},
+                )
+                result = self._run(REPO_FULL_NAME=repo_full)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("refusing to reconcile it", result.stderr)
 
     def test_head_sha_mismatch_exits_one_and_keeps_placeholder(self) -> None:
         before = _git(self.placeholder, "rev-parse", "HEAD")
