@@ -1,9 +1,10 @@
 package splitgate
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -1025,31 +1026,43 @@ func TestEvaluateBatchRejectsSelfComparisonByDefault(t *testing.T) {
 	}
 }
 
-// denyLooseObjectRead makes commit's loose object file in root unreadable,
-// simulating a Git execution failure (for example, a permission or disk
-// I/O problem) distinct from commit simply not existing or lacking a
-// second parent. It skips the test when unix permission bits are not
-// enforced: non-unix platforms, a test process that can bypass them (for
-// example running as root), or a filesystem that ignores mode 000.
-func denyLooseObjectRead(t *testing.T, root, commit string) {
+// installFailingParentGitShim places an executable named "git" in a temporary
+// directory prepended to PATH for the duration of t. The shim fails any Git
+// invocation that attempts to inspect commit parents -- matching on "^2" (the
+// legacy ResolveCommit pattern) or "--parents" (the ParentHashes plumbing
+// pattern) -- with an exit status of 1 and a simulated execution failure message
+// on stderr. All other Git commands are delegated to the host Git binary.
+func installFailingParentGitShim(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix permission bits are not portable")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("installFailingParentGitShim: real git not found: %v", err)
 	}
-	if os.Geteuid() == 0 {
-		t.Skip("root can read mode 000 files")
+	realGit, err = filepath.Abs(realGit)
+	if err != nil {
+		t.Fatalf("installFailingParentGitShim: abs git: %v", err)
 	}
-	object := filepath.Join(root, ".git", "objects", commit[:2], commit[2:])
-	if _, err := os.Stat(object); err != nil {
-		t.Fatalf("loose object for %s not found at %s: %v", commit, object, err)
+	binDir := t.TempDir()
+	shimPath := filepath.Join(binDir, "git")
+	script := fmt.Sprintf(`#!/bin/sh
+for arg in "$@"; do
+	if [ "$arg" = "--parents" ]; then
+		echo "fatal: simulated git parent inspection execution failure" >&2
+		exit 1
+	fi
+	case "$arg" in
+		*^2*)
+			echo "fatal: simulated git parent inspection execution failure" >&2
+			exit 1
+			;;
+	esac
+done
+exec %q "$@"
+`, realGit)
+	if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("installFailingParentGitShim: write shim: %v", err)
 	}
-	if err := os.Chmod(object, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(object, 0o644) })
-	if _, err := os.ReadFile(object); err == nil {
-		t.Skip("filesystem allows reading mode 000 files")
-	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func TestIsMergeCommitRootCommitFailsClosed(t *testing.T) {
@@ -1088,14 +1101,18 @@ func TestIsMergeCommitPropagatesGitExecutionFailure(t *testing.T) {
 	root := gitRepo(t)
 	git(t, root, "commit", "--allow-empty", "-m", "plain commit")
 	commit := gitcmdResolve(t, root, "HEAD")
-	denyLooseObjectRead(t, root, commit)
+
+	installFailingParentGitShim(t)
 
 	isMerge, err := isMergeCommit(root, commit)
 	if err == nil {
-		t.Fatalf("isMergeCommit with an unreadable commit object = (%v, nil), want a non-nil error", isMerge)
+		t.Fatalf("isMergeCommit with failing parent git shim = (%v, nil), want a non-nil error", isMerge)
 	}
 	if strings.Contains(err.Error(), "root commit") {
 		t.Fatalf("isMergeCommit error = %v, must not misreport a Git execution failure as a root commit", err)
+	}
+	if !strings.Contains(err.Error(), "cannot inspect parents") {
+		t.Fatalf("isMergeCommit error = %v, want error to contain 'cannot inspect parents'", err)
 	}
 }
 
@@ -1131,11 +1148,15 @@ func TestPullRequestFirstParentPropagatesGitExecutionFailure(t *testing.T) {
 	git(t, root, "checkout", "main")
 	git(t, root, "merge", "--no-ff", "-m", "merge feature", "feature")
 	headCommit := gitcmdResolve(t, root, "HEAD")
-	denyLooseObjectRead(t, root, headCommit)
+
+	installFailingParentGitShim(t)
 
 	_, isMerge, err := pullRequestFirstParent(root, headCommit)
 	if err == nil {
-		t.Fatalf("pullRequestFirstParent with an unreadable HEAD object = (_, %v, nil), want a non-nil error", isMerge)
+		t.Fatalf("pullRequestFirstParent with failing parent git shim = (_, %v, nil), want a non-nil error", isMerge)
+	}
+	if !strings.Contains(err.Error(), "cannot inspect parents") {
+		t.Fatalf("pullRequestFirstParent error = %v, want error to contain 'cannot inspect parents'", err)
 	}
 }
 
@@ -1149,17 +1170,23 @@ func TestEvaluateBatchFailsClosedOnGitExecutionFailure(t *testing.T) {
 	writeFile(t, root, "src/main.go", "package main\n")
 	git(t, root, "add", ".")
 	git(t, root, "commit", "-m", "plain change")
-	corrupted := gitcmdResolve(t, root, "HEAD")
 
-	writeFile(t, root, "src/other.go", "package main\n")
+	git(t, root, "checkout", "-b", "feature")
+	writeFile(t, root, "src/feature.go", "package main\n")
 	git(t, root, "add", ".")
-	git(t, root, "commit", "-m", "another plain change")
+	git(t, root, "commit", "-m", "feature change")
 
-	denyLooseObjectRead(t, root, corrupted)
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "-m", "merge feature", "feature")
+
+	installFailingParentGitShim(t)
 
 	decision, _, err := EvaluateBatch(root, base, Options{})
 	if err == nil {
-		t.Fatalf("EvaluateBatch with an unreadable spine commit object = (%+v, nil error), want a non-nil error", decision)
+		t.Fatalf("EvaluateBatch with failing parent git shim = (%+v, nil error), want a non-nil error", decision)
+	}
+	if !strings.Contains(err.Error(), "cannot inspect parents") {
+		t.Fatalf("EvaluateBatch error = %v, want error to contain 'cannot inspect parents'", err)
 	}
 }
 

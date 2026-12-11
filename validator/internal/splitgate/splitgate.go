@@ -132,7 +132,7 @@ func Decide(paths []string) Decision {
 // merge-base diff": comparing against base's branch tip directly would
 // also report paths that changed upstream of the fork point, which is not
 // the diff the split gate evaluates. When Options.IsPullRequest is true
-// and HEAD is a merge commit (its second parent resolves) whose first
+// and HEAD is a merge commit (it has two or more parents) whose first
 // parent descends from the comparison base, ChangedPaths instead diffs
 // HEAD^1 against HEAD, which isolates the pull request changes from a
 // synthetic pull request merge commit and excludes changes that landed on
