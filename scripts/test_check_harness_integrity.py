@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,8 +14,10 @@ from urllib.error import URLError
 
 if __package__:
     from scripts import check_harness_integrity as checker
+    from scripts import host_tool
 else:
     import check_harness_integrity as checker
+    import host_tool
 
 # Minimal valid frontmatter for stub local-file-reference fixtures (issue
 # #721): check_harness_local_file_references requires the referenced agent
@@ -5385,6 +5388,377 @@ class StandaloneSandboxPinMainTests(unittest.TestCase):
         result, output, error = self._run_main_online()
         self.assertEqual(0, result, f"expected exit 0, stderr: {error}")
         self.assertIn("Validated 1 harness file(s)", output)
+
+
+class HarnessShellCompatibilityTests(unittest.TestCase):
+    """static Bash 3.2/5.x compatibility of .fullsend/scripts/*.sh:
+
+    (1) no Bash 4+ case-modification expansions (regex),
+    (2) every EXIT trap is `trap cleanup EXIT` with a status-preserving
+        cleanup(),
+    (3) the prologue parses and the EXIT trap behaves under both bash 5.x
+        and bash 3.2 for an injected explicit `exit 3`.
+
+    Script bodies are not executed under 3.2 except the guard's dynamic
+    suite in test_pre_coordinator_guard.py.
+    """
+
+    SCRIPTS_DIR = checker.REPO_ROOT / ".fullsend" / "scripts"
+    BASH4_CASE_MOD = re.compile(
+        r"\$\{[!]?[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?(,,|\^\^|,|\^)"
+    )
+
+    def _discover_scripts(self) -> list[Path]:
+        scripts = sorted(self.SCRIPTS_DIR.glob("*.sh"))
+        self.assertTrue(
+            scripts,
+            f"expected at least one .sh script under {self.SCRIPTS_DIR}, "
+            "actual: none found",
+        )
+        return scripts
+
+    @staticmethod
+    def _relative(path: Path) -> str:
+        return path.relative_to(checker.REPO_ROOT).as_posix()
+
+    @staticmethod
+    def _shell_legs() -> list[tuple[str, str | None]]:
+        """Return (label, path) for bash (required) and bash3.2 (optional)."""
+        bash32 = host_tool.resolve_host_binary("bash3.2")
+        if bash32 is None:
+            bash32 = host_tool.resolve_host_binary("bash-3.2")
+        return [("bash", host_tool.require_host_binary("bash")), ("bash3.2", bash32)]
+
+    def _shell_or_skip(self, label: str, shell: str | None) -> str | None:
+        """Resolve one shell leg; honor PROTOBOT_REQUIRE_BASH32 for bash3.2."""
+        if shell is not None:
+            return shell
+        if os.environ.get("PROTOBOT_REQUIRE_BASH32") == "1":
+            # The CI pre-commit job installs bash3.2 (issue #959); fail loudly
+            # if the install regresses instead of silently bypassing the
+            # compatibility suite.
+            self.fail(
+                "PROTOBOT_REQUIRE_BASH32=1 but neither bash3.2 nor "
+                "bash-3.2 was found on PATH"
+            )
+        # The gate rehearsal treats a skipped test as a failure, so the
+        # caller skips just this leg instead of using skipTest.
+        return None
+
+    @staticmethod
+    def _run_copy(dest_dir: str, script: Path, content: str) -> Path:
+        dest = Path(dest_dir) / script.name
+        dest.write_text(content, encoding="utf-8")
+        return dest
+
+    @staticmethod
+    def _stubbed_guard_env(env: dict[str, str]) -> None:
+        """Apply the triage-path fixture for pre-coordinator-guard.sh to env.
+
+        The guard installs its EXIT trap only after environment validation,
+        so an injected line after the trap is unreachable unless the guard
+        is allowed to reach the trap line. The shared fakebin's gh stub
+        returns empty output for the one triage-path label read, so the
+        guard proceeds to `work_dir=$(mktemp -d)` and the trap.
+        """
+        env.pop("FULLSEND_COORDINATOR_STATUS_ISSUE", None)
+        env.update(
+            {
+                "COORDINATOR_GUARD_UPSTREAM": "triage",
+                "ISSUE_URL": "https://github.com/example/repo/issues/1",
+                "LABEL_LOOKUP_DELAY": "0",
+            }
+        )
+
+    @staticmethod
+    def _build_fakebin(fakebin: Path) -> None:
+        """Create a hermetic fakebin: stubs for arg-less tools and symlinks
+        to required real host binaries."""
+        fakebin.mkdir()
+        stub = "#!/bin/sh\nexit 0\n"
+        for name in ("gh", "jq", "sha256sum"):
+            # Only probed with `command -v` before the injected failure
+            # fires; the stub gh also satisfies the guard's one triage-path
+            # label read (exit 0, empty output).
+            tool = fakebin / name
+            tool.write_text(stub, encoding="utf-8")
+            tool.chmod(0o755)
+        for name in ("mktemp", "mkdir", "git", "python3", "rm", "grep"):
+            # rm runs in every cleanup(); grep runs in the guard's triage
+            # path. Scripts need both under a minimal PATH.
+            (fakebin / name).symlink_to(host_tool.require_host_binary(name))
+
+    def _run_script_copy(
+        self,
+        script: Path,
+        content: str,
+        label: str,
+        shell: str | None,
+        stub_guard_env: bool = False,
+    ) -> subprocess.CompletedProcess[bytes] | None:
+        shell = self._shell_or_skip(label, shell)
+        if shell is None:
+            return None
+        with tempfile.TemporaryDirectory() as tmp:
+            fakebin = Path(tmp) / "fakebin"
+            self._build_fakebin(fakebin)
+            env = os.environ.copy()
+            # Never inherit the caller's workspace: an injected failure in a
+            # copied script runs cleanup() against this directory, not a
+            # developer checkout or self-hosted runner.
+            workspace = Path(tmp) / "workspace"
+            workspace.mkdir(exist_ok=True)
+            env["GITHUB_WORKSPACE"] = str(workspace)
+            env["CI_PROJECT_DIR"] = str(workspace)
+            env["GITHUB_SIGNED_COMMITS"] = "false"
+            env["PATH"] = str(fakebin) + os.pathsep + env.get("PATH", "")
+            if stub_guard_env:
+                self._stubbed_guard_env(env)
+            dest = self._run_copy(tmp, script, content)
+            try:
+                return subprocess.run(
+                    [shell, str(dest)],
+                    capture_output=True,
+                    timeout=60,
+                    env=env,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                raise AssertionError(
+                    f"expected {script.name} under {label} ({shell}) "
+                    f"to finish within the 60s timeout, actual: timed out"
+                ) from None
+
+    @staticmethod
+    def _is_bash_3_2(shell: str) -> bool:
+        """Return True if `shell` reports a Bash 3.2 version banner."""
+        try:
+            result = subprocess.run(
+                [shell, "--version"],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        except OSError:
+            return False
+        except subprocess.TimeoutExpired:
+            raise AssertionError(
+                f"expected {shell} --version to finish within the 10s "
+                f"timeout, actual: timed out"
+            ) from None
+        banner = result.stdout.decode(errors="replace").splitlines()[:1]
+        return bool(banner) and "version 3.2" in banner[0]
+
+    def _insert_after_trap(self, script: Path, rel: str, inserted: str) -> str:
+        """Return the script text with exactly one `inserted` line after the
+        EXIT trap."""
+        text = script.read_text(encoding="utf-8")
+        lines = text.splitlines(keepends=True)
+        for index, line in enumerate(lines):
+            if re.match(r"^trap cleanup EXIT\s*$", line):
+                lines.insert(index + 1, inserted)
+                return "".join(lines)
+        self.fail(
+            f"expected a line matching '^trap cleanup EXIT\\s*$' in {rel}, "
+            "actual: none found"
+        )
+
+    def test_no_bash4_case_modification_expansion(self) -> None:
+        for script in self._discover_scripts():
+            rel = self._relative(script)
+            with self.subTest(script=rel):
+                offenders = [
+                    f"{match.group(0)!r} on line {lineno}: {line.rstrip()!r}"
+                    for lineno, line in enumerate(
+                        script.read_text(encoding="utf-8").splitlines(),
+                        start=1,
+                    )
+                    for match in self.BASH4_CASE_MOD.finditer(line)
+                ]
+                self.assertEqual(
+                    [],
+                    offenders,
+                    f"expected no Bash 4+ case-modification expansion in "
+                    f"{rel}, actual: {'; '.join(offenders)}",
+                )
+
+    def test_case_modification_regex_matches_indirect_and_subscript_forms(
+        self,
+    ) -> None:
+        matches = (
+            "${var,,}",
+            "${var^^}",
+            "${var,}",
+            "${var^}",
+            "${names[@],,}",
+            "${names[*]^^}",
+            "${a[k+1],}",
+            "${!name^}",
+            "${!name,,}",
+        )
+        must_not_match = ("${joined:+, }", "${var:-x}", "${#var}", "${var}", "${1:-}")
+        for case in matches:
+            with self.subTest(case=case, expected="match"):
+                self.assertIsNotNone(
+                    self.BASH4_CASE_MOD.search(case),
+                    f"expected BASH4_CASE_MOD {self.BASH4_CASE_MOD.pattern!r} "
+                    f"to match {case!r}, actual: no match found",
+                )
+        for case in must_not_match:
+            with self.subTest(case=case, expected="no match"):
+                self.assertIsNone(
+                    self.BASH4_CASE_MOD.search(case),
+                    f"expected BASH4_CASE_MOD {self.BASH4_CASE_MOD.pattern!r} "
+                    f"not to match {case!r}, actual: it matched",
+                )
+
+    def test_exit_trap_preserves_original_status(self) -> None:
+        trap_pattern = re.compile(r"^\s*trap\s+.*\bEXIT\b")
+        cleanup_pattern = re.compile(r"(?ms)^cleanup\(\)\s*\{(?P<body>.*?)^\}")
+        for script in self._discover_scripts():
+            rel = self._relative(script)
+            with self.subTest(script=rel):
+                text = script.read_text(encoding="utf-8")
+                trap_lines = [
+                    line for line in text.splitlines() if trap_pattern.match(line)
+                ]
+                self.assertTrue(
+                    trap_lines,
+                    f"expected an EXIT trap line in {rel}, actual: none found",
+                )
+                stripped = [line.strip() for line in trap_lines]
+                self.assertEqual(
+                    ["trap cleanup EXIT"] * len(stripped),
+                    stripped,
+                    f"expected trap cleanup EXIT in {rel}, actual: {stripped!r}",
+                )
+                match = cleanup_pattern.search(text)
+                self.assertIsNotNone(
+                    match,
+                    f"expected cleanup() {{ ... }} in {rel}, "
+                    "actual: no cleanup() function definition found",
+                )
+                assert match is not None
+                body = match.group("body")
+                for literal in ("local status=$?", 'exit "${status}"'):
+                    self.assertIn(
+                        literal,
+                        body,
+                        f"expected cleanup() body in {rel} to contain "
+                        f"{literal!r}, actual: missing",
+                    )
+
+    def test_injected_exit_preserves_nonzero_status(self) -> None:
+        for script in self._discover_scripts():
+            rel = self._relative(script)
+            # The guard installs its EXIT trap only after its environment
+            # validation, so the injected 'exit 3' is unreachable unless the
+            # guard is allowed to reach the trap line. Run its copy with a
+            # stubbed environment; other scripts keep the default one.
+            stub = script.name == "pre-coordinator-guard.sh"
+            for label, shell in self._shell_legs():
+                with self.subTest(script=rel, shell=label):
+                    # Call the injector inside the subTest so an unhardened
+                    # script records a subTest failure per leg instead of
+                    # aborting the whole test.
+                    injected = self._insert_after_trap(script, rel, "exit 3\n")
+                    result = self._run_script_copy(
+                        script, injected, label, shell, stub_guard_env=stub
+                    )
+                    if result is None:
+                        # bash3.2 unavailable and not required; leg skipped.
+                        continue
+                    self.assertEqual(
+                        3,
+                        result.returncode,
+                        f"expected returncode 3 for {rel} under {label} "
+                        f"(injected 'exit 3'), "
+                        f"actual: returncode={result.returncode}, "
+                        f"stderr={result.stderr.decode(errors='replace')}",
+                    )
+
+    def test_injected_syntax_error_exits_nonzero(self) -> None:
+        for script in self._discover_scripts():
+            rel = self._relative(script)
+            # Like the injection test, the guard needs the stub to pass
+            # its pre-trap environment validation; otherwise it exits 1
+            # before the injected line and stderr carries no syntax error.
+            stub = script.name == "pre-coordinator-guard.sh"
+            for label, shell in self._shell_legs():
+                with self.subTest(script=rel, shell=label):
+                    # Call the injector inside the subTest so an unhardened
+                    # script records a subTest failure per leg instead of
+                    # aborting the whole test.
+                    broken = self._insert_after_trap(script, rel, "}\n")
+                    if label == "bash3.2":
+                        # bash 3.2 invokes the EXIT trap with status 0 for
+                        # parse-time syntax errors; the $?-preserving
+                        # cleanup() cannot recover it (reproduced on bash
+                        # 3.2.57). Tracked in issue #959.
+                        # Still honor the missing-binary contract so a
+                        # missing bash3.2 never silently neuters the suite.
+                        self._shell_or_skip(label, shell)
+                        continue
+                    shell = self._shell_or_skip(label, shell)
+                    if shell is None:
+                        # bash unavailable; nothing to assert with.
+                        continue
+                    if self._is_bash_3_2(shell):
+                        # A PATH override can resolve bash to bash 3.2 when a
+                        # bash32 bin directory shadows the system bash. Same
+                        # residual as the bash3.2 leg: bash 3.2 invokes the
+                        # EXIT trap with status 0 for parse-time syntax
+                        # errors; the $?-preserving cleanup() cannot recover
+                        # it (reproduced on bash 3.2.57). Tracked in #959.
+                        continue
+                    result = self._run_script_copy(
+                        script, broken, label, shell, stub_guard_env=stub
+                    )
+                    stderr = result.stderr.decode(errors="replace")
+                    self.assertNotEqual(
+                        0,
+                        result.returncode,
+                        f"expected non-zero returncode for {rel} under "
+                        f"{label} (injected syntax error), "
+                        f"actual: returncode={result.returncode}, "
+                        f"stderr={stderr}",
+                    )
+                    self.assertIn(
+                        "syntax error",
+                        stderr,
+                        f"expected 'syntax error' in stderr for {rel} "
+                        f"under {label}, actual: stderr={stderr!r}",
+                    )
+
+    def test_scripts_parse_under_both_shells(self) -> None:
+        for script in self._discover_scripts():
+            rel = self._relative(script)
+            for label, shell in self._shell_legs():
+                with self.subTest(script=rel, shell=label):
+                    shell = self._shell_or_skip(label, shell)
+                    if shell is None:
+                        continue
+                    try:
+                        result = subprocess.run(
+                            [shell, "-n", str(script)],
+                            capture_output=True,
+                            timeout=60,
+                            check=False,
+                        )
+                    except subprocess.TimeoutExpired:
+                        raise AssertionError(
+                            f"expected {rel} under {label} ({shell}) "
+                            f"to parse within the 60s timeout, "
+                            f"actual: timed out"
+                        ) from None
+                    self.assertEqual(
+                        0,
+                        result.returncode,
+                        f"expected returncode 0 for {rel} under {label} "
+                        f"(parse-only, 'bash -n'), "
+                        f"actual: returncode={result.returncode}, "
+                        f"stderr={result.stderr.decode(errors='replace')}",
+                    )
 
 
 if __name__ == "__main__":

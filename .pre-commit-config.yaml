@@ -253,7 +253,7 @@ repos:
         additional_dependencies:
           - pyyaml==6.0.4
         pass_filenames: false
-        files: ^scripts/(check_harness_integrity|test_check_harness_integrity|ci|test_ci)\.py$
+        files: ^(scripts/(check_harness_integrity|test_check_harness_integrity|ci|test_ci)\.py|\.fullsend/scripts/[^/]+\.sh)$
       - id: test-fullsend-upgrade
         name: test-fullsend-upgrade
         entry: python -B tests/skills/test_fullsend_upgrade.py

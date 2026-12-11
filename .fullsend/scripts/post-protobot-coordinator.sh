@@ -113,7 +113,12 @@ require_tool git
 require_tool python3
 
 work_dir="$(mktemp -d)"
-trap 'rm -rf "${work_dir}"' EXIT
+cleanup() {
+  local status=$?
+  rm -rf "${work_dir}" || :
+  exit "${status}"
+}
+trap cleanup EXIT
 
 # --- Locate the checkout (same convention as the sibling pre-script) -------
 workspace_dir="${CI_PROJECT_DIR:-${GITHUB_WORKSPACE:-}}"

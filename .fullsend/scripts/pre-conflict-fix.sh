@@ -32,7 +32,14 @@ log_error() {
 
 # --- 0. Clean up the work clone on any pre-move failure -------------------
 moved=0
-trap '[ "${moved:-0}" = 0 ] && [ -n "${GITHUB_WORKSPACE:-}" ] && rm -rf -- "${GITHUB_WORKSPACE}/target-repo.conflict-fix"' EXIT
+cleanup() {
+  local status=$?
+  if [ "${moved:-0}" = 0 ] && [ -n "${GITHUB_WORKSPACE:-}" ]; then
+    rm -rf -- "${GITHUB_WORKSPACE}/target-repo.conflict-fix" || :
+  fi
+  exit "${status}"
+}
+trap cleanup EXIT
 
 # --- 1. Validate the environment --------------------------------------------
 PR_NUMBER="${PR_NUMBER:-${ISSUE_NUMBER:-}}"
@@ -83,7 +90,9 @@ if [ "${is_cross}" != "false" ]; then
   log_error "Pull request #${PR_NUMBER} comes from a fork; refusing to reconcile it"
   exit 1
 fi
-if [ "${head_full,,}" != "${REPO_FULL_NAME,,}" ]; then
+# Case-insensitive comparison that works on Bash 3.2 (macOS /bin/bash),
+# which lacks Bash 4's lowercase expansion of a variable.
+if [ "$(printf '%s' "${head_full}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${REPO_FULL_NAME}" | tr '[:upper:]' '[:lower:]')" ]; then
   log_error "Pull request #${PR_NUMBER} head repository ${head_full} is not ${REPO_FULL_NAME}; refusing to reconcile it"
   exit 1
 fi

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -1071,6 +1072,14 @@ class GuardTest(unittest.TestCase):
     def test_bash_3_2_stop_and_pass_cases(self) -> None:
         bash_3_2 = shutil.which("bash3.2") or shutil.which("bash-3.2")
         if bash_3_2 is None:
+            if os.environ.get("PROTOBOT_REQUIRE_BASH32") == "1":
+                # The CI pre-commit job installs bash3.2 (issue #959); fail
+                # loudly if the install regresses instead of silently
+                # bypassing the compatibility suite.
+                self.fail(
+                    "PROTOBOT_REQUIRE_BASH32=1 but neither bash3.2 nor "
+                    "bash-3.2 was found on PATH"
+                )
             # The static compatibility tests above cover this path. Return
             # instead of skipping because the gate rehearsal treats a skipped
             # test as a failure.
