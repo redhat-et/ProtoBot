@@ -29,9 +29,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # by test_verify_harness_digest_hook_triggers_on_coordinator_harness_files,
 # keyed by suffix. When ``identify`` is unavailable, resolving all five
 # target paths to the single generic set ``{"file", "non-executable",
-# "text"}`` omits the "shell" and "yaml" tags that the real files carry,
-# so a hook-level ``exclude_types: [shell]`` or ``exclude_types: [yaml]``
-# filter would silently disable the hook for those paths while
+# "text"}`` omits the "shell", "yaml", and "markdown" tags that the real
+# files carry, so a hook-level ``exclude_types: [shell]``,
+# ``exclude_types: [yaml]``, or ``exclude_types: [markdown]`` filter
+# would silently disable the hook for those paths while
 # _assert_hook_fires kept passing (issue #1057).
 COORDINATOR_HARNESS_FALLBACK_TAGS: dict[str, frozenset[str]] = {
     ".sh": frozenset({"file", "executable", "text", "shell"}),
@@ -3041,20 +3042,24 @@ class RepositoryConfigTests(unittest.TestCase):
         than using one generic set for every path, so a filter like
         ``exclude_types: [shell]`` or ``exclude_types: [yaml]`` is
         still caught for the paths it actually affects (issue #1057).
+        Every coordinator target path must have an entry in
+        ``COORDINATOR_HARNESS_FALLBACK_TAGS``; unmapped suffixes fail
+        loudly rather than defaulting silently to generic tags.
         """
         target_full_path = checker.REPO_ROOT / target_path
         self.assertTrue(
             target_full_path.is_file(),
             f"Coordinator harness target file does not exist on disk: {target_path}",
         )
+        self.assertIn(
+            target_full_path.suffix,
+            COORDINATOR_HARNESS_FALLBACK_TAGS,
+            f"Coordinator harness target suffix has no type-accurate fallback tags: {target_path}",
+        )
 
         if identify is not None:
             return identify.tags_from_path(str(target_full_path))
-        return set(
-            COORDINATOR_HARNESS_FALLBACK_TAGS.get(
-                target_full_path.suffix, frozenset({"file", "non-executable", "text"})
-            )
-        )
+        return set(COORDINATOR_HARNESS_FALLBACK_TAGS[target_full_path.suffix])
 
     def test_verify_harness_digest_hook_triggers_on_coordinator_harness_files(
         self,
@@ -3141,6 +3146,20 @@ class RepositoryConfigTests(unittest.TestCase):
                 ".fullsend/scripts/does-not-exist-coordinator.sh"
             )
 
+    def test_verify_harness_digest_hook_coordinator_target_suffix_must_have_fallback(
+        self,
+    ) -> None:
+        """A coordinator target with an unmapped suffix must fail loudly.
+
+        Before this fix, ``_resolve_coordinator_target_tags`` silently
+        defaulted to generic tags for unknown suffixes when ``identify``
+        was unavailable (issue #1057). Suffixes without type-accurate
+        fallback tags must fail loudly rather than reintroducing the
+        fail-open gap.
+        """
+        with self.assertRaises(AssertionError):
+            self._resolve_coordinator_target_tags("scripts/check_gate_invariant.py")
+
     def test_verify_harness_digest_hook_fallback_tags_detect_exclude_types_shell(
         self,
     ) -> None:
@@ -3204,6 +3223,44 @@ class RepositoryConfigTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self._assert_hook_fires(
                 {**base_hook, "exclude_types": ["yaml"]},
+                {},
+                rel_path,
+                target_path,
+                target_tags,
+            )
+
+        # A disjoint exclude_types filter must not disable the hook.
+        self._assert_hook_fires(
+            {**base_hook, "exclude_types": ["python"]},
+            {},
+            rel_path,
+            target_path,
+            target_tags,
+        )
+
+    def test_verify_harness_digest_hook_fallback_tags_detect_exclude_types_markdown(
+        self,
+    ) -> None:
+        """The markdown fallback tags must catch ``exclude_types: [markdown]``.
+
+        Mirrors
+        ``test_verify_harness_digest_hook_fallback_tags_detect_exclude_types_shell``
+        for the markdown coordinator agent definition path (issue #1057):
+        with ``identify`` mocked unavailable, the suffix-keyed fallback
+        must still carry the ``markdown`` tag so an
+        ``exclude_types: ["markdown"]`` filter is caught instead of passing
+        silently.
+        """
+        target_path = ".fullsend/agents/protobot-coordinator.md"
+        rel_path = Path(checker.DEFAULT_CONFIG_NAME)
+        base_hook = {"files": r"protobot-coordinator\.md$"}
+
+        with unittest.mock.patch.object(sys.modules[__name__], "identify", None):
+            target_tags = self._resolve_coordinator_target_tags(target_path)
+
+        with self.assertRaises(AssertionError):
+            self._assert_hook_fires(
+                {**base_hook, "exclude_types": ["markdown"]},
                 {},
                 rel_path,
                 target_path,
