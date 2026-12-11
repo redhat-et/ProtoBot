@@ -475,6 +475,109 @@ class CliTests(unittest.TestCase):
         self.assertEqual(len(verified), 1)
         self.assertEqual(len(rejected), 1)
 
+    def test_inventory_out_writes_every_candidate_with_kind_and_verdict(self) -> None:
+        candidates_file = self.tmp / "candidates.json"
+        candidates_file.write_text(
+            json.dumps(
+                [
+                    _verified_candidate(),
+                    _verified_candidate(
+                        author_type="Bot", ask_id="ASK-4", source_issue=98
+                    ),
+                ]
+            ),
+            encoding="utf-8",
+        )
+        verified_out = self.tmp / "verified.json"
+        rejected_out = self.tmp / "rejected.json"
+        inventory_out = self.tmp / "inventory.json"
+        result = self._run(
+            "verify",
+            str(candidates_file),
+            "--expected-owner",
+            OWNER,
+            "--expected-repo",
+            REPO,
+            "--out",
+            str(verified_out),
+            "--rejected-out",
+            str(rejected_out),
+            "--inventory-out",
+            str(inventory_out),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        inventory = json.loads(inventory_out.read_text(encoding="utf-8"))
+        self.assertEqual(len(inventory), 2)
+        by_ask = {entry["ask_id"]: entry for entry in inventory}
+        self.assertEqual(set(by_ask), {"ASK-3", "ASK-4"})
+        for entry in inventory:
+            self.assertEqual(entry["kind"], "exclusion")
+            self.assertIn(entry["verified"], (True, False))
+            self.assertIn("source_issue", entry)
+            self.assertIn("pull_request", entry)
+            self.assertIn("ask_text", entry)
+            self.assertIn("link", entry)
+        self.assertIs(by_ask["ASK-3"]["verified"], True)
+        self.assertEqual(by_ask["ASK-3"]["reason"], "")
+        self.assertIs(by_ask["ASK-4"]["verified"], False)
+        self.assertIn("not human", by_ask["ASK-4"]["reason"])
+
+    def test_default_behaviour_unchanged_when_inventory_out_is_absent(self) -> None:
+        candidates_file = self.tmp / "candidates.json"
+        candidates_file.write_text(
+            json.dumps([_verified_candidate()]), encoding="utf-8"
+        )
+        verified_out = self.tmp / "verified.json"
+        rejected_out = self.tmp / "rejected.json"
+        result = self._run(
+            "verify",
+            str(candidates_file),
+            "--expected-owner",
+            OWNER,
+            "--expected-repo",
+            REPO,
+            "--out",
+            str(verified_out),
+            "--rejected-out",
+            str(rejected_out),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.tmp / "inventory.json").exists())
+        verified = json.loads(verified_out.read_text(encoding="utf-8"))
+        self.assertEqual(len(verified), 1)
+        self.assertEqual(verified[0]["reviewer"], "maintainer")
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScannerParityTests(unittest.TestCase):
+    """Indented and blockquoted task lines are accepted."""
+
+    def test_indented_task_line_is_discovered(self) -> None:
+        body = (
+            "  - [ ] ASK-3: Support bulk import — "
+            "exclusion: https://github.com/o/r/pull/12#issuecomment-4567\n\n"
+            "Closes #1\n"
+        )
+        items = checker.parse_checklist_items(body)
+        self.assertEqual([item["ask_id"] for item in items], ["ASK-3"])
+
+    def test_blockquoted_task_line_is_discovered(self) -> None:
+        body = (
+            "> - [ ] ASK-3: Support bulk import — "
+            "exclusion: https://github.com/o/r/pull/12#issuecomment-4567\n\n"
+            "Closes #1\n"
+        )
+        items = checker.parse_checklist_items(body)
+        self.assertEqual([item["ask_id"] for item in items], ["ASK-3"])
+
+    def test_unicode_whitespace_gap_is_discovered(self) -> None:
+        body = (
+            "-\u00a0[ ] ASK-3: Support bulk import — "
+            "exclusion: https://github.com/o/r/pull/12#issuecomment-4567\n\n"
+            "Closes #1\n"
+        )
+        items = checker.parse_checklist_items(body)
+        self.assertEqual([item["ask_id"] for item in items], ["ASK-3"])

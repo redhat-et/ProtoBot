@@ -29,6 +29,7 @@ VALIDATE_PROPOSAL = REPO_ROOT / "scripts" / "validate_coordinator_proposal.py"
 COORDINATOR_MUTATIONS = REPO_ROOT / "scripts" / "coordinator_mutations.py"
 COORDINATOR_ADMISSION = REPO_ROOT / "scripts" / "coordinator_admission.py"
 PARSE_MANAGED_ISSUE_SCOPE = REPO_ROOT / "scripts" / "parse_managed_issue_scope.py"
+VERIFY_SOURCE_EXCLUSIONS = REPO_ROOT / "scripts" / "verify_source_exclusions.py"
 
 COVERS = (
     "scripts/coordinator_mutations.py",
@@ -313,6 +314,7 @@ class _CoordinatorPostScriptFixture(unittest.TestCase):
             ("coordinator_mutations.py", COORDINATOR_MUTATIONS),
             ("coordinator_admission.py", COORDINATOR_ADMISSION),
             ("parse_managed_issue_scope.py", PARSE_MANAGED_ISSUE_SCOPE),
+            ("verify_source_exclusions.py", VERIFY_SOURCE_EXCLUSIONS),
         ):
             (self.target / "scripts" / name).write_text(
                 src.read_text(encoding="utf-8"), encoding="utf-8"
@@ -384,6 +386,7 @@ class _CoordinatorPostScriptFixture(unittest.TestCase):
         open_pull_requests: list[dict] | None = None,
         live_runs: list[dict] | None = None,
         evidence_report: dict | None = None,
+        source_ask_inventory: list[dict] | None = None,
     ) -> None:
         (snapshot_dir / "snapshot.json").write_text(
             json.dumps(
@@ -409,6 +412,10 @@ class _CoordinatorPostScriptFixture(unittest.TestCase):
             encoding="utf-8",
         )
         (snapshot_dir / "review-comments.json").write_text("[]", encoding="utf-8")
+        if source_ask_inventory is not None:
+            (snapshot_dir / "source-ask-inventory.json").write_text(
+                json.dumps(source_ask_inventory), encoding="utf-8"
+            )
         (snapshot_dir / "state-digest.txt").write_text(
             "sha256:" + "b" * 64, encoding="utf-8"
         )
@@ -864,7 +871,7 @@ class CoordinatorPostScriptTests(_CoordinatorPostScriptFixture):
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self._gh_log_text()
-        self.assertIn("Reviewer adequacy: https://example/review/adequacy-1", log)
+        self.assertIn("Reviewer links: https://example/review/adequacy-1", log)
 
     def test_supersede_defers_when_main_advances_during_execution(self) -> None:
         snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
@@ -1453,6 +1460,84 @@ class CoordinatorAdmissionIntegrationTests(_CoordinatorPostScriptFixture):
         )
         self.assertIn(f"repos/{REPO_SLUG}/issues/11/comments", log)
         self.assertIn(MAIN_SHA, log)
+
+    def test_source_completion_closes_a_source_issue_as_completed(self) -> None:
+        """A source issue whose asks all verify closes as `completed` (#983, REQ-COORD-00034 mechanics)."""
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[_managed_issue(77, [], requirements=None)],
+            evidence_report=_complete_evidence_report({"REQ-AAA-00001": "passing"}),
+            source_ask_inventory=[
+                {
+                    "kind": "requirements",
+                    "source_issue": 77,
+                    "pull_request": 34,
+                    "ask_id": "ASK-2",
+                    "ask_text": "Add bulk export",
+                    "requirements": ["REQ-AAA-00001"],
+                    "verified": True,
+                    "reason": "",
+                }
+            ],
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertIn(f"PATCH repos/{REPO_SLUG}/issues/77 ", log)
+        self.assertIn("state=closed", log)
+        self.assertIn("state_reason=completed", log)
+        self.assertNotIn("state_reason=not_planned", log)
+        self.assertIn(
+            f"DELETE repos/{REPO_SLUG}/issues/77/labels/assignment-active", log
+        )
+        # Source-completion closure applies no new coordination label.
+        self.assertNotIn(
+            f"POST repos/{REPO_SLUG}/issues/77/labels -f labels[]=superseded", log
+        )
+        self.assertIn(f"repos/{REPO_SLUG}/issues/77/comments", log)
+        self.assertIn(MAIN_SHA, log)
+
+    def test_source_completion_defers_when_a_requirement_ask_is_unverified(
+        self,
+    ) -> None:
+        """An unverified approved ask keeps the source issue open (#983, REQ-COORD-00024)."""
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_snapshot(
+            snapshot_dir,
+            open_issues=[_managed_issue(77, [], requirements=None)],
+            evidence_report=_complete_evidence_report({"REQ-AAA-00001": "failing"}),
+            source_ask_inventory=[
+                {
+                    "kind": "requirements",
+                    "source_issue": 77,
+                    "pull_request": 34,
+                    "ask_id": "ASK-2",
+                    "ask_text": "Add bulk export",
+                    "requirements": ["REQ-AAA-00001"],
+                    "verified": False,
+                    "reason": "requirement(s) not passing in the latest-main evidence report: REQ-AAA-00001",
+                }
+            ],
+        )
+        self._write_proposal(
+            _valid_proposal(
+                gap_accounting=[
+                    {
+                        "requirement_id": "REQ-AAA-00001",
+                        "disposition": "unassigned",
+                        "managed_issue": None,
+                        "blocking_issue": None,
+                        "note": "failing fixture: no open assignment holds it",
+                    }
+                ]
+            )
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertNotIn(f"PATCH repos/{REPO_SLUG}/issues/77 ", log)
+        self.assertIn("keeping open", result.stdout)
 
     def test_completion_defers_when_an_open_pull_request_is_linked(self) -> None:
         snapshot_dir = self.target / ".fullsend-coordinator-snapshot"

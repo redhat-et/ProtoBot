@@ -66,6 +66,20 @@ type coordinatorWorld struct {
 	evidence    map[string]any
 	activity    []linkedActivity
 
+	// Source-issue closure fixtures (issue #983, REQ-COORD-00024/00034).
+	// sourceAsks is the combined source-ask inventory the preflight stages
+	// as source-ask-inventory.json; sourceAsksStaged controls whether the
+	// inventory file is written at all (false mirrors a run where the
+	// merged-PR search failed and the inventory is absent).
+	sourceAsks       []map[string]any
+	sourceAsksStaged bool
+	reviewComments   []map[string]any
+	// Post-script recheck harness state (REQ-COORD-00023).
+	recheckIssue     int
+	recheckEvaluated string
+	recheckMainHead  string
+	recheckLog       string
+
 	plan         map[string]any
 	settleIssue  int
 	settleFailed bool
@@ -167,6 +181,8 @@ func registerCoordinatorSteps(ctx *godog.ScenarioContext) {
 	ctx.Given(`^fixture coordinator agent definitions declaring bash and edit$`, fixtureCoordinatorAgentDefinitionsDeclaringBashAndEdit)
 	ctx.When(`^harness integrity validates the credential boundary of the fixture definitions$`, harnessIntegrityValidatesFixtureCredentialBoundary)
 	ctx.Then(`^the check rejects each definition and reports the mutation tool is not permitted$`, theCheckRejectsEachDefinitionWithMutationToolDiagnostic)
+
+	registerSourceIssueSteps(ctx)
 }
 
 func splitList(raw string) []string {
@@ -378,6 +394,28 @@ func writeSnapshot(dir string) error {
 	}
 	if coordWorld.evidence != nil {
 		if err := writeJSONFile(filepath.Join(dir, "evidence-report.json"), coordWorld.evidence); err != nil {
+			return err
+		}
+	}
+	return writeSupplementalSnapshotFiles(dir)
+}
+
+// writeSupplementalSnapshotFiles stages the snapshot files the
+// source-issue closure scenarios need beyond the pre-existing fixture
+// set: the source-ask inventory (only when a scenario stages it) and
+// staged review comments (only when a scenario registers them).
+func writeSupplementalSnapshotFiles(dir string) error {
+	if coordWorld.sourceAsksStaged {
+		sourceAsks := coordWorld.sourceAsks
+		if sourceAsks == nil {
+			sourceAsks = []map[string]any{}
+		}
+		if err := writeJSONFile(filepath.Join(dir, "source-ask-inventory.json"), sourceAsks); err != nil {
+			return err
+		}
+	}
+	if coordWorld.reviewComments != nil {
+		if err := writeJSONFile(filepath.Join(dir, "review-comments.json"), coordWorld.reviewComments); err != nil {
 			return err
 		}
 	}

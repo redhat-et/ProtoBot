@@ -476,12 +476,18 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(verify_source_exclusions|test_verify_source_exclusions)\.py$
+      - id: test-verify-source-requirements
+        name: test-verify-source-requirements
+        entry: python3 scripts/test_verify_source_requirements.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(verify_source_requirements|test_verify_source_requirements)\.py$
       - id: test-pre-protobot-coordinator
         name: test-pre-protobot-coordinator
         entry: python3 scripts/test_pre_protobot_coordinator.py
         language: system
         pass_filenames: false
-        files: ^(\.fullsend/scripts/pre-protobot-coordinator\.sh|\.fullsend/harness/protobot-coordinator\.yaml|\.fullsend/config\.yaml|scripts/(verify_harness_digest|verify_evidence_artifact|verify_source_exclusions|host_tool|test_pre_protobot_coordinator)\.py)$
+        files: ^(\.fullsend/scripts/pre-protobot-coordinator\.sh|\.fullsend/harness/protobot-coordinator\.yaml|\.fullsend/config\.yaml|scripts/(verify_harness_digest|verify_evidence_artifact|verify_source_exclusions|verify_source_requirements|validate_coordinator_proposal|host_tool|test_pre_protobot_coordinator)\.py)$
       - id: test-validate-coordinator-proposal
         name: test-validate-coordinator-proposal
         entry: python3 scripts/test_validate_coordinator_proposal.py

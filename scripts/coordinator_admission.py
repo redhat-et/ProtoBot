@@ -87,6 +87,41 @@ they are implementation detail, not specification (the same convention
   independent of whether main is red elsewhere, and runs even when ordinary
   dispatch and repair intake are halted fail-closed by an active assignment
   with unverifiable scope.
+* Source-issue closure (docs/architecture.md, "Completion and closure":
+  "Source issues auto-close when the system verifies that every approved source
+  ask is adequately implemented on current main or has an explicit
+  human-approved exclusion"; REQ-COORD-00024, REQ-COORD-00034) decides closure
+  from the staged `source-ask-inventory.json` alone -- the combined
+  inventory of every discovered ask of both kinds (`exclusion`:
+  human-approved, verified by trusted preflight; `requirements`:
+  requirement-mapped) with its per-item verdict. An ask is verified as
+  adequately implemented when every requirement ID it names is `passing`
+  in a `complete` latest-main evidence report (the requirements half is
+  built by `scripts/verify_source_requirements.py`, the exclusion half by
+  `scripts/verify_source_exclusions.py`); the coordinator agent's own
+  assertion that an ask is satisfied is never consulted. Source issues
+  are open, non-pull-request, non-status issues; an issue that is also
+  managed (carries coordination labels or is assignment-active) is not
+  source-closed -- managed closure rules apply, and the same inventory
+  gate applies to a managed issue's own completion closure: an approved
+  ask attributed to a managed issue that is not verified blocks its
+  completion closure too. An issue named in this run's `--skip-issue` set
+  is never source-closed this run, and an unsettled source issue (live
+  run or open pull request linked via the `agent/<N>-`/`issue/<N>-`
+  branch convention) defers closure, the same machinery completion
+  closure uses. A source issue closes only when every inventory entry
+  naming it is verified; any unverified ask keeps it open. A missing or
+  unreadable inventory fails the source-issue closure pass closed (no
+  `source-completion` candidate is emitted and a note records it; the
+  preflight logs the same when its merged-PR search failed); a malformed
+  inventory or an inventory with an unattributable ask withholds every
+  adequacy-asserting candidate (`completion` and `source-completion`).
+  Retirement-style closures (`supersede`, `repair-fold`) do not assert
+  adequate implementation and are not gated by the inventory.
+  Verified source issues emit `reason: "source-completion"` closure
+  candidates, reusing the evaluated-SHA/evidence/reviewer-link comment
+  mechanics completion closure uses; the post-script treats them like
+  `completion` (state_reason=completed, coordination labels cleared).
 * Dispatch applies two labels together (`assignment-active` and the
   coordination label `ready-to-code`, replacing `queued`) as one
   `admit_issue` mutation op; the post-script applies both with the same
@@ -122,6 +157,7 @@ try:
         reviewer_links_for_issue,
     )
     from parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
+    from verify_source_exclusions import _matches_ask_id
 except ImportError:  # imported as ``scripts.<module>``
     from scripts.coordinator_mutations import (
         check_settled_status,
@@ -129,6 +165,7 @@ except ImportError:  # imported as ``scripts.<module>``
         reviewer_links_for_issue,
     )
     from scripts.parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
+    from scripts.verify_source_exclusions import _matches_ask_id
 
 COORDINATION_LABELS = frozenset(
     {"queued", "ready-to-code", "needs-replan", "superseded"}
@@ -255,6 +292,215 @@ def passing_requirement_ids(evidence_report: dict[str, Any]) -> set[str]:
         for requirement in evidence_report.get("requirements", [])
         if requirement.get("status") == "passing"
     }
+
+
+def _source_closure_rationale(issue_number: int, items: list[dict[str, Any]]) -> str:
+    clauses = []
+    passing_reqs = sorted(
+        {
+            req_id
+            for ask in items
+            if ask.get("kind") == "requirements"
+            for req_id in (ask.get("requirements") or [])
+        }
+    )
+    if any(ask.get("kind") == "requirements" for ask in items):
+        clause = (
+            "each requirement-mapped ask names only requirement IDs passing "
+            "in the complete latest-main evidence report"
+        )
+        if passing_reqs:
+            clause += f" ({', '.join(passing_reqs)})"
+        clauses.append(clause)
+    if any(ask.get("kind") == "exclusion" for ask in items):
+        clauses.append(
+            "each exclusion-mapped ask has a human-approved exclusion "
+            "verified by trusted preflight"
+        )
+    return (
+        f"Every approved ask of source issue #{issue_number} is verified: "
+        + "; ".join(clauses)
+        + "."
+    )
+
+
+def _source_reviewer_links(
+    snapshot: dict[str, Any], issue_number: int, items: list[dict[str, Any]]
+) -> list[str]:
+    """Combine issue-mention and ask-ID-mention reviewer links, order-deduped."""
+    review_comments = snapshot.get("review_comments") or []
+    links = reviewer_links_for_issue({issue_number}, [], review_comments)
+    ask_refs = {
+        (str(ask.get("ask_id")), ask.get("pull_request"))
+        for ask in items
+        if ask.get("ask_id")
+    }
+    for comment in review_comments:
+        url = comment.get("html_url")
+        body = comment.get("body") or ""
+        if not url or url in links:
+            continue
+        # Ask-ID-only matches count as adequacy links only for comments
+        # posted on the pull request the ask originates from; an ask ID
+        # reused on an unrelated pull request is not evidence for this
+        # source issue.
+        for ask_id, ask_pr in ask_refs:
+            if ask_pr is not None and comment.get("pull_request_number") != ask_pr:
+                continue
+            if _matches_ask_id(ask_id, body):
+                links.append(url)
+                break
+    return list(dict.fromkeys(links))
+
+
+def _group_inventory_by_issue(
+    inventory: list[Any],
+) -> tuple[dict[int, list[dict[str, Any]]], int]:
+    asks_by_issue: dict[int, list[dict[str, Any]]] = {}
+    unattributable = 0
+    for entry in inventory:
+        if not isinstance(entry, dict):
+            unattributable += 1
+            continue
+        issue_number = entry.get("source_issue")
+        if not isinstance(issue_number, int) or isinstance(issue_number, bool):
+            unattributable += 1
+            continue
+        if not isinstance(entry.get("verified"), bool) or not isinstance(
+            entry.get("ask_id"), str
+        ):
+            unattributable += 1
+            continue
+        if entry.get("kind") not in ("exclusion", "requirements"):
+            unattributable += 1
+            continue
+        requirements = entry.get("requirements")
+        if requirements is not None and (
+            not isinstance(requirements, list)
+            or any(not isinstance(rid, str) for rid in requirements)
+        ):
+            unattributable += 1
+            continue
+        asks_by_issue.setdefault(issue_number, []).append(entry)
+    return asks_by_issue, unattributable
+
+
+def _source_issue_closure_candidates(
+    snapshot: dict[str, Any],
+    status_issue_number: int,
+    skip_issues: set[int],
+    managed: dict[int, dict[str, Any]],
+    open_issues: list[dict[str, Any]],
+    open_pull_requests: list[dict[str, Any]] | None,
+    live_runs: list[dict[str, Any]] | None,
+    *,
+    inventory: Any,
+    asks_by_issue: dict[int, list[dict[str, Any]]],
+    unattributable: int,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Return ``(closure_candidates, notes)`` for verified source issues.
+
+    Implements REQ-COORD-00024/REQ-COORD-00034 over the staged source-ask
+    inventory; see this module's docstring, "Source-issue closure", for the
+    scope decision. Fails closed when the inventory is absent or malformed.
+    The inventory grouping is computed once in ``build_admission_plan`` and
+    shared with the final adequacy-asserting closure gate.
+    """
+    notes: list[str] = []
+    if inventory is None:
+        notes.append(
+            "source-ask inventory not staged or unreadable; source-issue "
+            "closure not evaluated (fail closed)"
+        )
+        return [], notes
+    if not isinstance(inventory, list):
+        notes.append(
+            "source-ask inventory is malformed; source-issue closure not "
+            "evaluated (fail closed)"
+        )
+        return [], notes
+
+    if unattributable:
+        # Fail closed on the whole pass: an inventory entry that cannot be
+        # attributed might hide an ask for any source issue, so no source
+        # issue is closed from a partially readable inventory.
+        notes.append(
+            f"source-ask inventory: {unattributable} ask(s) are malformed "
+            "and cannot be attributed; source-issue closure not evaluated "
+            "(fail closed)"
+        )
+        return [], notes
+    open_by_number = {
+        issue.get("number"): issue
+        for issue in open_issues
+        if isinstance(issue.get("number"), int)
+    }
+
+    candidates: list[dict[str, Any]] = []
+    for issue_number in sorted(asks_by_issue):
+        items = asks_by_issue[issue_number]
+        open_issue = open_by_number.get(issue_number)
+        if open_issue is None:
+            continue  # already closed; nothing to decide
+        if open_issue.get("pull_request"):
+            notes.append(
+                f"source-ask inventory names #{issue_number}, which is a "
+                "pull request, not a source issue"
+            )
+            continue
+        if issue_number == status_issue_number:
+            notes.append(
+                f"source-ask inventory names status issue #{issue_number}; ignored"
+            )
+            continue
+        if issue_number in managed:
+            notes.append(
+                f"source issue #{issue_number} is also managed; managed "
+                "closure rules apply"
+            )
+            continue
+        if issue_number in skip_issues:
+            notes.append(
+                f"source issue #{issue_number}: targeted by this run's "
+                "coordinator proposal; not source-closed this run"
+            )
+            continue
+        unverified = [ask for ask in items if not ask.get("verified")]
+        if unverified:
+            ask_ids = sorted(
+                {str(ask.get("ask_id")) for ask in unverified if ask.get("ask_id")}
+            )
+            notes.append(
+                f"source issue #{issue_number}: keeping open; "
+                f"{len(unverified)} of {len(items)} approved ask(s) not "
+                f"verified ({', '.join(ask_ids)}); agent assertions do not "
+                "authorize closure"
+            )
+            continue
+        settled_err = check_settled_status(
+            {issue_number}, open_pull_requests, live_runs
+        )
+        if settled_err is not None:
+            notes.append(
+                f"source issue #{issue_number}: every approved ask is "
+                f"verified, but settledness cannot be confirmed ({settled_err}); "
+                "deferring source-issue closure"
+            )
+            continue
+        candidates.append(
+            {
+                "issue": issue_number,
+                "reason": "source-completion",
+                "replacement_issues": [],
+                "rationale": _source_closure_rationale(issue_number, items),
+                "reviewer_links": _source_reviewer_links(snapshot, issue_number, items),
+            }
+        )
+        notes.append(
+            f"source issue #{issue_number}: all {len(items)} approved "
+            "ask(s) verified; proposing source-completion closure"
+        )
+    return candidates, notes
 
 
 def _find_repair_issue(
@@ -489,6 +735,36 @@ def build_admission_plan(
             f"#{number}: every scoped requirement {requirements} has adequate "
             "passing evidence and is settled; proposing completion closure"
         )
+
+    # Source-issue closure (REQ-COORD-00024, REQ-COORD-00034): a source
+    # issue whose every approved ask is verified closes as
+    # `source-completion` -- see this module's docstring, "Source-issue
+    # closure", for the scope decision. Runs after completion closure and
+    # before repair; independent of red-main state.
+    # The inventory is grouped once and the grouping is reused by the
+    # final adequacy gate below; do not regroup it there.
+    source_inventory = snapshot.get("source_ask_inventory")
+    if isinstance(source_inventory, list):
+        asks_by_issue, inventory_unattributable = _group_inventory_by_issue(
+            source_inventory
+        )
+    else:
+        asks_by_issue, inventory_unattributable = {}, 0
+
+    source_candidates, source_notes = _source_issue_closure_candidates(
+        snapshot,
+        status_issue_number,
+        set(skip_issues or set()),
+        managed,
+        open_issues,
+        open_pull_requests,
+        live_runs,
+        inventory=source_inventory,
+        asks_by_issue=asks_by_issue,
+        unattributable=inventory_unattributable,
+    )
+    closure_candidates.extend(source_candidates)
+    notes.extend(source_notes)
 
     failing_ids = failing_requirement_ids(evidence_report)
     repair_issue, repair_conflicts = _find_repair_issue(managed)
@@ -729,6 +1005,53 @@ def build_admission_plan(
                 mutations.append({"op": "admit_issue", "issue": number})
                 claimed |= info["requirements"]
                 notes.append(f"#{number}: admitted (assignment-active + ready-to-code)")
+
+    # Inventory gate on adequacy-asserting closures: any unverified ask
+    # attributed to an issue withholds the `completion`/`source-completion`
+    # closure for that issue (fail closed). A malformed inventory, or any
+    # ask that cannot be attributed to a source issue, withholds EVERY
+    # adequacy-asserting candidate (fail closed). A missing inventory
+    # withholds nothing here; only the source pass fails closed on it.
+    # Retirement-style closures (`supersede`, `repair-fold`) do not assert
+    # adequate implementation and pass through.
+    inventory_unusable = (
+        snapshot.get("source_ask_inventory") is not None
+        and not isinstance(snapshot.get("source_ask_inventory"), list)
+    ) or inventory_unattributable > 0
+    if inventory_unusable:
+        closure_candidates = [
+            candidate
+            for candidate in closure_candidates
+            if candidate["reason"] not in ("completion", "source-completion")
+        ]
+        notes.append(
+            "source-ask inventory is unusable for closure decisions; "
+            "withholding every adequacy-asserting closure candidate "
+            "(fail closed)"
+        )
+    else:
+        gated_candidates = []
+        for candidate in closure_candidates:
+            if candidate["reason"] not in ("completion", "source-completion"):
+                gated_candidates.append(candidate)
+                continue
+            unverified = [
+                ask
+                for ask in asks_by_issue.get(candidate["issue"], [])
+                if not ask.get("verified")
+            ]
+            if unverified:
+                unverified_ids = sorted(
+                    {str(ask.get("ask_id")) for ask in unverified if ask.get("ask_id")}
+                )
+                notes.append(
+                    f"#{candidate['issue']}: closure candidate withheld: "
+                    f"{len(unverified)} approved ask(s) not verified "
+                    f"({', '.join(unverified_ids)}); keeping open"
+                )
+                continue
+            gated_candidates.append(candidate)
+        closure_candidates = gated_candidates
 
     return {
         "evaluated_main_sha": main_sha,

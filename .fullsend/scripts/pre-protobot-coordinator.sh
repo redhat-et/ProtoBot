@@ -24,9 +24,12 @@
 #      boundary").
 #   6. Assembles a credential-free snapshot (evidence report, open issues,
 #      open pull requests, live runs, review comments, verified source-ask
-#      exclusions discovered from open pull request checklists; issue #733;
-#      docs/architecture.md "Source provenance"; .fullsend/README.md
-#      "Source-ask exclusion verification") and exits early -- via the
+#      exclusions and requirements discovered from open AND merged pull
+#      request checklists, and the combined per-ask inventory; issues #733 and #983;
+#      docs/architecture.md
+#      "Source provenance"; .fullsend/README.md "Source-ask exclusion
+#      verification" and "Source-ask requirement verification and
+#      source-issue closure") and exits early -- via the
 #      pre-script output protocol -- when its digest matches the last
 #      one a state-mutating run recorded, so an unchanged run skips model
 #      inference (docs/architecture.md, "Repository-owned coordinator and
@@ -360,6 +363,12 @@ echo "Stripped persisted Git credentials from the staged checkout"
 #   - live-runs.json: in-progress/queued workflow runs ([{id, name, head_branch, head_sha, status, conclusion, workflow_id, created_at, updated_at, html_url}])
 #   - review-comments.json: pull request review comments with author identity ([{id, pull_request_number, pull_request_url, path, line, author, user, author_association, body, created_at, updated_at, html_url}])
 #   - source-exclusions.json: verified source-ask exclusion claims ([{source_issue, pull_request, ask_id, ask_text, link, reviewer}])
+#   - source-requirements.json: verified requirements-mapped source-ask claims ([{source_issue, pull_request, ask_id, ask_text, kind, requirements, verified, reason}])
+#   - source-ask-inventory.json: EVERY discovered ask of both kinds with per-item verdicts
+#     ([{kind: "exclusion"|"requirements", ..., verified, reason}]); consumed by
+#     admission's source-issue closure pass (issue #983); unlike
+#     source-exclusions.json, unverified items are staged here so closure
+#     fails closed. Not written at all when the merged-PR search or any discovery/verification leg fails
 #   - state-digest.txt: sha256 of material snapshot inputs (for early-exit detection)
 snapshot_dir="${target_repo}/.fullsend-coordinator-snapshot"
 rm -rf "${snapshot_dir}"
@@ -444,16 +453,108 @@ echo "${review_comments_stream}" | jq -s \
 # convention and the staged file shape). A claim that fails verification is
 # simply not staged; it does not fail this script, since one malformed
 # checklist entry in an unrelated open pull request must not block every
-# coordinator run.
+# coordinator run. Both discoveries parse the combined open+merged pull
+# request list (issue #983).
 repo_owner="${repo%%/*}"
 repo_name="${repo#*/}"
 
 open_prs_with_body_file="${work_dir}/open-prs-with-body.json"
 echo "${open_prs_stream}" | jq -s '[.[] | {number, body}]' >"${open_prs_with_body_file}"
 
+# Merged pull requests also feed discovery (issue #983): a specification
+# pull request may already be merged, and its checklist still binds the
+# asks. The search requests results in a stable order (sort=created,
+# order=asc; per_page=100, at most 10 pages) and keeps only
+# {number, body}. A failed request, an unparseable response (including a
+# missing or non-boolean `incomplete_results` field), an
+# `incomplete_results=true` response, or a result set that fills the
+# ten-page (1000-result) bound means the merged inventory is unknown --
+# so the staged source-ask inventory is not written at all and admission
+# fails source-issue closure closed for this run. A bound-truncated or
+# partial merged list must never be presented as a complete inventory. A
+# failure is a warning, never fatal to the run itself.
+merged_prs_search_failed=0
+merged_pages_file="${work_dir}/merged-prs-pages.jsonl"
+: >"${merged_pages_file}"
+search_page=1
+while [ "${search_page}" -le 10 ]; do
+  set +e
+  search_response="$(gh api -X GET search/issues -f "q=repo:${repo} is:pr is:merged ASK- in:body" -f per_page=100 -f page="${search_page}" -f sort=created -f order=asc 2>&1)"
+  search_status=$?
+  set -e
+  if [ "${search_status}" -ne 0 ]; then
+    log_error "Could not search merged pull requests for ASK- checklist items: $(sanitize_log_text "${search_response}" 256)"
+    echo "WARNING: merged pull request search failed; source-ask inventory not staged, source-issue closure disabled this run" >&2
+    merged_prs_search_failed=1
+    break
+  fi
+  set +e
+  incomplete="$(printf '%s' "${search_response}" | jq -r 'if (.incomplete_results | type) == "boolean" then (.incomplete_results | tostring) else "missing" end' 2>&1)"
+  incomplete_status=$?
+  set -e
+  if [ "${incomplete_status}" -ne 0 ] || [ "${incomplete}" != "false" ]; then
+    log_error "Merged pull request search is incomplete or unreadable (incomplete_results=${incomplete}); refusing to stage a partial inventory"
+    echo "WARNING: merged pull request search incomplete; source-ask inventory not staged, source-issue closure disabled this run" >&2
+    merged_prs_search_failed=1
+    break
+  fi
+  set +e
+  page_items="$(printf '%s' "${search_response}" | jq -c '[.items[] | {number, body}]' 2>&1)"
+  page_status=$?
+  set -e
+  if [ "${page_status}" -ne 0 ]; then
+    log_error "Could not parse merged pull request search results: $(sanitize_log_text "${page_items}" 256)"
+    echo "WARNING: merged pull request search results unreadable; source-ask inventory not staged, source-issue closure disabled this run" >&2
+    merged_prs_search_failed=1
+    break
+  fi
+  printf '%s\n' "${page_items}" >>"${merged_pages_file}"
+  page_count="$(printf '%s' "${page_items}" | jq 'length')"
+  if [ "${page_count}" -lt 100 ]; then
+    break
+  fi
+  search_page=$((search_page + 1))
+done
+if [ "${merged_prs_search_failed}" -eq 0 ] && [ "${search_page}" -gt 10 ]; then
+  log_error "Merged pull request search exceeded 1000 results; refusing to stage a partial inventory"
+  echo "WARNING: merged pull request search exceeded the page bound; source-ask inventory not staged, source-issue closure disabled this run" >&2
+  merged_prs_search_failed=1
+fi
+merged_prs_with_body_file="${work_dir}/merged-prs-with-body.json"
+if [ "${merged_prs_search_failed}" -eq 1 ]; then
+  # Do not feed partial pages into the agent-facing discovery either:
+  # a partial merged list is still a merged list the asks depend on.
+  printf '[]\n' >"${merged_prs_with_body_file}"
+else
+  jq -s 'add // [] | sort_by(.number)' "${merged_pages_file}" \
+    >"${merged_prs_with_body_file}.tmp"
+  if jq -e 'type == "array"' "${merged_prs_with_body_file}.tmp" >/dev/null 2>&1; then
+    mv "${merged_prs_with_body_file}.tmp" "${merged_prs_with_body_file}"
+  else
+    log_error "Could not parse the combined pull request list; source-issue closure disabled this run"
+    echo "WARNING: could not build the combined pull request list; source-ask inventory not staged, source-issue closure disabled this run" >&2
+    merged_prs_search_failed=1
+    printf '[]\n' >"${merged_prs_with_body_file}"
+    rm -f "${merged_prs_with_body_file}.tmp"
+  fi
+fi
+
+combined_prs_with_body_file="${work_dir}/combined-prs-with-body.json"
+jq -s 'add' "${open_prs_with_body_file}" "${merged_prs_with_body_file}" >"${combined_prs_with_body_file}"
+
+exclusion_discovery_failed=0
 exclusion_candidates_file="${work_dir}/exclusion-candidates.json"
+set +e
 python3 "${target_repo}/scripts/verify_source_exclusions.py" discover \
-  "${open_prs_with_body_file}" --out "${exclusion_candidates_file}"
+  "${combined_prs_with_body_file}" --out "${exclusion_candidates_file}"
+exclusion_discover_status=$?
+set -e
+if [ "${exclusion_discover_status}" -ne 0 ]; then
+  log_error "Exclusion checklist discovery failed; exclusion claims this run are unavailable"
+  echo "WARNING: exclusion checklist discovery failed; source-ask inventory not staged, source-issue closure disabled this run" >&2
+  exclusion_discovery_failed=1
+  echo '[]' >"${exclusion_candidates_file}"
+fi
 
 exclusion_candidates_fetched_file="${work_dir}/exclusion-candidates-fetched.json"
 echo '[]' >"${exclusion_candidates_fetched_file}"
@@ -528,16 +629,87 @@ for ((candidate_index = 0; candidate_index < candidate_count; candidate_index++)
 done
 
 rejected_exclusions_file="${work_dir}/source-exclusions-rejected.json"
+exclusion_inventory_file="${work_dir}/source-exclusion-inventory.json"
+set +e
 python3 "${target_repo}/scripts/verify_source_exclusions.py" verify \
   "${exclusion_candidates_fetched_file}" \
   --expected-owner "${repo_owner}" \
   --expected-repo "${repo_name}" \
   --out "${snapshot_dir}/source-exclusions.json" \
-  --rejected-out "${rejected_exclusions_file}"
+  --rejected-out "${rejected_exclusions_file}" \
+  --inventory-out "${exclusion_inventory_file}"
+exclusion_verify_status=$?
+set -e
+if [ "${exclusion_verify_status}" -ne 0 ]; then
+  log_error "Exclusion checklist verification failed; exclusion claims this run are unavailable"
+  echo "WARNING: exclusion checklist verification failed; source-ask inventory not staged, source-issue closure disabled this run" >&2
+  exclusion_discovery_failed=1
+  echo '[]' >"${snapshot_dir}/source-exclusions.json"
+  echo '[]' >"${rejected_exclusions_file}"
+  echo '[]' >"${exclusion_inventory_file}"
+fi
 
 rejected_exclusion_count="$(jq 'length' "${rejected_exclusions_file}")"
 if [ "${rejected_exclusion_count}" -gt 0 ]; then
   echo "WARNING: ${rejected_exclusion_count} source-ask exclusion claim(s) failed verification and were not staged" >&2
+fi
+
+# --- 6c. Source-ask requirement discovery and verification ------------------
+# REQ-COORD-00024/REQ-COORD-00034: an approved ask mapped to requirement
+# IDs is verified when every named ID passes in the complete latest-main
+# evidence report (.fullsend/README.md "Source-ask requirement
+# verification and source-issue closure"). Like the exclusion claims, one
+# malformed checklist entry must not block the run, so a failure here is
+# a warning, never fatal.
+requirement_discovery_failed=0
+requirement_candidates_file="${work_dir}/requirement-candidates.json"
+set +e
+python3 "${target_repo}/scripts/verify_source_requirements.py" discover \
+  "${combined_prs_with_body_file}" --out "${requirement_candidates_file}"
+requirement_discover_status=$?
+set -e
+if [ "${requirement_discover_status}" -ne 0 ]; then
+  log_error "Requirement checklist discovery failed; requirement mappings this run are unavailable"
+  echo "WARNING: requirement checklist discovery failed; source-ask inventory not staged, source-issue closure disabled this run" >&2
+  requirement_discovery_failed=1
+  echo '[]' >"${requirement_candidates_file}"
+fi
+
+rejected_requirements_file="${work_dir}/rejected-requirements.json"
+requirement_inventory_file="${work_dir}/requirement-inventory.json"
+set +e
+python3 "${target_repo}/scripts/verify_source_requirements.py" verify \
+  "${requirement_candidates_file}" \
+  --evidence-report "${snapshot_dir}/evidence-report.json" \
+  --out "${snapshot_dir}/source-requirements.json" \
+  --inventory-out "${requirement_inventory_file}" \
+  --rejected-out "${rejected_requirements_file}"
+requirement_verify_status=$?
+set -e
+if [ "${requirement_verify_status}" -ne 0 ]; then
+  log_error "Requirement checklist verification failed; requirement mappings this run are unavailable"
+  echo "WARNING: requirement checklist verification failed; source-ask inventory not staged, source-issue closure disabled this run" >&2
+  requirement_discovery_failed=1
+  echo '[]' >"${snapshot_dir}/source-requirements.json"
+  echo '[]' >"${rejected_requirements_file}"
+  echo '[]' >"${requirement_inventory_file}"
+fi
+
+rejected_requirement_count="$(jq 'length' "${rejected_requirements_file}")"
+if [ "${rejected_requirement_count}" -gt 0 ]; then
+  echo "WARNING: ${rejected_requirement_count} source-ask claim(s) mapped to requirements or unmapped failed verification and were not staged" >&2
+  jq -r '.[] | "  - pull_request=\(.pull_request) ask_id=\(.ask_id): \(.reason)"' "${rejected_requirements_file}" >&2 || true
+fi
+
+# The combined source-ask inventory is what the closure decision consumes:
+# every approved ask of both kinds, with its per-item verdict. A missing
+# inventory fails source-issue closure closed (admission notes it and
+# closes nothing); it never blocks the run.
+if [ "${merged_prs_search_failed}" -eq 1 ] || [ "${exclusion_discovery_failed}" -eq 1 ] || [ "${requirement_discovery_failed}" -eq 1 ]; then
+  echo "WARNING: source-ask inventory not staged (merged pull request search, exclusion discovery, or requirement discovery failed); no source issue will be closed this run" >&2
+else
+  jq -s 'add // []' "${exclusion_inventory_file}" "${requirement_inventory_file}" \
+    >"${snapshot_dir}/source-ask-inventory.json"
 fi
 
 # The digest covers only material content -- not `snapshot.json`'s
@@ -553,6 +725,10 @@ staged_digest_input="$(
   printf 'live-runs.json:%s\n' "$(content_digest "${snapshot_dir}/live-runs.json")"
   printf 'review-comments.json:%s\n' "$(content_digest "${snapshot_dir}/review-comments.json")"
   printf 'source-exclusions.json:%s\n' "$(content_digest "${snapshot_dir}/source-exclusions.json")"
+  printf 'source-requirements.json:%s\n' "$(content_digest "${snapshot_dir}/source-requirements.json")"
+  if [ -f "${snapshot_dir}/source-ask-inventory.json" ]; then
+    printf 'source-ask-inventory.json:%s\n' "$(content_digest "${snapshot_dir}/source-ask-inventory.json")"
+  fi
   printf 'main_sha:%s\n' "${main_sha}"
   printf 'status_issue:%s\n' "${status_issue_raw}"
 )"

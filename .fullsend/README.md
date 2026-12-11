@@ -474,13 +474,15 @@ status issue" below); downloads and verifies the latest completed main
 evidence run's report; strips persisted Git credentials from the checkout;
 and assembles a credential-free snapshot (evidence report, open issues, open
 pull requests, live workflow runs, review comments, verified source-ask
-exclusions) for sandbox upload.
+exclusions and requirements, and the combined source-ask inventory) for
+sandbox upload.
 It uses the pre-script output protocol (`FULLSEND_PRESCRIPT_OUTPUT`,
 `skipped=true`) to defer -- not fail -- a run that is merely stale or whose
 evidence is not ready yet, and fails closed (non-zero exit) only on
 integrity or configuration problems. Pure,
 network-free verification logic lives in `scripts/verify_harness_digest.py`,
-`scripts/verify_evidence_artifact.py`, and `scripts/verify_source_exclusions.py`
+`scripts/verify_evidence_artifact.py`, `scripts/verify_source_exclusions.py`,
+and `scripts/verify_source_requirements.py`
 so it can be unit tested without a GitHub API double;
 `scripts/test_pre_protobot_coordinator.py` exercises the wrapper itself
 against a fake `gh` CLI.
@@ -549,9 +551,22 @@ The preflight writes the credential-free snapshot to
 - `source-exclusions.json`: Verified source-ask exclusion claims
   (`source_issue`, `pull_request`, `ask_id`, `ask_text`, `link`, `reviewer`).
   See "Source-ask exclusion verification" below.
+- `source-requirements.json`: Verified requirements-mapped source-ask claims
+  (`source_issue`, `pull_request`, `ask_id`, `ask_text`, `kind`,
+  `requirements`, `verified`, `reason`).
+  See "Source-ask requirement verification and source-issue closure" below.
+- `source-ask-inventory.json`: EVERY ask discovered from the open and
+  merged pull request checklists, with its per-item verdict; consumed by
+  admission's source-issue closure pass. Discovery applies no approval
+  filter, so an ask on a not-yet-approved open pull request is staged
+  too. Not written at all when the merged-pull-request search or any
+  discovery or verification leg fails (source-issue closure is then disabled
+  for the run). Unlike `source-exclusions.json`, unverified items are
+  staged here so closure fails closed.
 - `state-digest.txt`: SHA-256 digest over the material snapshot inputs
   (`evidence-report.json`, `open-issues.json`, `open-pull-requests.json`,
   `live-runs.json`, `review-comments.json`, `source-exclusions.json`,
+  `source-requirements.json`, `source-ask-inventory.json` when staged,
   `main_sha`, `status_issue`), used for early-exit comparison against the
   status issue's recorded digest marker.
 
@@ -619,6 +634,103 @@ coordinator run. The pure, network-free parsing and verification logic
 lives in `scripts/verify_source_exclusions.py` so it can be unit tested
 without a GitHub API double, matching the existing split for
 `scripts/verify_harness_digest.py` and `scripts/verify_evidence_artifact.py`.
+
+Discovery also spans merged specification pull requests, because an ask can
+be approved after its pull request merged. The preflight runs a bounded
+GitHub search for merged pull requests whose body mentions ASK-
+(`gh api -X GET search/issues` with `q="repo:<owner>/<repo> is:pr is:merged
+ASK- in:body"`, `per_page=100`) and feeds the combined open+merged list to
+both the exclusion discovery and the requirements discovery below. If the
+search fails, the preflight logs a warning and stages no source-ask
+inventory at all; source-issue closure is then disabled for that run
+(admission fails closed), and the run itself still succeeds. The same is
+true when exclusion or requirement discovery or verification fails this
+run.
+
+### Source-ask requirement verification and source-issue closure
+
+docs/architecture.md "Source provenance" and the "Completion and closure"
+section require that a source issue closes only when every approved ask is
+adequately implemented on current main, or is covered by an exclusion verified
+by trusted preflight. REQ-COORD-00024 (keep the source issue open while an
+approved ask is unverified) and REQ-COORD-00034 (close it once every approved
+ask is verified) implement that rule. Issue #983 groups the coordinator
+requirements REQ-COORD-00022, REQ-COORD-00023, REQ-COORD-00024, and
+REQ-COORD-00034; this section covers the source-issue pair.
+
+**Checklist convention.** A requirements-mapped checklist item uses the same
+line shape as the exclusion form, with the keyword `requirements:` (the
+singular `requirement:` is also accepted). The ask text is captured up to
+the last marker on the line, so it may itself contain an em dash followed by
+a marker-shaped word. One em dash, hyphen, or run of hyphens MUST separate
+the ask text from the marker. Lines may carry optional indentation and
+optional blockquoting, so nested checklist items are recognized too:
+
+```markdown
+- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022, REQ-COORD-00023
+```
+
+IDs are split on commas and/or whitespace and upper-cased. A token that does
+not match the requirement-record ID shape is recorded as malformed and fails
+that item's verification loudly; an item naming no usable ID at all is also
+unverified. Exclusion-mapped lines are not matched by this check.
+
+**Discovery scope.** Discovery parses the combined open+merged pull request
+list described above, not only pull requests it can independently classify as
+specification pull requests -- the same posture as exclusion discovery. A
+merged specification pull request whose checklist mapped asks to requirements
+is still binding.
+
+**Verification semantics.** An ask counts as verified when EVERY requirement
+ID it names is `passing` in a `complete` latest-main evidence report -- the
+same report the preflight stages as `evidence-report.json`. A failing,
+missing, or skipped per-requirement status, an incomplete or absent report,
+malformed tokens, or a well-formed but otherwise unknown ID all mean the ask
+is not verified; the closure decision fails closed. The coordinator agent's
+own assertion that an ask is satisfied is never consulted -- only the staged
+evidence report is. No per-ask reviewer comment is required for this
+mechanical check; reviewer adequacy links (from the staged review comments
+naming the source issue, or posted on an ask's own pull request and naming
+that ask ID) ride along in the closure comment.
+
+**Staged files.** The preflight writes `source-requirements.json` (the
+verified requirements-mapped asks, same entry shape as the inventory) and
+`source-ask-inventory.json` (EVERY discovered ask of both kinds --
+`kind: "exclusion" | "requirements"` -- each with `verified: true|false`
+and a `reason` string, empty when verified).
+`source-exclusions.json` still stages verified exclusions only, unchanged.
+The inventory is what admission's source-issue closure pass consumes: unverified
+items must be visible to it, unlike the agent-facing verified lists, so a
+source issue closes only when every inventory entry naming it is verified.
+
+**Closure behavior.** `scripts/coordinator_admission.py` groups the
+inventory by source issue. Source issues are open, non-pull-request,
+non-status issues. An issue that is ALSO managed (carries coordination
+labels or is assignment-active) is not source-closed -- managed closure rules
+apply. An issue named in this run's `--skip-issue` set is never source-closed
+this run, and an unsettled source issue (live run or open pull request
+linked via the `agent/<N>-` or `issue/<N>-` branch convention) defers
+closure, the same machinery completion closure uses. A source issue with an
+unverified ask stays open with a note; agent assertions do not authorize
+closure. A missing inventory disables source-issue closure for the run and
+is noted; it never blocks the run, and managed-issue completion closure
+still applies. A malformed inventory, or an inventory entry that cannot be
+attributed to a source issue, is noted and withholds every adequacy-asserting
+closure candidate -- `completion` and `source-completion` alike;
+retirement-style closures (`supersede`, `repair-fold`) still apply. An
+unverified ask attributed to a managed issue likewise withholds that issue's
+completion closure. A verified source issue emits a closure
+candidate with reason `source-completion`, which the post-script applies
+exactly like `completion`: state_reason=`completed`, coordination labels
+cleared, `assignment-active` deleted, and a closure comment recording the
+evaluated main SHA, the commit checks link, and the reviewer adequacy links.
+
+The pure, network-free parsing and verification logic lives in
+`scripts/verify_source_requirements.py` so it can be unit tested without a
+GitHub API double, matching the exclusion verifier. The registered
+`protobot-coordinator` agent's `harness_digest` pin in `.fullsend/config.yaml`
+covers the harness file set (the harness YAML, the agent definition, and the
+pre/post scripts) and was recomputed when these scripts changed.
 
 ## Coordinator post-processing
 
@@ -743,17 +855,32 @@ In order, each run:
    issues: when every requirement ID parsed from an issue's body has
    `passing` status in the latest complete main evidence report, and the
    issue is settled (no open pull request or live run linked to it, or when
-   settledness cannot be confirmed from the staged snapshot), it
+   settledness cannot be confirmed from the staged snapshot), and no
+   unverified source-ask is attributed to it in the staged source-ask
+   inventory, it
    becomes a closure candidate (`reason: "completion"`), deferring an
    unsettled candidate; excludes `repair-assignment` issues, cyclic issues,
    `needs-replan` issues, `superseded` issues, and issues targeted by this
    run's validated proposal (proposal-skipped; an issue the run validated
-   proposal targets is never a completion candidate). This pass runs before
+   proposal targets is never a completion candidate), and an unusable
+   inventory (malformed or unattributable) withholds every candidate. This
+   pass runs before
    red-main repair and ordinary queued admission, independent of whether
    main is red elsewhere, and runs even when ordinary dispatch and red-main
    repair are halted fail-closed by an active assignment with unverifiable
    scope.
-4. If the latest main evidence report is complete and names failing
+4. Evaluates source-issue closure from the staged `source-ask-inventory.json`
+   (see "Source-ask requirement verification and source-issue closure"
+   above): a source issue (open, non-pull-request, non-status, not also
+   managed, not targeted by this run's validated proposal) whose every
+   approved ask is verified becomes a closure candidate
+   (`reason: "source-completion"`), deferring an unsettled candidate; an
+   unverified ask keeps the issue open. A missing inventory disables this
+   pass for the run (fail closed) while completion closure proceeds; a
+   malformed or unattributable inventory additionally withholds every
+   `completion` candidate, and an unverified ask attributed to a managed
+   issue withholds that issue's completion closure.
+5. If the latest main evidence report is complete and names failing
    requirement IDs, halts ordinary dispatch entirely and maintains one
    `repair-assignment`-labeled managed issue covering them: any existing
    `assignment-active` issue holding a now-failing requirement is paused
@@ -767,7 +894,7 @@ In order, each run:
    own repair issues (a `repair-assignment`-labeled issue without the
    marker is reported as a conflict and left untouched). A repair issue the
    proposal already targets receives no admission mutations at all.
-5. Otherwise (main evidence is green, or unknown/incomplete), admits
+6. Otherwise (main evidence is green, or unknown/incomplete), admits
    eligible `queued` issues: an issue is skipped if it is cyclic, if a
    dependency is still open and managed (including one
    targeted by this run's proposal), or if any of its
@@ -793,7 +920,7 @@ schema validation, so a same-run race between ordinary dispatch and a
 proposal-driven rewrite, relabel, or supersede of the same issue cannot
 happen, and a schema-invalid proposal cannot suppress admission.
 
-Three scope decisions this module makes, not covered by
+Four scope decisions this module makes, not covered by
 `docs/architecture.md`:
 
 1. The single serialized repair assignment is identified by a dedicated
@@ -819,7 +946,11 @@ Three scope decisions this module makes, not covered by
    requirements pass on main and emitting `reason: "completion"` closure
    candidates for settled issues) considers only `assignment-active` issues,
    excluding `repair-assignment` issues (retirement is a human decision),
-   cyclic issues, `needs-replan` issues, `superseded` issues (already
+   deferring to the staged source-ask inventory (an unverified ask
+   attributed to the issue, or an unusable inventory, withholds the
+   candidate; see "Source-ask requirement verification and source-issue
+   closure"), cyclic issues, `needs-replan` issues, `superseded` issues
+   (already
    flagged for replanning or superseded; auto-closing as completed would
    conflict with or bypass that review), and issues targeted by this run's
    validated proposal (proposal-skipped, never a completion candidate);
@@ -829,6 +960,20 @@ Three scope decisions this module makes, not covered by
    the staged snapshot), while a `queued` issue is ordinary dispatch work,
    never a closure candidate. It runs even when dispatch or red-main repair
    is fail-closed halted.
+4. Source-issue closure (evaluating whether every approved ask of a source
+   issue is verified and emitting `reason: "source-completion"` closure
+   candidates) decides from the staged source-ask inventory alone and
+   treats unverifiable state as keep-open: a missing inventory disables
+   the pass while completion closure proceeds, a malformed or
+   unattributable inventory withholds every adequacy-asserting candidate
+   (`completion` included), any unverified ask keeps the issue open
+   regardless of the coordinator agent's assertions, an unsettled issue
+   defers, a managed issue is left to managed closure rules, an issue this
+   run's proposal targets is never source-closed, and an all-verified issue
+   closes as `completed` (the post-script applies `source-completion`
+   exactly like `completion`). The inventory deliberately stages unverified
+   asks (unlike the agent-facing verified lists) so this decision fails
+   closed.
 
 ## Version pin
 
@@ -887,8 +1032,8 @@ coordinator, and a newer pending event replaces an older pending event.
 | Backlog and prioritization | No in-repo guard. Project #35 auto-add cannot exclude a label, so the issue can reappear in the backlog. Treat it as non-delivery. | accepted limitation |
 | `ready-to-code` dispatch | Enforced. The code harness guard skips the issue for a direct label or `/fs-code`, and stops dispatch of a managed issue that fails the assignment scope check (see "Assignment scope guard"). | this configuration |
 | `assignment-active` | Enforced by `scripts/coordinator_admission.py` ("Coordinator admission and red-main repair" above): applied only by admission's `admit_issue` mutation, gated on dependency-cycle and requirement-overlap checks; the excluded coordinator status issue is never a candidate. The code harness guard also stops dispatch of a managed issue that fails the assignment scope check at run time (see "Assignment scope guard"). | this configuration |
-| Source-issue closure | Not enforced; needs reviewer adequacy verification this script does not implement. The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | #375 |
-| Managed-implementation-issue closure | Enforced: `supersede` closure (gated on live main-HEAD recheck, replacement-issue existence, and settled state; `.fullsend/scripts/post-protobot-coordinator.sh`, #369) and evidence-driven completion closure for `assignment-active` issues (gated on verifiable scope, all scoped requirements passing on main, live main-HEAD recheck, and settled state; `scripts/coordinator_admission.py` and `.fullsend/scripts/post-protobot-coordinator.sh`). The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | this configuration |
+| Source-issue closure | Enforced: source-issue closure (gated on the staged source-ask inventory covering every approved ask -- each requirement-mapped ask's IDs passing in the complete latest-main evidence report, each exclusion ask human-approved and verified by trusted preflight -- live main-HEAD recheck, and settled state; `scripts/coordinator_admission.py`, `scripts/verify_source_requirements.py`, `scripts/verify_source_exclusions.py`, `.fullsend/scripts/pre-protobot-coordinator.sh`, and `.fullsend/scripts/post-protobot-coordinator.sh`). The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | this configuration |
+| Managed-implementation-issue closure | Enforced: `supersede` closure (gated on live main-HEAD recheck, replacement-issue existence, and settled state; `.fullsend/scripts/post-protobot-coordinator.sh`, #369) and evidence-driven completion closure for `assignment-active` issues (gated on verifiable scope, all scoped requirements passing on main, live main-HEAD recheck, settled state, and no unverified source-ask attributed to the issue in the staged source-ask inventory; `scripts/coordinator_admission.py` and `.fullsend/scripts/post-protobot-coordinator.sh`). The caller never closes an issue. It names only the coordinator status issue, as the status target and as `event_payload.issue`. | this configuration |
 
 ### Status issue guard
 
