@@ -453,8 +453,8 @@ echo "${review_comments_stream}" | jq -s \
 # convention and the staged file shape). A claim that fails verification is
 # simply not staged; it does not fail this script, since one malformed
 # checklist entry in an unrelated open pull request must not block every
-# coordinator run. Both discoveries parse the combined open+merged pull
-# request list (issue #983).
+# coordinator run. Exclusion discovery parses the combined open+merged pull
+# request list; requirements discovery (6c) consumes the merged list only.
 repo_owner="${repo%%/*}"
 repo_name="${repo#*/}"
 
@@ -658,14 +658,21 @@ fi
 # REQ-COORD-00024/REQ-COORD-00034: an approved ask mapped to requirement
 # IDs is verified when every named ID passes in the complete latest-main
 # evidence report (.fullsend/README.md "Source-ask requirement
-# verification and source-issue closure"). Like the exclusion claims, one
-# malformed checklist entry must not block the run, so a failure here is
-# a warning, never fatal.
+# verification and source-issue closure"). Unlike exclusion claims, a
+# requirements-mapped claim carries no human-approval artifact: the only
+# authority behind attributing an ask to a source issue is the claimant's
+# own PR body, so requirements discovery consumes merged pull requests
+# only -- a merge is the authorization for a claim's attribution (the
+# repository merge gate stood behind it), while an open pull request's
+# body is attacker-controlled. Exclusion discovery keeps the combined
+# open+merged list because each exclusion claim is authorized by a
+# verified human approval. One malformed checklist entry must not block
+# the run, so a failure here is a warning, never fatal.
 requirement_discovery_failed=0
 requirement_candidates_file="${work_dir}/requirement-candidates.json"
 set +e
 python3 "${target_repo}/scripts/verify_source_requirements.py" discover \
-  "${combined_prs_with_body_file}" --out "${requirement_candidates_file}"
+  "${merged_prs_with_body_file}" --out "${requirement_candidates_file}"
 requirement_discover_status=$?
 set -e
 if [ "${requirement_discover_status}" -ne 0 ]; then

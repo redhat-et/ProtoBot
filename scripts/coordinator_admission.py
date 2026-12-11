@@ -157,7 +157,7 @@ try:
         reviewer_links_for_issue,
     )
     from parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
-    from verify_source_exclusions import _matches_ask_id
+    from verify_source_exclusions import matches_ask_id
 except ImportError:  # imported as ``scripts.<module>``
     from scripts.coordinator_mutations import (
         check_settled_status,
@@ -165,7 +165,7 @@ except ImportError:  # imported as ``scripts.<module>``
         reviewer_links_for_issue,
     )
     from scripts.parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
-    from scripts.verify_source_exclusions import _matches_ask_id
+    from scripts.verify_source_exclusions import matches_ask_id
 
 COORDINATION_LABELS = frozenset(
     {"queued", "ready-to-code", "needs-replan", "superseded"}
@@ -295,6 +295,14 @@ def passing_requirement_ids(evidence_report: dict[str, Any]) -> set[str]:
 
 
 def _source_closure_rationale(issue_number: int, items: list[dict[str, Any]]) -> str:
+    """Return the closure-comment rationale for a source issue.
+
+    *items* are the verified inventory entries naming ``issue_number``.
+    The rationale names which clause authorized the closure -- the
+    evidence-report check for requirement-mapped asks, the trusted-preflight
+    exclusion check for exclusion-mapped asks -- so the closure comment is
+    self-describing in the issue's timeline.
+    """
     clauses = []
     passing_reqs = sorted(
         {
@@ -347,7 +355,7 @@ def _source_reviewer_links(
         for ask_id, ask_pr in ask_refs:
             if ask_pr is not None and comment.get("pull_request_number") != ask_pr:
                 continue
-            if _matches_ask_id(ask_id, body):
+            if matches_ask_id(ask_id, body):
                 links.append(url)
                 break
     # Exclusion-mapped asks carry the verified approval URL in the
@@ -367,6 +375,16 @@ def _source_reviewer_links(
 def _group_inventory_by_issue(
     inventory: list[Any],
 ) -> tuple[dict[int, list[dict[str, Any]]], int]:
+    """Group inventory entries by source issue.
+
+    Returns ``(asks_by_issue, unattributable)``: ``asks_by_issue`` maps each
+    integer source-issue number to its entries, and ``unattributable``
+    counts entries that fail the shape checks (non-dict entries, missing or
+    non-integer ``source_issue``, non-boolean ``verified``, non-string
+    ``ask_id``, an unknown ``kind``, or malformed ``requirements``). A
+    non-zero ``unattributable`` count withholds every adequacy-asserting
+    closure candidate, so one unattributable ask fails the pass closed.
+    """
     asks_by_issue: dict[int, list[dict[str, Any]]] = {}
     unattributable = 0
     for entry in inventory:

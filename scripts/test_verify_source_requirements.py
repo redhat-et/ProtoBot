@@ -447,6 +447,29 @@ class UnrecognizedAskTests(unittest.TestCase):
         self.assertEqual([item["ask_id"] for item in items], ["ASK-2"])
         self.assertTrue(items[0]["unrecognized"])
 
+    def test_unmapped_duplicate_of_exclusion_ask_id_is_unrecognized(self) -> None:
+        # Regression: an exclusion-mapped line must hide only its own line,
+        # not an unmapped checklist line that reuses the same ask ID.
+        body = (
+            "- [ ] ASK-1: Export — exclusion: "
+            "https://github.com/o/r/pull/12#issuecomment-4567\n"
+            "- [ ] ASK-1: Import\n\nCloses #99\n"
+        )
+        items = checker.parse_checklist_items(body)
+        self.assertEqual([item["ask_id"] for item in items], ["ASK-1"])
+        self.assertTrue(items[0]["unrecognized"])
+
+    def test_token_with_disallowed_characters_is_malformed_not_unrecognized(
+        self,
+    ) -> None:
+        # Tokens outside the requirement-ID shape are diagnosed as malformed
+        # and fail verification loudly, per the documented contract.
+        body = "- [ ] ASK-2: x — requirements: REQ-COORD-00022_typo\n"
+        items = checker.parse_checklist_items(body)
+        self.assertEqual(len(items), 1)
+        self.assertFalse(items[0]["unrecognized"])
+        self.assertEqual(items[0]["malformed_ids"], ["REQ-COORD-00022_TYPO"])
+
 
 class TrailingProseTests(unittest.TestCase):
     def test_prose_after_ask_line_is_not_absorbed_into_ids(self) -> None:

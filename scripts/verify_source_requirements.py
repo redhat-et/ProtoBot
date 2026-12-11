@@ -28,19 +28,24 @@ requirements-mapped lines are extracted. A pull request's
 ``Closes #N`` / ``Fixes #N`` / ``Related to #N`` reference supplies the
 source issue number recorded alongside each of its requirement claims.
 
-Discovery scope: callers feed this module the combined open and merged
-pull request list -- every open pull request, plus merged pull requests
-whose body mentions ASK- -- the same posture as the exclusion module
-(no specification-pull-request classification is available to the caller).
-The preflight
-(``.fullsend/scripts/pre-protobot-coordinator.sh``) runs a bounded,
-completeness-checked search for merged pull requests whose body mentions
-ASK- and concatenates them with the open pull request list before
-discovery, so an ask merged before this enforcement existed is still
-counted. When the merged-PR search
-fails, the preflight stages no inventory file at all and source-issue
-closure fails closed for that run (admission emits no source-completion
-candidates); see the preflight's own comments.
+Discovery scope: callers feed this module merged pull requests only --
+every merged pull request whose body mentions ASK-. Unlike exclusion
+claims, a requirements-mapped claim carries no human-approval artifact:
+the only authority behind attributing an ask to a source issue is the
+``Closes #N`` text in the claimant's own pull request body. Accepting
+such claims from open pull requests would let an unprivileged contributor
+attribute asks to an arbitrary source issue and close it. Merged pull
+requests passed through the repository's merge gate, so the merge is the
+authorization for a claims' attribution; open pull requests are not
+accepted (the closing decision must not rest on attacker-controlled
+text). Exclusion discovery keeps the combined open+merged list because
+each exclusion claim is authorized by a verified human approval. The
+preflight (``.fullsend/scripts/pre-protobot-coordinator.sh``) runs a
+bounded, completeness-checked search for merged pull requests whose body
+mentions ASK- and feeds that list to requirements discovery. When the
+merged-PR search fails, the preflight stages no inventory file at all and
+source-issue closure fails closed for that run (admission emits no
+source-completion candidates); see the preflight's own comments.
 
 Verification semantics (the "independent reviewer" clause of
 REQ-COORD-00024 and REQ-COORD-00034, maintainer-approved): an ask counts
@@ -92,20 +97,22 @@ except ImportError:  # imported as ``scripts.<module>``
 try:
     from coordinator_admission import passing_requirement_ids as _passing_ids
     from verify_source_exclusions import (
-        _LINE_SPLIT_RE,
-        _split_ask_line,
+        LINE_SPLIT_RE,
         parse_source_issue,
+        split_ask_line,
     )
-    from verify_source_exclusions import parse_checklist_items as _exclusion_items
+    from verify_source_exclusions import (
+        parse_checklist_item_lines as _exclusion_item_lines,
+    )
 except ImportError:  # imported as ``scripts.<module>``
     from scripts.coordinator_admission import passing_requirement_ids as _passing_ids
     from scripts.verify_source_exclusions import (
-        _LINE_SPLIT_RE,
-        _split_ask_line,
+        LINE_SPLIT_RE,
         parse_source_issue,
+        split_ask_line,
     )
     from scripts.verify_source_exclusions import (
-        parse_checklist_items as _exclusion_items,
+        parse_checklist_item_lines as _exclusion_item_lines,
     )
 
 # A GitHub task-list line naming an ask ID, its text, and requirement IDs.
@@ -116,10 +123,10 @@ except ImportError:  # imported as ``scripts.<module>``
 # "requirement:" is accepted too); the separator is mandatory (an em dash,
 # a hyphen, or a run of hyphens). Optional indentation and optional
 # blockquoting are accepted, so nested checklist items are recognized
-# too. The ID list holds only letters, digits, hyphens, commas, spaces,
-# and tabs.
+# too. Tokens outside the requirement-ID shape are diagnosed as malformed
+# and fail verification loudly; no character class gates which lines are
+# treated as requirements-mapped beyond the marker scanner itself.
 _REQUIREMENTS_KEYWORDS = ("requirements:", "requirement:")
-_IDS_FULLMATCH_RE = re.compile(r"[A-Za-z0-9, \t-]*")
 
 
 def parse_checklist_items(pr_body: str | None) -> list[dict[str, Any]]:
@@ -140,17 +147,13 @@ def parse_checklist_items(pr_body: str | None) -> list[dict[str, Any]]:
     """
     body = pr_body or ""
     items: list[dict[str, Any]] = []
-    lines = _LINE_SPLIT_RE.split(body)
+    lines = LINE_SPLIT_RE.split(body)
     covered_line_indexes: set[int] = set()
     for index, line in enumerate(lines):
-        parts = _split_ask_line(line, _REQUIREMENTS_KEYWORDS)
+        parts = split_ask_line(line, _REQUIREMENTS_KEYWORDS)
         if parts is None:
             continue
         ask_id, ask_text, remainder = parts
-        if not _IDS_FULLMATCH_RE.fullmatch(remainder):
-            # Not a usable requirements-mapped line; the unrecognized
-            # sweep below keeps the ask visible.
-            continue
         covered_line_indexes.add(index)
         tokens = re.split(r"[,\s]+", remainder)
         tokens = [token.upper() for token in tokens if token.strip()]
@@ -167,21 +170,22 @@ def parse_checklist_items(pr_body: str | None) -> list[dict[str, Any]]:
                 "unrecognized": False,
             }
         )
-    # Ask IDs the exclusion discovery consumes are covered there; every
+    # Lines the exclusion discovery consumes are covered there; every
     # other ASK- task line is enumerated here as unrecognized so an
     # approved ask the checklist maps to nothing is never invisible.
-    exclusion_ask_ids = {item["ask_id"] for item in _exclusion_items(body)}
     # Coverage is tracked per line, not per ask ID: two checklist lines may
-    # name the same ask ID (for example a mapped line and an unmapped
-    # duplicate), and dropping the unmapped twin would silently hide an
-    # approved ask from the closure decision.
+    # name the same ask ID (for example an exclusion-mapped line and an
+    # unmapped duplicate, or a mapped line and an unmapped twin), and
+    # dropping the uncovered twin would silently hide an approved ask from
+    # the closure decision.
+    exclusion_line_indexes = {index for index, _ in _exclusion_item_lines(body)}
     for index, line in enumerate(lines):
         if index in covered_line_indexes:
             continue
         ask_id, ask_text = _any_ask_line(line)
         if ask_id is None:
             continue
-        if ask_id in exclusion_ask_ids:
+        if index in exclusion_line_indexes:
             continue
         items.append(
             {

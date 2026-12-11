@@ -639,8 +639,12 @@ Discovery also spans merged specification pull requests, because an ask can
 be approved after its pull request merged. The preflight runs a bounded
 GitHub search for merged pull requests whose body mentions ASK-
 (`gh api -X GET search/issues` with `q="repo:<owner>/<repo> is:pr is:merged
-ASK- in:body"`, `per_page=100`) and feeds the combined open+merged list to
-both the exclusion discovery and the requirements discovery below. If the
+ASK- in:body"`, `per_page=100`). The combined open+merged list feeds the
+exclusion discovery; the requirements discovery consumes the merged list
+only (a requirements claim carries no human-approval artifact, so an open
+pull request's attacker-controlled body must not attribute asks to a
+source issue; the merge gate is the authorization for a merged claim's
+attribution). If the
 search fails, the preflight logs a warning and stages no source-ask
 inventory at all; source-issue closure is then disabled for that run
 (admission fails closed), and the run itself still succeeds. The same is
@@ -675,11 +679,18 @@ not match the requirement-record ID shape is recorded as malformed and fails
 that item's verification loudly; an item naming no usable ID at all is also
 unverified. Exclusion-mapped lines are not matched by this check.
 
-**Discovery scope.** Discovery parses the combined open+merged pull request
-list described above, not only pull requests it can independently classify as
-specification pull requests -- the same posture as exclusion discovery. A
-merged specification pull request whose checklist mapped asks to requirements
-is still binding.
+**Discovery scope.** Discovery parses merged pull requests whose body
+mentions ASK- (the bounded search above), not only pull requests it can
+independently classify as specification pull requests. Unlike exclusion
+claims, a requirements-mapped claim carries no human-approval artifact --
+the only authority behind attributing an ask to a source issue is the
+claimant's own PR body -- so open pull requests are not accepted: an
+unprivileged contributor could otherwise attribute asks to an arbitrary
+source issue and close it. The repository's merge gate stands behind a
+merged claim's attribution; the closing decision must not rest on
+attacker-controlled open-PR text. Exclusion discovery keeps the combined
+open+merged list because each exclusion claim is authorized by a verified
+human approval.
 
 **Verification semantics.** An ask counts as verified when EVERY requirement
 ID it names is `passing` in a `complete` latest-main evidence report -- the

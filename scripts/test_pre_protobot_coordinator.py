@@ -1340,7 +1340,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
 
     def test_requirement_mapped_ask_is_staged_when_its_requirements_pass(self) -> None:
         """An ask naming only passing requirement IDs is staged as verified."""
-        self._write_checklist_pr(
+        self._write_merged_checklist_pr(
             "Closes #99\n\n"
             "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
         )
@@ -1363,7 +1363,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
             [
                 {
                     "source_issue": 99,
-                    "pull_request": 12,
+                    "pull_request": 34,
                     "ask_id": "ASK-2",
                     "ask_text": "Add bulk export",
                     "kind": "requirements",
@@ -1404,11 +1404,45 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self.assertEqual([entry["source_issue"] for entry in requirements], [77])
         self.assertEqual([entry["pull_request"] for entry in requirements], [34])
 
+    def test_open_pull_request_requirement_claim_is_not_discovered(self) -> None:
+        """A requirements-mapped claim from an open pull request is not accepted.
+
+        Unlike exclusion claims, a requirements-mapped claim carries no
+        human-approval artifact; accepting one from an attacker-controlled
+        open PR body would let an unprivileged contributor attribute asks
+        to an arbitrary source issue and close it. Attribution requires
+        merge authority, so only merged pull requests feed requirements
+        discovery.
+        """
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+        )
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        requirements = json.loads(
+            (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(requirements, [])
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(inventory, [])
+
     def test_requirement_ask_is_not_staged_when_a_requirement_is_not_passing(
         self,
     ) -> None:
         """A failing named requirement keeps the ask unverified; the run still succeeds."""
-        self._write_checklist_pr(
+        self._write_merged_checklist_pr(
             "Closes #99\n\n"
             "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
         )
@@ -1464,23 +1498,28 @@ class CoordinatorPreflightTests(unittest.TestCase):
 
     def test_full_first_page_requests_second_page(self) -> None:
         """A full first page (100 items) triggers a second-page request."""
-        self._write_checklist_pr(
-            "Closes #99\n\n"
-            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
-        )
         page_one = [
             {"number": 1000 + i, "body": "no checklist here"} for i in range(100)
         ]
+        page_two = [
+            {
+                "number": 4242,
+                "body": (
+                    "Closes #99\n\n"
+                    "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+                ),
+            }
+        ]
         pages_file = self.fixtures / "merged_prs_pages.json"
         pages_file.write_text(
-            json.dumps({"pages": {"1": page_one, "2": []}}), encoding="utf-8"
+            json.dumps({"pages": {"1": page_one, "2": page_two}}), encoding="utf-8"
         )
         result = self._run(FAKE_GH_MERGED_PRS_PAGES_FILE=str(pages_file))
         self.assertEqual(result.returncode, 0, result.stderr)
         snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
         inventory = snapshot_dir / "source-ask-inventory.json"
         self.assertTrue(inventory.exists())
-        # 101 synthetic PRs with no ASK- lines plus the one open checklist PR.
+        # 100 page-one PRs with no ASK- lines plus the one merged checklist PR.
         items = json.loads(inventory.read_text(encoding="utf-8"))
         self.assertEqual(len(items), 1)
 
@@ -1488,9 +1527,12 @@ class CoordinatorPreflightTests(unittest.TestCase):
         """The staged inventory carries both kinds with their verdicts."""
         self._write_checklist_pr(
             "Closes #99\n\n"
-            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
             "- [ ] ASK-3: Support bulk import — exclusion: "
             f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567\n"
+        )
+        self._write_merged_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
         )
         self._restage_report(
             _complete_report(

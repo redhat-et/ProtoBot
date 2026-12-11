@@ -74,7 +74,7 @@ _TASK_LINE_RE = re.compile(
 )
 _TRAILING_RULE_CHARS = " \t\u2014-"
 _MARKER_DASHES = "\u2014-"
-_LINE_SPLIT_RE = re.compile(r"\r\n|\r|\n")
+LINE_SPLIT_RE = re.compile(r"\r\n|\r|\n")
 
 
 def _any_marker_end(rest: str, keywords: tuple[str, ...]) -> int:
@@ -87,7 +87,7 @@ def _any_marker_end(rest: str, keywords: tuple[str, ...]) -> int:
     return keyword_end
 
 
-def _last_marker(rest: str, keywords: tuple[str, ...]):
+def _last_marker(rest: str, keywords: tuple[str, ...]) -> tuple[int, int] | None:
     """Return (marker_start, keyword_end) of the last valid marker in *rest*, else None."""
     end = _any_marker_end(rest, keywords)
     while end != -1:
@@ -122,7 +122,7 @@ def _last_marker(rest: str, keywords: tuple[str, ...]):
     return None
 
 
-def _split_ask_line(line: str, keywords: tuple[str, ...]):
+def split_ask_line(line: str, keywords: tuple[str, ...]) -> tuple[str, str, str] | None:
     """Split a task line into (ask_id, ask_text, remainder) at the marker.
 
     Returns ``None`` when the line is not an ASK- task line or carries no
@@ -196,7 +196,7 @@ _LINK_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def _matches_ask_id(ask_id: str, text: str) -> bool:
+def matches_ask_id(ask_id: str, text: str) -> bool:
     """Return True if *ask_id* appears as an exact token in *text*."""
     return bool(re.search(rf"(?<![\w-]){re.escape(ask_id)}(?![\w-])", text))
 
@@ -237,24 +237,38 @@ def classify_link(url: str | None) -> dict[str, Any] | None:
     return None
 
 
-def parse_checklist_items(pr_body: str | None) -> list[dict[str, str]]:
-    """Return the exclusion-linked source-ask checklist items in *pr_body*."""
-    items: list[dict[str, str]] = []
-    for line in _LINE_SPLIT_RE.split(pr_body or ""):
-        parts = _split_ask_line(line, ("exclusion:",))
+def parse_checklist_item_lines(pr_body: str | None) -> list[tuple[int, dict[str, str]]]:
+    """Return ``(line_index, item)`` pairs for the exclusion-linked items.
+
+    ``line_index`` is the index of the source line in
+    ``LINE_SPLIT_RE.split(pr_body)``, so callers can track which lines the
+    exclusion discovery consumed (a line-position-based coverage set, not
+    an ask-ID-based one).
+    """
+    items: list[tuple[int, dict[str, str]]] = []
+    for index, line in enumerate(LINE_SPLIT_RE.split(pr_body or "")):
+        parts = split_ask_line(line, ("exclusion:",))
         if parts is None:
             continue
         ask_id, ask_text, remainder = parts
         if not re.fullmatch(r"\S+", remainder):
             continue
         items.append(
-            {
-                "ask_id": ask_id,
-                "ask_text": ask_text,
-                "exclusion_url": remainder,
-            }
+            (
+                index,
+                {
+                    "ask_id": ask_id,
+                    "ask_text": ask_text,
+                    "exclusion_url": remainder,
+                },
+            )
         )
     return items
+
+
+def parse_checklist_items(pr_body: str | None) -> list[dict[str, str]]:
+    """Return the exclusion-linked source-ask checklist items in *pr_body*."""
+    return [item for _, item in parse_checklist_item_lines(pr_body)]
 
 
 def parse_source_issue(pr_body: str | None) -> int | None:
@@ -402,11 +416,11 @@ def verify_candidate(
                 "fetched review pull_request_url does not match the claiming pull request",
             )
     ask_id = candidate["ask_id"]
-    if not _matches_ask_id(ask_id, comment_body):
+    if not matches_ask_id(ask_id, comment_body):
         return False, "linked review or comment does not name the exact ask"
     sentences = re.split(r"(?:\r?\n)+|(?<=[.!?;])\s+", comment_body)
     has_exclusion_statement = any(
-        _matches_ask_id(ask_id, sentence) and _has_positive_exclusion(sentence)
+        matches_ask_id(ask_id, sentence) and _has_positive_exclusion(sentence)
         for sentence in sentences
     )
     if not has_exclusion_statement:
