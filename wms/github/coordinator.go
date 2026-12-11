@@ -18,7 +18,7 @@ type Coordinator interface {
 // InProcessCoordinator is a process-local mutex. It only serializes calls
 // made from within the same OS process, so it is safe exclusively in
 // single-player mode, where exactly one Adapter instance is the active
-// claimant for the project (Architecture.md, "Claim coordinator").
+// claimant for the project (docs/architecture.md, "Claim coordinator").
 // Running more than one Adapter process against the same project with this
 // coordinator reopens the double-claim race it exists to close; a
 // multi-player or web deployment must supply a Coordinator backed by a
