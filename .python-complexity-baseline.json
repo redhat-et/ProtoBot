@@ -1,0 +1,140 @@
+{
+  "scripts/check_adr_amendments.py": {
+    "_is_token_identical_rewrap": 21,
+    "_replace_or_delete_mutations": 11,
+    "check": 39,
+    "resolve_baseline_ref": 40,
+    "resolve_baseline_ref._resolve_commit": 16
+  },
+  "scripts/check_baseline_ratchet.py": {
+    "check_repo": 11,
+    "compare_baseline_suppressions": 20,
+    "non_ceiling_keys": 13
+  },
+  "scripts/check_gate_invariant.py": {
+    "_case_insensitive_glob": 13,
+    "_check_trigger_precision": 14,
+    "_denotes_entry_file": 12,
+    "_directory_of": 20,
+    "_glob_method_pattern_argument": 11,
+    "_module_covers": 15,
+    "_module_glob_scan": 17,
+    "_scripts_scan_patterns": 12,
+    "check_config": 11
+  },
+  "scripts/check_govet.py": {
+    "check": 12
+  },
+  "scripts/check_harness_integrity.py": {
+    "_agent_runtime_privilege": 15,
+    "_check_harness_lock_coverage": 26,
+    "_directory_manifest": 13,
+    "_extract_go_string_literals": 18,
+    "_has_flow_syntax": 13,
+    "_parse_harness_yaml_env": 30,
+    "_parse_privilege_levels": 30,
+    "_parse_top_level_scalar_fields": 11,
+    "_parse_top_level_scalar_value": 13,
+    "check_branch_sync_pin": 11,
+    "check_coordinator_guard_pin": 16,
+    "check_coordinator_wif_host_files": 14,
+    "check_harness_lock_online": 22,
+    "check_review_protected_paths": 13,
+    "check_standalone_host_files": 20,
+    "check_standalone_sandbox_pin": 11,
+    "collect_base_script_fields": 18,
+    "main": 12,
+    "parse_pinned_base_from_content": 11
+  },
+  "scripts/check_markdown_emphasis_style.py": {
+    "_code_span_mask": 16,
+    "check": 11
+  },
+  "scripts/check_markdown_line_length.py": {
+    "_table_line_mask": 15,
+    "find_violations": 14
+  },
+  "scripts/check_skill_frontmatter.py": {
+    "check_skill_file": 15
+  },
+  "scripts/check_skill_variable_isolation.py": {
+    "_extract_arithmetic_expressions": 11,
+    "_extract_read_definitions": 19,
+    "_mask_command_substitutions": 17
+  },
+  "scripts/check_spec_validator.py": {
+    "check": 13
+  },
+  "scripts/check_validator_fixtures.py": {
+    "_slice_has_unexempted_bare_element": 40,
+    "find_violations": 15
+  },
+  "scripts/check_validator_spec_parity.py": {
+    "evaluate": 14
+  },
+  "scripts/coordinator_admission.py": {
+    "build_admission_plan": 66
+  },
+  "scripts/coordinator_mutations.py": {
+    "_existing_requirement_holders": 11,
+    "build_plan": 16,
+    "build_status_comment": 11,
+    "check_preconditions": 116
+  },
+  "scripts/generate_evidence_report.py": {
+    "_read_association_report": 15,
+    "_run_wrapper": 12,
+    "discover_active_requirements": 11
+  },
+  "scripts/git_base.py": {
+    "resolve_comparison_base": 15
+  },
+  "scripts/lint.py": {
+    "_check_top_level_filter_parity": 11,
+    "_hook_triggers": 13,
+    "main": 15
+  },
+  "scripts/parse_managed_issue_scope.py": {
+    "parse_scope": 12
+  },
+  "scripts/rehearse_gate.py": {
+    "materialize_git_directory": 11,
+    "resolve_toolchain": 12
+  },
+  "scripts/select_comparison_base.py": {
+    "select": 14
+  },
+  "scripts/test_check_gate_invariant.py": {
+    "GateInvariantMutationTests.test_case_insensitive_glob_literal_symlink_skip_mutation_fails.mutated_glob": 14,
+    "GateInvariantMutationTests.test_case_insensitive_glob_symlink_skip_mutation_fails.mutated_glob": 12,
+    "GateInvariantMutationTests.test_glob_method_fallback_sensitivity_flip_mutation_fails.mutated_pattern_argument": 11,
+    "GateInvariantMutationTests.test_glob_method_non_constant_discard_mutation_fails.mutated_pattern_argument": 11,
+    "RepositoryConfigTests._assert_hook_fires": 13,
+    "_adr_0005_section_pairs": 23
+  },
+  "scripts/test_check_harness_integrity.py": {
+    "HarnessIntegrityTests._parse_simple_yaml": 14
+  },
+  "scripts/test_lint.py": {
+    "_collect_subprocess_aliases": 12,
+    "_run_commands_by_step": 12
+  },
+  "scripts/test_markdown_gate_parity.py": {
+    "run": 13
+  },
+  "scripts/test_pre_fix_branch_sync.py": {
+    "_harness_env_by_context": 13
+  },
+  "scripts/validate_coordinator_proposal.py": {
+    "_validate_gap_accounting_entry": 17,
+    "_validate_managed_issue_proposal": 26,
+    "_validate_reviewer_routing_entry": 15,
+    "validate_proposal": 18
+  },
+  "scripts/verify_harness_digest.py": {
+    "read_agent_field": 18
+  },
+  "scripts/verify_source_exclusions.py": {
+    "verify_candidate": 21
+  }
+}
