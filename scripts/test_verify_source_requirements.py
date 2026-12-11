@@ -208,6 +208,40 @@ class DiscoverCandidatesTests(unittest.TestCase):
         self.assertEqual(checker.discover_candidates([]), [])
 
 
+class OpenPrClaimTests(unittest.TestCase):
+    def test_open_pr_candidates_are_never_verified(self) -> None:
+        body = f"- [ ] ASK-2: x — requirements: {REQ_A}\n"
+        candidates = checker.discover_candidates(
+            [{"number": 7, "body": body}], open_pr=True
+        )
+        self.assertTrue(all(c.get("open_pr") for c in candidates))
+        verified, unverified = checker.verify_candidates(
+            candidates, _complete_report(passing=(REQ_A,))
+        )
+        self.assertEqual(verified, [])
+        self.assertEqual(len(unverified), 1)
+        self.assertIn("open pull request", unverified[0]["reason"])
+
+    def test_open_pr_unmapped_ask_is_preserved_as_unverified(self) -> None:
+        body = "- [ ] ASK-9: Approved but unmapped\n"
+        candidates = checker.discover_candidates(
+            [{"number": 7, "body": body}], open_pr=True
+        )
+        verified, unverified = checker.verify_candidates(candidates, _complete_report())
+        self.assertEqual(verified, [])
+        self.assertEqual([u["ask_id"] for u in unverified], ["ASK-9"])
+
+    def test_merged_candidates_are_unaffected_by_open_pr_flag(self) -> None:
+        body = f"- [ ] ASK-2: x — requirements: {REQ_A}\n"
+        candidates = checker.discover_candidates([{"number": 7, "body": body}])
+        self.assertTrue(all("open_pr" not in c for c in candidates))
+        verified, unverified = checker.verify_candidates(
+            candidates, _complete_report(passing=(REQ_A,))
+        )
+        self.assertEqual(len(verified), 1)
+        self.assertEqual(unverified, [])
+
+
 class VerifyCandidatesTests(unittest.TestCase):
     def test_complete_report_with_all_passing_is_verified(self) -> None:
         verified, unverified = checker.verify_candidates(

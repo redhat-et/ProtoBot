@@ -28,22 +28,27 @@ requirements-mapped lines are extracted. A pull request's
 ``Closes #N`` / ``Fixes #N`` / ``Related to #N`` reference supplies the
 source issue number recorded alongside each of its requirement claims.
 
-Discovery scope: callers feed this module merged pull requests only --
-every merged pull request whose body mentions ASK-. Unlike exclusion
-claims, a requirements-mapped claim carries no human-approval artifact:
-the only authority behind attributing an ask to a source issue is the
-``Closes #N`` text in the claimant's own pull request body. Accepting
-such claims from open pull requests would let an unprivileged contributor
-attribute asks to an arbitrary source issue and close it. Merged pull
-requests passed through the repository's merge gate, so the merge is the
-authorization for a claims' attribution; open pull requests are not
-accepted (the closing decision must not rest on attacker-controlled
-text). Exclusion discovery keeps the combined open+merged list because
-each exclusion claim is authorized by a verified human approval. The
-preflight (``.fullsend/scripts/pre-protobot-coordinator.sh``) runs a
-bounded, completeness-checked search for merged pull requests whose body
-mentions ASK- and feeds that list to requirements discovery. When the
-merged-PR search fails, the preflight stages no inventory file at all and
+Discovery scope: callers feed this module the merged pull request list
+(bounding the asks eligible for verification) and, separately, the open
+pull request list with ``open_pr`` marked on every candidate, only to
+preserve uncovered asks. Unlike exclusion claims, a requirements-mapped
+claim carries no human-approval artifact: the only authority behind
+attributing an ask to a source issue is the ``Closes #N`` text in the
+claimant's own pull request body. Accepting such claims from open pull
+requests would let an unprivileged contributor attribute asks to an
+arbitrary source issue and close it. Merged pull requests passed through
+the repository's merge gate, so the merge is the authorization for a
+claim's attribution; open-PR candidates are enumerated in the inventory
+but are never verified, whatever the evidence report says. The open list
+matters so that an open specification pull request carrying an approved
+but unmapped ask is not silently dropped from the inventory: its ask is
+recorded as unverified, which withholds closure (REQ-COORD-00024).
+Exclusion discovery keeps the combined open+merged list because each
+exclusion claim is authorized by a verified human approval. The preflight
+(``.fullsend/scripts/pre-protobot-coordinator.sh``) runs a bounded,
+completeness-checked search for merged pull requests whose body mentions
+ASK- and feeds that list to requirements discovery. When the merged-PR
+search fails, the preflight stages no inventory file at all and
 source-issue closure fails closed for that run (admission emits no
 source-completion candidates); see the preflight's own comments.
 
@@ -213,33 +218,38 @@ def _any_ask_line(line: str) -> tuple[str | None, str]:
 
 
 def discover_candidates(
-    pull_requests: list[dict[str, Any]],
+    pull_requests: list[dict[str, Any]], open_pr: bool = False
 ) -> list[dict[str, Any]]:
     """Return one requirement candidate per checklist item across *pull_requests*.
 
     Each item of *pull_requests* needs ``number`` and ``body`` (the raw
     pull request body text -- not the trimmed shape
-    `open-pull-requests.json` otherwise stages). The caller feeds the
-    combined open and merged pull request list; see the module docstring.
-    Items naming no parseable requirement ID are returned as well, so the
-    inventory enumerates them with ``verified: false``.
+    `open-pull-requests.json` otherwise stages). Items naming no
+    parseable requirement ID are returned as well, so the inventory
+    enumerates them with ``verified: false``.
+
+    ``open_pr=True`` marks every candidate with ``open_pr: true``: the
+    candidates are enumerated (so uncovered asks from an open pull request
+    reach the inventory) but ``verify_candidates`` never verifies them
+    (attributing an ask to a source issue requires merge authority).
     """
     candidates: list[dict[str, Any]] = []
     for pull_request in pull_requests:
         body = pull_request.get("body") or ""
         source_issue = parse_source_issue(body)
         for item in parse_checklist_items(body):
-            candidates.append(
-                {
-                    "pull_request": pull_request.get("number"),
-                    "source_issue": source_issue,
-                    "ask_id": item["ask_id"],
-                    "ask_text": item["ask_text"],
-                    "requirement_ids": item["requirement_ids"],
-                    "malformed_ids": item["malformed_ids"],
-                    "unrecognized": item["unrecognized"],
-                }
-            )
+            candidate = {
+                "pull_request": pull_request.get("number"),
+                "source_issue": source_issue,
+                "ask_id": item["ask_id"],
+                "ask_text": item["ask_text"],
+                "requirement_ids": item["requirement_ids"],
+                "malformed_ids": item["malformed_ids"],
+                "unrecognized": item["unrecognized"],
+            }
+            if open_pr:
+                candidate["open_pr"] = True
+            candidates.append(candidate)
     return candidates
 
 
@@ -295,6 +305,16 @@ def verify_candidates(
     verified: list[dict[str, Any]] = []
     unverified: list[dict[str, Any]] = []
     for candidate in candidates:
+        if candidate.get("open_pr"):
+            unverified.append(
+                _entry(
+                    candidate,
+                    False,
+                    "requirements claim from an open pull request; "
+                    "attribution requires merge",
+                )
+            )
+            continue
         if not report_complete:
             reason = (
                 "evidence report could not be read; unknown cannot support closure"
@@ -363,6 +383,11 @@ def main(argv: list[str] | None = None) -> int:
     discover_parser.add_argument(
         "--out", type=Path, required=True, help="Where to write discovered candidates"
     )
+    discover_parser.add_argument(
+        "--open-pr",
+        action="store_true",
+        help="Mark every candidate as an open pull request claim (never verified)",
+    )
 
     verify_parser = subparsers.add_parser(
         "verify", help="Verify discovered requirement candidates"
@@ -396,7 +421,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.mode == "discover":
         pull_requests = _read_json_file(args.pull_requests)
-        candidates = discover_candidates(pull_requests)
+        candidates = discover_candidates(pull_requests, open_pr=args.open_pr)
         _write_json_file(args.out, candidates)
         print(f"Discovered {len(candidates)} source-ask checklist item(s)")
         return 0

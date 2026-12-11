@@ -1380,6 +1380,79 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self.assertIs(inventory[0]["verified"], True)
         self.assertEqual(inventory[0]["kind"], "requirements")
 
+    def test_open_pr_unmapped_ask_is_preserved_in_inventory(self) -> None:
+        """An open PR's approved-but-unmapped ask reaches the inventory as unverified.
+
+        Regression: open PRs are scanned for preservation only; their asks
+        are never verified, but an uncovered ask must not vanish from the
+        inventory while the PR contributes exclusion claims.
+        """
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-3: Support bulk import — exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567\n"
+            "- [ ] ASK-9: Approved but unmapped\n"
+        )
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+        self._write_json_fixture(
+            "linked_issue_comment",
+            {
+                "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567",
+                "body": "Confirmed: ASK-3 is excluded from this work.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "write"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        verdicts = {
+            (entry["ask_id"], entry["kind"]): entry["verified"] for entry in inventory
+        }
+        self.assertEqual(verdicts.get(("ASK-3", "exclusion")), True)
+        self.assertEqual(verdicts.get(("ASK-9", "requirements")), False)
+
+    def test_open_pr_requirement_claim_is_unverified_but_inventory_keeps_it(
+        self,
+    ) -> None:
+        """An open PR's requirements-mapped claim is never verified, but is enumerated."""
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+        )
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        requirements = json.loads(
+            (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(requirements, [])
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(len(inventory), 1)
+        self.assertIs(inventory[0]["verified"], False)
+        self.assertIn("open pull request", inventory[0]["reason"])
+
     def test_requirement_ask_from_a_merged_pull_request_is_discovered(self) -> None:
         """A merged specification pull request's checklist also feeds discovery."""
         self._write_merged_checklist_pr(
@@ -1436,7 +1509,9 @@ class CoordinatorPreflightTests(unittest.TestCase):
         inventory = json.loads(
             (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(inventory, [])
+        self.assertEqual(len(inventory), 1)
+        self.assertIs(inventory[0]["verified"], False)
+        self.assertIn("open pull request", inventory[0]["reason"])
 
     def test_requirement_ask_is_not_staged_when_a_requirement_is_not_passing(
         self,

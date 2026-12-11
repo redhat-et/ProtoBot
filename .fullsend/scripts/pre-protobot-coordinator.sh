@@ -661,19 +661,34 @@ fi
 # verification and source-issue closure"). Unlike exclusion claims, a
 # requirements-mapped claim carries no human-approval artifact: the only
 # authority behind attributing an ask to a source issue is the claimant's
-# own PR body, so requirements discovery consumes merged pull requests
-# only -- a merge is the authorization for a claim's attribution (the
-# repository merge gate stood behind it), while an open pull request's
-# body is attacker-controlled. Exclusion discovery keeps the combined
-# open+merged list because each exclusion claim is authorized by a
-# verified human approval. One malformed checklist entry must not block
-# the run, so a failure here is a warning, never fatal.
+# own PR body, so merged pull requests are the only claims eligible for
+# verification -- a merge is the authorization for a claim's attribution
+# (the repository merge gate stood behind it), while an open pull
+# request's body is attacker-controlled. The open list is scanned too,
+# tagged `open_pr`: its candidates are never verified, but its asks are
+# preserved in the inventory as unverified so an open specification pull
+# request carrying an approved-but-unmapped ask withholds closure
+# (REQ-COORD-00024). Exclusion discovery keeps the combined open+merged
+# list because each exclusion claim is authorized by a verified human
+# approval. One malformed checklist entry must not block the run, so a
+# failure here is a warning, never fatal.
 requirement_discovery_failed=0
 requirement_candidates_file="${work_dir}/requirement-candidates.json"
 set +e
 python3 "${target_repo}/scripts/verify_source_requirements.py" discover \
   "${merged_prs_with_body_file}" --out "${requirement_candidates_file}"
 requirement_discover_status=$?
+if [ "${requirement_discover_status}" -eq 0 ]; then
+  python3 "${target_repo}/scripts/verify_source_requirements.py" discover \
+    "${open_prs_with_body_file}" --open-pr --out "${work_dir}/requirement-candidates-open.json"
+  requirement_discover_status=$?
+  if [ "${requirement_discover_status}" -eq 0 ]; then
+    jq -s 'add' "${requirement_candidates_file}" "${work_dir}/requirement-candidates-open.json" \
+      >"${requirement_candidates_file}.tmp" \
+      && mv "${requirement_candidates_file}.tmp" "${requirement_candidates_file}"
+    requirement_discover_status=$?
+  fi
+fi
 set -e
 if [ "${requirement_discover_status}" -ne 0 ]; then
   log_error "Requirement checklist discovery failed; requirement mappings this run are unavailable"
