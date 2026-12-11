@@ -471,11 +471,17 @@ def parse_pinned_base_from_content(
         raise HarnessIntegrityError(f"line {line_number}: {error}") from error
 
 
-def _is_standalone_harness(
+def _is_approved_standalone_basename(
     path: Path,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
 ) -> bool:
-    """Return True if the harness path designates an approved standalone harness."""
+    """Return True if the harness path's filename is an approved standalone candidate.
+
+    This only tests the filename (e.g. ``protobot-coordinator.yaml``) against
+    ``_STANDALONE_HARNESS_BASENAMES``; it does not inspect whether the file
+    actually omits a top-level ``base:`` entry. Use ``_is_standalone_harness``
+    to determine true standalone status.
+    """
     try:
         resolved_path = Path(path).resolve()
         resolved_root = Path(harness_root).resolve()
@@ -485,6 +491,22 @@ def _is_standalone_harness(
     if len(relative.parts) != 1:
         return False
     return relative.parts[0].lower() in _STANDALONE_HARNESS_BASENAMES
+
+
+def _is_standalone_harness(
+    path: Path,
+    harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
+) -> bool:
+    """Return True if the harness path is a true standalone harness.
+
+    A file is standalone only when its filename is an approved standalone
+    candidate (``_is_approved_standalone_basename``) and it declares no
+    top-level ``base:`` entry (``_has_top_level_base``). A name-gated harness
+    that carries a top-level ``base:`` pin is base-backed, not standalone.
+    """
+    return _is_approved_standalone_basename(
+        path, harness_root=harness_root
+    ) and not _has_top_level_base(path)
 
 
 def load_pinned_base(
@@ -1647,11 +1669,13 @@ def check_standalone_privilege_levels(
 ) -> list[str]:
     """Validate privilege_levels for approved standalone harness files.
 
-    For approved standalone harnesses, privilege_levels is mandatory and must
-    explicitly set pre_script: read, runtime: read, and post_script: write.
-    Other harnesses return no diagnostics.
+    For coordinator harnesses (standalone or base-backed), privilege_levels
+    is mandatory and must explicitly set pre_script: read, runtime: read,
+    and post_script: write. Base-inherited privilege levels are not resolved
+    by this offline check, so a base-backed coordinator must declare local
+    privilege_levels as well. Other harnesses return no diagnostics.
     """
-    if not _is_standalone_harness(path, harness_root=harness_root):
+    if not _is_approved_standalone_basename(path, harness_root=harness_root):
         return []
 
     display_path = _display_path(path)
@@ -1665,6 +1689,15 @@ def check_standalone_privilege_levels(
         return [f"{display_path}: {diag}" for diag in parse_diagnostics]
 
     if levels is None:
+        if _has_top_level_base(path):
+            return [
+                (
+                    f"{display_path}: declares base: but no local privilege_levels; "
+                    "base-inherited privilege levels are not resolved by this "
+                    "offline check, so coordinator privilege levels cannot be "
+                    "determined"
+                )
+            ]
         return [f"{display_path}: missing required privilege_levels"]
 
     if levels != _REQUIRED_STANDALONE_PRIVILEGE_LEVELS:
@@ -2472,8 +2505,6 @@ def check_coordinator_wif_host_files(
     """
     if not _is_standalone_harness(path, harness_root=harness_root):
         return []
-    if _has_top_level_base(path):
-        return []
 
     display_path = _display_path(path)
     try:
@@ -2491,8 +2522,6 @@ def check_coordinator_wif_host_files(
 
     if not isinstance(data, dict):
         return [f"{display_path}: harness YAML must be a mapping"]
-    if "base" in data:
-        return []
 
     host_files = data.get("host_files")
     declared_sources: set[str] = set()
@@ -3038,7 +3067,6 @@ def check_standalone_sandbox_pin(
         path
         for path in discover_harness_files(repo_root)
         if _is_standalone_harness(path, harness_root=harness_root)
-        and not _has_top_level_base(path)
     ]
     if not standalone or not online:
         return []
