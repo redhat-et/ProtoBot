@@ -19,9 +19,11 @@ description: >
 
 The specification-hierarchy skill
 (`.agents/skills/specification-hierarchy/SKILL.md` Rule 5) makes
-accepted and superseded architecture decision records immutable, with
-one authorized exception: a dated accepted-to-superseded status-line
-transition paired with an appended dated amendment block. The
+accepted and superseded architecture decision records immutable: the
+only authorized status transition is a dated accepted-to-superseded
+status-line transition paired with an appended dated amendment block
+(a formatting rewrap of prose is a separate, authorized exemption
+recognized by Rule 5 and `scripts/check_adr_amendments.py`). The
 `adr-amendments` hook (`scripts/check_adr_amendments.py`) enforces this
 exact format; it runs in `.github/pre-commit-ci.yaml` at merge time in
 CI, not as a local sandbox gate hook. A transition that does not match
