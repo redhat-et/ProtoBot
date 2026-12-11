@@ -56,13 +56,13 @@ The `.skillsaw.yaml` `agents-md` warn limit triggers
 `context-budget`.
 
 1. **Respect the prompt context budget.** Never raise or delete a
-   `.skillsaw-baseline.json` ceiling row;
-   [scripts/check_baseline_ratchet.py](scripts/check_baseline_ratchet.py)
-   rejects increases. After shrinking, lower the `agents-md` warn limit
-   and run `skillsaw baseline`.
+   `.skillsaw-baseline.json` ceiling row; [ratchet
+   script](scripts/check_baseline_ratchet.py) rejects increases.
+   After shrinking, lower the `agents-md` warn limit and run
+   `skillsaw baseline`.
 2. **Consolidate or extract when adding prose.** Offset additions by
-   consolidating prose or moving detail into an on-demand
-   `.agents/skills/` skill.
+   consolidating prose or splitting an oversized skill into
+   siblings, each capped at 3,000 tokens.
 3. **Review agents must recognize budget consolidation.** Treat
    consolidation offsetting an `AGENTS.md` addition as budget compliance,
    not scope creep, if omitting no governance requirement, defined
