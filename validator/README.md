@@ -51,15 +51,34 @@ the changed paths between the merge base of `--base` and `HEAD` at
 `--target` (with optional `--allow-self-comparison`). With
 `--pull-request` on a merge-commit `HEAD`, it diffs `HEAD^1` against
 `HEAD` instead. It can also classify paths given with `--paths` directly
-without combining `--target`, `--base`, or `--pull-request`. It writes
-one JSON object (`mixed`, `profile`, and `paths` grouped by
-Specification-class, Process-class, and Implementation-class) on standard
-output and exits with status 0 on a non-mixed diff. A mixed diff writes
-the JSON object, reports the failure on standard error, and exits with
-status 1. Usage and Git-read errors exit with status 2.
+without combining `--target`, `--base`, `--pull-request`, or `--batch`.
+It writes one JSON object (`mixed`, `profile`, `paths` grouped by
+Specification-class, Process-class, and Implementation-class, and an
+optional `commit` identifying the offending commit on a mixed `--batch`
+run) on standard output and exits with status 0 on a non-mixed diff.
+A mixed diff writes the JSON object, reports the failure on standard
+error, and exits with status 1. Usage and Git-read errors exit with
+status 2.
+
+With `--batch`, `cmd/split-gate` walks the first-parent commit spine
+between `--base` and `HEAD`. Verified merge commits are diffed
+individually against their own first parent; runs of consecutive plain
+(non-merge) commits are diffed as one combined range from the run's
+baseline and checked for Mixed as a unit. Paths are unioned across
+unmixed commits. Profile selection on the union gives the implementation
+profile priority when the union spans both classes (the specification
+profile is selected only when the union contains Specification-class paths
+and no Implementation-class paths), mirroring `decideUnion`'s precedence
+instead of the single-diff rule above. This prevents a push that delivers
+more than one independently reviewed pull request in a single event (for
+example, through GitHub Merge Queue or concurrent fast merges) from
+falsely reporting a mixed diff when the pull requests together span both
+classes without any individual pull request mixing classes. `--batch` is
+mutually exclusive with `--pull-request`.
 
 ```text
 split-gate --target PATH --base REF [--allow-self-comparison] [--pull-request]
+split-gate --target PATH --base REF [--allow-self-comparison] --batch
 split-gate --paths PATH [--paths PATH ...]
 split-gate --help
 split-gate -h

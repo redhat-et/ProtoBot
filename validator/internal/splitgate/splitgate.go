@@ -84,6 +84,16 @@ type Decision struct {
 	// Profile is the deterministically selected check profile. It is set
 	// only when Mixed is false.
 	Profile Profile
+	// OffendingCommit identifies the commit along the first-parent spine
+	// responsible for a Mixed result when EvaluateBatch finds one. For a
+	// verified merge commit, it is the merge commit whose own diff
+	// against its first parent was Mixed. For a contiguous run of plain
+	// (non-merge) commits, it is the earliest commit in the run whose
+	// cumulative diff from the run's baseline became Mixed (the first
+	// point along the spine at which cumulative state turned Mixed).
+	// It is empty outside EvaluateBatch, and empty within it when Mixed
+	// is false.
+	OffendingCommit string
 }
 
 // Decide evaluates paths with the shared taxonomy (taxonomy.Evaluate) and
@@ -145,22 +155,9 @@ func Decide(paths []string) Decision {
 // comparison base, or when the merge base cannot be computed (for
 // example, unrelated histories or a shallow clone).
 func ChangedPaths(dir, base string, opts Options) ([]string, error) {
-	if strings.TrimSpace(base) == "" {
-		return nil, fmt.Errorf("splitgate: base revision is required")
-	}
-	if err := gitcmd.RequireCheckoutRoot(dir); err != nil {
-		return nil, fmt.Errorf("splitgate: %w", err)
-	}
-	baseCommit, err := gitcmd.ResolveCommit(dir, base)
+	baseCommit, headCommit, err := resolveComparisonCommits(dir, base, opts)
 	if err != nil {
-		return nil, fmt.Errorf("splitgate: comparison base %q is not a commit in %q: %w", base, dir, err)
-	}
-	headCommit, err := gitcmd.ResolveCommit(dir, "HEAD")
-	if err != nil {
-		return nil, fmt.Errorf("splitgate: cannot resolve target checkout HEAD: %w", err)
-	}
-	if baseCommit == headCommit && !opts.AllowSelfComparison {
-		return nil, fmt.Errorf("splitgate: comparison base %q resolves to target checkout HEAD commit %s; distinct revision required (self_comparison)", base, headCommit)
+		return nil, err
 	}
 	diffBase, isolated, err := resolveDiffBase(dir, base, baseCommit, headCommit, opts)
 	if err != nil {
@@ -174,6 +171,32 @@ func ChangedPaths(dir, base string, opts Options) ([]string, error) {
 		return nil, fmt.Errorf("splitgate: cannot diff merge base of %q against HEAD: %w", base, err)
 	}
 	return splitNULTerminated(out), nil
+}
+
+// resolveComparisonCommits resolves base and HEAD to commits in dir and
+// applies the shared self-comparison guard (Options.AllowSelfComparison):
+// a base that resolves to the same commit as HEAD is rejected by default,
+// since it would otherwise silently produce an empty diff. ChangedPaths
+// and EvaluateBatch both start from it.
+func resolveComparisonCommits(dir, base string, opts Options) (baseCommit, headCommit string, err error) {
+	if strings.TrimSpace(base) == "" {
+		return "", "", fmt.Errorf("splitgate: base revision is required")
+	}
+	if err := gitcmd.RequireCheckoutRoot(dir); err != nil {
+		return "", "", fmt.Errorf("splitgate: %w", err)
+	}
+	baseCommit, err = gitcmd.ResolveCommit(dir, base)
+	if err != nil {
+		return "", "", fmt.Errorf("splitgate: comparison base %q is not a commit in %q: %w", base, dir, err)
+	}
+	headCommit, err = gitcmd.ResolveCommit(dir, "HEAD")
+	if err != nil {
+		return "", "", fmt.Errorf("splitgate: cannot resolve target checkout HEAD: %w", err)
+	}
+	if baseCommit == headCommit && !opts.AllowSelfComparison {
+		return "", "", fmt.Errorf("splitgate: comparison base %q resolves to target checkout HEAD commit %s; distinct revision required (self_comparison)", base, headCommit)
+	}
+	return baseCommit, headCommit, nil
 }
 
 // resolveDiffBase returns the commit to diff headCommit against. With
@@ -241,6 +264,269 @@ func Evaluate(dir, base string, opts Options) (Decision, error) {
 		return Decision{}, err
 	}
 	return Decide(paths), nil
+}
+
+// EvaluateBatch evaluates a push batch: the comparison base and HEAD may
+// span more than one independently reviewed pull request delivered to
+// the default branch in a single push -- for example, when GitHub Merge
+// Queue or concurrent fast merges land several pull requests at once.
+// Diffing the whole base..HEAD range as a single diff (as Evaluate does)
+// conflates those independent pull requests and can falsely report
+// Decision.Mixed even when none of them individually mixed
+// Specification-class and Implementation-class paths
+// (redhat-et/ProtoBot#963).
+//
+// EvaluateBatch walks the first-parent commit spine from base
+// (exclusive) to HEAD (inclusive) -- git rev-list --first-parent
+// --reverse base..HEAD. Per-commit isolation applies to verified merge
+// commits (commits with a second parent, representing merged pull
+// requests), diffing each against its own first parent (the same
+// isolation ChangedPaths applies to a single pull-request merge commit)
+// and classifying each commit's own changes independently. Runs of plain
+// (non-merge) commits along the spine are evaluated as a combined diff
+// from the run's baseline with the normal Mixed check, ensuring that a
+// direct push of plain commits that collectively mix Specification-class
+// and Implementation-class paths fails as Mixed per Appendix B.
+//
+// If any verified merge commit's diff or any plain non-merge run is
+// Mixed, EvaluateBatch returns immediately with Decision.Mixed true and
+// Decision.OffendingCommit set to the offending commit (the verified
+// merge commit itself, or the earliest commit in a plain run whose
+// cumulative diff from the baseline became Mixed), without evaluating the
+// rest of the spine. Otherwise it returns the deterministically selected
+// profile for the union of every commit's changed paths:
+// ProfileImplementation if any commit touched an Implementation-class
+// path, otherwise ProfileSpecification. Decide's own Mixed check is
+// deliberately not reapplied to that union: independent pull requests
+// merged in the same push may together span both classes without any one
+// of them mixing classes itself, and that must select a profile, not
+// fail the split gate.
+//
+// If any commit along the first-parent spine is a parentless (root)
+// commit (only possible with disconnected or orphan history),
+// EvaluateBatch errors and fails closed, as a parentless commit cannot
+// be diffed against a first parent or resolved to a prior baseline.
+//
+// The returned paths are the union of every commit's changed paths across
+// the batch, or, when Decision.Mixed is true, only the offending commit's
+// own changed paths -- the full union is not relevant to that diagnostic.
+//
+// When base and HEAD produce an empty first-parent spine (base is a
+// descendant of HEAD along HEAD's first-parent chain, or base equals HEAD
+// with Options.AllowSelfComparison), EvaluateBatch falls back to the
+// single merge-base diff Evaluate uses, so a caller is never left with a
+// vacuously unmixed empty batch.
+//
+// EvaluateBatch applies the same base validation and self-comparison
+// guard as ChangedPaths (Options.AllowSelfComparison); Options.IsPullRequest
+// is passed through to ChangedPaths if EvaluateBatch falls back to a single
+// diff on an empty spine.
+func EvaluateBatch(dir, base string, opts Options) (Decision, []string, error) {
+	baseCommit, headCommit, err := resolveComparisonCommits(dir, base, opts)
+	if err != nil {
+		return Decision{}, nil, err
+	}
+	spine, err := firstParentSpine(dir, baseCommit, headCommit)
+	if err != nil {
+		return Decision{}, nil, err
+	}
+	if len(spine) == 0 {
+		paths, err := ChangedPaths(dir, base, opts)
+		if err != nil {
+			return Decision{}, nil, err
+		}
+		return Decide(paths), paths, nil
+	}
+	return evaluateSpine(dir, baseCommit, spine)
+}
+
+type spineSegment struct {
+	isMerge bool
+	base    string
+	commits []string
+}
+
+// evaluateSpine evaluates commits along the first-parent spine: verified
+// merge commits are evaluated independently, while contiguous runs of
+// plain non-merge commits are evaluated as a combined diff.
+func evaluateSpine(dir, baseCommit string, spine []string) (Decision, []string, error) {
+	segments, err := partitionSpine(dir, baseCommit, spine)
+	if err != nil {
+		return Decision{}, nil, err
+	}
+	return evaluateSegments(dir, segments)
+}
+
+// partitionSpine groups the first-parent spine into isolated merge commits
+// and contiguous runs of plain non-merge commits with their respective baselines.
+func partitionSpine(dir, baseCommit string, spine []string) ([]spineSegment, error) {
+	var segments []spineSegment
+	plainStart := -1
+	plainBase := baseCommit
+	for i, commit := range spine {
+		isMerge, err := isMergeCommit(dir, commit)
+		if err != nil {
+			return nil, err
+		}
+		if isMerge {
+			if plainStart != -1 {
+				segments = append(segments, spineSegment{base: plainBase, commits: spine[plainStart:i]})
+				plainStart = -1
+			}
+			segments = append(segments, spineSegment{isMerge: true, commits: []string{commit}})
+			plainBase = commit
+		} else if plainStart == -1 {
+			plainStart = i
+		}
+	}
+	if plainStart != -1 {
+		segments = append(segments, spineSegment{base: plainBase, commits: spine[plainStart:]})
+	}
+	return segments, nil
+}
+
+// isMergeCommit reports whether commit has a second parent (a merge commit).
+// If commit has no first parent (a root commit), it errors to fail closed.
+func isMergeCommit(dir, commit string) (bool, error) {
+	if _, err := gitcmd.ResolveCommit(dir, commit+"^1"); err != nil {
+		return false, fmt.Errorf("splitgate: cannot resolve first parent of %s: %w", commit, err)
+	}
+	if _, err := gitcmd.ResolveCommit(dir, commit+"^2"); err != nil {
+		return false, nil
+	}
+	return true, nil
+}
+
+// evaluateSegments processes each spine segment and unions their unmixed paths.
+// If any segment produces a Mixed decision, evaluateSegments short-circuits
+// on that first Mixed segment and returns its decision and paths immediately.
+func evaluateSegments(dir string, segments []spineSegment) (Decision, []string, error) {
+	var union []string
+	for _, seg := range segments {
+		decision, paths, err := evaluateSegment(dir, seg)
+		if err != nil {
+			return Decision{}, nil, err
+		}
+		if decision.Mixed {
+			return decision, paths, nil
+		}
+		union = append(union, paths...)
+	}
+	deduped := deduplicateStrings(union)
+	return decideUnion(deduped), deduped, nil
+}
+
+// deduplicateStrings returns a slice containing the unique elements of items,
+// preserving their first-seen order.
+func deduplicateStrings(items []string) []string {
+	seen := make(map[string]struct{}, len(items))
+	result := make([]string, 0, len(items))
+	for _, item := range items {
+		if _, ok := seen[item]; !ok {
+			seen[item] = struct{}{}
+			result = append(result, item)
+		}
+	}
+	return result
+}
+
+// evaluateSegment evaluates an isolated merge commit or a plain non-merge run.
+func evaluateSegment(dir string, seg spineSegment) (Decision, []string, error) {
+	if seg.isMerge {
+		return evaluateBatchCommit(dir, seg.commits[0])
+	}
+	return evaluatePlainRun(dir, seg.base, seg.commits)
+}
+
+// evaluatePlainRun diffs a contiguous run of plain (non-merge) commits
+// from their baseline to the tip of the run and evaluates the result with
+// Decide. If the combined diff is Mixed, it delegates to
+// findOffendingPlainCommit to identify the earliest commit in the run
+// whose cumulative diff from base turned Mixed (the first point along
+// the run at which cumulative state became Mixed) as the offending commit.
+func evaluatePlainRun(dir, base string, commits []string) (Decision, []string, error) {
+	tip := commits[len(commits)-1]
+	out, err := gitcmd.Output(dir, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", "--no-ext-diff", "-z", base, tip)
+	if err != nil {
+		return Decision{}, nil, fmt.Errorf("splitgate: cannot diff plain spine run from %s to %s: %w", base, tip, err)
+	}
+	paths := splitNULTerminated(out)
+	decision := Decide(paths)
+	if !decision.Mixed {
+		return decision, paths, nil
+	}
+	if len(commits) == 1 {
+		return Decision{Mixed: true, OffendingCommit: commits[0]}, paths, nil
+	}
+	return findOffendingPlainCommit(dir, base, commits)
+}
+
+// findOffendingPlainCommit finds the earliest commit in a plain run whose
+// cumulative diff from base produces a Mixed decision (the first point
+// along the run at which cumulative state became Mixed).
+func findOffendingPlainCommit(dir, base string, commits []string) (Decision, []string, error) {
+	for _, commit := range commits {
+		out, err := gitcmd.Output(dir, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", "--no-ext-diff", "-z", base, commit)
+		if err != nil {
+			return Decision{}, nil, fmt.Errorf("splitgate: cannot diff plain commit %s against %s: %w", commit, base, err)
+		}
+		paths := splitNULTerminated(out)
+		if Decide(paths).Mixed {
+			return Decision{Mixed: true, OffendingCommit: commit}, paths, nil
+		}
+	}
+	tip := commits[len(commits)-1]
+	return Decision{}, nil, fmt.Errorf("splitgate: internal error: plain spine run from %s to %s was reported Mixed but no prefix diff was Mixed", base, tip)
+}
+
+// evaluateBatchCommit diffs commit against its own first parent and
+// classifies the result, the per-commit isolation EvaluateBatch applies
+// to verified merge commits along the first-parent spine.
+func evaluateBatchCommit(dir, commit string) (Decision, []string, error) {
+	parent, err := gitcmd.ResolveCommit(dir, commit+"^1")
+	if err != nil {
+		return Decision{}, nil, fmt.Errorf("splitgate: cannot resolve first parent of %s: %w", commit, err)
+	}
+	out, err := gitcmd.Output(dir, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", "--no-ext-diff", "-z", parent, commit)
+	if err != nil {
+		return Decision{}, nil, fmt.Errorf("splitgate: cannot diff commit %s against its first parent: %w", commit, err)
+	}
+	paths := splitNULTerminated(out)
+	decision := Decide(paths)
+	if decision.Mixed {
+		return Decision{Mixed: true, OffendingCommit: commit}, paths, nil
+	}
+	return decision, paths, nil
+}
+
+// decideUnion selects the profile for the union of changed paths across a
+// batch whose individual commits are already known not to mix classes.
+// See EvaluateBatch's doc comment for why Decide's Mixed check is not
+// reapplied here.
+func decideUnion(paths []string) Decision {
+	evaluation := taxonomy.Evaluate(paths)
+	if len(evaluation.Paths[taxonomy.ClassImplementation]) > 0 {
+		return Decision{Profile: ProfileImplementation}
+	}
+	if len(evaluation.Paths[taxonomy.ClassSpecification]) > 0 {
+		return Decision{Profile: ProfileSpecification}
+	}
+	return Decision{Profile: ProfileImplementation}
+}
+
+// firstParentSpine returns the commits reachable from head along its
+// first-parent chain but not from base, oldest first: git rev-list
+// --first-parent --reverse base..head.
+func firstParentSpine(dir, base, head string) ([]string, error) {
+	out, err := gitcmd.Output(dir, "rev-list", "--first-parent", "--reverse", base+".."+head)
+	if err != nil {
+		return nil, fmt.Errorf("splitgate: cannot list first-parent spine from %q to HEAD: %w", base, err)
+	}
+	trimmed := strings.TrimSpace(string(out))
+	if trimmed == "" {
+		return nil, nil
+	}
+	return strings.Split(trimmed, "\n"), nil
 }
 
 func splitNULTerminated(out []byte) []string {

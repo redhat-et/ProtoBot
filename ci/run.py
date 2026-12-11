@@ -159,7 +159,7 @@ def comparison_base(
 
 
 def split_gate_command(
-    base: str, is_head: bool, pull_request: bool = False
+    base: str, is_head: bool, pull_request: bool = False, batch: bool = False
 ) -> list[str]:
     """Return the split-gate command for *base*."""
     command = [
@@ -176,7 +176,28 @@ def split_gate_command(
         command.append("--allow-self-comparison")
     if pull_request:
         command.append("--pull-request")
+    if batch:
+        command.append("--batch")
     return command
+
+
+def _is_push_batch(environ: Mapping[str, str]) -> bool:
+    """Return True when the split gate should batch-evaluate a push.
+
+    ``ci/run.py profile`` runs only from the split-gate job in
+    ``.github/workflows/ci-workflow.yaml``, whose ``push`` trigger is
+    restricted to the default branch (tags trigger a separate,
+    non-batched comparison, and the job's own ``if:`` excludes them
+    before this task ever runs). So, within that job, a ``push`` event
+    is always a default-branch push: GitHub Merge Queue or concurrent
+    fast merges can deliver more than one independently reviewed pull
+    request's merge commits in that single push, which a monolithic
+    base..HEAD diff would conflate into a false mixed-diff failure even
+    when none of the individual pull requests mixed classes
+    (redhat-et/ProtoBot#963). ``--batch`` evaluates each pull request's
+    commit separately instead.
+    """
+    return environ.get("GITHUB_EVENT_NAME", "").strip() == "push"
 
 
 def _run_split_gate(environ: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
@@ -190,8 +211,9 @@ def _run_split_gate(environ: Mapping[str, str]) -> subprocess.CompletedProcess[s
     # explicit-override check there is what keeps --pull-request set
     # on pull-request runs.)
     base, is_head, pull_request = comparison_base(environ)
+    batch = _is_push_batch(environ)
     return subprocess.run(
-        split_gate_command(base, is_head, pull_request),
+        split_gate_command(base, is_head, pull_request, batch),
         cwd=str(VALIDATOR_MODULE),
         env=env,
         capture_output=True,

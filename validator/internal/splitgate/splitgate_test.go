@@ -548,6 +548,482 @@ func TestEvaluateSelectsImplementationProfileEndToEnd(t *testing.T) {
 	}
 }
 
+func TestEvaluateBatchUnionsCleanMultiPRPush(t *testing.T) {
+	// A GitHub Merge Queue (or two fast concurrent merges) can deliver
+	// more than one independently reviewed pull request to main in a
+	// single push. Each pull request here is clean on its own -- one
+	// Specification-class, one Implementation-class -- but the whole
+	// push range mixes both classes. EvaluateBatch must not fail the
+	// gate: it evaluates each merge commit against its own first
+	// parent and unions the result. See redhat-et/ProtoBot#963.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	git(t, root, "checkout", "-b", "pr-spec")
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00001\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "pr 1: specification only")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-spec")
+	firstMerge := gitcmdResolve(t, root, "HEAD")
+
+	git(t, root, "checkout", "-b", "pr-impl")
+	writeFile(t, root, "src/main.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "pr 2: implementation only")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-impl")
+
+	decision, paths, err := EvaluateBatch(root, base, Options{})
+	if err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	if decision.Mixed {
+		t.Fatalf("EvaluateBatch(...).Mixed = true, want false for two individually clean pull requests; offending commit %s, first merge %s", decision.OffendingCommit, firstMerge)
+	}
+	if decision.Profile != ProfileImplementation {
+		t.Fatalf("EvaluateBatch(...).Profile = %q, want %q (union includes an implementation path)", decision.Profile, ProfileImplementation)
+	}
+	if !containsAll(paths, "spec/requirements/req.yaml", "src/main.go") {
+		t.Fatalf("EvaluateBatch(...) paths = %v, want the union of both pull requests' paths", paths)
+	}
+}
+
+func TestEvaluateBatchFailsOnPlainNonMergeSpineRunMixingClasses(t *testing.T) {
+	// Runs of plain (non-merge) commits along the first-parent spine
+	// are evaluated as a combined diff from the run's baseline with the
+	// normal Mixed check. If multiple plain commits together touch both
+	// Specification-class and Implementation-class paths, the batch
+	// must fail closed as Mixed per Appendix B, identifying the
+	// offending commit that produced the Mixed diff.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	// Plain commit 1: touches only a Specification-class path.
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00001\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 1: specification only")
+
+	// Plain commit 2: touches only an Implementation-class path.
+	writeFile(t, root, "validator/dummy.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 2: implementation only")
+	plainCommit2 := gitcmdResolve(t, root, "HEAD")
+
+	decision, paths, err := EvaluateBatch(root, base, Options{})
+	if err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	if !decision.Mixed {
+		t.Fatalf("EvaluateBatch(...).Mixed = false, want true for plain commits that collectively mix classes")
+	}
+	if decision.OffendingCommit != plainCommit2 {
+		t.Fatalf("EvaluateBatch(...).OffendingCommit = %q, want %q", decision.OffendingCommit, plainCommit2)
+	}
+	if decision.Profile != "" {
+		t.Fatalf("EvaluateBatch(...).Profile = %q, want zero value on a Mixed decision", decision.Profile)
+	}
+	if !containsAll(paths, "spec/requirements/req.yaml", "validator/dummy.go") {
+		t.Fatalf("EvaluateBatch(...) paths = %v, want the mixed diff paths", paths)
+	}
+}
+
+func TestEvaluateBatchPlainRunWithIntermediateRevertReportsEarliestMixedCommit(t *testing.T) {
+	// In a plain (non-merge) commit run where an earlier commit introduces
+	// a path that makes the cumulative diff Mixed, and an intermediate
+	// commit reverts/removes it before a later commit reintroduces
+	// mixing, EvaluateBatch identifies the earliest commit at which the
+	// cumulative diff became Mixed as OffendingCommit.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	// Commit 1: Implementation-class path only.
+	writeFile(t, root, "validator/dummy1.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 1: implementation only")
+
+	// Commit 2: Specification-class path introduced; cumulative diff from base is now Mixed.
+	writeFile(t, root, "spec/requirements/temp_req.yaml", "id: REQ-TEMP-00001\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 2: specification added (cumulative diff becomes mixed)")
+	plainCommit2 := gitcmdResolve(t, root, "HEAD")
+
+	// Commit 3: Revert the specification-class path; cumulative diff from base is no longer Mixed.
+	git(t, root, "rm", "spec/requirements/temp_req.yaml")
+	git(t, root, "commit", "-m", "plain commit 3: revert specification path")
+
+	// Commit 4: Introduce a different Specification-class path; final diff is Mixed again.
+	writeFile(t, root, "spec/requirements/final_req.yaml", "id: REQ-FINAL-00001\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 4: specification re-introduced")
+
+	decision, paths, err := EvaluateBatch(root, base, Options{})
+	if err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	if !decision.Mixed {
+		t.Fatalf("EvaluateBatch(...).Mixed = false, want true for plain run mixing classes")
+	}
+	if decision.OffendingCommit != plainCommit2 {
+		t.Fatalf("EvaluateBatch(...).OffendingCommit = %q, want earliest mixed commit %q", decision.OffendingCommit, plainCommit2)
+	}
+	if decision.Profile != "" {
+		t.Fatalf("EvaluateBatch(...).Profile = %q, want zero value on a Mixed decision", decision.Profile)
+	}
+	if !containsAll(paths, "validator/dummy1.go", "spec/requirements/temp_req.yaml") {
+		t.Fatalf("EvaluateBatch(...) paths = %v, want the paths of the offending commit", paths)
+	}
+}
+
+func TestFindOffendingPlainCommitReturnsInternalErrorWhenNoPrefixMixed(t *testing.T) {
+	// If findOffendingPlainCommit is called on a run where no prefix
+	// produces a Mixed decision, it must return an internal error rather
+	// than fabricating a Mixed decision.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "validator/dummy1.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 1: implementation only")
+	c1 := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "validator/dummy2.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 2: implementation only")
+	c2 := gitcmdResolve(t, root, "HEAD")
+
+	decision, paths, err := findOffendingPlainCommit(root, base, []string{c1, c2})
+	if err == nil {
+		t.Fatalf("findOffendingPlainCommit: expected internal error, got decision=%v paths=%v", decision, paths)
+	}
+	if !strings.Contains(err.Error(), "internal error") {
+		t.Fatalf("findOffendingPlainCommit error = %q, want 'internal error'", err.Error())
+	}
+	if decision.Mixed {
+		t.Fatalf("findOffendingPlainCommit decision.Mixed = true on error, want false")
+	}
+}
+
+func TestEvaluateBatchUnionsCleanPlainNonMergeCommitsInSameClass(t *testing.T) {
+	// A run of plain (non-merge) commits that collectively touches only
+	// one class passes and selects that class's profile.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "validator/dummy1.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 1: implementation only")
+
+	writeFile(t, root, "validator/dummy2.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 2: implementation only")
+
+	decision, paths, err := EvaluateBatch(root, base, Options{})
+	if err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	if decision.Mixed {
+		t.Fatalf("EvaluateBatch(...).Mixed = true, want false for clean plain commits; offending %s", decision.OffendingCommit)
+	}
+	if decision.Profile != ProfileImplementation {
+		t.Fatalf("EvaluateBatch(...).Profile = %q, want %q", decision.Profile, ProfileImplementation)
+	}
+	if !containsAll(paths, "validator/dummy1.go", "validator/dummy2.go") {
+		t.Fatalf("EvaluateBatch(...) paths = %v, want all changed paths", paths)
+	}
+}
+
+func TestEvaluateBatchFailsOnMixedCommitAndIdentifiesIt(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	// A clean pull request merges first.
+	git(t, root, "checkout", "-b", "pr-clean")
+	writeFile(t, root, "src/clean.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "clean pull request")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-clean")
+
+	// A second pull request mixes Specification-class and
+	// Implementation-class paths within its own single commit.
+	git(t, root, "checkout", "-b", "pr-mixed")
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00002\n")
+	writeFile(t, root, "src/mixed.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "mixed pull request")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-mixed")
+	wantOffending := gitcmdResolve(t, root, "HEAD")
+
+	decision, paths, err := EvaluateBatch(root, base, Options{})
+	if err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	if !decision.Mixed {
+		t.Fatalf("EvaluateBatch(...).Mixed = false, want true for a batch containing a mixed commit")
+	}
+	if decision.OffendingCommit != wantOffending {
+		t.Fatalf("EvaluateBatch(...).OffendingCommit = %q, want %q", decision.OffendingCommit, wantOffending)
+	}
+	if decision.Profile != "" {
+		t.Fatalf("EvaluateBatch(...).Profile = %q, want zero value on a Mixed decision", decision.Profile)
+	}
+	if !containsAll(paths, "spec/requirements/req.yaml", "src/mixed.go") {
+		t.Fatalf("EvaluateBatch(...) paths = %v, want the offending commit's own paths", paths)
+	}
+	if containsAny(paths, "src/clean.go") {
+		t.Fatalf("EvaluateBatch(...) paths = %v, should not include the clean pull request's path", paths)
+	}
+}
+
+func TestEvaluateBatchFallsBackOnSelfComparison(t *testing.T) {
+	// When base equals HEAD with AllowSelfComparison, rev-list base..HEAD
+	// produces an empty first-parent spine. EvaluateBatch must fall back
+	// to the merge-base diff Evaluate uses outside batch mode.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+
+	wantSelf, err := Evaluate(root, "HEAD", Options{AllowSelfComparison: true})
+	if err != nil {
+		t.Fatalf("Evaluate self: %v", err)
+	}
+	gotSelf, pathsSelf, err := EvaluateBatch(root, "HEAD", Options{AllowSelfComparison: true})
+	if err != nil {
+		t.Fatalf("EvaluateBatch self: %v", err)
+	}
+	if gotSelf != wantSelf {
+		t.Fatalf("EvaluateBatch self = %+v, want %+v", gotSelf, wantSelf)
+	}
+	if len(pathsSelf) != 0 {
+		t.Fatalf("EvaluateBatch self paths = %v, want empty", pathsSelf)
+	}
+}
+
+func TestEvaluateBatchFallsBackWhenBaseIsDescendantOfHead(t *testing.T) {
+	// When base is a descendant of HEAD along HEAD's first-parent chain,
+	// rev-list base..HEAD produces an empty first-parent spine.
+	// EvaluateBatch must fall back to the merge-base diff Evaluate uses
+	// outside batch mode.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+
+	git(t, root, "checkout", "-b", "child")
+	writeFile(t, root, "src/child.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "child commit")
+	childTip := gitcmdResolve(t, root, "HEAD")
+
+	// Switch back to main so HEAD is the base commit; childTip is a descendant.
+	git(t, root, "checkout", "main")
+	wantDescendant, err := Evaluate(root, childTip, Options{})
+	if err != nil {
+		t.Fatalf("Evaluate descendant: %v", err)
+	}
+	gotDescendant, _, err := EvaluateBatch(root, childTip, Options{})
+	if err != nil {
+		t.Fatalf("EvaluateBatch descendant: %v", err)
+	}
+	if gotDescendant != wantDescendant {
+		t.Fatalf("EvaluateBatch descendant = %+v, want %+v", gotDescendant, wantDescendant)
+	}
+}
+
+func TestEvaluateBatchPassesIsPullRequestToEmptySpineFallback(t *testing.T) {
+	// When base equals HEAD on a merge-commit HEAD with AllowSelfComparison,
+	// the first-parent spine is empty. EvaluateBatch falls back to ChangedPaths
+	// and passes Options.IsPullRequest through. Since base (HEAD) is not an
+	// ancestor of HEAD's first parent, ChangedPaths fails closed with a descendant
+	// error rather than silently returning an empty merge-base diff.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+
+	git(t, root, "checkout", "-b", "feature")
+	writeFile(t, root, "src/feature.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "feature commit")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "feature")
+
+	_, _, err := EvaluateBatch(root, "HEAD", Options{
+		AllowSelfComparison: true,
+		IsPullRequest:       true,
+	})
+	if err == nil {
+		t.Fatalf("EvaluateBatch with IsPullRequest on empty spine: expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "not a descendant of comparison base") {
+		t.Fatalf("EvaluateBatch error = %v, want 'not a descendant of comparison base'", err)
+	}
+}
+
+func TestEvaluateBatchInterleavedSpineMergeThenPlain(t *testing.T) {
+	// partitionSpine resets plainBase to the preceding merge commit when
+	// encountering a merge commit on the spine. If plainBase were wrongly
+	// left at the comparison base, the plain run's diff would include
+	// earlier merge commits' changes, falsely producing a Mixed result.
+	// An interleaved spine of [merge A (implementation-only), plain commit B
+	// (specification-only)] must evaluate each segment from its proper
+	// baseline and return an unmixed decision.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	// Merge commit A: implementation-only pull request.
+	git(t, root, "checkout", "-b", "pr-impl")
+	writeFile(t, root, "src/main.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "pr: implementation only")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-impl")
+
+	// Plain commit B: specification-only commit directly on main.
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00001\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit: specification only")
+
+	decision, paths, err := EvaluateBatch(root, base, Options{})
+	if err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	if decision.Mixed {
+		t.Fatalf("EvaluateBatch(...).Mixed = true, want false for interleaved merge then plain commit; offending commit %s", decision.OffendingCommit)
+	}
+	if decision.Profile != ProfileImplementation {
+		t.Fatalf("EvaluateBatch(...).Profile = %q, want %q", decision.Profile, ProfileImplementation)
+	}
+	if !containsAll(paths, "src/main.go", "spec/requirements/req.yaml") {
+		t.Fatalf("EvaluateBatch(...) paths = %v, want both paths", paths)
+	}
+}
+
+func TestEvaluateBatchDeduplicatesPathsAcrossSpineSegments(t *testing.T) {
+	// When multiple spine segments modify the same path, EvaluateBatch
+	// must deduplicate the union of changed paths rather than returning
+	// duplicate entries.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	// Segment 1: merge commit modifying shared.go and a.go.
+	git(t, root, "checkout", "-b", "pr-1")
+	writeFile(t, root, "src/shared.go", "package main\n// v1\n")
+	writeFile(t, root, "src/a.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "pr 1")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-1")
+
+	// Segment 2: merge commit modifying shared.go and b.go.
+	git(t, root, "checkout", "-b", "pr-2")
+	writeFile(t, root, "src/shared.go", "package main\n// v2\n")
+	writeFile(t, root, "src/b.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "pr 2")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-2")
+
+	decision, paths, err := EvaluateBatch(root, base, Options{})
+	if err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	if decision.Mixed {
+		t.Fatalf("EvaluateBatch(...).Mixed = true, want false")
+	}
+	if decision.Profile != ProfileImplementation {
+		t.Fatalf("EvaluateBatch(...).Profile = %q, want %q", decision.Profile, ProfileImplementation)
+	}
+	sharedCount := 0
+	for _, p := range paths {
+		if p == "src/shared.go" {
+			sharedCount++
+		}
+	}
+	if sharedCount != 1 {
+		t.Fatalf("path src/shared.go appeared %d times in union, want 1 (deduplicated)", sharedCount)
+	}
+	if len(paths) != 3 {
+		t.Fatalf("paths len = %d, want 3 (deduplicated union of shared.go, a.go, b.go); got %v", len(paths), paths)
+	}
+}
+
+func TestEvaluateBatchErrorsOnParentlessSpineCommit(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	// Create an orphan branch with a root commit (no parent).
+	git(t, root, "checkout", "--orphan", "orphan-branch")
+	git(t, root, "rm", "-rf", ".")
+	writeFile(t, root, "orphan.txt", "orphan content\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "orphan root")
+
+	_, _, err := EvaluateBatch(root, base, Options{})
+	if err == nil {
+		t.Fatalf("EvaluateBatch on parentless spine commit: expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "cannot resolve first parent") {
+		t.Fatalf("EvaluateBatch error = %v, want 'cannot resolve first parent'", err)
+	}
+}
+
+func TestEvaluateBatchRejectsBlankBase(t *testing.T) {
+	root := gitRepo(t)
+	_, _, err := EvaluateBatch(root, "   ", Options{})
+	if err == nil {
+		t.Fatal("expected error for blank base ref")
+	}
+	if !strings.Contains(err.Error(), "base revision is required") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "base revision is required")
+	}
+}
+
+func TestEvaluateBatchRejectsSelfComparisonByDefault(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+
+	_, _, err := EvaluateBatch(root, "HEAD", Options{})
+	if err == nil {
+		t.Fatalf("EvaluateBatch(..., HEAD, {}) = nil error, want a self-comparison error")
+	}
+	if !strings.Contains(err.Error(), "self_comparison") {
+		t.Fatalf("EvaluateBatch error = %v, want it to name self_comparison", err)
+	}
+}
+
 func containsAll(haystack []string, wants ...string) bool {
 	for _, want := range wants {
 		if !containsAny(haystack, want) {

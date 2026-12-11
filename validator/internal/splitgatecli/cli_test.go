@@ -213,6 +213,120 @@ func TestRunPullRequestIsolation(t *testing.T) {
 	}
 }
 
+func TestRunBatchUnionsCleanMultiPRPush(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitOutput(t, root, "rev-parse", "HEAD")
+
+	git(t, root, "checkout", "-b", "pr-spec")
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00001\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "pr 1: specification only")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-spec")
+
+	git(t, root, "checkout", "-b", "pr-impl")
+	writeFile(t, root, "src/main.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "pr 2: implementation only")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-impl")
+
+	code, stdout, stderr := runCLI(t, "--target", root, "--base", base, "--batch")
+	if code != exitOK {
+		t.Fatalf("exit=%d, stderr=%q", code, stderr)
+	}
+	document := decodeClassification(t, stdout)
+	if document.Mixed {
+		t.Fatalf("mixed=true, want false for two individually clean pull requests")
+	}
+	if document.Profile != "implementation" {
+		t.Errorf("profile=%q, want implementation", document.Profile)
+	}
+	if !equalStrings(document.Paths.Specification, []string{"spec/requirements/req.yaml"}) {
+		t.Errorf("specification=%v, want [spec/requirements/req.yaml]", document.Paths.Specification)
+	}
+	if !equalStrings(document.Paths.Implementation, []string{"src/main.go"}) {
+		t.Errorf("implementation=%v, want [src/main.go]", document.Paths.Implementation)
+	}
+	if document.Commit != "" {
+		t.Errorf("commit=%q, want empty on a successful batch", document.Commit)
+	}
+
+	// Without --batch the same range is one monolithic diff and is
+	// falsely reported as Mixed.
+	code, _, _ = runCLI(t, "--target", root, "--base", base)
+	if code != exitFailure {
+		t.Fatalf("exit=%d, want %d (same range without --batch should be Mixed)", code, exitFailure)
+	}
+}
+
+func TestRunBatchFailsOnMixedCommitAndIdentifiesIt(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitOutput(t, root, "rev-parse", "HEAD")
+
+	git(t, root, "checkout", "-b", "pr-clean")
+	writeFile(t, root, "src/clean.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "clean pull request")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-clean")
+
+	git(t, root, "checkout", "-b", "pr-mixed")
+	writeFile(t, root, "spec/requirements/req.yaml", "id: REQ-API-00002\n")
+	writeFile(t, root, "src/mixed.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "mixed pull request")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "--no-edit", "pr-mixed")
+	wantOffending := gitOutput(t, root, "rev-parse", "HEAD")
+
+	code, stdout, stderr := runCLI(t, "--target", root, "--base", base, "--batch")
+	if code != exitFailure {
+		t.Fatalf("exit=%d, want %d; stderr=%q", code, exitFailure, stderr)
+	}
+	document := decodeClassification(t, stdout)
+	if !document.Mixed {
+		t.Fatalf("mixed=false, want true for a batch containing a mixed commit")
+	}
+	if document.Commit != wantOffending {
+		t.Errorf("commit=%q, want %q", document.Commit, wantOffending)
+	}
+	if !strings.Contains(stderr, wantOffending) {
+		t.Errorf("stderr=%q, want it to name the offending commit %s", stderr, wantOffending)
+	}
+}
+
+func TestRunBatchUsageErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "paths with batch", args: []string{"--paths", "src/main.go", "--batch"}, want: "cannot be combined"},
+		{name: "batch with pull-request", args: []string{"--target", ".", "--base", "main", "--batch", "--pull-request"}, want: "cannot be combined"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, tt.args...)
+			if code != exitUsage {
+				t.Fatalf("exit=%d, want %d; stderr=%q", code, exitUsage, stderr)
+			}
+			if stdout != "" {
+				t.Errorf("stdout=%q, want empty", stdout)
+			}
+			if !strings.Contains(stderr, tt.want) {
+				t.Errorf("stderr=%q does not contain %q", stderr, tt.want)
+			}
+		})
+	}
+}
+
 func TestRunTargetAndBaseSelfComparisonRequiresOptIn(t *testing.T) {
 	root := gitRepo(t)
 	writeFile(t, root, "README.md", "hello\n")
