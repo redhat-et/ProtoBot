@@ -582,6 +582,7 @@ for ((merged_index = 0; merged_index < merged_pr_count; merged_index++)); do
         'add // [] | [.[] | select(.event == "edited" and (.changes.body != null) and (.created_at > $merged_at))] | length')"
       if [ "${post_merge_edit}" != "0" ]; then
         echo "WARNING: merged pull request #${pr_number} had its body edited after merge; its source-ask claims are unverified this run" >&2
+        post_merge_edit=1
       else
         post_merge_edit=0
       fi

@@ -1824,6 +1824,38 @@ class ReviewAuthBypassTests(CoordinatorPreflightTests):
         self.assertFalse(inventory[0]["verified"])
         self.assertIn("edited after merge", inventory[0]["reason"])
 
+    def test_multiple_post_merge_body_edits_mark_claims_unverified(self) -> None:
+        """Two or more post-merge body edits still fail closed (count != 1)."""
+        self._merged_checklist_pr()
+        self._write_json_fixture(
+            "timeline",
+            [
+                {
+                    "event": "edited",
+                    "created_at": "2026-12-02T00:00:00Z",
+                    "changes": {"body": {"from": "first body"}},
+                },
+                {
+                    "event": "edited",
+                    "created_at": "2026-12-03T00:00:00Z",
+                    "changes": {"body": {"from": "second body"}},
+                },
+            ],
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        requirements = json.loads(
+            (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(requirements, [])
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(len(inventory), 1)
+        self.assertFalse(inventory[0]["verified"])
+        self.assertIn("edited after merge", inventory[0]["reason"])
+
     def test_timeline_fetch_failure_fails_closed(self) -> None:
         """An unreadable timeline keeps the claims unverified (never trusted)."""
         self._merged_checklist_pr()

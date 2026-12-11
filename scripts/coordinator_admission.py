@@ -412,12 +412,7 @@ def _group_inventory_by_issue(
             unattributable += 1
             continue
         pull_request = entry.get("pull_request")
-        if pull_request is not None and (
-            not isinstance(pull_request, int) or isinstance(pull_request, bool)
-        ):
-            unattributable += 1
-            continue
-        if pull_request is None:
+        if not isinstance(pull_request, int) or isinstance(pull_request, bool):
             unattributable += 1
             continue
         asks_by_issue.setdefault(issue_number, []).append(entry)
