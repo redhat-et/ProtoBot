@@ -1603,10 +1603,6 @@ class PassingRequirementIdsTests(unittest.TestCase):
         self.assertEqual(admission.passing_requirement_ids({}), set())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class InventoryGateTests(unittest.TestCase):
     """Adequacy-asserting closures are withheld by the ask inventory (#983)."""
 
@@ -1656,28 +1652,19 @@ class InventoryGateTests(unittest.TestCase):
         for inventory in (
             [
                 {
+                    **_requirements_ask(50, "ASK-5", ["REQ-AAA-00001"], verified=True),
                     "kind": "bogus",
-                    "source_issue": 50,
-                    "ask_id": "ASK-5",
-                    "verified": True,
-                    "requirements": ["REQ-AAA-00001"],
                 }
             ],
             [
                 {
-                    "kind": "requirements",
-                    "source_issue": 50,
-                    "ask_id": "ASK-5",
-                    "verified": True,
+                    **_requirements_ask(50, "ASK-5", ["REQ-AAA-00001"], verified=True),
                     "requirements": "REQ-AAA-00001",
                 }
             ],
             [
                 {
-                    "kind": "requirements",
-                    "source_issue": 50,
-                    "ask_id": "ASK-5",
-                    "verified": True,
+                    **_requirements_ask(50, "ASK-5", ["REQ-AAA-00001"], verified=True),
                     "requirements": [7],
                 }
             ],
@@ -1738,3 +1725,7 @@ class PullRequestAttributionTests(unittest.TestCase):
         plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
         self.assertEqual(plan["closure_candidates"], [])
         self.assertTrue(any("fail closed" in note for note in plan["notes"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

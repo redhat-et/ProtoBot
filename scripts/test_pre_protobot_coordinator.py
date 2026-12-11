@@ -1779,10 +1779,6 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self.assertFalse((snapshot_dir / "source-ask-inventory.json").exists())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ReviewAuthBypassTests(CoordinatorPreflightTests):
     """Merged-PR claims are void when the body was edited after merge."""
 
@@ -1872,3 +1868,7 @@ class ReviewAuthBypassTests(CoordinatorPreflightTests):
             (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
         )
         self.assertEqual(requirements, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
