@@ -440,6 +440,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(host_tool|test_host_tool)\.py$
+      - id: test-fake-gh
+        name: test-fake-gh
+        entry: python3 scripts/test_fake_gh.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(fake_gh|test_fake_gh|host_tool)\.py$
       - id: test-pre-fix-branch-sync
         name: test-pre-fix-branch-sync
         entry: python3 scripts/test_pre_fix_branch_sync.py
@@ -457,7 +463,7 @@ repos:
         entry: python3 scripts/test_conflict_router.py
         language: system
         pass_filenames: false
-        files: ^(scripts/(conflict_router|test_conflict_router|host_tool)\.py|\.github/workflows/conflict-router\.yaml)$
+        files: ^(scripts/(conflict_router|test_conflict_router|host_tool|fake_gh)\.py|\.github/workflows/conflict-router\.yaml)$
       - id: test-verify-harness-digest
         name: test-verify-harness-digest
         entry: python3 scripts/test_verify_harness_digest.py
@@ -541,7 +547,7 @@ repos:
         additional_dependencies:
           - pyyaml==6.0.4
         pass_filenames: false
-        files: ^(\.github/workflows/(conflict-dispatch|protobot-coordinator|conflict-router)\.yaml|\.fullsend/(config|lock)\.yaml|\.fullsend/harness/(conflict-fix|fix)\.yaml|scripts/(host_tool|test_conflict_dispatch_workflow)\.py)$
+        files: ^(\.github/workflows/(conflict-dispatch|protobot-coordinator|conflict-router)\.yaml|\.fullsend/(config|lock)\.yaml|\.fullsend/harness/(conflict-fix|fix)\.yaml|scripts/(host_tool|test_conflict_dispatch_workflow|fake_gh)\.py)$
       - id: test-ci
         name: test-ci
         entry: python3 scripts/test_ci.py

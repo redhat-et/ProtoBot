@@ -1,10 +1,10 @@
 """Tests for the conflict router (issue #755).
 
-Exercises ``scripts/conflict_router.py`` against a hermetic fake ``gh`` CLI
-that serves canned GitHub API responses from fixture files and logs every
-invocation, following the pattern in ``test_pre_protobot_coordinator.py``.
-The test runs the script as a subprocess with ``PATH`` pointing at the fake
-and a dummy ``GH_TOKEN``. No network access is used.
+Exercises ``scripts/conflict_router.py`` against the shared hermetic fake
+``gh`` CLI from ``scripts/fake_gh.py``, which serves canned GitHub API
+responses from fixture files and logs every invocation. The test runs the
+script as a subprocess with ``PATH`` pointing at the fake and a dummy
+``GH_TOKEN``. No network access is used.
 """
 
 from __future__ import annotations
@@ -18,15 +18,16 @@ from pathlib import Path
 from typing import ClassVar
 
 if __package__:
-    from scripts import host_tool
+    from scripts import fake_gh, host_tool
 else:
+    import fake_gh
     import host_tool
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "conflict_router.py"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "conflict-router.yaml"
 
-COVERS = ("scripts/conflict_router.py",)
+COVERS = ("scripts/conflict_router.py", "scripts/fake_gh.py")
 
 REPO = "o/r"
 HEAD_SHA = "a" * 40
@@ -35,230 +36,6 @@ BASE_SHA_2 = "c" * 40
 MARKER = f"<!-- protobot:conflict-router:{HEAD_SHA}:{BASE_SHA} -->"
 
 HOST_TOOLS = ("bash", "cat", "python3")
-
-FAKE_GH = r"""#!/usr/bin/env bash
-set -euo pipefail
-if [ -n "${FAKE_GH_LOG:-}" ]; then
-  printf '%s\n' "$*" >> "${FAKE_GH_LOG}"
-fi
-if [ -n "${FAKE_GH_FAIL:-}" ]; then
-  echo "fake gh: forced failure" >&2
-  exit 1
-fi
-cmd="${1:-}"
-case "$cmd" in
-  api)
-    shift
-    method="GET"
-    path=""
-    body=""
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --paginate) shift ;;
-        --input) shift 2 ;;
-        -X) method="$2"; shift 2 ;;
-        -f) body="$2"; shift 2 ;;
-        --*) shift ;;
-        *) path="$1"; shift ;;
-      esac
-    done
-    if [ "$method" = "POST" ]; then
-      case "$path" in
-        repos/*/issues/*/comments)
-          # Fail only the dispatch marker comment when asked, so the
-          # router comment still lands and the dispatch POST still runs.
-          if [ "${FAKE_GH_FAIL_COMMENT:-0}" = "1" ]; then
-            case "${body}" in
-              *conflict-dispatch*)
-                echo "fake gh: comment failed" >&2
-                exit 1
-                ;;
-            esac
-          fi
-          rest="${path#*issues/}"
-          n="${rest%%/comments*}"
-          python3 -c '
-import json, sys
-path, body = sys.argv[1], sys.argv[2]
-with open(path, "a", encoding="utf-8") as fh:
-    comment = {"body": body, "user": {"login": "github-actions[bot]", "type": "Bot"}}
-    fh.write(json.dumps([comment]))
-' "${FAKE_GH_DIR}/comments_${n}.json" "${body#body=}"
-          printf '{"id": 1}\n'
-          exit 0
-          ;;
-        repos/*/actions/workflows/*/dispatches)
-          if [ "${FAKE_GH_FAIL_DISPATCH:-0}" = "1" ]; then
-            echo "fake gh: dispatch failed" >&2
-            exit 1
-          fi
-          payload="$(cat)"
-          python3 -c '
-import json, os, sys
-line = json.dumps(
-    {"payload": json.loads(sys.argv[1]), "gh_token": os.environ.get("GH_TOKEN", "")}
-)
-with open(sys.argv[2], "a", encoding="utf-8") as fh:
-    fh.write(line + "\n")
-' "${payload}" "${FAKE_GH_DIR}/dispatches.jsonl"
-          printf '{}\n'
-          exit 0
-          ;;
-        *)
-          echo "fake gh: unhandled POST path: ${path}" >&2
-          exit 1
-          ;;
-      esac
-    fi
-    case "$path" in
-      repos/*/pulls\?*)
-        cat "${FAKE_GH_DIR}/pulls.json"
-        ;;
-      repos/*/pulls/*/commits\?*)
-        rest="${path#*/pulls/}"
-        n="${rest%%/commits*}"
-        cat "${FAKE_GH_DIR}/commits_${n}.json"
-        ;;
-      repos/*/issues/*/comments\?*)
-        rest="${path#*issues/}"
-        n="${rest%%/comments*}"
-        cat "${FAKE_GH_DIR}/comments_${n}.json"
-        ;;
-      *)
-        echo "fake gh: unhandled api path: ${path}" >&2
-        exit 1
-        ;;
-    esac
-    ;;
-  pr)
-    shift
-    sub="${1:-}"
-    shift || true
-    if [ "$sub" = "view" ]; then
-      n="${1:-}"
-      shift || true
-      cat "${FAKE_GH_DIR}/view_${n}.json"
-      exit 0
-    fi
-    if [ "$sub" != "edit" ]; then
-      echo "fake gh: unsupported pr subcommand: ${sub}" >&2
-      exit 1
-    fi
-    n="${1:-}"
-    shift
-    add=""
-    remove=""
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --repo) shift 2 ;;
-        --add-label) add="$2"; shift 2 ;;
-        --remove-label) remove="$2"; shift 2 ;;
-        *) shift ;;
-      esac
-    done
-    python3 -c '
-import sys
-path, add, remove = sys.argv[1], sys.argv[2], sys.argv[3]
-try:
-    with open(path, encoding="utf-8") as fh:
-        labels = [l for l in fh.read().split() if l]
-except FileNotFoundError:
-    labels = []
-if add:
-    for name in add.split(","):
-        if name and name not in labels:
-            labels.append(name)
-if remove:
-    drop = {name for name in remove.split(",") if name}
-    labels = [l for l in labels if l not in drop]
-with open(path, "w", encoding="utf-8") as fh:
-    fh.write(" ".join(labels))
-' "${FAKE_GH_DIR}/labels_${n}" "$add" "$remove"
-    ;;
-  label)
-    shift
-    sub="${1:-}"
-    shift || true
-    if [ "$sub" != "create" ]; then
-      echo "fake gh: unsupported label subcommand: ${sub}" >&2
-      exit 1
-    fi
-    if [ -f "${FAKE_GH_DIR}/label_create_fail_once" ]; then
-      python3 -c 'import os, sys; os.remove(sys.argv[1])' \
-        "${FAKE_GH_DIR}/label_create_fail_once"
-      echo "api error: 500 Internal Server Error" >&2
-      exit 1
-    fi
-    if [ -f "${FAKE_GH_DIR}/label_create_fail" ]; then
-      cat "${FAKE_GH_DIR}/label_create_fail" >&2
-      exit 1
-    fi
-    exit 0
-    ;;
-  run)
-    shift
-    sub="${1:-}"
-    shift || true
-    if [ "$sub" != "list" ]; then
-      echo "fake gh: unsupported run subcommand: ${sub}" >&2
-      exit 1
-    fi
-    if [ "${FAKE_GH_FAIL_RUNLIST:-0}" = "1" ]; then
-      echo "fake gh: run list failed" >&2
-      exit 1
-    fi
-    workflow=""
-    status=""
-    branch=""
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --repo) shift 2 ;;
-        --workflow) workflow="$2"; shift 2 ;;
-        --branch) branch="$2"; shift 2 ;;
-        --status) status="$2"; shift 2 ;;
-        --limit) shift 2 ;;
-        --json) shift 2 ;;
-        *) shift ;;
-      esac
-    done
-    if [ -z "${status}" ]; then
-      fixture="${FAKE_GH_DIR}/runs_${workflow}.json"
-    else
-      fixture="${FAKE_GH_DIR}/runs_${workflow}_${status}.json"
-    fi
-    if [ -f "${fixture}" ]; then
-      runs="$(cat "${fixture}")"
-    else
-      runs='[]'
-    fi
-    if [ -n "${branch}" ]; then
-      case "${workflow}" in
-        conflict-dispatch.yaml)
-          # A workflow_dispatch run carries head_branch "main"; GitHub
-          # Actions returns empty for a --branch query against it, so
-          # the fake must not fall back to the canned fixture. Note:
-          # conflict_router does not currently query conflict-dispatch.yaml
-          # with --branch; this handling is forward-guarding for future
-          # workflow_dispatch workflows.
-          runs='[]'
-          ;;
-        *)
-          runs="$(python3 -c '
-import json, sys
-runs, branch = json.loads(sys.argv[1]), sys.argv[2]
-print(json.dumps([r for r in runs if r.get("head_branch", branch) == branch]))
-' "${runs}" "${branch}")"
-          ;;
-      esac
-    fi
-    printf '%s' "${runs}"
-    ;;
-  *)
-    echo "fake gh: unsupported command: ${cmd}" >&2
-    exit 1
-    ;;
-esac
-"""
 
 
 def _regular_commit(sha: str = "e" * 40) -> dict:
@@ -282,8 +59,7 @@ class ConflictRouterTests(unittest.TestCase):
         bin_dir.mkdir()
         for tool in HOST_TOOLS:
             (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
-        (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
-        (bin_dir / "gh").chmod(0o755)
+        fake_gh.write(bin_dir)
 
         self.log = tmp / "gh.log"
         self.log.write_text("", encoding="utf-8")
