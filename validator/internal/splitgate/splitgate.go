@@ -84,10 +84,15 @@ type Decision struct {
 	// Profile is the deterministically selected check profile. It is set
 	// only when Mixed is false.
 	Profile Profile
-	// OffendingCommit identifies the commit whose own diff was Mixed,
-	// when EvaluateBatch finds one along the first-parent spine it
-	// walks. It is empty outside EvaluateBatch, and empty within it
-	// when Mixed is false.
+	// OffendingCommit identifies the commit along the first-parent spine
+	// responsible for a Mixed result when EvaluateBatch finds one. For a
+	// verified merge commit, it is the merge commit whose own diff
+	// against its first parent was Mixed. For a contiguous run of plain
+	// (non-merge) commits, it is the earliest commit in the run whose
+	// cumulative diff from the run's baseline became Mixed (the first
+	// point along the spine at which cumulative state turned Mixed).
+	// It is empty outside EvaluateBatch, and empty within it when Mixed
+	// is false.
 	OffendingCommit string
 }
 
@@ -285,7 +290,9 @@ func Evaluate(dir, base string, opts Options) (Decision, error) {
 //
 // If any verified merge commit's diff or any plain non-merge run is
 // Mixed, EvaluateBatch returns immediately with Decision.Mixed true and
-// Decision.OffendingCommit set to that commit, without evaluating the
+// Decision.OffendingCommit set to the offending commit (the verified
+// merge commit itself, or the earliest commit in a plain run whose
+// cumulative diff from the baseline became Mixed), without evaluating the
 // rest of the spine. Otherwise it returns the deterministically selected
 // profile for the union of every commit's changed paths:
 // ProfileImplementation if any commit touched an Implementation-class
@@ -391,6 +398,8 @@ func isMergeCommit(dir, commit string) (bool, error) {
 }
 
 // evaluateSegments processes each spine segment and unions their unmixed paths.
+// If any segment produces a Mixed decision, evaluateSegments short-circuits
+// on that first Mixed segment and returns its decision and paths immediately.
 func evaluateSegments(dir string, segments []spineSegment) (Decision, []string, error) {
 	var union []string
 	for _, seg := range segments {
@@ -431,8 +440,10 @@ func evaluateSegment(dir string, seg spineSegment) (Decision, []string, error) {
 
 // evaluatePlainRun diffs a contiguous run of plain (non-merge) commits
 // from their baseline to the tip of the run and evaluates the result with
-// Decide. If the combined diff is Mixed, it identifies the earliest commit
-// in the run that produced a Mixed diff as the offending commit.
+// Decide. If the combined diff is Mixed, it delegates to
+// findOffendingPlainCommit to identify the earliest commit in the run
+// whose cumulative diff from base turned Mixed (the first point along
+// the run at which cumulative state became Mixed) as the offending commit.
 func evaluatePlainRun(dir, base string, commits []string) (Decision, []string, error) {
 	tip := commits[len(commits)-1]
 	out, err := gitcmd.Output(dir, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", "--no-ext-diff", "-z", base, tip)
@@ -451,7 +462,8 @@ func evaluatePlainRun(dir, base string, commits []string) (Decision, []string, e
 }
 
 // findOffendingPlainCommit finds the earliest commit in a plain run whose
-// cumulative diff from base produces a Mixed decision.
+// cumulative diff from base produces a Mixed decision (the first point
+// along the run at which cumulative state became Mixed).
 func findOffendingPlainCommit(dir, base string, commits []string) (Decision, []string, error) {
 	for _, commit := range commits {
 		out, err := gitcmd.Output(dir, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", "--no-ext-diff", "-z", base, commit)
@@ -464,11 +476,7 @@ func findOffendingPlainCommit(dir, base string, commits []string) (Decision, []s
 		}
 	}
 	tip := commits[len(commits)-1]
-	out, err := gitcmd.Output(dir, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", "--no-ext-diff", "-z", base, tip)
-	if err != nil {
-		return Decision{}, nil, fmt.Errorf("splitgate: cannot diff plain spine run from %s to %s: %w", base, tip, err)
-	}
-	return Decision{Mixed: true, OffendingCommit: tip}, splitNULTerminated(out), nil
+	return Decision{}, nil, fmt.Errorf("splitgate: internal error: plain spine run from %s to %s was reported Mixed but no prefix diff was Mixed", base, tip)
 }
 
 // evaluateBatchCommit diffs commit against its own first parent and

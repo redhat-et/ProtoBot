@@ -634,6 +634,88 @@ func TestEvaluateBatchFailsOnPlainNonMergeSpineRunMixingClasses(t *testing.T) {
 	}
 }
 
+func TestEvaluateBatchPlainRunWithIntermediateRevertReportsEarliestMixedCommit(t *testing.T) {
+	// In a plain (non-merge) commit run where an earlier commit introduces
+	// a path that makes the cumulative diff Mixed, and an intermediate
+	// commit reverts/removes it before a later commit reintroduces
+	// mixing, EvaluateBatch identifies the earliest commit at which the
+	// cumulative diff became Mixed as OffendingCommit.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	// Commit 1: Implementation-class path only.
+	writeFile(t, root, "validator/dummy1.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 1: implementation only")
+
+	// Commit 2: Specification-class path introduced; cumulative diff from base is now Mixed.
+	writeFile(t, root, "spec/requirements/temp_req.yaml", "id: REQ-TEMP-00001\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 2: specification added (cumulative diff becomes mixed)")
+	plainCommit2 := gitcmdResolve(t, root, "HEAD")
+
+	// Commit 3: Revert the specification-class path; cumulative diff from base is no longer Mixed.
+	git(t, root, "rm", "spec/requirements/temp_req.yaml")
+	git(t, root, "commit", "-m", "plain commit 3: revert specification path")
+
+	// Commit 4: Introduce a different Specification-class path; final diff is Mixed again.
+	writeFile(t, root, "spec/requirements/final_req.yaml", "id: REQ-FINAL-00001\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 4: specification re-introduced")
+
+	decision, paths, err := EvaluateBatch(root, base, Options{})
+	if err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	if !decision.Mixed {
+		t.Fatalf("EvaluateBatch(...).Mixed = false, want true for plain run mixing classes")
+	}
+	if decision.OffendingCommit != plainCommit2 {
+		t.Fatalf("EvaluateBatch(...).OffendingCommit = %q, want earliest mixed commit %q", decision.OffendingCommit, plainCommit2)
+	}
+	if decision.Profile != "" {
+		t.Fatalf("EvaluateBatch(...).Profile = %q, want zero value on a Mixed decision", decision.Profile)
+	}
+	if !containsAll(paths, "validator/dummy1.go", "spec/requirements/temp_req.yaml") {
+		t.Fatalf("EvaluateBatch(...) paths = %v, want the paths of the offending commit", paths)
+	}
+}
+
+func TestFindOffendingPlainCommitReturnsInternalErrorWhenNoPrefixMixed(t *testing.T) {
+	// If findOffendingPlainCommit is called on a run where no prefix
+	// produces a Mixed decision, it must return an internal error rather
+	// than fabricating a Mixed decision.
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "validator/dummy1.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 1: implementation only")
+	c1 := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "validator/dummy2.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain commit 2: implementation only")
+	c2 := gitcmdResolve(t, root, "HEAD")
+
+	decision, paths, err := findOffendingPlainCommit(root, base, []string{c1, c2})
+	if err == nil {
+		t.Fatalf("findOffendingPlainCommit: expected internal error, got decision=%v paths=%v", decision, paths)
+	}
+	if !strings.Contains(err.Error(), "internal error") {
+		t.Fatalf("findOffendingPlainCommit error = %q, want 'internal error'", err.Error())
+	}
+	if decision.Mixed {
+		t.Fatalf("findOffendingPlainCommit decision.Mixed = true on error, want false")
+	}
+}
+
 func TestEvaluateBatchUnionsCleanPlainNonMergeCommitsInSameClass(t *testing.T) {
 	// A run of plain (non-merge) commits that collectively touches only
 	// one class passes and selects that class's profile.
