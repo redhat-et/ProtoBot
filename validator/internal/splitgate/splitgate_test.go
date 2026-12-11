@@ -1,7 +1,9 @@
 package splitgate
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1021,6 +1023,170 @@ func TestEvaluateBatchRejectsSelfComparisonByDefault(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "self_comparison") {
 		t.Fatalf("EvaluateBatch error = %v, want it to name self_comparison", err)
+	}
+}
+
+// installFailingParentGitShim places an executable named "git" in a temporary
+// directory prepended to PATH for the duration of t. The shim fails any Git
+// invocation that attempts to inspect commit parents -- matching on "^2" (the
+// legacy ResolveCommit pattern) or "--parents" (the ParentHashes plumbing
+// pattern) -- with an exit status of 1 and a simulated execution failure message
+// on stderr. All other Git commands are delegated to the host Git binary.
+func installFailingParentGitShim(t *testing.T) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("installFailingParentGitShim: real git not found: %v", err)
+	}
+	realGit, err = filepath.Abs(realGit)
+	if err != nil {
+		t.Fatalf("installFailingParentGitShim: abs git: %v", err)
+	}
+	binDir := t.TempDir()
+	shimPath := filepath.Join(binDir, "git")
+	script := fmt.Sprintf(`#!/bin/sh
+for arg in "$@"; do
+	if [ "$arg" = "--parents" ]; then
+		echo "fatal: simulated git parent inspection execution failure" >&2
+		exit 1
+	fi
+	case "$arg" in
+		*^2*)
+			echo "fatal: simulated git parent inspection execution failure" >&2
+			exit 1
+			;;
+	esac
+done
+exec %q "$@"
+`, realGit)
+	if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("installFailingParentGitShim: write shim: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestIsMergeCommitRootCommitFailsClosed(t *testing.T) {
+	root := gitRepo(t)
+	rootCommit := gitcmdResolve(t, root, "HEAD")
+
+	isMerge, err := isMergeCommit(root, rootCommit)
+	if err == nil {
+		t.Fatalf("isMergeCommit(root commit) = (%v, nil), want a non-nil error", isMerge)
+	}
+	if !strings.Contains(err.Error(), "cannot resolve first parent") {
+		t.Fatalf("isMergeCommit error = %v, want it to contain 'cannot resolve first parent'", err)
+	}
+}
+
+func TestIsMergeCommitClassifiesPlainAndMergeCommits(t *testing.T) {
+	root := gitRepo(t)
+	git(t, root, "commit", "--allow-empty", "-m", "plain")
+	plainCommit := gitcmdResolve(t, root, "HEAD")
+
+	git(t, root, "checkout", "-b", "feature")
+	git(t, root, "commit", "--allow-empty", "-m", "feature work")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "-m", "merge feature", "feature")
+	mergeCommit := gitcmdResolve(t, root, "HEAD")
+
+	if isMerge, err := isMergeCommit(root, plainCommit); err != nil || isMerge {
+		t.Fatalf("isMergeCommit(plain commit) = (%v, %v), want (false, nil)", isMerge, err)
+	}
+	if isMerge, err := isMergeCommit(root, mergeCommit); err != nil || !isMerge {
+		t.Fatalf("isMergeCommit(merge commit) = (%v, %v), want (true, nil)", isMerge, err)
+	}
+}
+
+func TestIsMergeCommitPropagatesGitExecutionFailure(t *testing.T) {
+	root := gitRepo(t)
+	git(t, root, "commit", "--allow-empty", "-m", "plain commit")
+	commit := gitcmdResolve(t, root, "HEAD")
+
+	installFailingParentGitShim(t)
+
+	isMerge, err := isMergeCommit(root, commit)
+	if err == nil {
+		t.Fatalf("isMergeCommit with failing parent git shim = (%v, nil), want a non-nil error", isMerge)
+	}
+	if strings.Contains(err.Error(), "root commit") {
+		t.Fatalf("isMergeCommit error = %v, must not misreport a Git execution failure as a root commit", err)
+	}
+	if !strings.Contains(err.Error(), "cannot inspect parents") {
+		t.Fatalf("isMergeCommit error = %v, want error to contain 'cannot inspect parents'", err)
+	}
+}
+
+func TestPullRequestFirstParentClassifiesMergeAndPlainCommits(t *testing.T) {
+	root := gitRepo(t)
+	git(t, root, "commit", "--allow-empty", "-m", "base")
+	plainCommit := gitcmdResolve(t, root, "HEAD")
+
+	git(t, root, "checkout", "-b", "feature")
+	git(t, root, "commit", "--allow-empty", "-m", "feature work")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "-m", "merge feature", "feature")
+	mergeCommit := gitcmdResolve(t, root, "HEAD")
+
+	if _, isMerge, err := pullRequestFirstParent(root, plainCommit); err != nil || isMerge {
+		t.Fatalf("pullRequestFirstParent(plain commit) = (_, %v, %v), want (_, false, nil)", isMerge, err)
+	}
+	firstParent, isMerge, err := pullRequestFirstParent(root, mergeCommit)
+	if err != nil || !isMerge {
+		t.Fatalf("pullRequestFirstParent(merge commit) = (%q, %v, %v), want (_, true, nil)", firstParent, isMerge, err)
+	}
+	if firstParent != plainCommit {
+		t.Fatalf("pullRequestFirstParent(merge commit) first parent = %s, want %s", firstParent, plainCommit)
+	}
+}
+
+func TestPullRequestFirstParentPropagatesGitExecutionFailure(t *testing.T) {
+	root := gitRepo(t)
+	git(t, root, "commit", "--allow-empty", "-m", "base")
+
+	git(t, root, "checkout", "-b", "feature")
+	git(t, root, "commit", "--allow-empty", "-m", "feature work")
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "-m", "merge feature", "feature")
+	headCommit := gitcmdResolve(t, root, "HEAD")
+
+	installFailingParentGitShim(t)
+
+	_, isMerge, err := pullRequestFirstParent(root, headCommit)
+	if err == nil {
+		t.Fatalf("pullRequestFirstParent with failing parent git shim = (_, %v, nil), want a non-nil error", isMerge)
+	}
+	if !strings.Contains(err.Error(), "cannot inspect parents") {
+		t.Fatalf("pullRequestFirstParent error = %v, want error to contain 'cannot inspect parents'", err)
+	}
+}
+
+func TestEvaluateBatchFailsClosedOnGitExecutionFailure(t *testing.T) {
+	root := gitRepo(t)
+	writeFile(t, root, "README.md", "hello\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "base")
+	base := gitcmdResolve(t, root, "HEAD")
+
+	writeFile(t, root, "src/main.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "plain change")
+
+	git(t, root, "checkout", "-b", "feature")
+	writeFile(t, root, "src/feature.go", "package main\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-m", "feature change")
+
+	git(t, root, "checkout", "main")
+	git(t, root, "merge", "--no-ff", "-m", "merge feature", "feature")
+
+	installFailingParentGitShim(t)
+
+	decision, _, err := EvaluateBatch(root, base, Options{})
+	if err == nil {
+		t.Fatalf("EvaluateBatch with failing parent git shim = (%+v, nil error), want a non-nil error", decision)
+	}
+	if !strings.Contains(err.Error(), "cannot inspect parents") {
+		t.Fatalf("EvaluateBatch error = %v, want error to contain 'cannot inspect parents'", err)
 	}
 }
 
