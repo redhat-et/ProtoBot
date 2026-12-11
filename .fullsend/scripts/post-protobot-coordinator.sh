@@ -42,9 +42,11 @@
 #      state and credential boundary").
 #   6. For each closure candidate (`supersede`, once its replacement issues
 #      exist and it is settled; admission's red-main `repair-fold`, once the
-#      paused assignment it covers is settled; or admission's
+#      paused assignment it covers is settled; admission's
 #      evidence-driven `completion` closure, once every scoped requirement
-#      has adequate passing evidence and it is settled -- see
+#      has adequate passing evidence and it is settled; or admission's
+#      verified-source `source-completion` closure, once every approved ask
+#      of the source issue is verified and it is settled -- see
 #      scripts/coordinator_mutations.py's and
 #      scripts/coordinator_admission.py's module docstrings for the scope
 #      decisions), re-verifies current main HEAD and every replacement issue
@@ -52,7 +54,8 @@
 #      mismatch (docs/architecture.md, "Completion and closure": "Recheck
 #      HEAD before each issue closure, not just once per batch"), and posts
 #      a closure comment recording the evaluated commit, the commit checks
-#      link, and any reviewer adequacy links. A `completion` candidate
+#      link, and any reviewer links. A `completion` or `source-completion`
+#      candidate
 #      closes with no new coordination label (the four coordination labels
 #      only mean something on a still-open issue) and `state_reason:
 #      completed`, distinct from `supersede`/`repair-fold`'s `superseded`
@@ -474,7 +477,12 @@ apply_closure_candidate() {
     "${reviewer_link_args[@]+"${reviewer_link_args[@]}"}" \
     --rationale "${rationale}" >"${closure_comment_file}"
   gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -F "body=@${closure_comment_file}" >/dev/null
-  if [ "${closure_reason}" = "completion" ]; then
+  # One branch for both completion-style closures: `source-completion`
+  # (REQ-COORD-00034, source issue verified) behaves exactly like
+  # `completion` (REQ-COORD-00022, managed issue verified) -- both close
+  # as `completed` with coordination labels cleared, unlike
+  # `supersede`/`repair-fold`'s `superseded`/`not_planned`.
+  if [ "${closure_reason}" = "completion" ] || [ "${closure_reason}" = "source-completion" ]; then
     # Evidence-driven completion (REQ-COORD-00022/REQ-COORD-00023): every
     # scoped requirement already passes, so no coordination label applies --
     # the four coordination labels only mean something on a still-open issue

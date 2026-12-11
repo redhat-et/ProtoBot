@@ -32,19 +32,40 @@ SCRIPT = REPO_ROOT / ".fullsend" / "scripts" / "pre-protobot-coordinator.sh"
 VERIFY_HARNESS_DIGEST = REPO_ROOT / "scripts" / "verify_harness_digest.py"
 VERIFY_EVIDENCE_ARTIFACT = REPO_ROOT / "scripts" / "verify_evidence_artifact.py"
 VERIFY_SOURCE_EXCLUSIONS = REPO_ROOT / "scripts" / "verify_source_exclusions.py"
+VERIFY_SOURCE_REQUIREMENTS = REPO_ROOT / "scripts" / "verify_source_requirements.py"
+VALIDATE_COORDINATOR_PROPOSAL = (
+    REPO_ROOT / "scripts" / "validate_coordinator_proposal.py"
+)
+COORDINATOR_ADMISSION = REPO_ROOT / "scripts" / "coordinator_admission.py"
+COORDINATOR_MUTATIONS = REPO_ROOT / "scripts" / "coordinator_mutations.py"
+PARSE_MANAGED_ISSUE_SCOPE = REPO_ROOT / "scripts" / "parse_managed_issue_scope.py"
 
-COVERS = ("scripts/verify_evidence_artifact.py", "scripts/verify_source_exclusions.py")
+COVERS = (
+    "scripts/verify_evidence_artifact.py",
+    "scripts/verify_source_exclusions.py",
+    "scripts/verify_source_requirements.py",
+    # Copied into the fixture repo because verify_source_requirements.py
+    # imports REQUIREMENT_ID_PATTERN from it at module import time.
+    "scripts/validate_coordinator_proposal.py",
+    # Copied because verify_source_requirements.py imports
+    # passing_requirement_ids from coordinator_admission at module import
+    # time, which in turn imports the sibling modules below the same way.
+    "scripts/coordinator_admission.py",
+    "scripts/coordinator_mutations.py",
+    "scripts/parse_managed_issue_scope.py",
+)
 
 REPO_SLUG = "octo/example"
 STATUS_ISSUE = "705"
 COMMIT_SHA = "c" * 40
 
-# Dispatches on the request path only (ignoring --jq/--paginate flags, which
-# this fake renders ahead of time into the fixture file instead of
-# interpreting itself): `gh api <path> [flags...]` is always called with the
-# path as argv[2].
+# Dispatches on the request path (flags are skipped ahead of time, since
+# this fake renders `--jq` fixtures itself instead of interpreting them):
+# `gh api [flags...] <path> [flags...]` -- the first non-flag argument
+# after `api` is the path; flag values (for -X/-f/-F/--jq/...) are skipped.
 FAKE_GH = r"""#!/usr/bin/env bash
 set -euo pipefail
+search_page=1
 if [ -n "${FAKE_GH_LOG:-}" ]; then
   printf '%s\n' "$*" >> "${FAKE_GH_LOG}"
 fi
@@ -52,8 +73,49 @@ if [ "${1:-}" != "api" ]; then
   echo "fake gh: unsupported subcommand: ${1:-}" >&2
   exit 1
 fi
-path="$2"
+shift
+path=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X|--method|-F|--raw-field|--jq|-H|--header)
+      shift 2
+      ;;
+    -f|--field)
+      case "${2:-}" in
+        page=*) search_page="${2#page=}" ;;
+      esac
+      shift 2
+      ;;
+    --paginate|--slurp)
+      shift
+      ;;
+    --*)
+      shift
+      ;;
+    *)
+      if [ -z "${path}" ]; then
+        path="$1"
+      fi
+      shift
+      ;;
+  esac
+done
 case "${path}" in
+  search/issues)
+    if [ -n "${FAKE_GH_MERGED_PRS_FAIL:-}" ]; then
+      echo "fake gh: simulated merged pull request search failure" >&2
+      exit 1
+    fi
+    if [ -n "${FAKE_GH_MERGED_PRS_PAGES_FILE:-}" ]; then
+      jq -c --argjson page "${search_page:-1}" \
+        '{incomplete_results: false, total_count: ([.pages[$page|tostring] // []] | add // [] | length), items: (.pages[$page|tostring] // [])}' \
+        "${FAKE_GH_MERGED_PRS_PAGES_FILE}"
+      exit 0
+    fi
+    if [ -f "${FAKE_GH_MERGED_PRS_FILE}" ]; then
+      cat "${FAKE_GH_MERGED_PRS_FILE}"
+    fi
+    ;;
   repos/*/commits/main)
     cat "${FAKE_GH_MAIN_SHA_FILE}"
     ;;
@@ -182,21 +244,27 @@ def _evidence_artifact_zip(report: dict) -> tuple[bytes, str]:
     return zip_bytes, digest
 
 
-def _complete_report(commit_sha: str = COMMIT_SHA) -> dict:
+def _complete_report(
+    commit_sha: str = COMMIT_SHA, requirements: list[dict] | None = None
+) -> dict:
     return {
         "schema_version": 1,
         "commit_sha": commit_sha,
         "status": "complete",
         "collection": {"status": "complete", "exit_code": 0},
         "summary": {
-            "active_requirements": 1,
-            "passing": 1,
-            "failing": 0,
+            "active_requirements": len(requirements or []),
+            "passing": sum(
+                1 for r in requirements or [] if r.get("status") == "passing"
+            ),
+            "failing": sum(
+                1 for r in requirements or [] if r.get("status") == "failing"
+            ),
             "skipped": 0,
             "untested": 0,
             "incomplete": 0,
         },
-        "requirements": [],
+        "requirements": requirements if requirements is not None else [],
     }
 
 
@@ -230,6 +298,26 @@ class CoordinatorPreflightTests(unittest.TestCase):
         shutil.copy(
             VERIFY_SOURCE_EXCLUSIONS,
             self.target / "scripts" / "verify_source_exclusions.py",
+        )
+        shutil.copy(
+            VERIFY_SOURCE_REQUIREMENTS,
+            self.target / "scripts" / "verify_source_requirements.py",
+        )
+        shutil.copy(
+            VALIDATE_COORDINATOR_PROPOSAL,
+            self.target / "scripts" / "validate_coordinator_proposal.py",
+        )
+        shutil.copy(
+            COORDINATOR_ADMISSION,
+            self.target / "scripts" / "coordinator_admission.py",
+        )
+        shutil.copy(
+            COORDINATOR_MUTATIONS,
+            self.target / "scripts" / "coordinator_mutations.py",
+        )
+        shutil.copy(
+            PARSE_MANAGED_ISSUE_SCOPE,
+            self.target / "scripts" / "parse_managed_issue_scope.py",
         )
         _git(self.target, "add", "-A")
         _git(self.target, "commit", "-q", "-m", "initial")
@@ -287,6 +375,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
         (self.fixtures / "artifact.zip").write_bytes(artifact_zip)
         self._write_jq_stream_fixture("open_issues", [])
         self._write_jq_stream_fixture("open_prs", [])
+        self._write_search_fixture("merged_prs", [])
         self._write_jq_stream_fixture("status_comments", [])
         self._write_jq_stream_fixture("live_runs", [])
         self._write_jq_stream_fixture("queued_runs", [])
@@ -313,6 +402,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
             "FAKE_GH_ARTIFACT_ZIP_FILE": str(self.fixtures / "artifact.zip"),
             "FAKE_GH_OPEN_ISSUES_FILE": str(self.fixtures / "open_issues.jq"),
             "FAKE_GH_OPEN_PRS_FILE": str(self.fixtures / "open_prs.jq"),
+            "FAKE_GH_MERGED_PRS_FILE": str(self.fixtures / "merged_prs.json"),
             "FAKE_GH_STATUS_COMMENTS_FILE": str(self.fixtures / "status_comments.jq"),
             "FAKE_GH_LIVE_RUNS_FILE": str(self.fixtures / "live_runs.jq"),
             "FAKE_GH_QUEUED_RUNS_FILE": str(self.fixtures / "queued_runs.jq"),
@@ -336,6 +426,19 @@ class CoordinatorPreflightTests(unittest.TestCase):
 
     def _write_json_fixture(self, name: str, obj: object) -> None:
         (self.fixtures / f"{name}.json").write_text(json.dumps(obj), encoding="utf-8")
+
+    def _write_search_fixture(
+        self, name: str, items: list[object], incomplete: bool = False
+    ) -> None:
+        """Write a raw `search/issues` response: {incomplete_results, items}."""
+        self._write_json_fixture(
+            name,
+            {
+                "incomplete_results": incomplete,
+                "total_count": len(items),
+                "items": items,
+            },
+        )
 
     def _write_jq_stream_fixture(self, name: str, items: list[object]) -> None:
         """Write one JSON value per line, matching `gh api --jq '.[]'` output."""
@@ -934,9 +1037,32 @@ class CoordinatorPreflightTests(unittest.TestCase):
                     "base": {"ref": "main"},
                     "draft": False,
                     "body": body,
+                    "author_association": "MEMBER",
                 }
             ],
         )
+
+    def _write_merged_checklist_pr(self, body: str, number: int = 34) -> None:
+        """Stage a merged pull request as the raw search/issues response."""
+        self._write_search_fixture("merged_prs", [{"number": number, "body": body}])
+
+    def _restage_report(self, report: dict) -> None:
+        """Replace the evidence artifact fixture with one carrying *report*."""
+        artifact_zip, artifact_digest = _evidence_artifact_zip(report)
+        self._write_json_fixture(
+            "artifacts",
+            {
+                "artifacts": [
+                    {
+                        "id": 42,
+                        "name": f"evidence-report-{report['commit_sha']}",
+                        "expired": False,
+                        "digest": artifact_digest,
+                    }
+                ]
+            },
+        )
+        (self.fixtures / "artifact.zip").write_bytes(artifact_zip)
 
     def test_verified_source_exclusion_is_staged(self) -> None:
         """A checklist exclusion with a verified human write-level reviewer is staged."""
@@ -1213,6 +1339,305 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self.assertEqual(exclusions, [])
         self.assertIn("does not belong to the claiming pull request", result.stdout)
 
+    def test_requirement_mapped_ask_is_staged_when_its_requirements_pass(self) -> None:
+        """An ask naming only passing requirement IDs is staged as verified."""
+        self._write_merged_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+        )
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        requirements = json.loads(
+            (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            requirements,
+            [
+                {
+                    "source_issue": 99,
+                    "pull_request": 34,
+                    "ask_id": "ASK-2",
+                    "ask_text": "Add bulk export",
+                    "kind": "requirements",
+                    "requirements": ["REQ-COORD-00022"],
+                    "verified": True,
+                    "reason": "",
+                }
+            ],
+        )
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(len(inventory), 1)
+        self.assertIs(inventory[0]["verified"], True)
+        self.assertEqual(inventory[0]["kind"], "requirements")
+
+    def test_open_pr_unmapped_ask_is_preserved_in_inventory(self) -> None:
+        """An open PR's approved-but-unmapped ask reaches the inventory as unverified.
+
+        Regression: open PRs are scanned for preservation only; their asks
+        are never verified, but an uncovered ask must not vanish from the
+        inventory while the PR contributes exclusion claims.
+        """
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-3: Support bulk import — exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567\n"
+            "- [ ] ASK-9: Approved but unmapped\n"
+        )
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+        self._write_json_fixture(
+            "linked_issue_comment",
+            {
+                "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567",
+                "body": "Confirmed: ASK-3 is excluded from this work.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "write"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        verdicts = {
+            (entry["ask_id"], entry["kind"]): entry["verified"] for entry in inventory
+        }
+        self.assertEqual(verdicts.get(("ASK-3", "exclusion")), True)
+        self.assertEqual(verdicts.get(("ASK-9", "requirements")), False)
+
+    def test_open_pr_requirement_claim_is_unverified_but_inventory_keeps_it(
+        self,
+    ) -> None:
+        """An open PR's requirements-mapped claim is never verified, but is enumerated."""
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+        )
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        requirements = json.loads(
+            (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(requirements, [])
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(len(inventory), 1)
+        self.assertIs(inventory[0]["verified"], False)
+        self.assertIn("open pull request", inventory[0]["reason"])
+
+    def test_requirement_ask_from_a_merged_pull_request_is_discovered(self) -> None:
+        """A merged specification pull request's checklist also feeds discovery."""
+        self._write_merged_checklist_pr(
+            "Closes #77\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n",
+            number=34,
+        )
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        requirements = json.loads(
+            (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual([entry["source_issue"] for entry in requirements], [77])
+        self.assertEqual([entry["pull_request"] for entry in requirements], [34])
+
+    def test_open_pull_request_requirement_claim_is_not_discovered(self) -> None:
+        """A requirements-mapped claim from an open pull request is not accepted.
+
+        Unlike exclusion claims, a requirements-mapped claim carries no
+        human-approval artifact; accepting one from an attacker-controlled
+        open PR body would let an unprivileged contributor attribute asks
+        to an arbitrary source issue and close it. Attribution requires
+        merge authority, so only merged pull requests feed requirements
+        discovery.
+        """
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+        )
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        requirements = json.loads(
+            (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(requirements, [])
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(len(inventory), 1)
+        self.assertIs(inventory[0]["verified"], False)
+        self.assertIn("open pull request", inventory[0]["reason"])
+
+    def test_requirement_ask_is_not_staged_when_a_requirement_is_not_passing(
+        self,
+    ) -> None:
+        """A failing named requirement keeps the ask unverified; the run still succeeds."""
+        self._write_merged_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+        )
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "failing"}
+                ],
+            )
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("failed verification", result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        requirements = json.loads(
+            (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(requirements, [])
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(len(inventory), 1)
+        self.assertIs(inventory[0]["verified"], False)
+        self.assertIn("REQ-COORD-00022", inventory[0]["reason"])
+
+    def test_inventory_is_not_staged_when_the_merged_pr_search_fails(self) -> None:
+        """A failed merged-PR search stages no inventory (fails closed), and does not fail the run."""
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+        )
+        result = self._run(FAKE_GH_MERGED_PRS_FAIL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("merged pull request search failed", result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self.assertTrue((snapshot_dir / "source-exclusions.json").exists())
+        self.assertTrue((snapshot_dir / "source-requirements.json").exists())
+        self.assertFalse((snapshot_dir / "source-ask-inventory.json").exists())
+
+    def test_incomplete_results_stages_no_inventory(self) -> None:
+        """incomplete_results=true must not produce an inventory (fail closed)."""
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+        )
+        self._write_search_fixture("merged_prs", [], incomplete=True)
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("incomplete", result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self.assertFalse((snapshot_dir / "source-ask-inventory.json").exists())
+
+    def test_full_first_page_requests_second_page(self) -> None:
+        """A full first page (100 items) triggers a second-page request."""
+        page_one = [
+            {"number": 1000 + i, "body": "no checklist here"} for i in range(100)
+        ]
+        page_two = [
+            {
+                "number": 4242,
+                "body": (
+                    "Closes #99\n\n"
+                    "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+                ),
+            }
+        ]
+        pages_file = self.fixtures / "merged_prs_pages.json"
+        pages_file.write_text(
+            json.dumps({"pages": {"1": page_one, "2": page_two}}), encoding="utf-8"
+        )
+        result = self._run(FAKE_GH_MERGED_PRS_PAGES_FILE=str(pages_file))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        inventory = snapshot_dir / "source-ask-inventory.json"
+        self.assertTrue(inventory.exists())
+        # 100 page-one PRs with no ASK- lines plus the one merged checklist PR.
+        items = json.loads(inventory.read_text(encoding="utf-8"))
+        self.assertEqual(len(items), 1)
+
+    def test_exclusion_and_requirement_items_merge_into_one_inventory(self) -> None:
+        """The staged inventory carries both kinds with their verdicts."""
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-3: Support bulk import — exclusion: "
+            f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567\n"
+        )
+        self._write_merged_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+        )
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+        self._write_json_fixture(
+            "linked_issue_comment",
+            {
+                "id": 4567,
+                "html_url": f"https://github.com/{REPO_SLUG}/pull/12#issuecomment-4567",
+                "body": "Confirmed: ASK-3 is excluded from this work.",
+                "user": {"login": "maintainer", "type": "User"},
+            },
+        )
+        self._write_json_fixture("collaborator_permission", {"permission": "write"})
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        kinds = {entry["kind"] for entry in inventory}
+        self.assertEqual(kinds, {"exclusion", "requirements"})
+        self.assertTrue(all(entry["verified"] for entry in inventory))
+
     def test_recorded_digest_with_trailing_sha_extracts_marker_digest(self) -> None:
         """A comment containing subsequent sha256 hashes still extracts the marker digest."""
         first = self._run()
@@ -1254,6 +1679,100 @@ class CoordinatorPreflightTests(unittest.TestCase):
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.prescript_output.read_text(), "")
+
+    def _checklist_pr(self) -> None:
+        self._write_checklist_pr(
+            "Closes #99\n\n"
+            "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+        )
+
+    def test_page_two_asks_reach_the_inventory(self) -> None:
+        """An ask from a full page 2 reaches the merged inventory."""
+        self._checklist_pr()
+        page_one = [
+            {"number": 1000 + i, "body": "no checklist here"} for i in range(100)
+        ]
+        page_two = [
+            {
+                "number": 4242,
+                "body": (
+                    "Closes #98\n\n"
+                    "- [ ] ASK-9: Late-discovered ask — requirements: REQ-COORD-00023\n"
+                ),
+            }
+        ]
+        pages_file = self.fixtures / "merged_prs_pages.json"
+        pages_file.write_text(
+            json.dumps({"pages": {"1": page_one, "2": page_two}}), encoding="utf-8"
+        )
+        result = self._run(FAKE_GH_MERGED_PRS_PAGES_FILE=str(pages_file))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        ask_ids = {item["ask_id"] for item in inventory}
+        self.assertIn("ASK-9", ask_ids)
+
+    def test_ten_full_pages_stage_no_inventory(self) -> None:
+        """Ten pages of 100 items hit the bound and stage no inventory."""
+        self._checklist_pr()
+        full = [{"number": 5000 + i, "body": "no checklist here"} for i in range(100)]
+        pages_file = self.fixtures / "merged_prs_pages.json"
+        pages_file.write_text(
+            json.dumps({"pages": {str(page): full for page in range(1, 12)}}),
+            encoding="utf-8",
+        )
+        result = self._run(FAKE_GH_MERGED_PRS_PAGES_FILE=str(pages_file))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("page bound", result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self.assertFalse((snapshot_dir / "source-ask-inventory.json").exists())
+
+    def test_unparseable_page_stage_no_inventory(self) -> None:
+        """A search response that is not JSON stages no inventory."""
+        self._checklist_pr()
+        bad_file = self.fixtures / "merged_prs_bad.json"
+        bad_file.write_text("this is not json\n", encoding="utf-8")
+        result = self._run(FAKE_GH_MERGED_PRS_FILE=str(bad_file))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("unreadable", result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self.assertFalse((snapshot_dir / "source-ask-inventory.json").exists())
+
+
+class UntrustedAuthorTests(CoordinatorPreflightTests):
+    """Asks from pull requests by unaffiliated authors carry no authority."""
+
+    def test_open_pr_from_untrusted_author_is_ignored(self) -> None:
+        """A fork pull request from an unaffiliated author carries no authority."""
+        self._write_jq_stream_fixture(
+            "open_prs",
+            [
+                {
+                    "number": 55,
+                    "title": "untrusted",
+                    "state": "open",
+                    "head": {"ref": "fork/thing"},
+                    "base": {"ref": "main"},
+                    "draft": False,
+                    "body": "- [ ] ASK-2: x — exclusion: https://github.com/o/r/pull/55#issuecomment-1\n",
+                    "author_association": "NONE",
+                }
+            ],
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("carry no source-ask authority", result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        inventory = json.loads(
+            (snapshot_dir / "source-ask-inventory.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(inventory, [])
+        requirements = json.loads(
+            (snapshot_dir / "source-requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(requirements, [])
 
 
 if __name__ == "__main__":

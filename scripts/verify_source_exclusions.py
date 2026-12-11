@@ -11,11 +11,11 @@ the GitHub API. It checks the review's content, confirms the author is
 human, and confirms the author holds write, maintain, or admin permission.
 An author's claim or quoted approval is not sufficient."
 
-Issue #367's preflight (``.fullsend/scripts/pre-protobot-coordinator.sh``)
-stages open pull requests and review comments but does not look at a pull
-request's source-ask checklist at all; issue #733 is the one that defines
-the checklist convention and the verification this module implements, since
-no discovery mechanism existed before it.
+Issue #367's preflight originally staged open pull requests and review
+comments without looking at a pull request's source-ask checklist; issue
+#733 defined the checklist convention and the verification this module
+implements, and issue #983 extended the preflight to parse checklists from
+open and merged pull requests and stage the per-ask inventory.
 
 Checklist convention (also documented in ``.fullsend/README.md``,
 "Source-ask exclusion verification"): a specification pull request records
@@ -38,6 +38,13 @@ shell script (``.fullsend/scripts/pre-protobot-coordinator.sh``) does the
 ``gh api`` calls: it fetches each linked review or comment, resolves the
 linked author's repository permission, and feeds the results back into this
 module's ``verify`` mode as fully populated candidates.
+
+``verify`` mode also accepts an optional ``--inventory-out PATH`` flag
+writing EVERY input candidate with a per-item verdict
+(``kind: "exclusion"``, ``verified: true|false``, ``reason``). The
+preflight uses it to build the staged source-ask inventory that source
+issues' closure decisions consume (REQ-COORD-00024, REQ-COORD-00034);
+when the flag is absent the output behaviour is unchanged.
 """
 
 from __future__ import annotations
@@ -46,17 +53,97 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-# A GitHub task-list line naming an ask ID, its text, and an exclusion link.
-# The ask text is captured non-greedily up to the "exclusion:" marker, so an
-# em dash, a hyphen, or a run of hyphens may separate it from the marker.
-_CHECKLIST_ITEM_RE = re.compile(
-    r"^-\s*\[[ xX]\]\s*(?P<ask_id>ASK-[^\s:]+):\s*(?P<ask_text>.+?)"
-    r"\s*[\u2014-]+\s*exclusion:\s*(?P<url>\S+)\s*$",
-    re.MULTILINE,
+# Ask items are parsed one line at a time, so no pattern ever backtracks
+# across the whole pull request body and adversarial bodies cannot stall
+# the trusted preflight (the previous whole-body pattern placed a lazy
+# `.+?` against `\s*`, which spans newlines, allowing cross-whitespace
+# backtracking quadratic to cubic). A task line is `- [ ] ASK-<id>: <text>`
+# with optional indentation and optional blockquoting; the ask text and the
+# caller's marker are split by one or more em dashes or hyphens (a
+# mandatory separator). Optional indentation and optional blockquoting
+# are accepted, so nested checklist items are recognized too. The marker
+# keyword is located with str.find and the separator is verified by a
+# backward scan, so a long dash run with no keyword anywhere is linear in
+# the line length.
+_TASK_LINE_RE = re.compile(
+    r"^[ \t]*(?:>[ \t]*)*-\s*\[[ xX]\]\s*(?P<ask_id>ASK-[^\s:]+):[ \t]*(?P<rest>.*)$"
 )
+_TRAILING_RULE_CHARS = " \t\u2014-"
+_MARKER_DASHES = "\u2014-"
+LINE_SPLIT_RE = re.compile(r"\r\n|\r|\n")
+
+
+def _any_marker_end(rest: str, keywords: tuple[str, ...]) -> int:
+    """Return the end index of the last keyword in *keywords* in *rest*."""
+    keyword_end = -1
+    for keyword in keywords:
+        idx = rest.rfind(keyword)
+        if idx != -1:
+            keyword_end = max(keyword_end, idx + len(keyword))
+    return keyword_end
+
+
+def _last_marker(rest: str, keywords: tuple[str, ...]) -> tuple[int, int] | None:
+    """Return (marker_start, keyword_end) of the last valid marker in *rest*, else None."""
+    end = _any_marker_end(rest, keywords)
+    while end != -1:
+        # Find the keyword instance that ends exactly at `end`.
+        marker = None
+        for keyword in keywords:
+            if rest.startswith(keyword, end - len(keyword)):
+                idx = end - len(keyword)
+                j = idx - 1
+                while j >= 0 and rest[j] in " \t":
+                    j -= 1
+                dash_end = j
+                while j >= 0 and rest[j] in _MARKER_DASHES:
+                    j -= 1
+                if j < dash_end:
+                    marker = (j + 1, end)
+                    break
+        if marker is not None:
+            return marker
+        # No valid marker here; keep looking at the previous keyword.
+        # Search strictly before the rejected occurrence, so an unseparated
+        # keyword that ends at `end` is not found again (which would loop
+        # forever).
+        previous = -1
+        for keyword in keywords:
+            start = end - len(keyword)
+            bound = start if start >= 0 and rest.startswith(keyword, start) else end
+            idx = rest.rfind(keyword, 0, bound)
+            if idx != -1:
+                previous = max(previous, idx + len(keyword))
+        end = previous
+    return None
+
+
+def split_ask_line(line: str, keywords: tuple[str, ...]) -> tuple[str, str, str] | None:
+    """Split a task line into (ask_id, ask_text, remainder) at the marker.
+
+    Returns ``None`` when the line is not an ASK- task line or carries no
+    marker. The marker's separator (one or more em dashes or hyphens) is
+    mandatory; the last valid marker on the line is used, so ask text may
+    itself contain an em dash followed by a keyword-like word.
+    """
+    match = _TASK_LINE_RE.match(line.rstrip("\r"))
+    if not match:
+        return None
+    rest = match.group("rest")
+    marker = _last_marker(rest, keywords)
+    if marker is None:
+        return None
+    marker_start, keyword_end = marker
+    text_part = rest[:marker_start].rstrip(_TRAILING_RULE_CHARS).strip()
+    remainder = rest[keyword_end:].strip(" \t")
+    if not text_part or not remainder:
+        return None
+    return match.group("ask_id"), text_part, remainder
+
 
 # The same closing-keyword vocabulary the code-implementation commit
 # convention uses for the issue a pull request's commit body closes.
@@ -109,7 +196,7 @@ _LINK_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def _matches_ask_id(ask_id: str, text: str) -> bool:
+def matches_ask_id(ask_id: str, text: str) -> bool:
     """Return True if *ask_id* appears as an exact token in *text*."""
     return bool(re.search(rf"(?<![\w-]){re.escape(ask_id)}(?![\w-])", text))
 
@@ -150,16 +237,38 @@ def classify_link(url: str | None) -> dict[str, Any] | None:
     return None
 
 
+def parse_checklist_item_lines(pr_body: str | None) -> list[tuple[int, dict[str, str]]]:
+    """Return ``(line_index, item)`` pairs for the exclusion-linked items.
+
+    ``line_index`` is the index of the source line in
+    ``LINE_SPLIT_RE.split(pr_body)``, so callers can track which lines the
+    exclusion discovery consumed (a line-position-based coverage set, not
+    an ask-ID-based one).
+    """
+    items: list[tuple[int, dict[str, str]]] = []
+    for index, line in enumerate(LINE_SPLIT_RE.split(pr_body or "")):
+        parts = split_ask_line(line, ("exclusion:",))
+        if parts is None:
+            continue
+        ask_id, ask_text, remainder = parts
+        if not re.fullmatch(r"\S+", remainder):
+            continue
+        items.append(
+            (
+                index,
+                {
+                    "ask_id": ask_id,
+                    "ask_text": ask_text,
+                    "exclusion_url": remainder,
+                },
+            )
+        )
+    return items
+
+
 def parse_checklist_items(pr_body: str | None) -> list[dict[str, str]]:
     """Return the exclusion-linked source-ask checklist items in *pr_body*."""
-    return [
-        {
-            "ask_id": match.group("ask_id"),
-            "ask_text": match.group("ask_text").strip(),
-            "exclusion_url": match.group("url"),
-        }
-        for match in _CHECKLIST_ITEM_RE.finditer(pr_body or "")
-    ]
+    return [item for _, item in parse_checklist_item_lines(pr_body)]
 
 
 def parse_source_issue(pr_body: str | None) -> int | None:
@@ -207,6 +316,7 @@ def discover_candidates(pull_requests: list[dict[str, Any]]) -> list[dict[str, A
                     "link_repo": link["repo"] if link else None,
                     "link_number": link["number"] if link else None,
                     "link_id": link["id"] if link else None,
+                    "post_merge_edit": bool(pull_request.get("post_merge_edit")),
                 }
             )
     return candidates
@@ -229,6 +339,11 @@ def verify_candidate(
     ``(False, reason)`` -- the exclusion is rejected and must not be staged
     as verified.
     """
+    if candidate.get("post_merge_edit"):
+        return (
+            False,
+            "pull request body was edited after merge; the claims are not authorized",
+        )
     if not candidate.get("link_kind"):
         return (
             False,
@@ -307,11 +422,11 @@ def verify_candidate(
                 "fetched review pull_request_url does not match the claiming pull request",
             )
     ask_id = candidate["ask_id"]
-    if not _matches_ask_id(ask_id, comment_body):
+    if not matches_ask_id(ask_id, comment_body):
         return False, "linked review or comment does not name the exact ask"
     sentences = re.split(r"(?:\r?\n)+|(?<=[.!?;])\s+", comment_body)
     has_exclusion_statement = any(
-        _matches_ask_id(ask_id, sentence) and _has_positive_exclusion(sentence)
+        matches_ask_id(ask_id, sentence) and _has_positive_exclusion(sentence)
         for sentence in sentences
     )
     if not has_exclusion_statement:
@@ -320,6 +435,43 @@ def verify_candidate(
             "linked review or comment does not state the exclusion for the cited ask",
         )
     return True, ""
+
+
+def _judge_all(
+    candidates: list[dict[str, Any]], expected_owner: str, expected_repo: str
+) -> Iterator[tuple[dict[str, Any], bool, str]]:
+    """Yield ``(candidate, ok, reason)`` for each candidate, in input order."""
+    for candidate in candidates:
+        ok, reason = verify_candidate(candidate, expected_owner, expected_repo)
+        yield candidate, ok, reason
+
+
+def inventory_entries(
+    candidates: list[dict[str, Any]], expected_owner: str, expected_repo: str
+) -> list[dict[str, Any]]:
+    """Return every candidate as an inventory entry with its verdict.
+
+    Sound source-issue closure needs the FULL inventory of discovered asks
+    (verified and unverified), because the closure decision is "every ask
+    covered". Each entry carries ``kind: "exclusion"`` and the per-item
+    verdict; unverified items keep their rejection reason for diagnosis.
+    """
+    entries: list[dict[str, Any]] = []
+    for candidate, ok, reason in _judge_all(candidates, expected_owner, expected_repo):
+        entries.append(
+            {
+                "kind": "exclusion",
+                "source_issue": candidate.get("source_issue"),
+                "pull_request": candidate.get("pull_request"),
+                "ask_id": candidate.get("ask_id"),
+                "ask_text": candidate.get("ask_text"),
+                "link": candidate.get("exclusion_url"),
+                "reviewer": candidate.get("author_login"),
+                "verified": ok,
+                "reason": "" if ok else reason,
+            }
+        )
+    return entries
 
 
 def verify_candidates(
@@ -334,8 +486,7 @@ def verify_candidates(
     """
     verified: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
-    for candidate in candidates:
-        ok, reason = verify_candidate(candidate, expected_owner, expected_repo)
+    for candidate, ok, reason in _judge_all(candidates, expected_owner, expected_repo):
         if ok:
             verified.append(
                 {
@@ -365,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
 
     discover_parser = subparsers.add_parser(
         "discover",
-        help="Extract exclusion-linked source-ask checklist items from open pull request bodies",
+        help="Extract exclusion-linked source-ask checklist items from pull request bodies",
     )
     discover_parser.add_argument(
         "pull_requests", type=Path, help="JSON array of {number, body}"
@@ -399,6 +550,13 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="Rejected exclusion claims output (diagnostics; never staged)",
     )
+    verify_parser.add_argument(
+        "--inventory-out",
+        type=Path,
+        default=None,
+        help="Inventory output (ALL candidates with per-item verdicts); "
+        "omitted keeps the previous output behaviour",
+    )
 
     args = parser.parse_args(argv)
 
@@ -411,15 +569,40 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     candidates = json.loads(args.candidates.read_text(encoding="utf-8"))
-    verified, rejected = verify_candidates(
-        candidates, args.expected_owner, args.expected_repo
-    )
+    inventory = inventory_entries(candidates, args.expected_owner, args.expected_repo)
+    verified = [
+        {
+            "source_issue": entry["source_issue"],
+            "pull_request": entry["pull_request"],
+            "ask_id": entry["ask_id"],
+            "ask_text": entry["ask_text"],
+            "link": entry["link"],
+            "reviewer": entry["reviewer"],
+        }
+        for entry in inventory
+        if entry["verified"]
+    ]
+    rejected = [
+        {
+            "pull_request": entry["pull_request"],
+            "ask_id": entry["ask_id"],
+            "link": entry["link"],
+            "reason": entry["reason"],
+        }
+        for entry in inventory
+        if not entry["verified"]
+    ]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(verified, indent=2) + "\n", encoding="utf-8")
     args.rejected_out.parent.mkdir(parents=True, exist_ok=True)
     args.rejected_out.write_text(
         json.dumps(rejected, indent=2) + "\n", encoding="utf-8"
     )
+    if args.inventory_out is not None:
+        args.inventory_out.parent.mkdir(parents=True, exist_ok=True)
+        args.inventory_out.write_text(
+            json.dumps(inventory, indent=2) + "\n", encoding="utf-8"
+        )
     print(f"Verified {len(verified)} exclusion(s); rejected {len(rejected)}")
     for entry in rejected:
         print(

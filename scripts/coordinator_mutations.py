@@ -115,7 +115,11 @@ def load_snapshot(snapshot_dir: Path) -> dict[str, Any]:
         try:
             return json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            if name in ("open-pull-requests.json", "live-runs.json"):
+            if name in (
+                "open-pull-requests.json",
+                "live-runs.json",
+                "source-ask-inventory.json",
+            ):
                 return default
             raise
 
@@ -131,6 +135,10 @@ def load_snapshot(snapshot_dir: Path) -> dict[str, Any]:
         "live_runs": _read_json("live-runs.json", None),
         "evidence_report": _read_json("evidence-report.json", {}),
         "review_comments": _read_json("review-comments.json", []),
+        # Special-cased like open-pull-requests: missing or unreadable
+        # inventory means admission fails source-issue closure closed
+        # (issue #983; REQ-COORD-00024, REQ-COORD-00034).
+        "source_ask_inventory": _read_json("source-ask-inventory.json", None),
         "state_digest": digest,
     }
 
@@ -1005,7 +1013,7 @@ def build_closure_comment(
     if evidence_report_link:
         lines.append(f"Commit checks: {evidence_report_link}")
     if reviewer_links:
-        lines.append("Reviewer adequacy: " + ", ".join(reviewer_links))
+        lines.append("Reviewer links: " + ", ".join(reviewer_links))
     return "\n".join(lines)
 
 

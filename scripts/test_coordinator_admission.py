@@ -78,6 +78,7 @@ def _snapshot(
     live_runs: list[dict] | None = None,
     evidence_report: dict | None = None,
     main_sha: str = MAIN_SHA,
+    source_ask_inventory: object = None,
 ) -> dict:
     return {
         "snapshot": {"main_sha": main_sha, "status_issue_number": STATUS_ISSUE},
@@ -87,6 +88,7 @@ def _snapshot(
         "evidence_report": evidence_report or {},
         "review_comments": [],
         "state_digest": "sha256:" + "b" * 64,
+        "source_ask_inventory": source_ask_inventory,
     }
 
 
@@ -1265,6 +1267,323 @@ class CompletionClosureTests(unittest.TestCase):
         )
 
 
+def _requirements_ask(
+    source_issue: int,
+    ask_id: str,
+    requirement_ids: list[str],
+    verified: bool,
+    pull_request: int = 34,
+) -> dict:
+    return {
+        "kind": "requirements",
+        "source_issue": source_issue,
+        "pull_request": pull_request,
+        "ask_id": ask_id,
+        "ask_text": f"ask {ask_id}",
+        "requirements": requirement_ids,
+        "verified": verified,
+        "reason": "" if verified else "requirement(s) not passing",
+    }
+
+
+def _exclusion_ask(
+    source_issue: int,
+    ask_id: str,
+    verified: bool,
+    pull_request: int = 34,
+) -> dict:
+    return {
+        "kind": "exclusion",
+        "source_issue": source_issue,
+        "pull_request": pull_request,
+        "ask_id": ask_id,
+        "ask_text": f"ask {ask_id}",
+        "link": "https://github.com/example/repo/pull/34#issuecomment-1",
+        "verified": verified,
+        "reason": "" if verified else "linked review or comment could not be fetched",
+    }
+
+
+class SourceIssueClosureTests(unittest.TestCase):
+    def test_verified_requirement_ask_yields_a_source_completion_candidate(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True)
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        candidates = plan["closure_candidates"]
+        self.assertEqual([c["issue"] for c in candidates], [77])
+        self.assertEqual(candidates[0]["reason"], "source-completion")
+        self.assertEqual(candidates[0]["replacement_issues"], [])
+        self.assertIn("REQ-AAA-00001", candidates[0]["rationale"])
+        self.assertTrue(
+            any("proposing source-completion closure" in note for note in plan["notes"])
+        )
+
+    def test_unverified_requirement_ask_keeps_the_source_issue_open(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=False)
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any(
+                "source issue #77: keeping open" in note and "ASK-2" in note
+                for note in plan["notes"]
+            )
+        )
+
+    def test_unverified_exclusion_ask_keeps_the_source_issue_open(self) -> None:
+        """A fully verified requirement side cannot mask an unverified exclusion."""
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True),
+                _exclusion_ask(77, "ASK-3", verified=False),
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any("ASK-3" in note and "keeping open" in note for note in plan["notes"])
+        )
+
+    def test_verified_exclusion_and_requirement_asks_yield_a_candidate(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True),
+                _exclusion_ask(77, "ASK-3", verified=True),
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual([c["issue"] for c in plan["closure_candidates"]], [77])
+        rationale = plan["closure_candidates"][0]["rationale"]
+        self.assertIn("requirement-mapped", rationale)
+        self.assertIn("exclusion-mapped", rationale)
+
+    def test_missing_inventory_fails_closed(self) -> None:
+        snapshot = _snapshot(open_issues=[_issue(77, [])])
+        del snapshot["source_ask_inventory"]
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any(
+                "source-ask inventory not staged" in note and "fail closed" in note
+                for note in plan["notes"]
+            )
+        )
+
+    def test_unreadable_inventory_fails_closed(self) -> None:
+        snapshot = _snapshot(open_issues=[_issue(77, [])], source_ask_inventory=None)
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(any("fail closed" in note for note in plan["notes"]))
+
+    def test_malformed_inventory_fails_closed(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])], source_ask_inventory={"not": "a list"}
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(any("inventory is malformed" in note for note in plan["notes"]))
+
+    def test_also_managed_source_issue_is_not_source_closed(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, ["queued"], requirements=["REQ-AAA-00001"])],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True)
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any("also managed" in note and "#77" in note for note in plan["notes"])
+        )
+
+    def test_skip_issue_set_never_source_closes(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True)
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE, skip_issues={77})
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any("#77" in note and "proposal" in note for note in plan["notes"])
+        )
+
+    def test_open_pull_request_linked_to_the_source_issue_defers_closure(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            open_pull_requests=[{"number": 5, "head": {"ref": "agent/77-fix"}}],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True)
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any("deferring source-issue closure" in note for note in plan["notes"])
+        )
+
+    def test_live_run_linked_to_the_source_issue_defers_closure(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            live_runs=[{"id": 9, "head_branch": "agent/77-fix"}],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True)
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_closed_source_issue_is_ignored(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True)
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_pull_request_named_in_inventory_is_ignored(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [], pull_request=True)],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True)
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(any("pull request" in note for note in plan["notes"]))
+
+    def test_status_issue_named_in_inventory_is_ignored(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(STATUS_ISSUE, [])],
+            source_ask_inventory=[
+                _requirements_ask(
+                    STATUS_ISSUE, "ASK-2", ["REQ-AAA-00001"], verified=True
+                )
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+
+    def test_malformed_inventory_entries_disable_the_whole_pass(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True),
+                {
+                    "kind": "requirements",
+                    "source_issue": None,
+                    "ask_id": "ASK-9",
+                    "verified": True,
+                    "reason": "",
+                },
+                "not-a-dict",
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(
+            any("malformed" in note and "fail closed" in note for note in plan["notes"])
+        )
+
+    def test_non_boolean_verified_flag_disables_the_whole_pass(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True),
+                _requirements_ask(77, "ASK-9", ["REQ-AAA-00001"], verified=True)
+                | {"verified": "yes"},
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(any("fail closed" in note for note in plan["notes"]))
+
+    def test_reviewer_links_include_a_comment_naming_the_ask_id(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True)
+            ],
+        )
+        snapshot["review_comments"] = [
+            {
+                "html_url": "https://github.com/example/repo/pull/34#issuecomment-9",
+                "body": "Verified ASK-2 is implemented on main.",
+                "pull_request_number": 34,
+            },
+            {
+                "html_url": "https://github.com/example/repo/pull/42#issuecomment-9",
+                "body": "Verified ASK-2 is implemented on main.",
+                "pull_request_number": 42,
+            },
+            {
+                "html_url": "https://github.com/example/repo/pull/34#issuecomment-10",
+                "body": "Unrelated noise.",
+                "pull_request_number": 34,
+            },
+        ]
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(
+            plan["closure_candidates"][0]["reviewer_links"],
+            ["https://github.com/example/repo/pull/34#issuecomment-9"],
+        )
+
+    def test_reviewer_links_include_the_verified_exclusion_approval_link(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            source_ask_inventory=[_exclusion_ask(77, "ASK-3", verified=True)],
+        )
+        # No inline review comments: the exclusion approval link from the
+        # inventory must still ride along as closure evidence.
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(
+            plan["closure_candidates"][0]["reviewer_links"],
+            ["https://github.com/example/repo/pull/34#issuecomment-1"],
+        )
+
+    def test_reviewer_links_combine_issue_mentions_and_ask_ids_without_duplicates(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            source_ask_inventory=[
+                _requirements_ask(77, "ASK-2", ["REQ-AAA-00001"], verified=True)
+            ],
+        )
+        url = "https://github.com/example/repo/pull/42#issuecomment-9"
+        snapshot["review_comments"] = [
+            {"html_url": url, "body": "Both #77 and ASK-2 were reviewed here."},
+        ]
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"][0]["reviewer_links"], [url])
+
+    def test_exclusion_only_verified_issue_closes_with_exclusion_rationale(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            source_ask_inventory=[_exclusion_ask(77, "ASK-3", verified=True)],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual([c["issue"] for c in plan["closure_candidates"]], [77])
+        self.assertIn("exclusion-mapped", plan["closure_candidates"][0]["rationale"])
+
+
 class PassingRequirementIdsTests(unittest.TestCase):
     def test_incomplete_report_yields_no_passing_ids(self) -> None:
         self.assertEqual(
@@ -1282,6 +1601,130 @@ class PassingRequirementIdsTests(unittest.TestCase):
 
     def test_empty_report_yields_no_passing_ids(self) -> None:
         self.assertEqual(admission.passing_requirement_ids({}), set())
+
+
+class InventoryGateTests(unittest.TestCase):
+    """Adequacy-asserting closures are withheld by the ask inventory (#983)."""
+
+    @staticmethod
+    def _managed_active(number: int, requirement: str = "REQ-AAA-00001") -> dict:
+        return _issue(
+            number,
+            ["assignment-active", "ready-to-code"],
+            requirements=[requirement],
+            dependencies=[],
+        )
+
+    def test_managed_completion_withheld_by_unverified_ask(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[self._managed_active(50)],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+            source_ask_inventory=[
+                _requirements_ask(50, "ASK-5", ["REQ-OTHER-00001"], verified=False)
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(any("withheld" in note for note in plan["notes"]))
+
+    def test_managed_completion_allowed_when_ask_verified(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[self._managed_active(50)],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+            source_ask_inventory=[
+                _requirements_ask(50, "ASK-5", ["REQ-AAA-00001"], verified=True)
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        reasons = [c["reason"] for c in plan["closure_candidates"]]
+        self.assertIn("completion", reasons)
+
+    def test_completion_closure_unaffected_by_absent_inventory(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[self._managed_active(50)],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        reasons = [c["reason"] for c in plan["closure_candidates"]]
+        self.assertIn("completion", reasons)
+
+    def test_malformed_inventory_withholds_completion_closure(self) -> None:
+        for inventory in (
+            [
+                {
+                    **_requirements_ask(50, "ASK-5", ["REQ-AAA-00001"], verified=True),
+                    "kind": "bogus",
+                }
+            ],
+            [
+                {
+                    **_requirements_ask(50, "ASK-5", ["REQ-AAA-00001"], verified=True),
+                    "requirements": "REQ-AAA-00001",
+                }
+            ],
+            [
+                {
+                    **_requirements_ask(50, "ASK-5", ["REQ-AAA-00001"], verified=True),
+                    "requirements": [7],
+                }
+            ],
+            ["not-a-dict"],
+        ):
+            with self.subTest(inventory=inventory):
+                snapshot = _snapshot(
+                    open_issues=[self._managed_active(50)],
+                    evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+                    source_ask_inventory=inventory,
+                )
+                plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+                self.assertEqual(plan["closure_candidates"], [])
+                self.assertTrue(any("fail closed" in note for note in plan["notes"]))
+
+    def test_retirement_closure_passes_through_a_malformed_inventory(self) -> None:
+        open_issues = [
+            _issue(
+                60,
+                ["assignment-active", "needs-replan"],
+                requirements=["REQ-AAA-00001"],
+                dependencies=[],
+            ),
+            _repair_issue(61, [admission.REPAIR_LABEL, "queued"], requirements=[]),
+        ]
+        snapshot = _snapshot(
+            open_issues=open_issues,
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+            source_ask_inventory=["not-a-dict"],
+        )
+        snapshot["open_pull_requests"] = []
+        snapshot["live_runs"] = []
+        # Red main: a settled, paused assignment folds into a repair issue.
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        reasons = [c["reason"] for c in plan["closure_candidates"]]
+        self.assertIn("repair-fold", reasons)
+
+
+class PullRequestAttributionTests(unittest.TestCase):
+    """An inventory entry without a pull-request number is unattributable."""
+
+    def test_ask_without_pull_request_withholds_completion_closure(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    50,
+                    ["assignment-active", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "passing"}),
+            source_ask_inventory=[
+                _requirements_ask(50, "ASK-5", ["REQ-AAA-00001"], verified=True)
+                | {"pull_request": None}
+            ],
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["closure_candidates"], [])
+        self.assertTrue(any("fail closed" in note for note in plan["notes"]))
 
 
 if __name__ == "__main__":
