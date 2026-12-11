@@ -928,32 +928,6 @@ class ArchitectureParityTests(unittest.TestCase):
                 self.assertEqual((), report.errors)
                 self.assertEqual((), report.missing_in_architecture_md)
 
-
-class ArchSpecRelativeTests(unittest.TestCase):
-    def test_prefers_root_layout(self) -> None:
-        """The repository-root Architecture.md wins when both exist."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _write(root / "Architecture.md", "# Architecture\n")
-            _write(root / "docs" / "architecture.md", "# Legacy\n")
-            self.assertEqual(Path("Architecture.md"), checker._arch_spec_relative(root))
-
-    def test_falls_back_to_legacy_layout(self) -> None:
-        """The legacy docs/architecture.md is used when the root file is absent."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _write(root / "docs" / "architecture.md", "# Legacy\n")
-            self.assertEqual(
-                Path("docs") / "architecture.md", checker._arch_spec_relative(root)
-            )
-
-    def test_returns_root_path_when_neither_exists(self) -> None:
-        """With no architecture document, the canonical path is reported."""
-        with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(
-                Path("Architecture.md"), checker._arch_spec_relative(Path(tmp))
-            )
-
     def test_require_section_does_not_fall_back_to_document(self) -> None:
         """With require_section, a missing section yields an empty listing."""
         text = "# Title\n`sample.error`\n"
@@ -990,6 +964,32 @@ class ArchSpecRelativeTests(unittest.TestCase):
                     f"{hashes} Validator\n`a.b`\n"
                 )
                 self.assertIn("a.b", section)
+
+
+class ArchSpecRelativeTests(unittest.TestCase):
+    def test_prefers_root_layout(self) -> None:
+        """The repository-root Architecture.md wins when both exist."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "Architecture.md", "# Architecture\n")
+            _write(root / "docs" / "architecture.md", "# Legacy\n")
+            self.assertEqual(Path("Architecture.md"), checker._arch_spec_relative(root))
+
+    def test_falls_back_to_legacy_layout(self) -> None:
+        """The legacy docs/architecture.md is used when the root file is absent."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "docs" / "architecture.md", "# Legacy\n")
+            self.assertEqual(
+                Path("docs") / "architecture.md", checker._arch_spec_relative(root)
+            )
+
+    def test_returns_root_path_when_neither_exists(self) -> None:
+        """With no architecture document, the canonical path is reported."""
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(
+                Path("Architecture.md"), checker._arch_spec_relative(Path(tmp))
+            )
 
 
 class FormatReportTests(unittest.TestCase):
