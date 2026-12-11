@@ -1170,6 +1170,87 @@ class ConflictRouterTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self._dispatches(), [])
 
+    def test_dispatch_skipped_when_fullsend_status_comment_is_in_flight(self) -> None:
+        """A non-terminal Bot fullsend status comment suppresses the dispatch."""
+        self._conflicting_pr()
+        self._write_comments(
+            7,
+            [
+                {
+                    "body": "<!-- fullsend:agent-status:123456789 -->\n"
+                    "🤖 Fix · Started 1:00 PM UTC",
+                    "user": {"login": "fullsend-ai[bot]", "type": "Bot"},
+                }
+            ],
+        )
+
+        result = self._run(**self.DISPATCH_ENV)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._dispatches(), [])
+        self.assertIn("dispatched=0", result.stdout)
+        # The status-comment signal fires before any run-list probe.
+        self.assertNotIn("run list", self._log())
+
+    def test_dispatch_not_skipped_when_fullsend_status_comment_is_terminal(
+        self,
+    ) -> None:
+        """A terminal Bot fullsend status comment does not suppress the dispatch."""
+        self._conflicting_pr()
+        self._write_comments(
+            7,
+            [
+                {
+                    "body": "<!-- fullsend:agent-status:123456789 -->\n"
+                    "🤖 Fix · Started 1:00 PM UTC\n"
+                    "<!-- fullsend:status:terminal -->",
+                    "user": {"login": "fullsend-ai[bot]", "type": "Bot"},
+                }
+            ],
+        )
+
+        result = self._run(**self.DISPATCH_ENV)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self._dispatches()), 1)
+
+    def test_dispatch_not_skipped_when_status_comment_is_human_authored(self) -> None:
+        """A human comment quoting the status markers does not suppress."""
+        self._conflicting_pr()
+        self._write_comments(
+            7,
+            [
+                {
+                    "body": "<!-- fullsend:agent-status:123456789 -->\n"
+                    "🤖 Fix · Started 1:00 PM UTC",
+                    "user": {"login": "mallory", "type": "User"},
+                }
+            ],
+        )
+
+        result = self._run(**self.DISPATCH_ENV)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self._dispatches()), 1)
+
+    def test_dispatch_not_skipped_when_comment_lacks_agent_status_marker(self) -> None:
+        """A Bot comment without the agent-status marker does not suppress."""
+        self._conflicting_pr()
+        self._write_comments(
+            7,
+            [
+                {
+                    "body": "🤖 Fix · Started 1:00 PM UTC",
+                    "user": {"login": "fullsend-ai[bot]", "type": "Bot"},
+                }
+            ],
+        )
+
+        result = self._run(**self.DISPATCH_ENV)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self._dispatches()), 1)
+
     def test_dispatch_run_for_a_different_pr_does_not_suppress(self) -> None:
         """A dispatch run for another pull request does not suppress the dispatch."""
         self._conflicting_pr()

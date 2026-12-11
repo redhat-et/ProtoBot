@@ -50,9 +50,14 @@ request to one (head SHA, base SHA) pair, posted as ``github-actions[bot]``
 after a successful dispatch call. A repeated run posts no second dispatch
 for a pair that already carries the marker. The request is skipped when the
 pull request holds ``FIX_HANDOFF_CAP`` or more Bot-authored handoff comments
-(default 3) or when an active ``conflict-dispatch.yaml`` or ``fullsend.yaml``
-run exists on the head branch. A missing dispatch token disables the request
-entirely; labeling and commenting then behave exactly as before.
+(default 3) or when a Bot-authored fullsend status comment on the pull
+request has not reached the terminal state (an in-flight agent run,
+including a comment-triggered ``/fs-fix`` run, which carries
+``head_branch: main``) or when the run probes find an active
+``conflict-dispatch.yaml`` run for the pull request or an active
+``fullsend.yaml`` run on the head branch. A missing dispatch token
+disables the request entirely; labeling and commenting then behave exactly
+as before.
 
 The ``merge-conflict`` label is created at most once per scan. Labels that
 the pull request already has are not applied again. A base branch name that
@@ -165,6 +170,8 @@ PR_VIEW_FIELDS = "mergeable,headRefOid,baseRefOid,baseRefName,labels,state"
 
 DISPATCH_MARKER_PREFIX = "<!-- protobot:conflict-dispatch:"
 FIX_HANDOFF_MARKER = "<!-- protobot:fix-handoff -->"
+AGENT_STATUS_MARKER_PREFIX = "<!-- fullsend:agent-status:"
+STATUS_TERMINAL_MARKER = "<!-- fullsend:status:terminal -->"
 FIX_HANDOFF_CAP_RE = re.compile(r"[1-9][0-9]*")
 
 
@@ -425,6 +432,30 @@ def _count_handoff_comments(comments: list[tuple[str, str, str | None]]) -> int:
     )
 
 
+def _has_active_status_run(comments: list[tuple[str, str, str | None]]) -> bool:
+    """Return ``True`` when a Bot-authored fullsend status comment is not terminal.
+
+    Fullsend posts one status comment per agent run when the run starts,
+    marked with ``AGENT_STATUS_MARKER_PREFIX``. On completion it usually
+    edits that comment in place to add ``STATUS_TERMINAL_MARKER``; when
+    other discussion has pushed the start comment down the timeline, it
+    posts the completion as a new comment and the post-job reconciler
+    marks the start comment terminal at job end. A non-terminal Bot
+    status comment therefore means a run is in flight, whatever the
+    event that triggered it; a comment-triggered ``/fs-fix`` run
+    carries ``head_branch: main`` and is invisible to the
+    ``--branch`` probe. A human comment quoting the markers does not
+    count. A non-terminal comment that stays after its run ended is an
+    orphan the reconciler did not reach.
+    """
+    return any(
+        user_type == "Bot"
+        and AGENT_STATUS_MARKER_PREFIX in body
+        and STATUS_TERMINAL_MARKER not in body
+        for _, body, user_type in comments
+    )
+
+
 def _has_dispatch_marker(
     comments: list[tuple[str, str, str | None]], head_sha: str, base_sha: str
 ) -> bool:
@@ -471,6 +502,8 @@ def _has_active_fix_run(repo: str, head_ref: str, pr_number: int) -> bool | None
     (``conflict-dispatch #<number>``, set by the caller workflow's
     ``run-name``). ``pull_request``-triggered ``fullsend.yaml`` runs carry
     the head branch, so the ``--branch`` probe stays valid for them.
+    Comment-triggered ``/fs-fix`` runs are invisible to both probes;
+    the caller checks ``_has_active_status_run`` for them first.
     Return ``None`` when the lookup fails; the caller fails closed and
     does not dispatch.
     """
@@ -561,6 +594,12 @@ def _request_fix_run(
     if _has_dispatch_marker(comments, head_sha, base_sha):
         return False
     if _count_handoff_comments(comments) >= _handoff_cap():
+        return False
+    if _has_active_status_run(comments):
+        print(
+            f"conflict-router: a non-terminal fullsend status comment exists"
+            f" on pull request #{pr_number}; not dispatching"
+        )
         return False
     if _has_active_fix_run(repo, head_ref, pr_number) is not False:
         return False

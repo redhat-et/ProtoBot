@@ -21,14 +21,16 @@ from pathlib import Path
 import yaml
 
 if __package__:
-    from scripts import host_tool
+    from scripts import conflict_router, host_tool
 else:
+    import conflict_router
     import host_tool
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 DISPATCH = WORKFLOWS / "conflict-dispatch.yaml"
 COORDINATOR = WORKFLOWS / "protobot-coordinator.yaml"
+FULLSEND_CONFIG = REPO_ROOT / ".fullsend" / "config.yaml"
 
 PIN_RE = re.compile(
     r"^fullsend-ai/fullsend/\.github/workflows/reusable-dispatch\.yml@([0-9a-f]{40})$"
@@ -187,6 +189,24 @@ class DispatchWorkflowTest(unittest.TestCase):
         text = DISPATCH.read_text(encoding="utf-8")
         self.assertIn('select(.user.type == "Bot")', text)
 
+    def test_status_comment_gate_probes_agent_status_marker(self) -> None:
+        text = DISPATCH.read_text(encoding="utf-8")
+        probe = next(
+            ln
+            for ln in text.splitlines()
+            if 'contains("<!-- fullsend:agent-status:")' in ln
+        )
+        self.assertIn('contains("<!-- fullsend:status:terminal -->")', probe)
+        self.assertIn('select(.user.type == "Bot")', probe)
+        self.assertIn('contains("<!-- fullsend:agent-status:")', text)
+
+    def test_status_markers_match_router_constants(self) -> None:
+        # The workflow gate and the router encode the same fullsend
+        # status-comment contract; the literals must not drift apart.
+        text = DISPATCH.read_text(encoding="utf-8")
+        self.assertIn(conflict_router.AGENT_STATUS_MARKER_PREFIX, text)
+        self.assertIn(conflict_router.STATUS_TERMINAL_MARKER, text)
+
     def test_head_repo_comparison_is_case_insensitive(self) -> None:
         text = DISPATCH.read_text(encoding="utf-8")
         self.assertTrue(
@@ -326,6 +346,16 @@ case "$cmd" in
     done
     case "$path" in
       repos/*/issues/*/comments\?*)
+        case "${FAKE_GH_FAIL_INFLIGHT:-0}:$jq_expr" in
+          1:*agent-status*)
+            echo "fake gh: in-flight probe fetch failed" >&2
+            exit 1
+            ;;
+        esac
+        if [ "${FAKE_GH_FAIL_COMMENTS:-0}" = "1" ]; then
+          echo "fake gh: comments fetch failed" >&2
+          exit 1
+        fi
         jq -r "$jq_expr" "${FAKE_GH_DIR}/comments.json"
         ;;
       *)
@@ -546,6 +576,16 @@ class PrepareStepTest(unittest.TestCase):
         self.assertIn("::notice::", result.stdout)
         self.assertIn("matrix=\n", self._matrix_output() + "\n")
 
+    def _assert_dispatched(self, result: subprocess.CompletedProcess[str]) -> None:
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("::notice::", result.stdout)
+        line = next(
+            ln for ln in self._matrix_output().splitlines() if ln.startswith("matrix=")
+        )
+        matrix = json.loads(line.removeprefix("matrix="))
+        self.assertEqual(matrix["include"][0]["agent"], "conflict-fix")
+        self.assertEqual(matrix["include"][0]["status_number"], PR_NUMBER)
+
     def test_not_open_pr_is_skipped(self) -> None:
         self._happy()
         self._write_json("view.json", _pr_view(state="CLOSED"))
@@ -712,6 +752,59 @@ class PrepareStepTest(unittest.TestCase):
         )
         self._assert_skipped(self._run_step(self.matrix_script))
 
+    def test_inflight_fullsend_status_comment_is_skipped(self) -> None:
+        self._happy()
+        self._write_json(
+            "comments.json",
+            [
+                {
+                    "body": "<!-- fullsend:agent-status:123456789 -->\n"
+                    "🤖 Fix · Started 1:00 PM UTC",
+                    "user": {"login": "fullsend-ai[bot]", "type": "Bot"},
+                }
+            ],
+        )
+
+        result = self._run_step(self.matrix_script)
+
+        self._assert_skipped(result)
+        self.assertIn("in-flight fullsend run", result.stdout)
+
+    def test_terminal_fullsend_status_comment_does_not_skip(self) -> None:
+        self._happy()
+        self._write_json(
+            "comments.json",
+            [
+                {
+                    "body": "<!-- fullsend:agent-status:123456789 -->\n"
+                    "🤖 Fix · Started 1:00 PM UTC\n"
+                    "<!-- fullsend:status:terminal -->",
+                    "user": {"login": "fullsend-ai[bot]", "type": "Bot"},
+                }
+            ],
+        )
+
+        result = self._run_step(self.matrix_script)
+
+        self._assert_dispatched(result)
+
+    def test_human_authored_status_comment_does_not_skip(self) -> None:
+        self._happy()
+        self._write_json(
+            "comments.json",
+            [
+                {
+                    "body": "<!-- fullsend:agent-status:123456789 -->\n"
+                    "🤖 Fix · Started 1:00 PM UTC",
+                    "user": {"login": "mallory", "type": "User"},
+                }
+            ],
+        )
+
+        result = self._run_step(self.matrix_script)
+
+        self._assert_dispatched(result)
+
     def test_invalid_cap_is_skipped(self) -> None:
         self._happy()
         self._assert_skipped(self._run_step(self.matrix_script, FIX_HANDOFF_CAP="abc"))
@@ -739,6 +832,55 @@ class PrepareStepTest(unittest.TestCase):
         self._assert_skipped(
             self._run_step(self.matrix_script, FAKE_GH_FAIL_RUNLIST="1")
         )
+
+    def test_comments_fetch_failure_is_skipped(self) -> None:
+        # The comments fetch feeds both the handoff count and the
+        # in-flight status-comment probe; a failure must fail closed.
+        self._happy()
+        result = self._run_step(self.matrix_script, FAKE_GH_FAIL_COMMENTS="1")
+        self._assert_skipped(result)
+        self.assertIn("cannot count the handoff comments", result.stdout)
+
+    def test_inflight_probe_failure_is_skipped(self) -> None:
+        # A regression that defaults the in-flight probe to zero on a
+        # fetch failure would let a dispatch through; the probe's own
+        # failure path must fail closed. Only the probe fetch fails.
+        self._happy()
+        result = self._run_step(self.matrix_script, FAKE_GH_FAIL_INFLIGHT="1")
+        self._assert_skipped(result)
+        self.assertIn("cannot check fullsend status comments", result.stdout)
+
+    def test_bot_comment_without_agent_status_marker_does_not_skip(self) -> None:
+        self._happy()
+        self._write_json(
+            "comments.json",
+            [
+                {
+                    "body": "🤖 Fix · Started 1:00 PM UTC",
+                    "user": {"login": "fullsend-ai[bot]", "type": "Bot"},
+                }
+            ],
+        )
+
+        result = self._run_step(self.matrix_script)
+
+        self._assert_dispatched(result)
+
+
+class InflightStatusCommentPremiseTest(unittest.TestCase):
+    """Premise for the in-flight guard (issue #991).
+
+    The guard only fires when fullsend posts a status comment at run
+    start. `.fullsend/config.yaml` sets
+    `status_notifications.comment.start`; if a future edit disables it
+    again, the guard in the router and in the prepare job silently stops
+    matching anything. Pin the premise.
+    """
+
+    def test_config_enables_start_status_comments(self) -> None:
+        cfg = load(FULLSEND_CONFIG)
+        start = cfg["status_notifications"]["comment"]["start"]
+        self.assertEqual(start, "enabled")
 
 
 if __name__ == "__main__":

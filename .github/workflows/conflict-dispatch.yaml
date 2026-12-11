@@ -26,8 +26,9 @@
 # Failure behavior: a malformed `pr_number` fails the run with exit 1.
 # Any failed check (pull request not open, not an `agent/*` head, fork,
 # not `CONFLICTING`, missing `merge-conflict` label, handoff cap reached,
-# or an active fix run on the branch) prints a `::notice::` and emits an
-# empty matrix; the run then succeeds and dispatches nothing. A visible
+# an in-flight fullsend run, or an active fix run) prints a `::notice::`
+# and emits an empty matrix; the run then succeeds and dispatches
+# nothing. A visible
 # failure of the harness run shows up as a failed `conflict-dispatch`
 # workflow run. Repeated dispatch for the same (head SHA, base SHA) pair
 # is suppressed by the router's marker comment before this workflow is
@@ -51,6 +52,17 @@
 # `databaseId`: a `workflow_dispatch` run carries
 # `head_branch: main`, so `--branch` cannot match it. Only
 # `pull_request`-triggered `fullsend.yaml` runs are matched by branch.
+# A Bot-authored fullsend status comment on the pull request that lacks
+# the terminal tag is the trigger-agnostic in-flight signal; see the
+# status-comment gate in the prepare job. The markers in that gate must
+# match AGENT_STATUS_MARKER_PREFIX and STATUS_TERMINAL_MARKER in
+# scripts/conflict_router.py; both encode the pinned fullsend status-
+# comment contract (v0.58.0, reusable-dispatch.yml at the pin below), so
+# change them together. A parity test in
+# scripts/test_conflict_dispatch_workflow.py pins this.
+# The gate relies on `status_notifications.comment.start: enabled` in
+# .fullsend/config.yaml; without it fullsend posts no non-terminal
+# status comment and the gate cannot match.
 name: conflict-dispatch
 run-name: "conflict-dispatch #${{ inputs.pr_number }}"
 
@@ -159,11 +171,31 @@ jobs:
           if [ "${handoff_count}" -ge "${cap}" ]; then
             skip "handoff cap of ${cap} is reached for #${PR_NUMBER}"
           fi
+          # A Bot-authored fullsend status comment that has not reached the
+          # terminal state means an agent run is in flight on this pull
+          # request: fullsend posts one status comment per run at start. On
+          # completion it usually edits that comment in place to add the
+          # terminal tag; otherwise its post-job reconciler marks the start
+          # comment terminal at job end. Comment-triggered /fs-fix runs carry
+          # head_branch: main, so this comment probe is the trigger-agnostic
+          # signal. A human comment quoting the markers is not a Bot and does
+          # not count. Each fetch fails closed in its own || skip. The marker
+          # literals must match AGENT_STATUS_MARKER_PREFIX and
+          # STATUS_TERMINAL_MARKER in scripts/conflict_router.py (they encode
+          # the pinned fullsend status-comment contract); change them together.
+          inflight_count="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
+            --jq '.[] | select(.user.type == "Bot") | select(.body | contains("<!-- fullsend:agent-status:")) | select((.body | contains("<!-- fullsend:status:terminal -->")) | not) | .id' | wc -l)" \
+            || skip "cannot check fullsend status comments on #${PR_NUMBER}"
+          inflight_count="${inflight_count//[[:space:]]/}"
+          if [ "${inflight_count}" != "0" ]; then
+            skip "an in-flight fullsend run appears to exist for #${PR_NUMBER} (non-terminal Bot status comment); if no run is active, inspect and delete the orphaned status comment"
+          fi
           # A workflow_dispatch run carries head_branch: main, so the
           # conflict-dispatch probe lists the queued and in-progress runs
           # (up to 20 each) matched by run name, minus the current run,
           # which is excluded by databaseId; the fullsend.yaml probe keeps
-          # the branch filter.
+          # the branch filter. The status-comment gate above covers
+          # comment-triggered /fs-fix runs.
           active=0
           for status in queued in_progress; do
             runs="$(gh run list --repo "${REPO}" --workflow conflict-dispatch.yaml --status "${status}" --limit 20 \
