@@ -497,8 +497,10 @@ class CheckSkillMarkdownTests(unittest.TestCase):
 
     def test_arithmetic_comment_mutation_not_treated_as_definition(self) -> None:
         # A unary mutation mentioned only inside a comment must not count as
-        # a definition either; block 2's real reference to 'count' is still
-        # an undefined cross-block leak (not masked by the comment).
+        # a definition; 'count' is never defined anywhere in the file, and
+        # block 2's reference to it is an undefined-variable reference rather
+        # than a cross-block leak -- not flagged, per the existing 'referenced
+        # but never assigned' rule.
         content = (
             "```bash\n"
             "# note: (( count++ )) increments the counter\n"
@@ -506,6 +508,35 @@ class CheckSkillMarkdownTests(unittest.TestCase):
             "```bash\n"
             'echo "$count"\n'
             "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_reference_after_double_quoted_hash_detected(self) -> None:
+        # A '#' legitimately inside a double-quoted string must not cause the
+        # rest of the line to be discarded as a comment; a following arithmetic
+        # construct on the same line is live and must still be checked.
+        content = (
+            '```bash\nVAR=1\n```\n\n```bash\necho "text #tag" ; (( VAR > 0 ))\n```\n'
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("VAR", violations[0])
+
+    def test_arithmetic_expansion_in_double_quotes_with_hash_detected(self) -> None:
+        # Arithmetic expansion inside double quotes with a preceding '#' in
+        # the string must still be detected as a live variable reference.
+        content = (
+            '```bash\nCOUNT=1\n```\n\n```bash\necho "note #1: $(( COUNT + 1 ))"\n```\n'
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_syntax_in_double_quotes_without_dollar_ignored(self) -> None:
+        # Literal (( ... )) text inside double quotes (without a leading $)
+        # is ordinary string content in bash and not an arithmetic command.
+        content = (
+            '```bash\nLIMIT=1\n```\n\n```bash\necho "use (( LIMIT )) syntax"\n```\n'
         )
         self.assertEqual([], checker.check_skill_markdown(content))
 
