@@ -1,0 +1,431 @@
+"""Unit tests for scripts/fake_gh.py (issue #1022).
+
+Exercises the shared hermetic fake ``gh`` CLI directly, independent of
+any consuming test suite, so the canonical implementation's command
+handling, filtering logic, and error injection are verified in
+isolation. ``scripts/test_conflict_router.py`` and
+``scripts/test_conflict_dispatch_workflow.py`` exercise the same
+binary indirectly through the production scripts and workflow steps
+they cover.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+if __package__:
+    from scripts import fake_gh, host_tool
+else:
+    import fake_gh
+    import host_tool
+
+COVERS = ("scripts/fake_gh.py",)
+
+HOST_TOOLS = ("bash", "cat", "python3", "jq")
+
+
+class FakeGhTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp = Path(self._tmp.name)
+
+        self.fixtures = tmp / "fixtures"
+        self.fixtures.mkdir()
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        for tool in HOST_TOOLS:
+            (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
+        self.gh = fake_gh.write(bin_dir)
+
+        self.log = tmp / "gh.log"
+        self.log.write_text("", encoding="utf-8")
+
+        self.env = {
+            "PATH": str(bin_dir),
+            "HOME": str(tmp),
+            "FAKE_GH_DIR": str(self.fixtures),
+            "FAKE_GH_LOG": str(self.log),
+        }
+
+    def _write_json(self, name: str, obj: object) -> None:
+        (self.fixtures / name).write_text(json.dumps(obj), encoding="utf-8")
+
+    def _run(self, *args: str, **extra: str | None) -> subprocess.CompletedProcess[str]:
+        env = {
+            key: value
+            for key, value in {**self.env, **extra}.items()
+            if value is not None
+        }
+        return subprocess.run(
+            [str(self.gh), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _log(self) -> str:
+        return self.log.read_text(encoding="utf-8")
+
+
+class WriteTests(FakeGhTestCase):
+    def test_write_creates_executable_file(self) -> None:
+        self.assertTrue(self.gh.is_file())
+        self.assertEqual(self.gh.name, "gh")
+        self.assertTrue(self.gh.stat().st_mode & 0o111)
+
+    def test_write_honors_custom_name(self) -> None:
+        other = fake_gh.write(self.gh.parent, name="gh-other")
+        self.assertEqual(other.name, "gh-other")
+        self.assertTrue(other.is_file())
+
+
+class GlobalFailureTests(FakeGhTestCase):
+    def test_fake_gh_fail_forces_every_command_to_fail(self) -> None:
+        result = self._run("pr", "view", "1", FAKE_GH_FAIL="1")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_unsupported_command_fails(self) -> None:
+        result = self._run("nonsense")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported command", result.stderr)
+
+    def test_invocation_is_logged(self) -> None:
+        self._write_json("view_1.json", {"state": "OPEN"})
+        self._run("pr", "view", "1")
+        self.assertEqual(self._log(), "pr view 1\n")
+
+
+class ApiGetTests(FakeGhTestCase):
+    def test_pulls_listing(self) -> None:
+        self._write_json("pulls.json", [{"number": 1}])
+        result = self._run("api", "repos/o/r/pulls?state=open")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [{"number": 1}])
+
+    def test_commits_listing(self) -> None:
+        self._write_json("commits_7.json", [{"sha": "a" * 40}])
+        result = self._run("api", "repos/o/r/pulls/7/commits?per_page=100")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [{"sha": "a" * 40}])
+
+    def test_comments_prefer_pr_specific_fixture(self) -> None:
+        self._write_json("comments_7.json", [{"id": 1}])
+        self._write_json("comments.json", [{"id": 2}])
+        result = self._run("api", "repos/o/r/issues/7/comments?per_page=100")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [{"id": 1}])
+
+    def test_comments_fall_back_to_generic_fixture(self) -> None:
+        self._write_json("comments.json", [{"id": 2}])
+        result = self._run("api", "repos/o/r/issues/42/comments?per_page=100")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [{"id": 2}])
+
+    def test_comments_default_to_empty_array(self) -> None:
+        result = self._run("api", "repos/o/r/issues/42/comments?per_page=100")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [])
+
+    def test_jq_filters_the_response_like_gh_api(self) -> None:
+        self._write_json(
+            "comments.json",
+            [
+                {
+                    "id": 1,
+                    "user": {"type": "Bot"},
+                    "body": "<!-- protobot:fix-handoff --> one",
+                },
+                {"id": 2, "user": {"type": "User"}, "body": "irrelevant"},
+            ],
+        )
+        result = self._run(
+            "api",
+            "--paginate",
+            "repos/o/r/issues/42/comments?per_page=100",
+            "--jq",
+            '.[] | select(.user.type == "Bot") | '
+            'select(.body | startswith("<!-- protobot:fix-handoff -->")) | .id',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "1\n")
+
+    def test_fail_comments_forces_every_comments_fetch_to_fail(self) -> None:
+        self._write_json("comments.json", [])
+        result = self._run(
+            "api",
+            "--paginate",
+            "repos/o/r/issues/42/comments?per_page=100",
+            FAKE_GH_FAIL_COMMENTS="1",
+        )
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_fail_inflight_fails_only_the_agent_status_probe(self) -> None:
+        self._write_json("comments.json", [])
+        probe = self._run(
+            "api",
+            "--paginate",
+            "repos/o/r/issues/42/comments?per_page=100",
+            "--jq",
+            '.[] | select(.body | contains("<!-- fullsend:agent-status:")) | .id',
+            FAKE_GH_FAIL_INFLIGHT="1",
+        )
+        self.assertNotEqual(probe.returncode, 0)
+
+        handoff = self._run(
+            "api",
+            "--paginate",
+            "repos/o/r/issues/42/comments?per_page=100",
+            "--jq",
+            '.[] | select(.user.type == "Bot") | .id',
+            FAKE_GH_FAIL_INFLIGHT="1",
+        )
+        self.assertEqual(handoff.returncode, 0, handoff.stderr)
+
+    def test_unhandled_api_path_fails(self) -> None:
+        result = self._run("api", "repos/o/r/unknown")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unhandled api path", result.stderr)
+
+
+class ApiPostTests(FakeGhTestCase):
+    def test_post_comment_appends_a_comment_record(self) -> None:
+        result = self._run(
+            "api",
+            "-X",
+            "POST",
+            "repos/o/r/issues/7/comments",
+            "-f",
+            "body=hello",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        comments = json.loads((self.fixtures / "comments_7.json").read_text())
+        self.assertEqual(
+            comments,
+            [
+                {
+                    "body": "hello",
+                    "user": {"login": "github-actions[bot]", "type": "Bot"},
+                }
+            ],
+        )
+
+    def test_fail_comment_only_fails_dispatch_markers(self) -> None:
+        ok = self._run(
+            "api",
+            "-X",
+            "POST",
+            "repos/o/r/issues/7/comments",
+            "-f",
+            "body=a router comment",
+            FAKE_GH_FAIL_COMMENT="1",
+        )
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+        failed = self._run(
+            "api",
+            "-X",
+            "POST",
+            "repos/o/r/issues/7/comments",
+            "-f",
+            "body=conflict-dispatch marker",
+            FAKE_GH_FAIL_COMMENT="1",
+        )
+        self.assertNotEqual(failed.returncode, 0)
+
+    def test_post_dispatch_reads_payload_from_stdin(self) -> None:
+        result = subprocess.run(
+            [
+                str(self.gh),
+                "api",
+                "-X",
+                "POST",
+                "repos/o/r/actions/workflows/x.yaml/dispatches",
+                "--input",
+                "-",
+            ],
+            input='{"ref": "refs/heads/main"}',
+            env={**self.env, "GH_TOKEN": "tok"},  # pragma: allowlist secret
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        line = (self.fixtures / "dispatches.jsonl").read_text().strip()
+        entry = json.loads(line)
+        self.assertEqual(entry["payload"], {"ref": "refs/heads/main"})
+        self.assertEqual(entry["gh_token"], "tok")
+
+    def test_fail_dispatch_forces_failure(self) -> None:
+        result = self._run(
+            "api",
+            "-X",
+            "POST",
+            "repos/o/r/actions/workflows/x.yaml/dispatches",
+            "--input",
+            "-",
+            FAKE_GH_FAIL_DISPATCH="1",
+        )
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_unhandled_post_path_fails(self) -> None:
+        result = self._run("api", "-X", "POST", "repos/o/r/unknown")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unhandled POST path", result.stderr)
+
+
+class PrViewTests(FakeGhTestCase):
+    def test_serves_pr_specific_fixture(self) -> None:
+        self._write_json("view_7.json", {"state": "OPEN"})
+        result = self._run("pr", "view", "7")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"state": "OPEN"})
+
+    def test_falls_back_to_generic_fixture(self) -> None:
+        self._write_json("view.json", {"state": "CLOSED"})
+        result = self._run("pr", "view", "42")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"state": "CLOSED"})
+
+    def test_missing_fixture_fails(self) -> None:
+        result = self._run("pr", "view", "7")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_fake_gh_fail_view_forces_failure(self) -> None:
+        self._write_json("view.json", {"state": "OPEN"})
+        result = self._run("pr", "view", "7", FAKE_GH_FAIL_VIEW="1")
+        self.assertNotEqual(result.returncode, 0)
+
+
+class PrEditTests(FakeGhTestCase):
+    def test_add_label_appends_once(self) -> None:
+        self._run("pr", "edit", "7", "--add-label", "merge-conflict")
+        self._run("pr", "edit", "7", "--add-label", "merge-conflict")
+        labels = (self.fixtures / "labels_7").read_text().split()
+        self.assertEqual(labels, ["merge-conflict"])
+
+    def test_remove_label(self) -> None:
+        self._run("pr", "edit", "7", "--add-label", "a,b")
+        self._run("pr", "edit", "7", "--remove-label", "a")
+        labels = (self.fixtures / "labels_7").read_text().split()
+        self.assertEqual(labels, ["b"])
+
+
+class LabelCreateTests(FakeGhTestCase):
+    def test_succeeds_by_default(self) -> None:
+        result = self._run("label", "create", "merge-conflict")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_fail_once_is_consumed(self) -> None:
+        (self.fixtures / "label_create_fail_once").write_text("", encoding="utf-8")
+        first = self._run("label", "create", "merge-conflict")
+        self.assertNotEqual(first.returncode, 0)
+        second = self._run("label", "create", "merge-conflict")
+        self.assertEqual(second.returncode, 0, second.stderr)
+
+    def test_fail_reports_fixture_stderr(self) -> None:
+        (self.fixtures / "label_create_fail").write_text(
+            "already exists", encoding="utf-8"
+        )
+        result = self._run("label", "create", "merge-conflict")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already exists", result.stderr)
+
+
+class RunListTests(FakeGhTestCase):
+    def _run_list(self, **kwargs: str) -> subprocess.CompletedProcess[str]:
+        args = ["run", "list", "--repo", "o/r"]
+        for flag in ("workflow", "branch", "status"):
+            if flag in kwargs:
+                args.extend([f"--{flag}", kwargs[flag]])
+        return self._run(*args)
+
+    def test_no_fixture_returns_empty_array(self) -> None:
+        result = self._run_list(workflow="fullsend.yaml", status="queued")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [])
+
+    def test_branch_filter_matches_head_branch(self) -> None:
+        self._write_json(
+            "runs_fullsend.yaml_in_progress.json",
+            [
+                {"status": "in_progress", "head_branch": "agent/7-fix"},
+                {"status": "in_progress", "head_branch": "agent/9-fix"},
+            ],
+        )
+        result = self._run_list(
+            workflow="fullsend.yaml", status="in_progress", branch="agent/7-fix"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            [{"status": "in_progress", "head_branch": "agent/7-fix"}],
+        )
+
+    def test_branch_filter_retains_entries_missing_head_branch(self) -> None:
+        self._write_json(
+            "runs_fullsend.yaml_in_progress.json",
+            [{"status": "in_progress"}],
+        )
+        result = self._run_list(
+            workflow="fullsend.yaml", status="in_progress", branch="agent/other"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [{"status": "in_progress"}])
+
+    def test_branch_filter_excludes_non_matching_entries(self) -> None:
+        self._write_json(
+            "runs_fullsend.yaml_in_progress.json",
+            [{"status": "in_progress", "head_branch": "agent/9-fix"}],
+        )
+        result = self._run_list(
+            workflow="fullsend.yaml", status="in_progress", branch="agent/other"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [])
+
+    def test_branch_filter_on_workflow_dispatch_only_workflow_is_empty(self) -> None:
+        self._write_json(
+            "runs_conflict-dispatch.yaml_in_progress.json",
+            [{"status": "in_progress", "displayTitle": "conflict-dispatch #7"}],
+        )
+        result = self._run_list(
+            workflow="conflict-dispatch.yaml", status="in_progress", branch="main"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [])
+
+    def test_fake_gh_fail_runlist_forces_failure(self) -> None:
+        result = self._run("run", "list", "--repo", "o/r", FAKE_GH_FAIL_RUNLIST="1")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_unsupported_run_subcommand_fails(self) -> None:
+        result = self._run("run", "cancel")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported run subcommand", result.stderr)
+
+
+class WorkflowRunTests(FakeGhTestCase):
+    def test_succeeds_by_default(self) -> None:
+        result = self._run("workflow", "run", "fullsend.yaml", "--ref", "main")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_fake_gh_fail_workflow_run_forces_failure(self) -> None:
+        result = self._run(
+            "workflow", "run", "fullsend.yaml", FAKE_GH_FAIL_WORKFLOW_RUN="1"
+        )
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_unsupported_workflow_subcommand_fails(self) -> None:
+        result = self._run("workflow", "list")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported workflow subcommand", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

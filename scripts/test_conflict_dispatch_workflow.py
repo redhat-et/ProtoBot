@@ -4,9 +4,9 @@ Checks `.github/workflows/conflict-dispatch.yaml` against the issue #880
 contract: the `workflow_dispatch`-only trigger with one required string
 input, the empty top-level permission map, the per-pull-request concurrency
 group, the pinned upstream dispatch, the single matrix entry, and the
-permission envelope of the dispatch job. The `prepare` steps run against a
-fake `gh` CLI so the skip conditions and the matrix construction are
-exercised, not only read.
+permission envelope of the dispatch job. The `prepare` steps run against
+the shared hermetic fake `gh` CLI from `scripts/fake_gh.py` so the skip
+conditions and the matrix construction are exercised, not only read.
 """
 
 from __future__ import annotations
@@ -21,9 +21,10 @@ from pathlib import Path
 import yaml
 
 if __package__:
-    from scripts import conflict_router, host_tool
+    from scripts import conflict_router, fake_gh, host_tool
 else:
     import conflict_router
+    import fake_gh
     import host_tool
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -309,124 +310,6 @@ class ConflictFixHarnessTests(unittest.TestCase):
         self.assertEqual(self.data["env"]["runner"]["PRE_AGENT_HEAD"], "0" * 40)
 
 
-FAKE_GH = r"""#!/bin/sh
-set -eu
-if [ -n "${FAKE_GH_LOG:-}" ]; then echo "$*" >> "${FAKE_GH_LOG}"; fi
-cmd="${1:-}"
-case "$cmd" in
-  pr)
-    shift
-    sub="${1:-}"
-    shift || true
-    if [ "$sub" != "view" ]; then
-      echo "fake gh: unsupported pr subcommand: ${sub}" >&2
-      exit 1
-    fi
-    if [ "${FAKE_GH_FAIL_VIEW:-0}" = "1" ]; then
-      echo "fake gh: pr view failed" >&2
-      exit 1
-    fi
-    cat "${FAKE_GH_DIR}/view.json"
-    ;;
-  api)
-    shift
-    paginate=""
-    method="GET"
-    path=""
-    jq_expr=""
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --paginate) paginate=1; shift ;;
-        --jq) jq_expr="$2"; shift 2 ;;
-        -X) method="$2"; shift 2 ;;
-        -f) shift 2 ;;
-        --*) shift ;;
-        *) path="$1"; shift ;;
-      esac
-    done
-    case "$path" in
-      repos/*/issues/*/comments\?*)
-        case "${FAKE_GH_FAIL_INFLIGHT:-0}:$jq_expr" in
-          1:*agent-status*)
-            echo "fake gh: in-flight probe fetch failed" >&2
-            exit 1
-            ;;
-        esac
-        if [ "${FAKE_GH_FAIL_COMMENTS:-0}" = "1" ]; then
-          echo "fake gh: comments fetch failed" >&2
-          exit 1
-        fi
-        jq -r "$jq_expr" "${FAKE_GH_DIR}/comments.json"
-        ;;
-      *)
-        echo "fake gh: unhandled api path: ${path}" >&2
-        exit 1
-        ;;
-    esac
-    ;;
-  run)
-    shift
-    sub="${1:-}"
-    shift || true
-    if [ "$sub" != "list" ]; then
-      echo "fake gh: unsupported run subcommand: ${sub}" >&2
-      exit 1
-    fi
-    if [ "${FAKE_GH_FAIL_RUNLIST:-0}" = "1" ]; then
-      echo "fake gh: run list failed" >&2
-      exit 1
-    fi
-    workflow=""
-    status=""
-    branch=""
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --repo) shift 2 ;;
-        --workflow) workflow="$2"; shift 2 ;;
-        --branch) branch="$2"; shift 2 ;;
-        --status) status="$2"; shift 2 ;;
-        --limit) shift 2 ;;
-        --json) shift 2 ;;
-        *) shift ;;
-      esac
-    done
-    if [ -z "$status" ]; then
-      fixture="${FAKE_GH_DIR}/runs_${workflow}.json"
-    else
-      fixture="${FAKE_GH_DIR}/runs_${workflow}_${status}.json"
-    fi
-    if [ -f "$fixture" ]; then
-      runs="$(cat "$fixture")"
-    else
-      runs='[]'
-    fi
-    if [ -n "${branch}" ]; then
-      case "${workflow}" in
-        conflict-dispatch.yaml)
-          # A workflow_dispatch run carries head_branch "main"; GitHub
-          # Actions returns empty for a --branch query against it, so
-          # the fake must not fall back to the canned fixture. Note:
-          # conflict_router does not currently query conflict-dispatch.yaml
-          # with --branch; this handling is forward-guarding for future
-          # workflow_dispatch workflows.
-          runs='[]'
-          ;;
-        *)
-          runs="$(printf '%s' "${runs}" | jq -c --arg branch "${branch}" \
-            '[.[] | select(if has("head_branch") then .head_branch == $branch else true end)]')"
-          ;;
-      esac
-    fi
-    printf '%s' "${runs}"
-    ;;
-  *)
-    echo "fake gh: unsupported command: ${cmd}" >&2
-    exit 1
-    ;;
-esac
-"""
-
-
 def _pr_view(**overrides: object) -> dict:
     view = {
         "state": "OPEN",
@@ -454,6 +337,7 @@ class PrepareStepTest(unittest.TestCase):
         cls.matrix_script = steps["matrix"]["run"]
         cls.bash = host_tool.require_host_binary("bash")
         cls.jq = host_tool.require_host_binary("jq")
+        cls.python3 = host_tool.require_host_binary("python3")
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -463,8 +347,9 @@ class PrepareStepTest(unittest.TestCase):
         self.fixtures.mkdir()
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
-        (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
-        (bin_dir / "gh").chmod(0o755)
+        fake_gh.write(bin_dir)
+        (bin_dir / "bash").symlink_to(self.bash)
+        (bin_dir / "python3").symlink_to(self.python3)
         (bin_dir / "jq").symlink_to(self.jq)
         (bin_dir / "wc").symlink_to(host_tool.require_host_binary("wc"))
         (bin_dir / "cat").symlink_to(host_tool.require_host_binary("cat"))
