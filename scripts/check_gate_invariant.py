@@ -1233,13 +1233,13 @@ def _discover_test_scripts(repo_root: Path) -> list[str]:
 
 
 def _config_hook_entries(data: object) -> list[object]:
-    """Return every hook mapping across *data*'s ``repos`` entries.
+    """Return every hook mapping across *data*'s ``repo: local`` entries.
 
-    Unlike ``_check_repo_entry``, a non-``local`` ``repo:`` entry still
-    contributes its hooks here: test-script registration counts a hook
-    wherever its entry runs, including a third-party repo's hooks in
-    ``.github/pre-commit-ci.yaml`` alongside that file's own
-    ``repo: local`` entry.
+    A non-``local`` ``repo:`` entry's hooks run from a VCS clone, outside
+    this repository, so an ``entry:`` string that happens to match a
+    ``scripts/test_*.py`` path there does not execute this repository's
+    test suite; only a ``repo: local`` entry's hooks can register a local
+    test script (issue #1019).
     """
     hooks: list[object] = []
     if not isinstance(data, dict):
@@ -1250,17 +1250,49 @@ def _config_hook_entries(data: object) -> list[object]:
     for entry in repos:
         if not isinstance(entry, dict):
             continue
+        if entry.get("repo") != "local":
+            continue
         entry_hooks = entry.get("hooks")
         if isinstance(entry_hooks, list):
             hooks.extend(entry_hooks)
     return hooks
 
 
+def _hook_runs_gate_stage(
+    hook: dict[str, object],
+    default_stages: object,
+) -> bool:
+    """Return whether *hook* runs during the gate stage.
+
+    A hook's own ``stages`` list wins when present, matching
+    ``_check_hook_stages``. Otherwise, pre-commit falls back to the
+    configuration's ``default_stages`` when set (``_check_default_stages``),
+    and runs the hook in every stage, including the gate stage, when
+    neither is set.
+    """
+    stages = hook.get("stages")
+    if isinstance(stages, list):
+        return GATE_STAGE in stages
+    if isinstance(default_stages, list):
+        return GATE_STAGE in default_stages
+    return True
+
+
 def _registered_test_scripts(data: object) -> set[str]:
-    """Return every ``scripts/`` path a hook entry in *data* runs."""
+    """Return every ``scripts/`` path a ``repo: local`` hook in *data* runs
+    during the gate stage.
+
+    A hook that is restricted away from the gate stage (``stages`` or an
+    inherited ``default_stages`` without ``pre-commit``) never runs as
+    part of a gate rehearsal, so it cannot register the script its entry
+    names (issue #1019).
+    """
     scripts: set[str] = set()
+    default_stages = data.get("default_stages") if isinstance(data, dict) else None
     for hook in _config_hook_entries(data):
         if not isinstance(hook, dict):
+            continue
+        if not _hook_runs_gate_stage(hook, default_stages):
             continue
         entry = hook.get("entry")
         if not isinstance(entry, str):
@@ -1275,17 +1307,24 @@ def _test_script_registry(
     data: dict[str, object],
     config_path: Path,
     repo_root: Path,
-) -> set[str]:
-    """Return every ``scripts/`` path registered across both gate configs.
+    display: str,
+) -> tuple[set[str], list[str]]:
+    """Return every registered ``scripts/`` path plus sibling-load diagnostics.
 
     ADR-0005 splits the hook set across ``.pre-commit-config.yaml`` and
     ``.github/pre-commit-ci.yaml``; a suite hooked only in the other file
     from *config_path* must not be flagged as unregistered. *data* is
     *config_path*'s own already-parsed content, so it is reused instead
     of reread. A missing sibling file (merge skew, or an isolated test
-    fixture with no CI configuration) contributes no extra scripts.
+    fixture with no CI configuration) contributes no extra scripts. A
+    sibling file that exists but fails to load produces a diagnostic
+    instead of being silently skipped: a parsing or encoding failure in
+    the sibling configuration would otherwise mask its registrations and
+    surface only as confusing "has no gate hook" diagnostics for scripts
+    it does register (issue #1019).
     """
     registered = _registered_test_scripts(data)
+    diagnostics: list[str] = []
     try:
         resolved_config = config_path.resolve()
     except OSError:
@@ -1300,9 +1339,19 @@ def _test_script_registry(
         except OSError:
             continue
         sibling_data, error = _load_config(candidate)
-        if error is None and sibling_data is not None:
+        if error is not None:
+            sibling_display = _display_path(candidate, repo_root)
+            diagnostics.append(
+                _violation(
+                    display,
+                    sibling_display,
+                    f"sibling gate configuration failed to load: {error}",
+                )
+            )
+            continue
+        if sibling_data is not None:
             registered |= _registered_test_scripts(sibling_data)
-    return registered
+    return registered, diagnostics
 
 
 def _check_test_script_registration(
@@ -2061,7 +2110,10 @@ def check_config(config_path: Path, repo_root: Path = REPO_ROOT) -> GateReport:
     diagnostics.extend(
         _check_companions(checkers, entry_scripts, entry_script_ids, display)
     )
-    test_script_registry = _test_script_registry(data, config_path, repo_root)
+    test_script_registry, sibling_diagnostics = _test_script_registry(
+        data, config_path, repo_root, display
+    )
+    diagnostics.extend(sibling_diagnostics)
     diagnostics.extend(
         _check_test_script_registration(test_script_registry, repo_root, display)
     )

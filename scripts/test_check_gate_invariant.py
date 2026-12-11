@@ -2030,6 +2030,106 @@ class TestScriptRegistrationTests(unittest.TestCase):
 
         self.assertEqual([], self.run_checker().diagnostics)
 
+    def test_script_registered_with_non_gate_stage_fails(self) -> None:
+        """Reject a sibling hook that registers a script outside the gate stage.
+
+        A hook with ``stages: [manual]`` never runs during the gate's
+        ``pre-commit`` stage, so it must not satisfy registration even
+        though its ``entry:`` names the script (issue #1019).
+        """
+        self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
+        self.write_file("scripts/test_manual.py", STDLIB_SCRIPT_SOURCE)
+        self.write_file(
+            ".github/pre-commit-ci.yaml",
+            (
+                "repos:\n"
+                "  - repo: local\n"
+                "    hooks:\n"
+                "      - id: test-manual\n"
+                "        entry: python3 scripts/test_manual.py\n"
+                "        language: system\n"
+                "        pass_filenames: false\n"
+                "        stages: [manual]\n"
+            ),
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/test_manual.py", diagnostics[0])
+        self.assertIn("has no gate hook", diagnostics[0])
+
+    def test_script_registered_under_inherited_non_gate_default_stages_fails(
+        self,
+    ) -> None:
+        """Reject a hook that inherits a ``default_stages`` without the gate stage.
+
+        A hook with no ``stages`` of its own inherits the configuration's
+        ``default_stages``; when that list omits ``pre-commit``, the hook
+        never runs during the gate stage either (issue #1019).
+        """
+        config_text = (
+            "default_stages: [manual]\n"
+            + gate_config(python_hook(PINNED_DEPENDENCIES_LINE))
+        ).replace("entry: check-json", "entry: python3 scripts/test_orphan.py")
+        self.write_config(config_text)
+        self.write_file("scripts/test_orphan.py", STDLIB_SCRIPT_SOURCE)
+
+        diagnostics = self.run_checker().diagnostics
+
+        # A config-wide default_stages without the gate stage also trips
+        # _check_default_stages; this test's concern is the separate
+        # registration diagnostic for the script itself.
+        self.assertEqual(2, len(diagnostics))
+        registration_diagnostics = [d for d in diagnostics if "has no gate hook" in d]
+        self.assertEqual(1, len(registration_diagnostics))
+        self.assertIn("scripts/test_orphan.py", registration_diagnostics[0])
+
+    def test_script_referenced_under_third_party_repo_fails(self) -> None:
+        """Reject a third-party (non-``local``) repo entry's registration.
+
+        A non-``local`` entry's hooks run from a VCS clone outside this
+        repository, so an ``entry:`` string matching a ``scripts/test_*.py``
+        path there does not execute this repository's test suite
+        (issue #1019).
+        """
+        self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
+        self.write_file("scripts/test_remote.py", STDLIB_SCRIPT_SOURCE)
+        self.write_file(
+            ".github/pre-commit-ci.yaml",
+            (
+                "repos:\n"
+                "  - repo: https://github.com/example/repo\n"
+                "    rev: v1.0.0\n"
+                "    hooks:\n"
+                "      - id: remote-hook\n"
+                "        entry: python3 scripts/test_remote.py\n"
+            ),
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/test_remote.py", diagnostics[0])
+        self.assertIn("has no gate hook", diagnostics[0])
+
+    def test_malformed_sibling_configuration_emits_diagnostic(self) -> None:
+        """Surface a sibling configuration's load failure as a diagnostic.
+
+        A sibling file that exists but fails to parse must not be
+        silently skipped: that would mask its registrations and leave
+        only a confusing "has no gate hook" diagnostic for the scripts
+        it actually registers (issue #1019).
+        """
+        self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
+        self.write_file(".github/pre-commit-ci.yaml", "invalid: [yaml: unclosed")
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn(".github/pre-commit-ci.yaml", diagnostics[0])
+        self.assertIn("gate configuration is not valid YAML", diagnostics[0])
+
 
 class GateInvariantMutationTests(unittest.TestCase):
     """Verify unit tests fail when hardened gate-invariant protections are mutated.
