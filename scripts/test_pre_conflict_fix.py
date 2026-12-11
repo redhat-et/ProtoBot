@@ -274,6 +274,14 @@ class PreConflictFixTests(unittest.TestCase):
         result = self._run()
         self.assertEqual(result.returncode, 1)
 
+    def test_same_repo_comparison_is_case_insensitive(self) -> None:
+        self._write_view(
+            headRepository={"name": "REPO"},
+            headRepositoryOwner={"login": "OCTO"},
+        )
+        result = self._run(REPO_FULL_NAME="octo/repo")
+        self.assertNotIn("is not octo/repo; refusing to reconcile it", result.stderr)
+
     def test_head_sha_mismatch_exits_one_and_keeps_placeholder(self) -> None:
         before = _git(self.placeholder, "rev-parse", "HEAD")
         self._write_view(headRefOid="0" * 40)
