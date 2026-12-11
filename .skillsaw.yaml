@@ -30,9 +30,7 @@ rules:
     limits:
       agents-md:
         warn: 2300
-      # Per skillsaw 0.23.0 (.pre-commit-config.yaml hook dependency,
-      # version pinned above), the context-budget rule built-in default
-      # for the skill category (.agents/skills/*/SKILL.md) is warn: 3000.
+      # Context-budget limit for skill files (.agents/skills/*/SKILL.md).
       # Declared here for visibility; not ratchet-checked
       # (scripts/check_baseline_ratchet.py tracks only agents-md).
       skill:
