@@ -387,6 +387,20 @@ echo "${open_issues_stream}" | jq -s --arg status_issue "${status_issue_raw}" \
   '[.[] | select((.number | tostring) != $status_issue) | {number, title, state, labels: [.labels[].name], pull_request: has("pull_request"), body: (.body // "")}]' \
   >"${snapshot_dir}/open-issues.json"
 
+# Windows the merged-pull-request search below (issue #1054): the oldest
+# creation date among currently open source issues (excluding the status
+# issue itself and anything that is actually an open pull request). A
+# source-ask claim can only bind a currently open source issue, and a
+# pull request cannot reference an issue before that issue was created,
+# so no merged pull request older than this date can carry a claim this
+# run would ever act on (coordinator_admission.py's
+# `_source_issue_closure_candidates` already skips any inventory entry
+# naming an issue that is not open). Empty when no open source issue
+# exists, which leaves the search unbounded below -- with nothing open,
+# no inventory entry can match anything regardless of window size.
+open_issues_min_date="$(echo "${open_issues_stream}" | jq -s -r --arg status_issue "${status_issue_raw}" \
+  '[.[] | select((.number | tostring) != $status_issue) | select(has("pull_request") | not) | .created_at] | map(select(. != null)) | if length > 0 then (min | sub("T.*$"; "")) else empty end')"
+
 set +e
 open_prs_stream="$(gh api "repos/${repo}/pulls?state=open&per_page=100" --paginate --jq '.[]' 2>&1)"
 prs_status=$?
@@ -479,21 +493,35 @@ open_prs_with_body_file="${trusted_open_prs_file}"
 # pull request may already be merged, and its checklist still binds the
 # asks. The search requests results in a stable order (sort=created,
 # order=asc; per_page=100, at most 10 pages) and keeps only
-# {number, body}. A failed request, an unparseable response (including a
-# missing or non-boolean `incomplete_results` field), an
-# `incomplete_results=true` response, or a result set that fills the
-# ten-page (1000-result) bound means the merged inventory is unknown --
-# so the staged source-ask inventory is not written at all and admission
-# fails source-issue closure closed for this run. A bound-truncated or
-# partial merged list must never be presented as a complete inventory. A
-# failure is a warning, never fatal to the run itself.
+# {number, body}, windowed to `merged:>=${open_issues_min_date}` (issue
+# #1054) -- the unbounded query has no lower date bound, so the set of
+# historical merged pull requests matching `ASK-` grows without limit over
+# the repository's lifetime, and GitHub Search API hard-caps any single
+# query at 1,000 total results (10 pages of 100). As the page count
+# approaches that cap, a warning diagnostic is emitted so an operator
+# sees the risk before it becomes the hard failure below. A failed
+# request, an unparseable response (including a missing or non-boolean
+# `incomplete_results` field), an `incomplete_results=true` response, or
+# a result set that fills the ten-page (1000-result) bound means the
+# merged inventory is unknown -- so the staged source-ask inventory is
+# not written at all and admission fails source-issue closure closed for
+# this run. A bound-truncated or partial merged list must never be
+# presented as a complete inventory. A failure is a warning, never fatal
+# to the run itself.
+merged_prs_search_query="repo:${repo} is:pr is:merged ASK- in:body"
+if [ -n "${open_issues_min_date}" ]; then
+  merged_prs_search_query="${merged_prs_search_query} merged:>=${open_issues_min_date}"
+fi
 merged_prs_search_failed=0
 merged_pages_file="${work_dir}/merged-prs-pages.jsonl"
 : >"${merged_pages_file}"
 search_page=1
 while [ "${search_page}" -le 10 ]; do
+  if [ "${search_page}" -ge 8 ]; then
+    echo "WARNING: merged pull request search is approaching the GitHub Search API's 1,000-result cap (requesting page ${search_page} of 10)" >&2
+  fi
   set +e
-  search_response="$(gh api -X GET search/issues -f "q=repo:${repo} is:pr is:merged ASK- in:body" -f per_page=100 -f page="${search_page}" -f sort=created -f order=asc 2>&1)"
+  search_response="$(gh api -X GET search/issues -f "q=${merged_prs_search_query}" -f per_page=100 -f page="${search_page}" -f sort=created -f order=asc 2>&1)"
   search_status=$?
   set -e
   if [ "${search_status}" -ne 0 ]; then
