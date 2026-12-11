@@ -284,6 +284,42 @@ class BuildAdmissionPlanDispatchTests(unittest.TestCase):
         plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
         self.assertEqual(plan["issue_mutations"], [])
 
+    def test_torn_labels_queued_and_superseded_is_not_dispatched(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["queued", "superseded"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+        self.assertIn(
+            "#1: not dispatched: torn coordination labels (['superseded']); needs human or coordinator review",
+            plan["notes"],
+        )
+
+    def test_torn_labels_queued_and_needs_replan_is_not_dispatched(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["queued", "needs-replan"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+        self.assertIn(
+            "#1: not dispatched: torn coordination labels (['needs-replan']); needs human or coordinator review",
+            plan["notes"],
+        )
+
     def test_skip_issues_excludes_a_proposal_targeted_issue_from_dispatch(
         self,
     ) -> None:
@@ -519,6 +555,64 @@ class RedMainRepairTests(unittest.TestCase):
         )
         plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
         self.assertIn({"op": "admit_issue", "issue": 1}, plan["issue_mutations"])
+
+    def test_torn_labels_repair_queued_and_superseded_is_not_dispatched(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _repair_issue(
+                    1,
+                    [admission.REPAIR_LABEL, "queued", "superseded"],
+                    requirements=["REQ-AAA-00001"],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertFalse(any(m["op"] == "admit_issue" for m in plan["issue_mutations"]))
+        self.assertIn(
+            "repair issue #1: not dispatched: torn coordination labels (['superseded']); needs human or coordinator review",
+            plan["notes"],
+        )
+
+    def test_torn_labels_repair_queued_and_needs_replan_is_not_dispatched(
+        self,
+    ) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _repair_issue(
+                    1,
+                    [admission.REPAIR_LABEL, "queued", "needs-replan"],
+                    requirements=["REQ-AAA-00001"],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertFalse(any(m["op"] == "admit_issue" for m in plan["issue_mutations"]))
+        self.assertIn(
+            "repair issue #1: not dispatched: torn coordination labels (['needs-replan']); needs human or coordinator review",
+            plan["notes"],
+        )
+
+    def test_torn_labels_repair_scope_is_not_updated(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[
+                _repair_issue(
+                    1,
+                    [admission.REPAIR_LABEL, "queued", "superseded"],
+                    requirements=["REQ-AAA-00001"],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-BBB-00002": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertFalse(
+            any(m["op"] == "update_issue" for m in plan["issue_mutations"])
+        )
+        self.assertIn(
+            "repair issue #1: not updating scope: torn coordination labels (['superseded']); needs human or coordinator review",
+            plan["notes"],
+        )
 
     def test_active_repair_issue_scope_is_not_rewritten(self) -> None:
         snapshot = _snapshot(

@@ -610,33 +610,53 @@ def build_admission_plan(
                         "dispatching it"
                     )
                 else:
+                    torn = repair_info["labels"] & {"needs-replan", "superseded"}
                     if (
-                        repair_info["coordination_label"] == "queued"
-                        and repair_info["requirements"] != repair_target_ids
-                    ):
-                        mutations.append(
-                            {
-                                "op": "update_issue",
-                                "issue": repair_number,
-                                "body": _repair_issue_body(repair_target_ids),
-                                "set_coordination_label": "queued",
-                            }
-                        )
-                        notes.append(
-                            f"updated repair issue #{repair_number} scope to "
-                            f"{sorted(repair_target_ids)}"
-                        )
+                        "queued" in repair_info["labels"]
+                        or repair_info["coordination_label"] == "queued"
+                    ) and repair_info["requirements"] != repair_target_ids:
+                        if torn:
+                            notes.append(
+                                f"repair issue #{repair_number}: not updating scope: "
+                                f"torn coordination labels ({sorted(torn)}); "
+                                "needs human or coordinator review"
+                            )
+                        else:
+                            mutations.append(
+                                {
+                                    "op": "update_issue",
+                                    "issue": repair_number,
+                                    "body": _repair_issue_body(repair_target_ids),
+                                    "set_coordination_label": "queued",
+                                }
+                            )
+                            notes.append(
+                                f"updated repair issue #{repair_number} scope to "
+                                f"{sorted(repair_target_ids)}"
+                            )
                     effective_requirements = (
                         repair_target_ids or repair_info["requirements"]
                     )
                     if (
                         repair_number not in cyclic
-                        and repair_info["coordination_label"] == "queued"
+                        and (
+                            "queued" in repair_info["labels"]
+                            or repair_info["coordination_label"] == "queued"
+                        )
                         and repair_info["scope_status"] == SCOPE_STATUS_OK
                         and effective_requirements
                     ):
-                        mutations.append({"op": "admit_issue", "issue": repair_number})
-                        notes.append(f"dispatched repair issue #{repair_number}")
+                        if torn:
+                            notes.append(
+                                f"repair issue #{repair_number}: not dispatched: "
+                                f"torn coordination labels ({sorted(torn)}); "
+                                "needs human or coordinator review"
+                            )
+                        else:
+                            mutations.append(
+                                {"op": "admit_issue", "issue": repair_number}
+                            )
+                            notes.append(f"dispatched repair issue #{repair_number}")
         elif repair_issue is None:
             notes.append(
                 "every currently failing requirement is held by an unsettled "
@@ -663,13 +683,24 @@ def build_admission_plan(
                 "repair their bodies before admission dispatches anything"
             )
         else:
-            candidates = sorted(
-                number
-                for number, info in managed.items()
-                if info["coordination_label"] == "queued"
-                and number not in cyclic
-                and REPAIR_LABEL not in info["labels"]
-            )
+            candidates: list[int] = []
+            for number, info in sorted(managed.items()):
+                if (
+                    (
+                        "queued" in info["labels"]
+                        or info["coordination_label"] == "queued"
+                    )
+                    and number not in cyclic
+                    and REPAIR_LABEL not in info["labels"]
+                ):
+                    torn = info["labels"] & {"needs-replan", "superseded"}
+                    if torn:
+                        notes.append(
+                            f"#{number}: not dispatched: torn coordination labels "
+                            f"({sorted(torn)}); needs human or coordinator review"
+                        )
+                    else:
+                        candidates.append(number)
             for number in candidates:
                 info = managed[number]
                 if number in skipped:
