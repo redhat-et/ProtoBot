@@ -1456,6 +1456,14 @@ class _NotifyingStringIO(io.StringIO):
     Lets a test wait for the reader thread to flush a specific chunk
     before proceeding, instead of polling ``getvalue()`` in a
     wall-clock sleep loop that races the thread under CPU load.
+
+    ``written`` is a one-shot event: once set by the first write, it
+    stays set, so a second ``written.wait()`` returns immediately
+    without waiting for a subsequent write. This is sufficient for a
+    test that waits for a single chunk, as
+    ``test_forwards_a_partial_line_before_the_hook_finishes`` does. A
+    test that needs to wait for more than one write must call
+    ``written.clear()`` between waits to re-arm the event.
     """
 
     def __init__(self) -> None:
@@ -1539,10 +1547,13 @@ class RunPreCommitCountingTests(unittest.TestCase):
 
     @classmethod
     def _forward(cls, writes: list[bytes]) -> tuple[str, checker._HookCounts]:
-        """Run ``_forward_and_count`` over *writes*, pausing briefly between them.
+        """Feed *writes* into ``_reader_thread`` and return what it produced.
 
-        The pause gives the reader thread time to drain each chunk
-        separately instead of coalescing them into one ``os.read``.
+        A convenience helper for
+        ``test_tallies_a_trailing_partial_line_at_eof``, the only
+        remaining caller: it writes each chunk in *writes* to the pipe
+        opened by ``_reader_thread`` and returns the reader thread's
+        buffered stdout alongside the tallied hook counts.
         """
         counts = checker._HookCounts()
         with cls._reader_thread(counts) as (write_fd, buf):
