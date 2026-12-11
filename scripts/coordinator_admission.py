@@ -87,7 +87,7 @@ they are implementation detail, not specification (the same convention
   independent of whether main is red elsewhere, and runs even when ordinary
   dispatch and repair intake are halted fail-closed by an active assignment
   with unverifiable scope.
-* Source-issue closure (docs/architecture.md, "Completion and closure":
+* Source-issue closure (Architecture.md, "Completion and closure":
   "Source issues auto-close when the system verifies that every approved source
   ask is adequately implemented on current main or has an explicit
   human-approved exclusion"; REQ-COORD-00024, REQ-COORD-00034) decides closure

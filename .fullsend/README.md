@@ -688,7 +688,7 @@ run.
 
 ### Source-ask requirement verification and source-issue closure
 
-docs/architecture.md "Source provenance" and the "Completion and closure"
+Architecture.md "Source provenance" and the "Completion and closure"
 section require that a source issue closes only when every approved ask is
 adequately implemented on current main, or is covered by an exclusion verified
 by trusted preflight. REQ-COORD-00024 (keep the source issue open while an
