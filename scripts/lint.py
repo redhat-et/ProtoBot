@@ -276,6 +276,15 @@ def _forward_and_count(read_fd: int, counts: _HookCounts) -> None:
     chunk instead of replacing it early. Complete lines are tallied
     into *counts* as they are found; a trailing partial line with no
     newline is tallied once at EOF.
+
+    Lines are split solely on ``\n``. ``pre-commit`` itself only ever
+    emits ``\n``-terminated lines, so the universal-newlines
+    translation (``\r``, ``\r\n`` to ``\n``) that a text-mode stream
+    (``os.fdopen(read_fd, "r")``) would apply is intentionally not
+    replicated here. A hook that prints a bare ``\r`` to redraw a
+    progress line in place would not have that carriage return treated
+    as a line break, and ``_STATUS_LINE_PATTERN`` (anchored at ``^``)
+    would not match the redrawn line until the next ``\n`` arrives.
     """
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     buffer = ""
