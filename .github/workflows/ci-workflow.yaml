@@ -103,8 +103,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bison
-          curl -sSfL --proto '=https' --proto-redir '=https' --max-redirs 3 https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz -o "$RUNNER_TEMP/bash-3.2.57.tar.gz"
-          echo "${BASH_3_2_57_SHA256}  $RUNNER_TEMP/bash-3.2.57.tar.gz" | sha256sum -c -
+          archive="$RUNNER_TEMP/bash-3.2.57.tar.gz"
+          if ! curl -sSfL --proto '=https' --proto-redir '=https' --max-redirs 3 https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz -o "$archive"; then
+            echo "Primary ftp.gnu.org download failed; attempting GNU mirror redirector..."
+            curl -sSfL --proto '=https' --proto-redir '=https' --max-redirs 3 https://ftpmirror.gnu.org/bash/bash-3.2.57.tar.gz -o "$archive"
+          fi
+          echo "${BASH_3_2_57_SHA256}  $archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/bash-3.2.57.tar.gz" -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/bash-3.2.57"
           ./configure --prefix="$RUNNER_TEMP/bash32" \
