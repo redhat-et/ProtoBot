@@ -138,23 +138,36 @@ def _normalize_text(text: str) -> str:
 
 
 def _strip_tags(text: str) -> str:
-    """Return *text* with every ``<...>`` span removed, in one pass.
+    """Return *text* with every closed ``<...>`` span removed, in one pass.
 
     Tags and comments spanning multiple lines are removed whole. An
-    unterminated ``<`` drops the remainder of the text: the alternative
-    (keeping it) can only hide text GitHub does not see either, but
-    dropping matches the tag grammar GitHub itself exercises, and it
-    keeps this pass linear on adversarial input.
+    unterminated ``<`` is buffered rather than unconditionally dropped:
+    if the input ends while still inside a span with no matching ``>``,
+    the buffered characters (including the opening ``<``) are emitted
+    rather than discarded, so the text that follows an unmatched ``<``
+    stays visible to the matcher. This keeps the pass linear on
+    adversarial input: each character is buffered or emitted exactly
+    once.
     """
     out: list[str] = []
+    buffer: list[str] = []
     in_tag = False
     for char in text:
         if char == "<":
-            in_tag = True
+            if in_tag:
+                buffer.append(char)
+            else:
+                in_tag = True
+                buffer = [char]
         elif char == ">":
             in_tag = False
-        elif not in_tag:
+            buffer = []
+        elif in_tag:
+            buffer.append(char)
+        else:
             out.append(char)
+    if in_tag:
+        out.extend(buffer)
     return "".join(out)
 
 

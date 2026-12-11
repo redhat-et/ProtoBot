@@ -550,6 +550,18 @@ class RenderedTextPassTests(unittest.TestCase):
         text = "fixes " + "<" * 20000
         self.assertTrue(_check(body=text).is_valid)
 
+    def test_unmatched_less_than_does_not_hide_closing_reference(self) -> None:
+        # An unmatched "<" must buffer the remainder of the text rather
+        # than drop it, so a closing reference that follows (behind
+        # Markdown emphasis or an HTML entity) is still recognized.
+        for text in (
+            "a < b\n\nfixes **#123**",
+            "a < b\n\nfixes &#35;123",
+            '<img alt="fixes &#35;123"',
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+
     def test_entity_hidden_adjacency_rejected(self) -> None:
         for text in (
             "fixes&nbsp;#12",
