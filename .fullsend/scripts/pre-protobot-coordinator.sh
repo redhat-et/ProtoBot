@@ -105,7 +105,7 @@ require_tool sha256sum
 work_dir="$(mktemp -d)"
 cleanup() {
   local status=$?
-  rm -rf "${work_dir}"
+  rm -rf "${work_dir}" || :
   exit "${status}"
 }
 trap cleanup EXIT

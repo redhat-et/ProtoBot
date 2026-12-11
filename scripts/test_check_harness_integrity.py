@@ -5404,7 +5404,9 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
     """
 
     SCRIPTS_DIR = checker.REPO_ROOT / ".fullsend" / "scripts"
-    BASH4_CASE_MOD = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(,,|\^\^|,|\^)")
+    BASH4_CASE_MOD = re.compile(
+        r"\$\{[!]?[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?(,,|\^\^|,|\^)"
+    )
 
     def _discover_scripts(self) -> list[Path]:
         scripts = sorted(self.SCRIPTS_DIR.glob("*.sh"))
@@ -5578,6 +5580,36 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
                     offenders,
                     f"expected no Bash 4+ case-modification expansion in "
                     f"{rel}, actual: {'; '.join(offenders)}",
+                )
+
+    def test_case_modification_regex_matches_indirect_and_subscript_forms(
+        self,
+    ) -> None:
+        matches = (
+            "${var,,}",
+            "${var^^}",
+            "${var,}",
+            "${var^}",
+            "${names[@],,}",
+            "${names[*]^^}",
+            "${a[k+1],}",
+            "${!name^}",
+            "${!name,,}",
+        )
+        must_not_match = ("${joined:+, }", "${var:-x}", "${#var}", "${var}", "${1:-}")
+        for case in matches:
+            with self.subTest(case=case, expected="match"):
+                self.assertIsNotNone(
+                    self.BASH4_CASE_MOD.search(case),
+                    f"expected BASH4_CASE_MOD {self.BASH4_CASE_MOD.pattern!r} "
+                    f"to match {case!r}, actual: no match found",
+                )
+        for case in must_not_match:
+            with self.subTest(case=case, expected="no match"):
+                self.assertIsNone(
+                    self.BASH4_CASE_MOD.search(case),
+                    f"expected BASH4_CASE_MOD {self.BASH4_CASE_MOD.pattern!r} "
+                    f"not to match {case!r}, actual: it matched",
                 )
 
     def test_exit_trap_preserves_original_status(self) -> None:

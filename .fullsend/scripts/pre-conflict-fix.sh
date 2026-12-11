@@ -35,7 +35,7 @@ moved=0
 cleanup() {
   local status=$?
   if [ "${moved:-0}" = 0 ] && [ -n "${GITHUB_WORKSPACE:-}" ]; then
-    rm -rf -- "${GITHUB_WORKSPACE}/target-repo.conflict-fix"
+    rm -rf -- "${GITHUB_WORKSPACE}/target-repo.conflict-fix" || :
   fi
   exit "${status}"
 }
