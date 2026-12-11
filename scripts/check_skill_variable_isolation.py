@@ -164,10 +164,16 @@ def _mask_quoted_strings(text: str) -> str:
     return _QUOTED_STR_RE.sub('""', text)
 
 
-# A bash comment: an unquoted '#' through the end of its line. Applied
-# after quote masking so a '#' inside a single- or double-quoted string is
-# never mistaken for the start of a comment.
-_COMMENT_RE = re.compile(r"#.*$", re.MULTILINE)
+# A bash comment (from an unquoted '#' to end of line), a single-quoted
+# string ('...'), or a double-quoted string ("..."), scanned in a single
+# left-to-right pass. Combining comment and quote masking ensures that '#'
+# characters inside quotes are not mistaken for comments, and conversely
+# that apostrophes inside comments (such as in "don't") are not mistaken
+# for the start of a single-quoted string that spans across lines.
+_COMMENT_OR_QUOTED_STR_RE = re.compile(
+    r"(?:#.*$|'[^']*'|\"(?:[^\"\\]|\\(?:.|\n))*\")",
+    re.MULTILINE,
+)
 
 
 def _mask_double_quoted_strings(match: re.Match[str]) -> str:
@@ -209,28 +215,25 @@ def _mask_comments_and_quotes(text: str) -> str:
     Furthermore, legitimate '#' characters inside double-quoted strings
     (e.g. ``echo "note #1" ; (( count > 0 ))``) must not be mistaken for the
     start of a bash comment, which would otherwise discard the remainder of
-    the line. Single- and double-quoted strings are masked in a single
-    left-to-right pass using ``_QUOTED_STR_RE`` so that apostrophes inside
-    double quotes (e.g. contractions in ``"it's"``) are not mistaken for
-    single-quoted string boundaries. For double-quoted strings that contain
-    live ``$((...))`` arithmetic expansions, the expansion syntax is
-    preserved while the surrounding string contents are masked. Masking
-    preserves text length (and therefore offsets) by substituting spaces,
-    while preserving newlines.
+    the line, and apostrophes inside comments (e.g. ``# don't ...``) must not
+    be mistaken for the start of a single-quoted string that spans across
+    subsequent lines. Comments, single-quoted strings, and double-quoted
+    strings are scanned together in a single left-to-right pass so that
+    delimiters belonging to one construct are never misinterpreted as the
+    start of another. For double-quoted strings that contain live
+    ``$((...))`` arithmetic expansions, the expansion syntax is preserved
+    while the surrounding string contents are masked. Masking preserves
+    text length (and therefore offsets) by substituting spaces, while
+    preserving newlines.
     """
 
-    def _blank(match: re.Match[str]) -> str:
-        return "".join("\n" if c == "\n" else " " for c in match.group(0))
-
-    def _mask_quote(match: re.Match[str]) -> str:
+    def _mask_match(match: re.Match[str]) -> str:
         s = match.group(0)
-        if s.startswith("'"):
-            return _blank(match)
-        return _mask_double_quoted_strings(match)
+        if s.startswith('"'):
+            return _mask_double_quoted_strings(match)
+        return "".join("\n" if c == "\n" else " " for c in s)
 
-    text = _QUOTED_STR_RE.sub(_mask_quote, text)
-    text = _COMMENT_RE.sub(_blank, text)
-    return text
+    return _COMMENT_OR_QUOTED_STR_RE.sub(_mask_match, text)
 
 
 # A `for VAR in ...` loop header binds VAR for the rest of the block.

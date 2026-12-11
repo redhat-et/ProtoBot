@@ -554,6 +554,54 @@ class CheckSkillMarkdownTests(unittest.TestCase):
                 self.assertEqual(1, len(violations))
                 self.assertIn("COUNT", violations[0])
 
+    def test_arithmetic_reference_after_comment_with_apostrophe_detected(
+        self,
+    ) -> None:
+        # A comment containing an apostrophe (e.g. "don't" or "it's") must
+        # not cause intervening text or subsequent lines to be masked as a
+        # single-quoted string; following arithmetic constructs and
+        # single-quoted string literals in the same block must still be
+        # detected as active references.
+        cases = (
+            # Arithmetic expansion on next line after comment with apostrophe:
+            "# don't increment count here\necho $(( COUNT + 1 ))",
+            # Arithmetic command on next line after comment with apostrophe:
+            "# don't increment count here\n(( COUNT > 0 ))",
+            # Comment with apostrophe followed by single-quoted string and arithmetic:
+            "# don't increment count here\necho 'literal'\n(( COUNT > 0 ))",
+            # Comment with apostrophe and quotes on same line followed by arithmetic:
+            "# don't do 'this'\n(( COUNT > 0 ))",
+        )
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                content = f"```bash\nCOUNT=1\n```\n\n```bash\n{cmd}\n```\n"
+                violations = checker.check_skill_markdown(content)
+                self.assertEqual(1, len(violations))
+                self.assertIn("COUNT", violations[0])
+
+        # A unary mutation after a comment with an apostrophe defines the
+        # variable; a later block referencing it without redefining is flagged.
+        mutation_content = (
+            '```bash\n# it\'s fine\n(( COUNT++ ))\n```\n\n```bash\necho "$COUNT"\n```\n'
+        )
+        violations = checker.check_skill_markdown(mutation_content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("COUNT", violations[0])
+        self.assertIn("line 2", violations[0])
+
+        # A comment containing an apostrophe and arithmetic syntax must
+        # still be ignored as an active reference.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n\n"
+            "```bash\n"
+            "# don't use (( COUNT )) here\n"
+            "echo 'done'\n"
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
     def test_arithmetic_reference_after_double_quoted_hash_detected(self) -> None:
         # A '#' legitimately inside a double-quoted string must not cause the
         # rest of the line to be discarded as a comment; a following arithmetic
