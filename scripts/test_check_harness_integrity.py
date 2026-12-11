@@ -5422,7 +5422,9 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
     )
     BASH4_PIPE_BOTH_REDIRECT = re.compile(r"\|&")
     BASH4_APPEND_BOTH_REDIRECT = re.compile(r"&>>")
-    BASH4_PARAM_TRANSFORM = re.compile(r"\$\{[!A-Za-z_][A-Za-z0-9_]*@[a-zA-Z]\}")
+    BASH4_PARAM_TRANSFORM = re.compile(
+        r"\$\{[!]?[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?@[a-zA-Z]\}"
+    )
     BASH4_RUNTIME_FAILING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ("case-modification expansion", BASH4_CASE_MOD),
         ("mapfile/readarray/coproc builtin", BASH4_MAPFILE_BUILTIN),
@@ -5655,6 +5657,8 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
             ("&>> append-both redirection", "command &>> output.log"),
             ("${var@X} parameter transformation", "${var@U}"),
             ("${var@X} parameter transformation", "${!name@Q}"),
+            ("${var@X} parameter transformation", "${arr[0]@Q}"),
+            ("${var@X} parameter transformation", "${arr[@]@Q}"),
         )
         must_not_match = (
             "declare -a indexed_array",
@@ -5665,6 +5669,8 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
             "${var:-default}",
             "${#var}",
             "${var%suffix}",
+            "${arr[0]}",
+            "${arr[@]}",
         )
         for expected_pattern, case in matches:
             with self.subTest(case=case, expected=expected_pattern):
