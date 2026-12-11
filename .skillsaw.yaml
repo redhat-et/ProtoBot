@@ -30,9 +30,10 @@ rules:
     limits:
       agents-md:
         warn: 2300
-      # Not ratchet-checked (scripts/check_baseline_ratchet.py tracks
-      # only agents-md); matches skillsaw's own built-in default so
-      # this ceiling is visible here instead of only in skillsaw's
-      # source.
+      # Confirmed via `skillsaw explain context-budget` (skillsaw 0.23.0):
+      # `skill` is skillsaw's recognized category for .agents/skills/*/SKILL.md
+      # with built-in default warn: 3000, error: 6000. Declared here for
+      # visibility; not ratchet-checked (scripts/check_baseline_ratchet.py
+      # tracks only agents-md).
       skill:
         warn: 3000
