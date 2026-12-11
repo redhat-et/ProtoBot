@@ -153,8 +153,18 @@ def parse_checklist_items(pr_body: str | None) -> list[dict[str, Any]]:
     body = pr_body or ""
     items: list[dict[str, Any]] = []
     lines = LINE_SPLIT_RE.split(body)
+    # Lines the exclusion discovery consumes are covered there; skip them
+    # here too, so a double-marker line (a requirements marker followed by
+    # an exclusion marker) yields only the exclusion claim. Coverage is
+    # tracked per line, not per ask ID: two checklist lines may name the
+    # same ask ID (for example an exclusion-mapped line and an unmapped
+    # duplicate), and dropping the uncovered twin would silently hide an
+    # approved ask from the closure decision.
+    exclusion_line_indexes = {index for index, _ in _exclusion_item_lines(body)}
     covered_line_indexes: set[int] = set()
     for index, line in enumerate(lines):
+        if index in exclusion_line_indexes:
+            continue
         parts = split_ask_line(line, _REQUIREMENTS_KEYWORDS)
         if parts is None:
             continue
@@ -175,22 +185,14 @@ def parse_checklist_items(pr_body: str | None) -> list[dict[str, Any]]:
                 "unrecognized": False,
             }
         )
-    # Lines the exclusion discovery consumes are covered there; every
-    # other ASK- task line is enumerated here as unrecognized so an
-    # approved ask the checklist maps to nothing is never invisible.
-    # Coverage is tracked per line, not per ask ID: two checklist lines may
-    # name the same ask ID (for example an exclusion-mapped line and an
-    # unmapped duplicate, or a mapped line and an unmapped twin), and
-    # dropping the uncovered twin would silently hide an approved ask from
-    # the closure decision.
-    exclusion_line_indexes = {index for index, _ in _exclusion_item_lines(body)}
+    # Every ASK- task line not covered above is enumerated as
+    # unrecognized so an approved ask the checklist maps to nothing is
+    # never invisible to closure.
     for index, line in enumerate(lines):
-        if index in covered_line_indexes:
+        if index in covered_line_indexes or index in exclusion_line_indexes:
             continue
         ask_id, ask_text = _any_ask_line(line)
         if ask_id is None:
-            continue
-        if index in exclusion_line_indexes:
             continue
         items.append(
             {

@@ -493,6 +493,16 @@ class UnrecognizedAskTests(unittest.TestCase):
         self.assertEqual([item["ask_id"] for item in items], ["ASK-1"])
         self.assertTrue(items[0]["unrecognized"])
 
+    def test_exclusion_consumed_line_produces_no_requirements_entry(self) -> None:
+        # A double-marker line (requirements marker followed by an
+        # exclusion marker) yields only the exclusion claim; the exclusion
+        # verdict governs the ask.
+        body = (
+            "- [ ] ASK-3: Document — requirements: syntax — exclusion: "
+            "https://github.com/o/r/pull/12#issuecomment-4567\n"
+        )
+        self.assertEqual(checker.parse_checklist_items(body), [])
+
     def test_token_with_disallowed_characters_is_malformed_not_unrecognized(
         self,
     ) -> None:
