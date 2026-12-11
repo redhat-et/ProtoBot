@@ -17,14 +17,14 @@ approved ask being "verified as adequately implemented on current main by
 the independent reviewer" (or covered by a human-approved exclusion
 verified by trusted preflight). PR #1025 implemented source-issue closure
 for `scripts/coordinator_admission.py` and the trusted preflight
-(`scripts/verify_source_requirements.py`): a requirements-mapped ask is
+(`scripts/verify_source_exclusions.py`): a requirements-mapped ask is
 judged solely from a complete latest-main evidence report — every
 requirement ID the ask names must be `passing` — with no step in the
 closure path re-consulting the independent reviewer for a separate
 adequacy judgment. The reviewer's adequacy links (from the ordinary
 merge-time review each implementing pull request already receives, per
 [Fullsend reviewer](../architecture.md#fullsend-reviewer)) are recorded in
-the closure comment's "Reviewer links" field as supporting context, not
+the closure comment's "Reviewer adequacy" field as supporting context, not
 re-verified by the closure check itself. The maintainer approved this
 mechanical reading as the MVP interpretation on 2026-12-10, during review
 of PR #1025.
@@ -60,7 +60,7 @@ check PR #1025 implemented, not by a closure-time reviewer re-adjudication:
 2. The independent reviewer is not re-invoked at closure time to judge ask
    adequacy. Its adequacy links — produced during the ordinary per-PR
    review each implementing pull request already receives — are carried
-   into the closure comment's "Reviewer links" field as supporting
+   into the closure comment's "Reviewer adequacy" field as supporting
    context. Authorship and content of those links are not independently
    re-verified by the closure check.
 3. An ask mapping to no recognized requirement ID, or to a malformed or
