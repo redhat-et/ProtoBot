@@ -2914,6 +2914,77 @@ class RepositoryConfigTests(unittest.TestCase):
             target_tags,
         )
 
+    def test_verify_harness_digest_hook_triggers_on_coordinator_harness_files(
+        self,
+    ) -> None:
+        """The test-verify-harness-digest hook must fire on coordinator harness files.
+
+        PR #1012 (issue #962) added live unit test coverage asserting
+        that the committed ``harness_digest`` pin in
+        ``.fullsend/config.yaml`` matches the four checked-in
+        coordinator harness files, and widened the
+        ``test-verify-harness-digest`` hook's ``files:`` trigger in
+        ``.pre-commit-config.yaml`` to cover them, but added no
+        regression test for the trigger itself.
+        ``scripts/check_gate_invariant.py`` only validates ADR-0005
+        rules and glob-scanned ``scripts/`` triggers, so it is blind
+        to these fixed external paths under ``.fullsend/`` (issue
+        #1021). A later edit to the hook's ``files:`` regex (or an
+        added ``exclude:``/``types:``/``exclude_types:`` filter) could
+        silently stop the hook from firing on any of these files while
+        all other gate checks kept passing.
+
+        Following the ``test_harness_integrity_hook_triggers_on_taxonomy``
+        pattern (issue #825), checking ``files:`` alone leaves a silent
+        failure mode, so each target path is also verified against
+        hook-level and top-level ``exclude:`` and any
+        ``types:``/``types_or:``/``exclude_types:`` filters via the
+        shared ``_assert_hook_fires`` helper (issue #921).
+        """
+        config_path = checker.REPO_ROOT / checker.DEFAULT_CONFIG_NAME
+        data, error = checker._load_config(config_path)
+        self.assertIsNone(error, f"Failed to load {config_path}: {error}")
+        self.assertIsNotNone(data)
+        assert data is not None
+
+        target_paths = [
+            ".fullsend/harness/protobot-coordinator.yaml",
+            ".fullsend/agents/protobot-coordinator.md",
+            ".fullsend/scripts/pre-protobot-coordinator.sh",
+            ".fullsend/scripts/post-protobot-coordinator.sh",
+            ".fullsend/config.yaml",
+        ]
+
+        hooks = [
+            hook
+            for repo in data.get("repos", [])
+            if isinstance(repo, dict)
+            for hook in repo.get("hooks", [])
+            if isinstance(hook, dict) and hook.get("id") == "test-verify-harness-digest"
+        ]
+        self.assertEqual(
+            1,
+            len(hooks),
+            "Expected exactly one test-verify-harness-digest hook in "
+            f"{checker.DEFAULT_CONFIG_NAME}",
+        )
+        hook = hooks[0]
+
+        for target_path in target_paths:
+            target_full_path = checker.REPO_ROOT / target_path
+            target_tags: set[str] = {"file", "non-executable", "text"}
+            if identify is not None and target_full_path.exists():
+                target_tags = identify.tags_from_path(str(target_full_path))
+
+            self._assert_hook_fires(
+                hook,
+                data,
+                Path(checker.DEFAULT_CONFIG_NAME),
+                target_path,
+                target_tags,
+                hook_id="test-verify-harness-digest",
+            )
+
     def _assert_helper_consumers_documented(
         self, helper_consumers: dict[str, frozenset[str]], adr_text: str
     ) -> None:
