@@ -95,7 +95,7 @@ _CLOSING_PATTERN = re.compile(
 
 _INLINE_LINK = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>")
-_ATTR_VALUE = re.compile(r"""=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
+_ATTR_VALUE = re.compile(r"""=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
 
 _LINE_ENDINGS = (
     "\r\n",
