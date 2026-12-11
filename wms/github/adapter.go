@@ -39,7 +39,7 @@ type Config struct {
 	// default: pass &InProcessCoordinator{} only when this Adapter is the
 	// sole active instance for ProjectID (single-player mode); a
 	// multi-player or web deployment must supply a Coordinator backed by a
-	// shared durable store instead (docs/architecture.md, "Claim
+	// shared durable store instead (Architecture.md, "Claim
 	// coordinator"). New returns an error when Coordinator is nil rather
 	// than silently choosing one.
 	Coordinator         Coordinator

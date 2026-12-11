@@ -486,7 +486,7 @@ apply_closure_candidate() {
     # Evidence-driven completion (REQ-COORD-00022/REQ-COORD-00023): every
     # scoped requirement already passes, so no coordination label applies --
     # the four coordination labels only mean something on a still-open issue
-    # (docs/architecture.md, "Managed implementation issue"). Deliberately
+    # (Architecture.md, "Managed implementation issue"). Deliberately
     # distinct from `supersede`/`repair-fold`'s `superseded` label and
     # `not_planned` state reason (.fullsend/agents/protobot-coordinator.md,
     # "Supersession and replacement": "Propose marking the old managed
