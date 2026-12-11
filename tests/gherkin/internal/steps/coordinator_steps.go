@@ -138,7 +138,6 @@ func registerCoordinatorSteps(ctx *godog.ScenarioContext) {
 	ctx.Then(`^the plan folds issue (\d+) into the repair issue$`, thePlanFoldsIssueIntoTheRepairIssue)
 	ctx.Then(`^the plan does not fold issue (\d+) into the repair issue$`, thePlanDoesNotFoldIssueIntoTheRepairIssue)
 	ctx.Then(`^the plan mentions issue (\d+) nowhere$`, thePlanMentionsIssueNowhere)
-	ctx.Then(`^mutation planning fails with a precondition error$`, mutationPlanningFailsWithPreconditionError)
 	ctx.Then(`^mutation planning fails with a precondition error mentioning "([^"]+)"$`, mutationPlanningFailsWithPreconditionErrorMentioning)
 	ctx.Then(`^the plan opens a new issue whose body mentions "([^"]+)"$`, thePlanOpensANewIssueMentioning)
 	ctx.Then(`^the plan adds a comment on issue (\d+) mentioning "([^"]+)"$`, thePlanAddsACommentOnIssueMentioning)
@@ -1139,16 +1138,6 @@ func anUpdateProposalIsPlannedForIssue(number int) error {
 		},
 	}
 	return runCoordinatorMutationPlan(proposal)
-}
-
-func mutationPlanningFailsWithPreconditionError() error {
-	if !coordWorld.mutationPlanFailed {
-		return fmt.Errorf("expected mutation planning to fail with precondition error, but it succeeded")
-	}
-	if !strings.Contains(coordWorld.mutationPlanErr, "error:") {
-		return fmt.Errorf("expected mutation planning error output to contain %q, got: %q", "error:", coordWorld.mutationPlanErr)
-	}
-	return nil
 }
 
 func mutationPlanningFailsWithPreconditionErrorMentioning(text string) error {
