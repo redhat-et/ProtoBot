@@ -433,5 +433,42 @@ class ValidateCoordinatorProposalTests(unittest.TestCase):
             self.assertIn("not valid JSON", result.stderr)
 
 
+class IsManagedIssueTests(unittest.TestCase):
+    """Direct unit tests for is_managed_issue (issue #1024)."""
+
+    def test_list_with_coordination_label_is_managed(self) -> None:
+        for label in validator.COORDINATION_LABELS:
+            with self.subTest(label=label):
+                self.assertTrue(validator.is_managed_issue([label]))
+                self.assertTrue(validator.is_managed_issue(["bug", label]))
+
+    def test_set_with_coordination_label_is_managed(self) -> None:
+        for label in validator.COORDINATION_LABELS:
+            with self.subTest(label=label):
+                self.assertTrue(validator.is_managed_issue({label}))
+                self.assertTrue(validator.is_managed_issue({"bug", label}))
+
+    def test_assignment_active_label_only_is_managed(self) -> None:
+        active = validator.ASSIGNMENT_ACTIVE_LABEL
+        self.assertTrue(validator.is_managed_issue([active]))
+        self.assertTrue(validator.is_managed_issue({active}))
+        self.assertTrue(validator.is_managed_issue(["bug", active]))
+        self.assertTrue(validator.is_managed_issue({"bug", active}))
+
+    def test_unmanaged_labels_are_not_managed(self) -> None:
+        self.assertFalse(validator.is_managed_issue([]))
+        self.assertFalse(validator.is_managed_issue(set()))
+        self.assertFalse(validator.is_managed_issue(["bug", "enhancement"]))
+        self.assertFalse(validator.is_managed_issue({"bug", "documentation"}))
+
+    def test_frozenset_and_tuple_collections_are_supported(self) -> None:
+        self.assertTrue(
+            validator.is_managed_issue(frozenset([validator.ASSIGNMENT_ACTIVE_LABEL]))
+        )
+        self.assertTrue(validator.is_managed_issue(("queued", "bug")))
+        self.assertFalse(validator.is_managed_issue(frozenset(["bug"])))
+        self.assertFalse(validator.is_managed_issue(("bug", "wontfix")))
+
+
 if __name__ == "__main__":
     unittest.main()
