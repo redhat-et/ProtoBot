@@ -1543,6 +1543,19 @@ class SourceIssueClosureTests(unittest.TestCase):
             ["https://github.com/example/repo/pull/34#issuecomment-9"],
         )
 
+    def test_reviewer_links_include_the_verified_exclusion_approval_link(self) -> None:
+        snapshot = _snapshot(
+            open_issues=[_issue(77, [])],
+            source_ask_inventory=[_exclusion_ask(77, "ASK-3", verified=True)],
+        )
+        # No inline review comments: the exclusion approval link from the
+        # inventory must still ride along as closure evidence.
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(
+            plan["closure_candidates"][0]["reviewer_links"],
+            ["https://github.com/example/repo/pull/34#issuecomment-1"],
+        )
+
     def test_reviewer_links_combine_issue_mentions_and_ask_ids_without_duplicates(
         self,
     ) -> None:

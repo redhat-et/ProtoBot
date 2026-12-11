@@ -333,6 +333,7 @@ func buildClosureRecheckHarness(root, dir, source string) (string, error) {
 		harness.WriteString("\n")
 	}
 	fmt.Fprintf(&harness, "repo=octo/example\ntarget_repo=%q\nwork_dir=\"$(mktemp -d)\"\n", root)
+	harness.WriteString("applied_file=\"${work_dir}/applied.ndjson\"\n: >\"${applied_file}\"\n")
 	fmt.Fprintf(&harness, "apply_closure_candidate \"$1\" \"$2\"\n")
 	return writeHarness(dir, "closure_recheck_harness.sh", harness.String())
 }
@@ -447,6 +448,9 @@ func closureCommentBody(issue int) string {
 }
 
 func theClosureCommentNamesTheSHA(sha string) error {
+	if err := requireExitZero(); err != nil {
+		return err
+	}
 	body := closureCommentBody(coordWorld.recheckIssue)
 	if body == "" {
 		return fmt.Errorf("expected a closure comment for issue %d, but the stub gh recorded no POST to its comments endpoint:\n%s", coordWorld.recheckIssue, coordWorld.recheckLog)
@@ -461,7 +465,19 @@ func patchStateClosedPattern(issue int) *regexp.Regexp {
 	return regexp.MustCompile(fmt.Sprintf(`--method PATCH [^\n]*issues/%d(\s|$)`, issue))
 }
 
+// requireExitZero fails the step when the closure harness exited non-zero,
+// so a failed run cannot masquerade as a completed closure.
+func requireExitZero() error {
+	if coordWorld.exitCode != 0 {
+		return fmt.Errorf("expected the closure harness to exit 0, but it exited %d:\n%s", coordWorld.exitCode, coordWorld.stderr)
+	}
+	return nil
+}
+
 func theIssueIsClosedAsCompleted() error {
+	if err := requireExitZero(); err != nil {
+		return err
+	}
 	pattern := patchStateClosedPattern(coordWorld.recheckIssue)
 	for _, line := range recheckLogInvocations() {
 		if pattern.MatchString(line) && strings.Contains(line, "state=closed") && strings.Contains(line, "state_reason=completed") {
@@ -476,8 +492,8 @@ func theIssueIsClosedAsCompleted() error {
 // commits/main query, and the harness must have exited zero. A harness
 // that aborts before the recheck cannot masquerade as a deferred closure.
 func requireRecheckRan() error {
-	if coordWorld.exitCode != 0 {
-		return fmt.Errorf("expected the closure harness to exit 0, but it exited %d:\n%s", coordWorld.exitCode, coordWorld.stderr)
+	if err := requireExitZero(); err != nil {
+		return err
 	}
 	for _, line := range recheckLogInvocations() {
 		if strings.Contains(line, "commits/main") {

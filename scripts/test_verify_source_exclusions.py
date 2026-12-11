@@ -123,6 +123,15 @@ class ParseChecklistItemsTests(unittest.TestCase):
     def test_no_checklist_items_in_plain_prose(self) -> None:
         self.assertEqual(checker.parse_checklist_items("Just a description."), [])
 
+    def test_unseparated_marker_does_not_hang_and_yields_nothing(self) -> None:
+        # Regression: a rejected marker at the end of the line must not be
+        # found again by the backward scan (previously non-terminating).
+        body = (
+            "- [ ] ASK-3: Support bulk import x "
+            "exclusion: https://github.com/o/r/pull/12#issuecomment-4567\n"
+        )
+        self.assertEqual(checker.parse_checklist_items(body), [])
+
     def test_empty_body(self) -> None:
         self.assertEqual(checker.parse_checklist_items(""), [])
         self.assertEqual(checker.parse_checklist_items(None), [])
@@ -548,10 +557,6 @@ class CliTests(unittest.TestCase):
         self.assertEqual(verified[0]["reviewer"], "maintainer")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ScannerParityTests(unittest.TestCase):
     """Indented and blockquoted task lines are accepted."""
 
@@ -581,3 +586,7 @@ class ScannerParityTests(unittest.TestCase):
         )
         items = checker.parse_checklist_items(body)
         self.assertEqual([item["ask_id"] for item in items], ["ASK-3"])
+
+
+if __name__ == "__main__":
+    unittest.main()

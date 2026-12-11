@@ -425,6 +425,28 @@ class UnrecognizedAskTests(unittest.TestCase):
         kinds = {item["ask_id"]: item["unrecognized"] for item in items}
         self.assertEqual(kinds, {"ASK-2": False, "ASK-3": True})
 
+    def test_unmapped_duplicate_ask_id_line_is_unrecognized(self) -> None:
+        # Regression: a mapped line must not hide an unmapped checklist line
+        # that reuses the same ask ID.
+        body = (
+            "- [ ] ASK-1: Export — requirements: REQ-COORD-00022\n"
+            "- [ ] ASK-1: Import\n\nCloses #99\n"
+        )
+        items = checker.parse_checklist_items(body)
+        self.assertEqual(len(items), 2)
+        mapped = [item for item in items if not item["unrecognized"]]
+        unmapped = [item for item in items if item["unrecognized"]]
+        self.assertEqual([item["ask_id"] for item in mapped], ["ASK-1"])
+        self.assertEqual([item["ask_id"] for item in unmapped], ["ASK-1"])
+
+    def test_unseparated_requirements_marker_does_not_hang(self) -> None:
+        # Regression: a rejected marker at the end of the line must not be
+        # found again by the backward scan (previously non-terminating).
+        body = "- [ ] ASK-2: bare text requirements: REQ-COORD-00022\n"
+        items = checker.parse_checklist_items(body)
+        self.assertEqual([item["ask_id"] for item in items], ["ASK-2"])
+        self.assertTrue(items[0]["unrecognized"])
+
 
 class TrailingProseTests(unittest.TestCase):
     def test_prose_after_ask_line_is_not_absorbed_into_ids(self) -> None:
@@ -459,10 +481,6 @@ class TrailingProseTests(unittest.TestCase):
         body = "- [ ] ASK-2: x — requirements: REQ-COORD-00022 REQ-COORD-00023\n"
         ids = checker.parse_checklist_items(body)[0]["requirement_ids"]
         self.assertEqual(ids, ["REQ-COORD-00022", "REQ-COORD-00023"])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ScannerParityTests(unittest.TestCase):
@@ -504,3 +522,7 @@ class ScannerParityTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertTrue(items[0]["unrecognized"])
         self.assertEqual(items[0]["requirement_ids"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -108,9 +108,14 @@ def _last_marker(rest: str, keywords: tuple[str, ...]):
         if marker is not None:
             return marker
         # No valid marker here; keep looking at the previous keyword.
+        # Search strictly before the rejected occurrence, so an unseparated
+        # keyword that ends at `end` is not found again (which would loop
+        # forever).
         previous = -1
         for keyword in keywords:
-            idx = rest.rfind(keyword, 0, end)
+            start = end - len(keyword)
+            bound = start if start >= 0 and rest.startswith(keyword, start) else end
+            idx = rest.rfind(keyword, 0, bound)
             if idx != -1:
                 previous = max(previous, idx + len(keyword))
         end = previous

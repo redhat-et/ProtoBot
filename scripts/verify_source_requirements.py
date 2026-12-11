@@ -140,8 +140,9 @@ def parse_checklist_items(pr_body: str | None) -> list[dict[str, Any]]:
     """
     body = pr_body or ""
     items: list[dict[str, Any]] = []
-    covered_ask_ids: set[str] = set()
-    for line in _LINE_SPLIT_RE.split(body):
+    lines = _LINE_SPLIT_RE.split(body)
+    covered_line_indexes: set[int] = set()
+    for index, line in enumerate(lines):
         parts = _split_ask_line(line, _REQUIREMENTS_KEYWORDS)
         if parts is None:
             continue
@@ -150,7 +151,7 @@ def parse_checklist_items(pr_body: str | None) -> list[dict[str, Any]]:
             # Not a usable requirements-mapped line; the unrecognized
             # sweep below keeps the ask visible.
             continue
-        covered_ask_ids.add(ask_id)
+        covered_line_indexes.add(index)
         tokens = re.split(r"[,\s]+", remainder)
         tokens = [token.upper() for token in tokens if token.strip()]
         requirement_ids = list(tokens)
@@ -170,11 +171,17 @@ def parse_checklist_items(pr_body: str | None) -> list[dict[str, Any]]:
     # other ASK- task line is enumerated here as unrecognized so an
     # approved ask the checklist maps to nothing is never invisible.
     exclusion_ask_ids = {item["ask_id"] for item in _exclusion_items(body)}
-    for line in _LINE_SPLIT_RE.split(body):
+    # Coverage is tracked per line, not per ask ID: two checklist lines may
+    # name the same ask ID (for example a mapped line and an unmapped
+    # duplicate), and dropping the unmapped twin would silently hide an
+    # approved ask from the closure decision.
+    for index, line in enumerate(lines):
+        if index in covered_line_indexes:
+            continue
         ask_id, ask_text = _any_ask_line(line)
         if ask_id is None:
             continue
-        if ask_id in covered_ask_ids or ask_id in exclusion_ask_ids:
+        if ask_id in exclusion_ask_ids:
             continue
         items.append(
             {

@@ -350,6 +350,17 @@ def _source_reviewer_links(
             if _matches_ask_id(ask_id, body):
                 links.append(url)
                 break
+    # Exclusion-mapped asks carry the verified approval URL in the
+    # inventory's `link` field (an issue comment or review summary, not an
+    # inline review comment). Preflight verified that approval before this
+    # point, so record it as closure evidence too; at the call site every
+    # item is verified.
+    for ask in items:
+        if ask.get("kind") != "exclusion":
+            continue
+        url = ask.get("link")
+        if url and url not in links:
+            links.append(url)
     return list(dict.fromkeys(links))
 
 
