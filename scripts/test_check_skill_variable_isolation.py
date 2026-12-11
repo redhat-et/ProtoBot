@@ -323,6 +323,163 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         self.assertEqual(1, len(violations))
         self.assertIn("line 11", violations[0])
 
+    def test_arithmetic_expansion_cross_block_leak_detected(self) -> None:
+        # Block 1 defines a variable; block 2 references it, unset, inside a
+        # $((...)) arithmetic expansion -- a bare identifier, no $ prefix.
+        content = "```bash\nCOUNT=1\n```\n\n```bash\nNEXT=$((COUNT + 1))\n```\n"
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_evaluation_command_cross_block_leak_detected(self) -> None:
+        # Block 1 defines a variable; block 2 evaluates it, unset, inside a
+        # standalone ((...)) arithmetic command.
+        content = (
+            "```bash\n"
+            "RETRIES=0\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "if (( RETRIES > 3 )); then exit 1; fi\n"
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("RETRIES", violations[0])
+
+    def test_arithmetic_expression_non_variable_tokens_ignored(self) -> None:
+        # Integer literals and operators are never mistaken for variable
+        # names; a block with only literals in arithmetic context is clean.
+        content = "```bash\nRESULT=$(( 42 + 10 * 2 ))\n(( 100 > 50 ))\n```\n"
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_expansion_redefined_in_same_block_allowed(self) -> None:
+        # COUNT is both referenced and redefined in the same block (the
+        # common `COUNT=$((COUNT + 1))` counter-increment idiom), so it is
+        # not flagged -- consistent with the existing redefinition rule.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "COUNT=$((COUNT + 1))\n"
+            'echo "$COUNT"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_command_substitution_not_mistaken_for_arithmetic(
+        self,
+    ) -> None:
+        # A plain $(...) command substitution is not treated as a $((...))
+        # arithmetic expansion: the identifiers it contains are ordinary
+        # command text, not bare arithmetic variable references.
+        content = "```bash\nCOUNT=1\n```\n\n```bash\necho $(date +%s)\n```\n"
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_nested_command_substitution_ignored(self) -> None:
+        # Command names and arguments inside a nested $(...) command substitution
+        # within an arithmetic expression are ordinary command text, not bare
+        # arithmetic variable references.
+        content = (
+            "```bash\n"
+            "date=1\n"
+            "s=1\n"
+            "COUNT=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "COUNT=5\n"
+            "NEXT=$(( $(date +%s) + COUNT ))\n"
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+        # A real bare-identifier reference alongside the nested command
+        # substitution is still detected as a cross-block leak.
+        leak_content = (
+            "```bash\n"
+            "date=1\n"
+            "TOTAL=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "NEXT=$(( $(date +%s) + TOTAL ))\n"
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(leak_content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("TOTAL", violations[0])
+        self.assertNotIn("date", violations[0])
+
+    def test_arithmetic_assignment_command_treated_as_definition(self) -> None:
+        # Block 1 defines COUNT; block 2 reassigns COUNT via (( COUNT = 5 ))
+        # without referencing its prior value. Because (( VAR = ... )) is an
+        # arithmetic assignment definition, block 2 does not leak.
+        content = "```bash\nCOUNT=1\n```\n\n```bash\n(( COUNT = 5 ))\n```\n"
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_compound_assignment_treated_as_definition(self) -> None:
+        # Block 1 defines COUNT; block 2 increments it via (( COUNT += 1 )).
+        # COUNT is both referenced and redefined in block 2, so it is allowed.
+        content = (
+            '```bash\nCOUNT=1\n```\n\n```bash\n(( COUNT += 1 ))\necho "$COUNT"\n```\n'
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_assignment_flags_cross_block_leak_in_later_block(self) -> None:
+        # Block 1 defines COUNT via (( COUNT = 5 )). Block 2 references it
+        # without redefining it. The cross-block leak must be detected.
+        content = '```bash\n(( COUNT = 5 ))\n```\n\n```bash\necho "$COUNT"\n```\n'
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_comparison_not_mistaken_for_definition(self) -> None:
+        # Block 1 defines COUNT. Block 2 evaluates it in comparisons (==, <=, >=, !=).
+        # These are comparisons, not assignments, so COUNT is not defined in
+        # block 2 and the leak from block 1 is flagged.
+        for op in ("==", "<=", ">=", "!="):
+            with self.subTest(op=op):
+                content = (
+                    "```bash\n"
+                    "COUNT=1\n"
+                    "```\n"
+                    "\n"
+                    f"```bash\n"
+                    f"if (( COUNT {op} 5 )); then exit 1; fi\n"
+                    "```\n"
+                )
+                violations = checker.check_skill_markdown(content)
+                self.assertEqual(1, len(violations))
+                self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_hex_and_based_literals_ignored(self) -> None:
+        # Hexadecimal (0x1A) and based (16#1A) integer literals contain
+        # letters, but must not be extracted as variable references or
+        # trigger false-positive leaks against variables with matching names.
+        content = (
+            "```bash\n"
+            "x1A=1\n"
+            "A=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "RESULT=$(( 0x1A + 16#1A + 1 ))\n"
+            "(( 0XFF > 2#1010 ))\n"
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_let_command_unparsed_known_limitation(self) -> None:
+        # Acknowledged limitation (issue #966): `let "..."` arithmetic commands
+        # are not currently parsed for bare-identifier variable references.
+        # This test documents that a cross-block reference via `let` is
+        # currently unflagged, as noted in `_extract_arithmetic_expressions()`.
+        content = '```bash\nCOUNT=1\n```\n\n```bash\nlet "NEXT = COUNT + 1"\n```\n'
+        self.assertEqual([], checker.check_skill_markdown(content))
+
 
 class RepositorySkillFilesTests(unittest.TestCase):
     """The repository's own skill Markdown files pass the check cleanly."""
@@ -505,6 +662,33 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
         self.assertEqual(1, exit_code)
         self.assertIn("widget-triage/SKILL.md", stderr.getvalue())
         self.assertIn("LEAKED_VAR", stderr.getvalue())
+
+    def test_arithmetic_expansion_fixture_flags_unrepaired_leak(self) -> None:
+        # Reproduces the gap noted in issue #966: a counter defined in one
+        # block is referenced, unset, via bare-identifier arithmetic in a
+        # later block.
+        self._write_skill(
+            "widget-triage",
+            (
+                "# Widget Triage\n"
+                "\n"
+                "```bash\n"
+                "COUNT=1\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                "NEXT=$((COUNT + 1))\n"
+                "```\n"
+            ),
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = checker.check(None)
+        self.assertEqual(1, exit_code)
+        self.assertIn("widget-triage/SKILL.md", stderr.getvalue())
+        self.assertIn("COUNT", stderr.getvalue())
 
     def test_read_prompt_assignment_fixture_flags_unrepaired_leak(self) -> None:
         self._write_skill(

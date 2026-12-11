@@ -233,19 +233,184 @@ _REFERENCE_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 # module docstring.
 _SOURCE_RE = re.compile(r"^\s*(?:source|\.)\s+\S", re.MULTILINE)
 
+# A bare identifier inside a Bash arithmetic expression, e.g. the `COUNT` in
+# `$((COUNT + 1))` or `(( COUNT > 0 ))`. Arithmetic contexts evaluate
+# identifiers directly as variable names without a leading `$`, so this is
+# matched separately from `_REFERENCE_RE` against the expression text that
+# `_extract_arithmetic_expressions` pulls out of `$((...))`/`((...))`.
+_ARITH_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# An assignment inside a Bash arithmetic expression, e.g. `COUNT = 5` or
+# `COUNT += 1` in `(( COUNT = 5 ))`. Matches an identifier followed by an
+# assignment operator (=, +=, -=, *=, /=, %=, <<=, >>=, &=, ^=, |=). The
+# negative lookahead on '=' rejects comparison operators (==), while single
+# < and > (and ! in !=) are excluded from the operator class so comparisons
+# like <=, >=, and != are never mistaken for assignments.
+_ARITH_ASSIGNMENT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)"
+)
+
+# Hexadecimal integer literals (0x..., 0X...) and based integer literals
+# (base#digits, e.g. 16#1A or 2#1010) inside Bash arithmetic expressions.
+# Plain decimal and octal literals contain only digits and need no masking
+# because _ARITH_IDENTIFIER_RE only matches tokens beginning with a letter or
+# underscore.
+_NUMERIC_LITERAL_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:0[xX][0-9A-Fa-f]+|\d+#[0-9A-Za-z@_]+)"
+)
+
+
+def _mask_numeric_literals(expression: str) -> str:
+    """Mask hex and based integer literals in *expression* with spaces."""
+    return _NUMERIC_LITERAL_RE.sub(lambda m: " " * len(m.group(0)), expression)
+
+
+def _mask_command_substitutions(expression: str) -> str:
+    """Mask nested $(...) command substitutions in *expression* with spaces."""
+    result = list(expression)
+    length = len(expression)
+    index = 0
+    while index < length:
+        if expression.startswith("$(", index) and not expression.startswith(
+            "$((", index
+        ):
+            depth = 1
+            cursor = index + 2
+            while cursor < length and depth > 0:
+                char = expression[cursor]
+                if char == '"':
+                    cursor += 1
+                    while cursor < length:
+                        if expression[cursor] == "\\":
+                            cursor += 2
+                        elif expression[cursor] == '"':
+                            cursor += 1
+                            break
+                        else:
+                            cursor += 1
+                    continue
+                if char == "'":
+                    cursor += 1
+                    while cursor < length:
+                        if expression[cursor] == "'":
+                            cursor += 1
+                            break
+                        cursor += 1
+                    continue
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                cursor += 1
+            if depth == 0:
+                for i in range(index, cursor):
+                    result[i] = " "
+                index = cursor
+                continue
+        index += 1
+    return "".join(result)
+
+
+def _extract_arithmetic_expressions(text: str) -> list[str]:
+    """Return the inner expression text of each arithmetic construct.
+
+    Matches both ``$(( ... ))`` arithmetic expansions and standalone
+    ``(( ... ))`` arithmetic commands (e.g. ``(( RETRIES > 3 ))``); a
+    ``let "..."`` arithmetic command is not covered. This distinguishes
+    the matched constructs from a plain ``$( ... )`` command substitution,
+    which opens with only one paren after the ``$``. Parentheses inside
+    the expression itself (for example
+    grouping, as in ``$(( (a + b) * c ))``) are balanced by hand, since a
+    fixed-width regex cannot match arbitrarily nested parens; a Bash
+    arithmetic expression is always internally balanced, so the two
+    literal closing parens that end the construct are always adjacent.
+    """
+    expressions: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        if text.startswith("$((", index):
+            open_index = index + 3
+        elif text.startswith("((", index) and not (
+            index > 0 and text[index - 1] == "$"
+        ):
+            open_index = index + 2
+        else:
+            index += 1
+            continue
+        depth = 2  # the two opening parens already consumed above
+        cursor = open_index
+        while cursor < length and depth > 0:
+            if text[cursor] == "(":
+                depth += 1
+            elif text[cursor] == ")":
+                depth -= 1
+            cursor += 1
+        if depth == 0:
+            expressions.append(text[open_index : cursor - 2])
+        index = cursor
+    return expressions
+
+
+def _arithmetic_references(block_text: str) -> set[str]:
+    """Return variable names referenced via bare identifiers in arithmetic.
+
+    Covers ``$((...))`` arithmetic expansions and ``((...))`` arithmetic
+    commands, where Bash evaluates identifiers as variable names without a
+    leading ``$`` (e.g. ``TOTAL=$((COUNT + STEP))`` or
+    ``(( RETRIES > 3 ))``). Integer literals (decimal, octal, hex like
+    ``0x1A``, and based like ``16#1A``) never match. Nested ``$(...)``
+    command substitutions are masked so words inside them are not mistaken
+    for bare arithmetic variable references. An identifier immediately
+    followed by ``(`` is skipped, since that shape is a function call rather
+    than a variable reference.
+    """
+    names: set[str] = set()
+    for expression in _extract_arithmetic_expressions(block_text):
+        cleaned = _mask_command_substitutions(expression)
+        cleaned = _mask_numeric_literals(cleaned)
+        for match in _ARITH_IDENTIFIER_RE.finditer(cleaned):
+            if cleaned[match.end() : match.end() + 1] == "(":
+                continue
+            names.add(match.group(0))
+    return names
+
+
+def _arithmetic_definitions(block_text: str) -> set[str]:
+    """Return variable names assigned inside arithmetic constructs.
+
+    Covers ``(( VAR = ... ))`` and compound arithmetic assignments
+    (e.g. ``(( COUNT += 1 ))``, ``$(( TOTAL = A + B ))``), consistent with
+    plain variable assignments.
+    """
+    names: set[str] = set()
+    for expression in _extract_arithmetic_expressions(block_text):
+        cleaned = _mask_command_substitutions(expression)
+        cleaned = _mask_numeric_literals(cleaned)
+        for match in _ARITH_ASSIGNMENT_RE.finditer(cleaned):
+            names.add(match.group(1))
+    return names
+
 
 def _local_definitions(block_text: str) -> set[str]:
-    """Return variable names *block_text* defines (assignments, loops, reads)."""
+    """Return variable names *block_text* defines (assignments, loops, reads, arithmetic)."""
     masked = _mask_quoted_strings(block_text)
     names = {match.group(1) for match in _ASSIGNMENT_RE.finditer(masked)}
     names.update(match.group(1) for match in _FOR_LOOP_RE.finditer(masked))
     names.update(_extract_read_definitions(masked))
+    names.update(_arithmetic_definitions(masked))
     return names
 
 
 def _references(block_text: str) -> set[str]:
-    """Return variable names *block_text* references via $VAR or ${VAR}."""
-    return {match.group(1) for match in _REFERENCE_RE.finditer(block_text)}
+    """Return variable names *block_text* references.
+
+    Covers ``$VAR``/``${VAR}`` references and bare identifiers inside
+    ``$((...))`` arithmetic expansions or ``((...))`` arithmetic commands.
+    """
+    names = {match.group(1) for match in _REFERENCE_RE.finditer(block_text)}
+    names.update(_arithmetic_references(block_text))
+    return names
 
 
 def extract_bash_blocks(lines: list[str]) -> list[tuple[int, list[str]]]:
