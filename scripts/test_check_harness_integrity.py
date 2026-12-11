@@ -5440,17 +5440,20 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
         return dest
 
     @staticmethod
-    def _stubbed_guard_env(tmp: Path) -> dict[str, str]:
-        """Minimal environment that lets pre-coordinator-guard.sh reach its
-        EXIT trap without any network access (issue #959). A stub `gh` on
-        PATH returns empty output for the one triage-path label read, so
-        the guard proceeds to `work_dir=$(mktemp -d)` and the trap."""
+    def _stubbed_guard_env(tmp: Path, env: dict[str, str]) -> None:
+        """Apply the triage-path gh stub for pre-coordinator-guard.sh to env.
+
+        The guard installs its EXIT trap only after environment validation,
+        so an injected line after the trap is unreachable unless the guard
+        is allowed to reach the trap line. A stub `gh` on PATH returns
+        empty output for the one triage-path label read, so the guard
+        proceeds to `work_dir=$(mktemp -d)` and the trap.
+        """
         fakebin = tmp / "fakebin"
         fakebin.mkdir()
         gh = fakebin / "gh"
         gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         gh.chmod(0o755)
-        env = os.environ.copy()
         env.pop("FULLSEND_COORDINATOR_STATUS_ISSUE", None)
         env.update(
             {
@@ -5460,7 +5463,6 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
                 "PATH": str(fakebin) + os.pathsep + env.get("PATH", ""),
             }
         )
-        return env
 
     def _run_script_copy(
         self,
@@ -5474,7 +5476,16 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
         if shell is None:
             return None
         with tempfile.TemporaryDirectory() as tmp:
-            env = self._stubbed_guard_env(Path(tmp)) if stub_guard_env else None
+            env = os.environ.copy()
+            # Never inherit the caller's workspace: an injected failure in a
+            # copied script runs cleanup() against this directory, not a
+            # developer checkout or self-hosted runner.
+            workspace = Path(tmp) / "workspace"
+            workspace.mkdir(exist_ok=True)
+            env["GITHUB_WORKSPACE"] = str(workspace)
+            env["CI_PROJECT_DIR"] = str(workspace)
+            if stub_guard_env:
+                self._stubbed_guard_env(Path(tmp), env)
             dest = self._run_copy(tmp, script, content)
             return subprocess.run(
                 [shell, str(dest)],
@@ -5484,13 +5495,29 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
                 check=False,
             )
 
-    def _inject_after_trap(self, script: Path, rel: str) -> str:
-        """Return the script text with exactly one 'exit 3' after the EXIT trap."""
+    @staticmethod
+    def _is_bash_3_2(shell: str) -> bool:
+        """Return True if `shell` reports a Bash 3.2 version banner."""
+        try:
+            result = subprocess.run(
+                [shell, "--version"],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        except OSError:
+            return False
+        banner = result.stdout.decode(errors="replace").splitlines()[:1]
+        return bool(banner) and "version 3.2" in banner[0]
+
+    def _insert_after_trap(self, script: Path, rel: str, inserted: str) -> str:
+        """Return the script text with exactly one `inserted` line after the
+        EXIT trap."""
         text = script.read_text(encoding="utf-8")
         lines = text.splitlines(keepends=True)
         for index, line in enumerate(lines):
             if re.match(r"^trap cleanup EXIT\s*$", line):
-                lines.insert(index + 1, "exit 3\n")
+                lines.insert(index + 1, inserted)
                 return "".join(lines)
         self.fail(
             f"expected a line matching '^trap cleanup EXIT\\s*$' in {rel}, "
@@ -5555,7 +5582,7 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
     def test_injected_exit_preserves_nonzero_status(self) -> None:
         for script in self._discover_scripts():
             rel = self._relative(script)
-            injected = self._inject_after_trap(script, rel)
+            injected = self._insert_after_trap(script, rel, "exit 3\n")
             # The guard installs its EXIT trap only after its environment
             # validation, so the injected 'exit 3' is unreachable unless the
             # guard is allowed to reach the trap line. Run its copy with a
@@ -5581,22 +5608,53 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
     def test_injected_syntax_error_exits_nonzero(self) -> None:
         for script in self._discover_scripts():
             rel = self._relative(script)
-            broken = script.read_text(encoding="utf-8") + (
-                "\nthis ((( is not valid bash\n"
-            )
+            broken = self._insert_after_trap(script, rel, "}\n")
+            # Like the injection test, the guard needs the stub to pass
+            # its pre-trap environment validation; otherwise it exits 1
+            # before the injected line and stderr carries no syntax error.
+            stub = script.name == "pre-coordinator-guard.sh"
             for label, shell in self._shell_legs():
                 with self.subTest(script=rel, shell=label):
-                    result = self._run_script_copy(script, broken, label, shell)
-                    if result is None:
-                        # bash3.2 unavailable and not required; leg skipped.
+                    if label == "bash3.2":
+                        # bash 3.2 invokes the EXIT trap with status 0 for
+                        # parse-time syntax errors; the $?-preserving
+                        # cleanup() cannot recover it (reproduced on bash
+                        # 3.2.57). Tracked in issue #959.
+                        # Still honor the missing-binary contract so a
+                        # missing bash3.2 never silently neuters the suite.
+                        self._shell_or_skip(label, shell)
                         continue
+                    shell = self._shell_or_skip(label, shell)
+                    if shell is None:
+                        # bash unavailable; nothing to assert with.
+                        continue
+                    if self._is_bash_3_2(shell):
+                        # shutil.which("bash") can resolve to bash 3.2 when a
+                        # bash32 bin directory shadows the system bash. Same
+                        # residual as the bash3.2 leg: bash 3.2 invokes the
+                        # EXIT trap with status 0 for parse-time syntax
+                        # errors; the $?-preserving cleanup() cannot recover
+                        # it (reproduced on bash 3.2.57). Tracked in #959.
+                        continue
+                    result = self._run_script_copy(
+                        script, broken, label, shell, stub_guard_env=stub
+                    )
+                    if result is None:
+                        continue
+                    stderr = result.stderr.decode(errors="replace")
                     self.assertNotEqual(
                         0,
                         result.returncode,
                         f"expected non-zero returncode for {rel} under "
                         f"{label} (injected syntax error), "
                         f"actual: returncode={result.returncode}, "
-                        f"stderr={result.stderr.decode(errors='replace')}",
+                        f"stderr={stderr}",
+                    )
+                    self.assertIn(
+                        "syntax error",
+                        stderr,
+                        f"expected 'syntax error' in stderr for {rel} "
+                        f"under {label}, actual: stderr={stderr!r}",
                     )
 
 
