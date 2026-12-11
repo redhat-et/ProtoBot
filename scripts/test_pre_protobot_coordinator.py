@@ -66,6 +66,7 @@ COMMIT_SHA = "c" * 40
 FAKE_GH = r"""#!/usr/bin/env bash
 set -euo pipefail
 search_page=1
+search_query=""
 if [ -n "${FAKE_GH_LOG:-}" ]; then
   printf '%s\n' "$*" >> "${FAKE_GH_LOG}"
 fi
@@ -83,6 +84,7 @@ while [ $# -gt 0 ]; do
     -f|--field)
       case "${2:-}" in
         page=*) search_page="${2#page=}" ;;
+        q=*) search_query="${2#q=}" ;;
       esac
       shift 2
       ;;
@@ -105,6 +107,16 @@ case "${path}" in
     if [ -n "${FAKE_GH_MERGED_PRS_FAIL:-}" ]; then
       echo "fake gh: simulated merged pull request search failure" >&2
       exit 1
+    fi
+    if [ -n "${FAKE_GH_MERGED_PRS_DATED_FILE:-}" ]; then
+      bound_date="$(printf '%s' "${search_query}" | grep -oE 'merged:>=[0-9]{4}-[0-9]{2}-[0-9]{2}' | cut -d= -f2)" || true
+      jq -c --arg bound "${bound_date:-}" --argjson page "${search_page:-1}" \
+        '([.[] | select($bound == "" or (.merged_at // "") >= $bound)]) as $filtered
+         | ($filtered | length) as $n
+         | ($filtered[(($page - 1) * 100):($page * 100)] | map({number, body})) as $slice
+         | {incomplete_results: false, total_count: $n, items: $slice}' \
+        "${FAKE_GH_MERGED_PRS_DATED_FILE}"
+      exit 0
     fi
     if [ -n "${FAKE_GH_MERGED_PRS_PAGES_FILE:-}" ]; then
       jq -c --argjson page "${search_page:-1}" \
@@ -1739,6 +1751,158 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self.assertIn("unreadable", result.stderr)
         snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
         self.assertFalse((snapshot_dir / "source-ask-inventory.json").exists())
+
+
+class MergedPrSearchWindowTests(CoordinatorPreflightTests):
+    """The merged-PR search is windowed by the oldest open issue (issue #1054).
+
+    GitHub Search API hard-caps any query at 1,000 total results. An
+    unbounded `ASK-` search over the repository's entire history grows
+    past that cap as merged pull requests accumulate. The query is
+    windowed to `merged:>=<oldest open source issue's creation date>`
+    because a source-ask claim can only ever bind a currently open source
+    issue, and a pull request cannot reference an issue before that issue
+    was created.
+    """
+
+    def _write_dated_merged_prs_fixture(self, items: list[object]) -> Path:
+        path = self.fixtures / "merged_prs_dated.json"
+        path.write_text(json.dumps(items), encoding="utf-8")
+        return path
+
+    def test_search_query_includes_merged_date_bound_from_oldest_open_issue(
+        self,
+    ) -> None:
+        """The search query carries `merged:>=` the oldest open issue's date."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 10,
+                    "title": "older",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2024-03-15T10:00:00Z",
+                    "body": "",
+                },
+                {
+                    "number": 11,
+                    "title": "newer",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2024-06-01T00:00:00Z",
+                    "body": "",
+                },
+                {
+                    "number": 12,
+                    "title": "an open pull request, not a source issue",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2020-01-01T00:00:00Z",
+                    "body": "",
+                    "pull_request": {"url": "https://example.invalid/pulls/12"},
+                },
+            ],
+        )
+        gh_log = self.fixtures / "gh.log"
+        result = self._run(FAKE_GH_LOG=str(gh_log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log_text = gh_log.read_text(encoding="utf-8")
+        self.assertIn("q=repo:", log_text)
+        self.assertIn("merged:>=2024-03-15", log_text)
+        # The open pull request masquerading as an issue (2020-01-01) must
+        # not pull the bound earlier than the oldest real source issue.
+        self.assertNotIn("merged:>=2020-01-01", log_text)
+
+    def test_search_query_omits_date_bound_with_no_open_issues(self) -> None:
+        """With no open source issues, the search is left unbounded."""
+        gh_log = self.fixtures / "gh.log"
+        result = self._run(FAKE_GH_LOG=str(gh_log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log_text = gh_log.read_text(encoding="utf-8")
+        self.assertIn("q=repo:", log_text)
+        self.assertNotIn("merged:>=", log_text)
+
+    def test_window_excludes_historical_prs_beyond_the_1000_result_cliff(
+        self,
+    ) -> None:
+        """Over 1,000 historical merged PRs outside the window do not trip the bound."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 99,
+                    "title": "source issue",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "body": "",
+                }
+            ],
+        )
+        old_items = [
+            {
+                "number": 1000 + i,
+                "body": (
+                    "Closes #50\n\n"
+                    "- [ ] ASK-1: stale ask — requirements: REQ-COORD-00099\n"
+                ),
+                "merged_at": "2020-01-01T00:00:00Z",
+            }
+            for i in range(1200)
+        ]
+        new_items = [
+            {
+                "number": 4242,
+                "body": (
+                    "Closes #99\n\n"
+                    "- [ ] ASK-2: Add bulk export — requirements: REQ-COORD-00022\n"
+                ),
+                "merged_at": "2026-02-01T00:00:00Z",
+            }
+        ]
+        self._write_dated_merged_prs_fixture(old_items + new_items)
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+        result = self._run(
+            FAKE_GH_MERGED_PRS_DATED_FILE=str(self.fixtures / "merged_prs_dated.json")
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("page bound", result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        inventory_file = snapshot_dir / "source-ask-inventory.json"
+        self.assertTrue(inventory_file.exists())
+        inventory = json.loads(inventory_file.read_text(encoding="utf-8"))
+        ask_ids = {entry["ask_id"] for entry in inventory}
+        # The stale, pre-window ask for an already-closed source issue (#50)
+        # must not surface; the in-window, verified ask for the open source
+        # issue (#99) must.
+        self.assertNotIn("ASK-1", ask_ids)
+        self.assertIn("ASK-2", ask_ids)
+        self.assertTrue(
+            next(e for e in inventory if e["ask_id"] == "ASK-2")["verified"]
+        )
+
+    def test_warns_when_search_approaches_the_result_boundary(self) -> None:
+        """A warning is emitted once the search nears the 1,000-result cap."""
+        self._checklist_pr()
+        full = [{"number": 5000 + i, "body": "no checklist here"} for i in range(100)]
+        short = [{"number": 6000, "body": "no checklist here"}]
+        pages_file = self.fixtures / "merged_prs_pages.json"
+        pages = {str(page): full for page in range(1, 9)}
+        pages["9"] = short
+        pages_file.write_text(json.dumps({"pages": pages}), encoding="utf-8")
+        result = self._run(FAKE_GH_MERGED_PRS_PAGES_FILE=str(pages_file))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("approaching", result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self.assertTrue((snapshot_dir / "source-ask-inventory.json").exists())
 
 
 class UntrustedAuthorTests(CoordinatorPreflightTests):
