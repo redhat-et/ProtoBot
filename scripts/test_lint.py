@@ -1450,6 +1450,24 @@ class HookCountsTests(unittest.TestCase):
         )
 
 
+class _NotifyingStringIO(io.StringIO):
+    """``io.StringIO`` that signals a ``threading.Event`` on every write.
+
+    Lets a test wait for the reader thread to flush a specific chunk
+    before proceeding, instead of polling ``getvalue()`` in a
+    wall-clock sleep loop that races the thread under CPU load.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.written = threading.Event()
+
+    def write(self, s: str) -> int:
+        n = super().write(s)
+        self.written.set()
+        return n
+
+
 class RunPreCommitCountingTests(unittest.TestCase):
     """``_run_pre_commit`` forwards output live, tallies it, and keeps the exit code."""
 
@@ -1490,15 +1508,22 @@ class RunPreCommitCountingTests(unittest.TestCase):
         )
 
     @staticmethod
-    def _forward(writes: list[bytes]) -> tuple[str, checker._HookCounts]:
-        """Run ``_forward_and_count`` over *writes*, pausing briefly between them.
+    @contextlib.contextmanager
+    def _reader_thread(
+        counts: checker._HookCounts, buf: io.StringIO | None = None
+    ) -> Iterator[tuple[int, io.StringIO]]:
+        """Run ``_forward_and_count`` on a background thread over a fresh pipe.
 
-        The pause gives the reader thread time to drain each chunk
-        separately instead of coalescing them into one ``os.read``.
+        Yields ``(write_fd, buf)``: the pipe's write end for the caller
+        to write chunks to, and the buffer the reader thread's stdout is
+        redirected into (a fresh ``io.StringIO`` unless *buf* is given).
+        Closing ``write_fd`` and joining the reader thread on exit
+        drives ``_forward_and_count`` to its EOF path, tallying any
+        buffered partial line.
         """
+        if buf is None:
+            buf = io.StringIO()
         read_fd, write_fd = os.pipe()
-        counts = checker._HookCounts()
-        buf = io.StringIO()
 
         def _target() -> None:
             with contextlib.redirect_stdout(buf):
@@ -1507,12 +1532,23 @@ class RunPreCommitCountingTests(unittest.TestCase):
         reader = threading.Thread(target=_target)
         reader.start()
         try:
-            for chunk in writes:
-                os.write(write_fd, chunk)
-                time.sleep(0.01)
+            yield write_fd, buf
         finally:
             os.close(write_fd)
             reader.join(timeout=5)
+
+    @classmethod
+    def _forward(cls, writes: list[bytes]) -> tuple[str, checker._HookCounts]:
+        """Run ``_forward_and_count`` over *writes*, pausing briefly between them.
+
+        The pause gives the reader thread time to drain each chunk
+        separately instead of coalescing them into one ``os.read``.
+        """
+        counts = checker._HookCounts()
+        with cls._reader_thread(counts) as (write_fd, buf):
+            for chunk in writes:
+                os.write(write_fd, chunk)
+                time.sleep(0.01)
         return buf.getvalue(), counts
 
     def test_forwards_a_partial_line_before_the_hook_finishes(self) -> None:
@@ -1522,31 +1558,22 @@ class RunPreCommitCountingTests(unittest.TestCase):
         only writes the outcome once the hook finishes. Line-buffered
         iteration (``for line in reader:``) would hold the prefix back
         until the newline arrived; unbuffered chunk forwarding must not.
+        A ``threading.Event`` set on every write to the buffer lets this
+        test wait precisely for the prefix to be forwarded instead of
+        polling ``getvalue()`` in a wall-clock sleep loop.
         """
-        read_fd, write_fd = os.pipe()
         counts = checker._HookCounts()
-        buf = io.StringIO()
+        buf = _NotifyingStringIO()
         prefix = "slow-hook" + "." * 60
-
-        def _target() -> None:
-            with contextlib.redirect_stdout(buf):
-                checker._forward_and_count(read_fd, counts)
-
-        reader = threading.Thread(target=_target)
-        reader.start()
-        try:
+        with self._reader_thread(counts, buf) as (write_fd, _buf):
             os.write(write_fd, prefix.encode())
-            deadline = time.monotonic() + 5
-            while prefix not in buf.getvalue():
-                if time.monotonic() > deadline:
-                    self.fail("partial line was not forwarded before EOF")
-                time.sleep(0.01)
+            self.assertTrue(
+                buf.written.wait(timeout=5),
+                "partial line was not forwarded before EOF",
+            )
             # The outcome has not arrived yet, so the hook is not tallied.
             self.assertEqual((0, 0, 0), (counts.passed, counts.skipped, counts.failed))
             os.write(write_fd, b"Passed\n")
-        finally:
-            os.close(write_fd)
-            reader.join(timeout=5)
         self.assertEqual(prefix + "Passed\n", buf.getvalue())
         self.assertEqual((1, 0, 0), (counts.passed, counts.skipped, counts.failed))
 
@@ -1556,12 +1583,37 @@ class RunPreCommitCountingTests(unittest.TestCase):
         self.assertEqual((1, 0, 0), (counts.passed, counts.skipped, counts.failed))
 
     def test_decodes_a_multibyte_character_split_across_chunks(self) -> None:
-        """A UTF-8 character split across two pipe reads still decodes correctly."""
+        """A UTF-8 character split across two pipe reads still decodes correctly.
+
+        Patches ``os.read`` to hand back the split chunks as discrete
+        return values instead of pacing real pipe writes with
+        ``time.sleep``: on a busy runner, two sleep-paced writes can
+        still coalesce into a single ``os.read``, letting the test pass
+        without ever exercising the incremental decoder across a chunk
+        boundary.
+        """
         eacute = "\u00e9".encode()  # 2-byte UTF-8 sequence: b'\xc3\xa9'
         first_chunk = b"caf" + eacute[:1]
         second_chunk = eacute[1:] + b"...Passed\n"
-        forwarded, counts = self._forward([first_chunk, second_chunk])
-        self.assertEqual("caf\u00e9...Passed\n", forwarded)
+        counts = checker._HookCounts()
+        buf = io.StringIO()
+        read_fd, write_fd = os.pipe()
+        try:
+            with (
+                contextlib.redirect_stdout(buf),
+                patch(
+                    "os.read", side_effect=[first_chunk, second_chunk, b""]
+                ) as mock_read,
+            ):
+                checker._forward_and_count(read_fd, counts)
+        finally:
+            os.close(write_fd)
+        # Two discrete chunks carry the split character, then an empty
+        # read signals EOF. Mocking os.read itself, rather than racing a
+        # reader thread against sleep-paced pipe writes, makes the two
+        # data chunks coalescing into one read structurally impossible.
+        self.assertEqual(3, mock_read.call_count)
+        self.assertEqual("caf\u00e9...Passed\n", buf.getvalue())
         self.assertEqual((1, 0, 0), (counts.passed, counts.skipped, counts.failed))
 
     def test_child_env_requests_color_and_width_only_on_a_terminal(self) -> None:
