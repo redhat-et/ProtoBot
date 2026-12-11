@@ -550,6 +550,43 @@ class RenderedTextPassTests(unittest.TestCase):
         text = "fixes " + "<" * 20000
         self.assertTrue(_check(body=text).is_valid)
 
+    def test_unmatched_less_than_does_not_hide_closing_reference(self) -> None:
+        # An unmatched "<" must buffer the remainder of the text rather
+        # than drop it, so a closing reference that follows (behind
+        # Markdown emphasis or an HTML entity) is still recognized.
+        # A subsequent closed tag or HTML comment must not retroactively
+        # discard preceding buffered spans, and a stray "<" followed
+        # later by a stray ">" must not treat the span between them as
+        # a tag.
+        for text in (
+            "a < b\n\nfixes **#123**",
+            "a < b\n\nfixes &#35;123",
+            '<img alt="fixes &#35;123"',
+            "a < b\n\nfixes **#123**\n\n<br>",
+            "a < b\n\nfixes **#123**\n\n<code>...</code>",
+            "a < b\n\nfixes **#123**\n\n<!-- -->",
+            "a < b\n\nfixes &#35;123\n\n<br>",
+            '<img alt="fixes &#35;123"\n\n<br>',
+            "a < b fixes **#123** and x > y",
+            "1 < 2 and fixes **#123** and 3 > 2",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+
+    def test_closed_tag_attribute_entity_references_rejected(self) -> None:
+        # Validly-closed tags with entity-encoded closing references in
+        # attribute text must not be dropped before entity unescaping runs.
+        for text in (
+            '<img alt="fixes &#35;123">',
+            '<img alt="fixes &num;123">',
+            '<img alt="fixes &#x23;123">',
+            '<img alt="fixes **&#35;123**">',
+            '<a href="https://example.com" title="fixes &#35;123">link</a>',
+            "<img alt='fixes &#35;123'>",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+
     def test_entity_hidden_adjacency_rejected(self) -> None:
         for text in (
             "fixes&nbsp;#12",

@@ -95,6 +95,7 @@ _CLOSING_PATTERN = re.compile(
 
 _INLINE_LINK = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>")
+_ATTR_VALUE = re.compile(r"""=\s*(?:"([^"]*)"|'([^']*)')""")
 
 _LINE_ENDINGS = (
     "\r\n",
@@ -138,23 +139,68 @@ def _normalize_text(text: str) -> str:
 
 
 def _strip_tags(text: str) -> str:
-    """Return *text* with every ``<...>`` span removed, in one pass.
+    """Return *text* with every closed ``<...>`` span removed, in one pass.
 
-    Tags and comments spanning multiple lines are removed whole. An
-    unterminated ``<`` drops the remainder of the text: the alternative
-    (keeping it) can only hide text GitHub does not see either, but
-    dropping matches the tag grammar GitHub itself exercises, and it
-    keeps this pass linear on adversarial input.
+    Tags and comments spanning multiple lines are removed whole. A tag
+    span is opened only when ``<`` is followed by an ASCII letter, ``/``,
+    or ``!``; otherwise ``<`` is emitted as text. An unterminated tag
+    span is buffered rather than unconditionally dropped: if a new ``<``
+    is encountered while already buffering a span, or if the input ends
+    while still inside a span with no matching ``>``, the buffered
+    characters (including the opening ``<``) are emitted rather than
+    discarded, so the text that follows an unmatched tag start stays
+    visible to the matcher and an unrelated later ``>`` cannot
+    retroactively discard text preceding a subsequent tag. This keeps
+    the pass linear on adversarial input: each character is buffered or
+    emitted at most once.
+
+    When a tag is closed, any quoted attribute values inside it are
+    preserved so entity-encoded closing directives in attribute values
+    remain visible to the rendered pass. Unmatched ``>`` characters
+    outside of any tag span are emitted as text.
     """
     out: list[str] = []
+    buffer: list[str] = []
+    preserved_attrs: list[str] = []
     in_tag = False
-    for char in text:
+    length = len(text)
+    for i, char in enumerate(text):
         if char == "<":
-            in_tag = True
+            if in_tag:
+                out.extend(buffer)
+                buffer = []
+                in_tag = False
+            next_char = text[i + 1] if i + 1 < length else ""
+            if next_char.isascii() and (next_char.isalpha() or next_char in "/!"):
+                in_tag = True
+                buffer = [char]
+            else:
+                out.append(char)
         elif char == ">":
-            in_tag = False
-        elif not in_tag:
+            if in_tag:
+                in_tag = False
+                tag_str = "".join(buffer)
+                if not tag_str.startswith("<!--"):
+                    for match in _ATTR_VALUE.finditer(tag_str):
+                        val = (
+                            match.group(1)
+                            if match.group(1) is not None
+                            else match.group(2)
+                        )
+                        if val:
+                            preserved_attrs.append(val)
+                buffer = []
+            else:
+                out.append(char)
+        elif in_tag:
+            buffer.append(char)
+        else:
             out.append(char)
+    if in_tag:
+        out.extend(buffer)
+    if preserved_attrs:
+        out.append("\n.\n")
+        out.append("\n.\n".join(preserved_attrs))
     return "".join(out)
 
 
