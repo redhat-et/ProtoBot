@@ -73,7 +73,10 @@
     "evaluate": 14
   },
   "scripts/coordinator_admission.py": {
-    "build_admission_plan": 66
+    "_group_inventory_by_issue": 13,
+    "_source_issue_closure_candidates": 15,
+    "_source_reviewer_links": 15,
+    "build_admission_plan": 77
   },
   "scripts/coordinator_mutations.py": {
     "_existing_requirement_holders": 11,
@@ -135,6 +138,11 @@
     "read_agent_field": 18
   },
   "scripts/verify_source_exclusions.py": {
-    "verify_candidate": 21
+    "_last_marker": 14,
+    "verify_candidate": 22
+  },
+  "scripts/verify_source_requirements.py": {
+    "parse_checklist_items": 11,
+    "verify_candidates": 14
   }
 }

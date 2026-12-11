@@ -91,6 +91,60 @@ def _is_wildcard_case(case: ast.match_case) -> bool:
     )
 
 
+class _BodyComplexityVisitor(ast.NodeVisitor):
+    """AST visitor counting McCabe complexity decision points in a function body."""
+
+    def __init__(self) -> None:
+        self.complexity = 1
+
+    def visit_FunctionDef(self, inner: ast.AST) -> None:
+        return None
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Lambda(self, inner: ast.AST) -> None:
+        return None
+
+    def visit_If(self, inner: ast.If) -> None:
+        self.complexity += 1
+        self.generic_visit(inner)
+
+    def visit_IfExp(self, inner: ast.IfExp) -> None:
+        self.complexity += 1
+        self.generic_visit(inner)
+
+    def visit_For(self, inner: ast.For) -> None:
+        self.complexity += 1
+        self.generic_visit(inner)
+
+    visit_AsyncFor = visit_For
+
+    def visit_While(self, inner: ast.While) -> None:
+        self.complexity += 1
+        self.generic_visit(inner)
+
+    def visit_ExceptHandler(self, inner: ast.ExceptHandler) -> None:
+        self.complexity += 1
+        self.generic_visit(inner)
+
+    def visit_Assert(self, inner: ast.Assert) -> None:
+        self.complexity += 1
+        self.generic_visit(inner)
+
+    def visit_BoolOp(self, inner: ast.BoolOp) -> None:
+        self.complexity += len(inner.values) - 1
+        self.generic_visit(inner)
+
+    def visit_comprehension(self, inner: ast.comprehension) -> None:
+        self.complexity += len(inner.ifs)
+        self.generic_visit(inner)
+
+    def visit_match_case(self, inner: ast.match_case) -> None:
+        if not _is_wildcard_case(inner):
+            self.complexity += 1
+        self.generic_visit(inner)
+
+
 def _measure_function_body(node: ast.AST) -> int:
     """Return the McCabe complexity of *node* (a function/async function).
 
@@ -98,72 +152,13 @@ def _measure_function_body(node: ast.AST) -> int:
     ``FunctionDef``/``AsyncFunctionDef``/``Lambda`` boundary stops the
     count there because it is measured separately by the caller.
     """
-    complexity = 1
-
-    class _Visitor(ast.NodeVisitor):
-        def visit_FunctionDef(self, inner: ast.AST) -> None:
-            return None
-
-        visit_AsyncFunctionDef = visit_FunctionDef
-
-        def visit_Lambda(self, inner: ast.AST) -> None:
-            return None
-
-        def visit_If(self, inner: ast.If) -> None:
-            nonlocal complexity
-            complexity += 1
-            self.generic_visit(inner)
-
-        def visit_IfExp(self, inner: ast.IfExp) -> None:
-            nonlocal complexity
-            complexity += 1
-            self.generic_visit(inner)
-
-        def visit_For(self, inner: ast.For) -> None:
-            nonlocal complexity
-            complexity += 1
-            self.generic_visit(inner)
-
-        visit_AsyncFor = visit_For
-
-        def visit_While(self, inner: ast.While) -> None:
-            nonlocal complexity
-            complexity += 1
-            self.generic_visit(inner)
-
-        def visit_ExceptHandler(self, inner: ast.ExceptHandler) -> None:
-            nonlocal complexity
-            complexity += 1
-            self.generic_visit(inner)
-
-        def visit_Assert(self, inner: ast.Assert) -> None:
-            nonlocal complexity
-            complexity += 1
-            self.generic_visit(inner)
-
-        def visit_BoolOp(self, inner: ast.BoolOp) -> None:
-            nonlocal complexity
-            complexity += len(inner.values) - 1
-            self.generic_visit(inner)
-
-        def visit_comprehension(self, inner: ast.comprehension) -> None:
-            nonlocal complexity
-            complexity += len(inner.ifs)
-            self.generic_visit(inner)
-
-        def visit_match_case(self, inner: ast.match_case) -> None:
-            nonlocal complexity
-            if not _is_wildcard_case(inner):
-                complexity += 1
-            self.generic_visit(inner)
-
-    visitor = _Visitor()
+    visitor = _BodyComplexityVisitor()
     for statement in node.body:  # type: ignore[attr-defined]
         visitor.visit(statement)
-    return complexity
+    return visitor.complexity
 
 
-def iter_functions(
+def _iter_functions(
     tree: ast.AST, qualname_prefix: str = ""
 ) -> list[tuple[ast.AST, str]]:
     """Return ``(node, qualname)`` for every function defined under *tree*.
@@ -179,13 +174,15 @@ def iter_functions(
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
             qualname = f"{qualname_prefix}{child.name}"
             found.append((child, qualname))
-            found.extend(iter_functions(child, qualname_prefix=f"{qualname}."))
+            found.extend(_iter_functions(child, qualname_prefix=f"{qualname}."))
         elif isinstance(child, ast.ClassDef):
             found.extend(
-                iter_functions(child, qualname_prefix=f"{qualname_prefix}{child.name}.")
+                _iter_functions(
+                    child, qualname_prefix=f"{qualname_prefix}{child.name}."
+                )
             )
         else:
-            found.extend(iter_functions(child, qualname_prefix=qualname_prefix))
+            found.extend(_iter_functions(child, qualname_prefix=qualname_prefix))
     return found
 
 
@@ -200,7 +197,7 @@ def measure_file(source: str, filename: str = "<string>") -> list[FunctionComple
         raise ComplexityError(f"cannot parse {filename}: {error}") from error
     return [
         FunctionComplexity(qualname, node.lineno, _measure_function_body(node))
-        for node, qualname in iter_functions(tree)
+        for node, qualname in _iter_functions(tree)
     ]
 
 
