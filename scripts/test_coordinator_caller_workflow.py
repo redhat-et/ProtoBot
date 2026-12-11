@@ -235,8 +235,11 @@ class CallerWorkflowTest(unittest.TestCase):
 
     def test_documented_pin_matches_caller(self) -> None:
         pin = PIN_RE.match(self.caller["jobs"]["coordinator"]["uses"]).group(1)
+        arch = REPO_ROOT / "Architecture.md"
+        if not arch.exists():  # pre-move layout
+            arch = REPO_ROOT / "docs" / "architecture.md"
         for doc in (
-            REPO_ROOT / "docs" / "architecture.md",
+            arch,
             REPO_ROOT / "docs" / "architecture" / "ProtoBotV2.md",
         ):
             with self.subTest(doc=doc.name):

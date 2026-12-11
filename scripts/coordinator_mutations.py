@@ -5,11 +5,11 @@
 coordinator agent proposal (`scripts/validate_coordinator_proposal.py`) and
 then must apply only the mutations the proposal actually authorizes,
 restricted to allowed issue mutations and status comments
-(docs/architecture.md, "Trusted state and credential boundary": "the new
+(Architecture.md, "Trusted state and credential boundary": "the new
 trusted post-script restricts its use to allowed issue mutations and
 status, not PR writes").
 
-This module is the deterministic wrapper docs/architecture.md describes in
+This module is the deterministic wrapper Architecture.md describes in
 "Planning, issue scope, and queue reconciliation": it "validates
 requirement references, scope overlap, current evidence, queued-only
 rewrites, and dispatch preconditions; it does not claim semantic
@@ -32,14 +32,14 @@ Two kinds of problems are kept distinct:
 * ``build_plan`` assumes preconditions already passed and returns the
   ordered mutation operations to apply, plus any *closure candidates* that
   still need a live main-HEAD recheck and a live settled-state check
-  immediately before the post-script closes them (docs/architecture.md,
+  immediately before the post-script closes them (Architecture.md,
   "Completion and closure": "Recheck HEAD before each issue closure, not
   just once per batch"). A closure candidate that this module's own
   (staged, possibly stale) view of live runs and open pull requests
   already shows as unsettled is reported as *deferred* instead, and the
   caller performs no live recheck for it at all.
 
-Scope decision -- recorded here rather than in docs/architecture.md because
+Scope decision -- recorded here rather than in Architecture.md because
 it is implementation detail, not specification (the same convention
 `.fullsend/README.md` "Coordinator preflight" uses): the coordinator agent
 definition (`.fullsend/agents/protobot-coordinator.md`, "Non-goals") is
@@ -50,7 +50,7 @@ recheck, settled check, evaluated-SHA/evidence/reviewer-link comment)
 completely and applies them to the one case the current proposal schema
 supports end to end for a coordinator-agent proposal: `supersede`.
 
-Full evidence-driven completion closure (docs/architecture.md, "Completion
+Full evidence-driven completion closure (Architecture.md, "Completion
 and closure": "A managed issue closes only when every still-active scoped
 requirement has adequate tests"; REQ-COORD-00022, REQ-COORD-00023) evaluates
 the scope of `assignment-active` issues. The proposal schema `requirements`
@@ -328,7 +328,7 @@ def check_preconditions(
     """Return hard precondition errors; an empty list means the proposal may apply.
 
     Covers the deterministic wrapper's documented responsibilities over
-    staged data (docs/architecture.md, "Planning, issue scope, and queue
+    staged data (Architecture.md, "Planning, issue scope, and queue
     reconciliation": "validates requirement references, scope overlap,
     current evidence, queued-only rewrites, and dispatch preconditions"):
     status-issue exclusion; requirement references against the staged
@@ -682,7 +682,7 @@ def check_preconditions(
                     )
 
         # The queued-only *scope rewrite* precondition
-        # (docs/architecture.md, "Planning, issue scope, and queue
+        # (Architecture.md, "Planning, issue scope, and queue
         # reconciliation") applies only to update, split, and combine --
         # proposals that change a managed issue's requirement scope.
         # `create` has nothing to rewrite yet, `relabel`-to-`needs-replan`
@@ -998,7 +998,7 @@ def build_closure_comment(
 ) -> str:
     """Build the closure comment recording the evaluated SHA and supporting links.
 
-    docs/architecture.md, "Completion and closure": "Record the evaluated
+    Architecture.md, "Completion and closure": "Record the evaluated
     SHA and supporting evidence and reviewer links in the closure rationale
     or comment."
     """

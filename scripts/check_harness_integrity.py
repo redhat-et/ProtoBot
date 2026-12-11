@@ -20,7 +20,7 @@ trailing slashes for directory prefixes, without leading ``./`` or stray
 whitespace).
 
 An approved standalone harness file (matching Appendix C "Shared agent and
-standalone harness", docs/architecture.md, e.g. ``protobot-coordinator.yaml``)
+standalone harness", Architecture.md, e.g. ``protobot-coordinator.yaml``)
 may omit the top-level ``base`` key entirely: it declares ``agent``, ``role``,
 and the rest of its configuration directly instead of composing it from a
 pinned base. Such a file has no pinned content to verify, so it skips the

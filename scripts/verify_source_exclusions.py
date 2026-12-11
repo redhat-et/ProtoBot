@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Discover and verify source-ask exclusion claims for the coordinator.
 
-docs/architecture.md "Source provenance" requires that every source ask in
+Architecture.md "Source provenance" requires that every source ask in
 a specification pull request's source-ask checklist map to a new or
 existing active requirement, or to an explicit human-approved exclusion:
 "Exclusions link to an explicit GitHub human review or comment that

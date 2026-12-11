@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify the materialized coordinator harness against its recorded pin.
 
-Appendix C ("Shared agent and standalone harness", docs/architecture.md)
+Appendix C ("Shared agent and standalone harness", Architecture.md)
 describes the coordinator harness -- the harness YAML, the agent
 definition, and the pre/post scripts -- as a shared, versioned resource
 that lives in the ProtoBot repository; a prototype repository that adopts

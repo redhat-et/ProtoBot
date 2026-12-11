@@ -171,9 +171,9 @@ human review and protected checks remain the trust boundary.
 ## Documentation
 
 - [ProtoBot project board](https://github.com/orgs/redhat-et/projects/35/views/1)
-- [Vision](docs/vision.md)
+- [Vision](Vision.md)
 - [Architecture overview](docs/architecture/overview.md)
-- [Architecture interfaces and constraints](docs/architecture.md)
+- [Architecture interfaces and constraints](Architecture.md)
 - [Source Control Manager](docs/architecture/source-control-manager.md)
 - [System components](docs/architecture/components.md)
 - [User interaction flow](docs/architecture/user-interaction-flow.md)
