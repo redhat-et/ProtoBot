@@ -769,11 +769,12 @@ func TestEvaluateBatchFallsBackWhenBaseIsDescendantOfHead(t *testing.T) {
 	}
 }
 
-func TestEvaluateBatchIgnoresIsPullRequestOnEmptySpineFallback(t *testing.T) {
-	// EvaluateBatch documents that it does not consult Options.IsPullRequest.
+func TestEvaluateBatchPassesIsPullRequestToEmptySpineFallback(t *testing.T) {
 	// When base equals HEAD on a merge-commit HEAD with AllowSelfComparison,
 	// the first-parent spine is empty. EvaluateBatch falls back to ChangedPaths
-	// and must not consult IsPullRequest (PR isolation must not be applied).
+	// and passes Options.IsPullRequest through. Since base (HEAD) is not an
+	// ancestor of HEAD's first parent, ChangedPaths fails closed with a descendant
+	// error rather than silently returning an empty merge-base diff.
 	root := gitRepo(t)
 	writeFile(t, root, "README.md", "hello\n")
 	git(t, root, "add", ".")
@@ -786,18 +787,15 @@ func TestEvaluateBatchIgnoresIsPullRequestOnEmptySpineFallback(t *testing.T) {
 	git(t, root, "checkout", "main")
 	git(t, root, "merge", "--no-ff", "--no-edit", "feature")
 
-	decision, paths, err := EvaluateBatch(root, "HEAD", Options{
+	_, _, err := EvaluateBatch(root, "HEAD", Options{
 		AllowSelfComparison: true,
 		IsPullRequest:       true,
 	})
-	if err != nil {
-		t.Fatalf("EvaluateBatch: %v", err)
+	if err == nil {
+		t.Fatalf("EvaluateBatch with IsPullRequest on empty spine: expected error, got nil")
 	}
-	if decision.Mixed {
-		t.Fatalf("EvaluateBatch(...).Mixed = true, want false")
-	}
-	if len(paths) != 0 {
-		t.Fatalf("EvaluateBatch(...) paths = %v, want empty (Options.IsPullRequest must not be consulted)", paths)
+	if !strings.Contains(err.Error(), "not a descendant of comparison base") {
+		t.Fatalf("EvaluateBatch error = %v, want 'not a descendant of comparison base'", err)
 	}
 }
 
@@ -915,6 +913,17 @@ func TestEvaluateBatchErrorsOnParentlessSpineCommit(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "cannot resolve first parent") {
 		t.Fatalf("EvaluateBatch error = %v, want 'cannot resolve first parent'", err)
+	}
+}
+
+func TestEvaluateBatchRejectsBlankBase(t *testing.T) {
+	root := gitRepo(t)
+	_, _, err := EvaluateBatch(root, "   ", Options{})
+	if err == nil {
+		t.Fatal("expected error for blank base ref")
+	}
+	if !strings.Contains(err.Error(), "base revision is required") {
+		t.Fatalf("error %q does not contain expected substring %q", err.Error(), "base revision is required")
 	}
 }
 

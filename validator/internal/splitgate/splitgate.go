@@ -150,9 +150,6 @@ func Decide(paths []string) Decision {
 // comparison base, or when the merge base cannot be computed (for
 // example, unrelated histories or a shallow clone).
 func ChangedPaths(dir, base string, opts Options) ([]string, error) {
-	if strings.TrimSpace(base) == "" {
-		return nil, fmt.Errorf("splitgate: base revision is required")
-	}
 	baseCommit, headCommit, err := resolveComparisonCommits(dir, base, opts)
 	if err != nil {
 		return nil, err
@@ -177,6 +174,9 @@ func ChangedPaths(dir, base string, opts Options) ([]string, error) {
 // since it would otherwise silently produce an empty diff. ChangedPaths
 // and EvaluateBatch both start from it.
 func resolveComparisonCommits(dir, base string, opts Options) (baseCommit, headCommit string, err error) {
+	if strings.TrimSpace(base) == "" {
+		return "", "", fmt.Errorf("splitgate: base revision is required")
+	}
 	if err := gitcmd.RequireCheckoutRoot(dir); err != nil {
 		return "", "", fmt.Errorf("splitgate: %w", err)
 	}
@@ -311,9 +311,9 @@ func Evaluate(dir, base string, opts Options) (Decision, error) {
 // vacuously unmixed empty batch.
 //
 // EvaluateBatch applies the same base validation and self-comparison
-// guard as ChangedPaths (Options.AllowSelfComparison); it does not
-// consult Options.IsPullRequest, which only affects the non-batch
-// ChangedPaths diff.
+// guard as ChangedPaths (Options.AllowSelfComparison); Options.IsPullRequest
+// is passed through to ChangedPaths if EvaluateBatch falls back to a single
+// diff on an empty spine.
 func EvaluateBatch(dir, base string, opts Options) (Decision, []string, error) {
 	baseCommit, headCommit, err := resolveComparisonCommits(dir, base, opts)
 	if err != nil {
@@ -324,7 +324,7 @@ func EvaluateBatch(dir, base string, opts Options) (Decision, []string, error) {
 		return Decision{}, nil, err
 	}
 	if len(spine) == 0 {
-		paths, err := ChangedPaths(dir, base, Options{AllowSelfComparison: opts.AllowSelfComparison})
+		paths, err := ChangedPaths(dir, base, opts)
 		if err != nil {
 			return Decision{}, nil, err
 		}

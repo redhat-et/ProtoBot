@@ -65,11 +65,15 @@ between `--base` and `HEAD`. Verified merge commits are diffed
 individually against their own first parent; runs of consecutive plain
 (non-merge) commits are diffed as one combined range from the run's
 baseline and checked for Mixed as a unit. Paths are unioned across
-unmixed commits. This prevents a push that delivers more than one
-independently reviewed pull request in a single event (for example,
-through GitHub Merge Queue or concurrent fast merges) from falsely
-reporting a mixed diff when the pull requests together span both classes
-without any individual pull request mixing classes. `--batch` is
+unmixed commits. Profile selection on the union gives the implementation
+profile priority when the union spans both classes (the specification
+profile is selected only when the union contains Specification-class paths
+and no Implementation-class paths), mirroring `decideUnion`'s precedence
+instead of the single-diff rule above. This prevents a push that delivers
+more than one independently reviewed pull request in a single event (for
+example, through GitHub Merge Queue or concurrent fast merges) from
+falsely reporting a mixed diff when the pull requests together span both
+classes without any individual pull request mixing classes. `--batch` is
 mutually exclusive with `--pull-request`.
 
 ```text
