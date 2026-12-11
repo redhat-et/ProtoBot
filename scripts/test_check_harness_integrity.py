@@ -5417,7 +5417,9 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
     # parameter expansions, so these fail silently under a parse-only
     # check and abort at runtime instead.
     BASH4_MAPFILE_BUILTIN = re.compile(r"\b(?:mapfile|readarray|coproc)\b")
-    BASH4_ASSOC_ARRAY_DECLARE = re.compile(r"\bdeclare\s+(?:-[a-z]*[AgA][a-z]*)\b")
+    BASH4_ASSOC_ARRAY_DECLARE = re.compile(
+        r"\b(?:declare|local|typeset|readonly)\s+(?:-\S+\s+)*-[a-zA-Z]*A"
+    )
     BASH4_PIPE_BOTH_REDIRECT = re.compile(r"\|&")
     BASH4_APPEND_BOTH_REDIRECT = re.compile(r"&>>")
     BASH4_PARAM_TRANSFORM = re.compile(r"\$\{[!A-Za-z_][A-Za-z0-9_]*@[a-zA-Z]\}")
@@ -5641,35 +5643,41 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
         allows valid Bash 3.2 syntax (issue #1033, following PR #1031
         review finding N1)."""
         matches = (
-            "mapfile -t items < input.txt",
-            "readarray -t lines",
-            "coproc my_proc { cmd; }",
-            "declare -A assoc_map",
-            "declare -gA global_map",
-            "command1 |& command2",
-            "command &>> output.log",
-            "${var@U}",
-            "${!name@Q}",
+            ("mapfile/readarray/coproc builtin", "mapfile -t items < input.txt"),
+            ("mapfile/readarray/coproc builtin", "readarray -t lines"),
+            ("mapfile/readarray/coproc builtin", "coproc my_proc { cmd; }"),
+            ("associative-array declare flag", "declare -A assoc_map"),
+            ("associative-array declare flag", "declare -gA global_map"),
+            ("associative-array declare flag", "declare -r -A x"),
+            ("associative-array declare flag", "local -A m"),
+            ("associative-array declare flag", "typeset -A m"),
+            ("|& pipe-both redirection", "command1 |& command2"),
+            ("&>> append-both redirection", "command &>> output.log"),
+            ("${var@X} parameter transformation", "${var@U}"),
+            ("${var@X} parameter transformation", "${!name@Q}"),
         )
         must_not_match = (
             "declare -a indexed_array",
+            "local -a indexed_array",
+            "typeset -a indexed_array",
             "command1 2>&1 | command2",
             "command >> output.log 2>&1",
             "${var:-default}",
             "${#var}",
             "${var%suffix}",
         )
-        for case in matches:
-            with self.subTest(case=case, expected="match"):
+        for expected_pattern, case in matches:
+            with self.subTest(case=case, expected=expected_pattern):
                 hits = [
                     name
                     for name, pattern in self.BASH4_RUNTIME_FAILING_PATTERNS
                     if pattern.search(case)
                 ]
-                self.assertTrue(
+                self.assertEqual(
+                    [expected_pattern],
                     hits,
-                    f"expected some BASH4_RUNTIME_FAILING_PATTERNS entry "
-                    f"to match {case!r}, actual: no pattern matched",
+                    f"expected only {expected_pattern!r} to match {case!r}, "
+                    f"actual: {hits!r}",
                 )
         for case in must_not_match:
             with self.subTest(case=case, expected="no match"):
