@@ -480,6 +480,57 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         content = '```bash\nCOUNT=1\n```\n\n```bash\nlet "NEXT = COUNT + 1"\n```\n'
         self.assertEqual([], checker.check_skill_markdown(content))
 
+    def test_arithmetic_in_comment_and_single_quotes_ignored(self) -> None:
+        # Comments and single-quoted strings containing arithmetic syntax
+        # must not be treated as active variable references: bash never
+        # evaluates '((...))' text inside a comment or single quotes.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n\n"
+            "```bash\n"
+            "# bump (( COUNT )) here\n"
+            "echo 'use (( COUNT )) syntax'\n"
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_comment_mutation_not_treated_as_definition(self) -> None:
+        # A unary mutation mentioned only inside a comment must not count as
+        # a definition either; block 2's real reference to 'count' is still
+        # an undefined cross-block leak (not masked by the comment).
+        content = (
+            "```bash\n"
+            "# note: (( count++ )) increments the counter\n"
+            "```\n\n"
+            "```bash\n"
+            'echo "$count"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_unary_increment_decrement_treated_as_definition(
+        self,
+    ) -> None:
+        # Unary mutations (( count++ )), (( ++count )), (( count-- )), and
+        # (( --count )) define/mutate 'count', so a later block that
+        # references it without redefining it is a cross-block leak.
+        for op in ("count++", "++count", "count--", "--count"):
+            with self.subTest(op=op):
+                content = f'```bash\n(( {op} ))\n```\n\n```bash\necho "$count"\n```\n'
+                violations = checker.check_skill_markdown(content)
+                self.assertEqual(1, len(violations))
+                self.assertIn("count", violations[0])
+
+    def test_arithmetic_unary_increment_redefined_in_same_block_allowed(self) -> None:
+        # 'count' is both defined and referenced in the same block via a
+        # postfix increment, so it is not flagged -- consistent with the
+        # existing redefinition rule for '='-style arithmetic assignments.
+        content = (
+            '```bash\ncount=1\n```\n\n```bash\n(( count++ ))\necho "$count"\n```\n'
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
 
 class RepositorySkillFilesTests(unittest.TestCase):
     """The repository's own skill Markdown files pass the check cleanly."""
