@@ -1669,11 +1669,13 @@ def check_standalone_privilege_levels(
 ) -> list[str]:
     """Validate privilege_levels for approved standalone harness files.
 
-    For approved standalone harnesses, privilege_levels is mandatory and must
-    explicitly set pre_script: read, runtime: read, and post_script: write.
-    Other harnesses return no diagnostics.
+    For coordinator harnesses (standalone or base-backed), privilege_levels
+    is mandatory and must explicitly set pre_script: read, runtime: read,
+    and post_script: write. Base-inherited privilege levels are not resolved
+    by this offline check, so a base-backed coordinator must declare local
+    privilege_levels as well. Other harnesses return no diagnostics.
     """
-    if not _is_standalone_harness(path, harness_root=harness_root):
+    if not _is_approved_standalone_basename(path, harness_root=harness_root):
         return []
 
     display_path = _display_path(path)
@@ -1687,6 +1689,15 @@ def check_standalone_privilege_levels(
         return [f"{display_path}: {diag}" for diag in parse_diagnostics]
 
     if levels is None:
+        if _has_top_level_base(path):
+            return [
+                (
+                    f"{display_path}: declares base: but no local privilege_levels; "
+                    "base-inherited privilege levels are not resolved by this "
+                    "offline check, so coordinator privilege levels cannot be "
+                    "determined"
+                )
+            ]
         return [f"{display_path}: missing required privilege_levels"]
 
     if levels != _REQUIRED_STANDALONE_PRIVILEGE_LEVELS:

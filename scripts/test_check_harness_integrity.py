@@ -589,12 +589,46 @@ class HarnessIntegrityTests(unittest.TestCase):
             ),
         )
 
-    def test_base_backed_coordinator_does_not_require_privilege_levels(self) -> None:
-        """A base-backed protobot-coordinator.yaml is not held to standalone privilege_levels."""
+    def test_base_backed_coordinator_missing_privilege_levels_is_rejected(
+        self,
+    ) -> None:
+        """Reject a base-backed protobot-coordinator.yaml missing local privilege_levels."""
         path = self.write_harness(
             'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
             f'v1.0.0/harness/retro.yaml#sha256={"a" * 64}"\n'
             "role: coordinator\n",
+            filename="protobot-coordinator.yaml",
+        )
+        expected_msg = (
+            "declares base: but no local privilege_levels; base-inherited "
+            "privilege levels are not resolved by this offline check, so "
+            "coordinator privilege levels cannot be determined"
+        )
+        standalone_diagnostics = checker.check_standalone_privilege_levels(
+            path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any(expected_msg in d for d in standalone_diagnostics),
+            f"Expected offline base diagnostic, got: {standalone_diagnostics}",
+        )
+        diagnostics = checker.check_harness_file(path, harness_root=self.harness_dir)
+        self.assertTrue(
+            any(expected_msg in d for d in diagnostics),
+            f"Expected offline base diagnostic in check_harness_file, got: {diagnostics}",
+        )
+
+    def test_base_backed_coordinator_with_required_privilege_levels_is_accepted(
+        self,
+    ) -> None:
+        """Accept a base-backed protobot-coordinator.yaml with required privilege_levels."""
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v1.0.0/harness/retro.yaml#sha256={"a" * 64}"\n'
+            "role: coordinator\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: read\n"
+            "  post_script: write\n",
             filename="protobot-coordinator.yaml",
         )
         self.assertEqual(
@@ -602,6 +636,26 @@ class HarnessIntegrityTests(unittest.TestCase):
             checker.check_standalone_privilege_levels(
                 path, harness_root=self.harness_dir
             ),
+        )
+
+    def test_base_backed_coordinator_wrong_privilege_level_is_rejected(self) -> None:
+        """Reject a base-backed protobot-coordinator.yaml with invalid privilege_levels."""
+        path = self.write_harness(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v1.0.0/harness/retro.yaml#sha256={"a" * 64}"\n'
+            "role: coordinator\n"
+            "privilege_levels:\n"
+            "  pre_script: read\n"
+            "  runtime: write\n"
+            "  post_script: write\n",
+            filename="protobot-coordinator.yaml",
+        )
+        diagnostics = checker.check_standalone_privilege_levels(
+            path, harness_root=self.harness_dir
+        )
+        self.assertTrue(
+            any("invalid privilege_levels" in d for d in diagnostics),
+            f"Expected invalid privilege_levels diagnostic, got: {diagnostics}",
         )
 
     def test_missing_base_in_nested_subdirectory_is_rejected(self) -> None:
