@@ -1974,6 +1974,30 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
         self.assertIn("q=repo:", log_text)
         self.assertIn("merged:>=not-an-iso-date", log_text)
 
+    def test_preflight_fails_closed_when_created_at_is_non_string_json_value(
+        self,
+    ) -> None:
+        """When an open issue has a non-string created_at, preflight fails closed."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 30,
+                    "title": "numeric created_at",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": 1718000000,
+                    "body": "",
+                },
+            ],
+        )
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "Could not compute open issues minimum creation date",
+            result.stderr,
+        )
+
     def test_window_retains_merged_pr_on_exact_boundary_date(
         self,
     ) -> None:
