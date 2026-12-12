@@ -406,7 +406,7 @@ echo "${open_issues_stream}" | jq -s --arg status_issue "${status_issue_raw}" \
 # page-8 warning protect against silent truncation in that scenario.
 set +e
 open_issues_min_date="$(echo "${open_issues_stream}" | jq -s -r --arg status_issue "${status_issue_raw}" \
-  '[.[] | select((.number | tostring) != $status_issue) | select(has("pull_request") | not) | .created_at] | map(select(. != null)) | if length > 0 then (min | sub("T.*$"; "")) else empty end' 2>&1)"
+  '[.[] | select((.number | tostring) != $status_issue) | select(has("pull_request") | not) | .created_at] | map(select(. != null and . != "")) | if length > 0 then (min | sub("T.*$"; "")) else empty end' 2>&1)"
 min_date_status=$?
 set -e
 if [ "${min_date_status}" -ne 0 ]; then
