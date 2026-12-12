@@ -1879,6 +1879,45 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
         self.assertIn("q=repo:", log_text)
         self.assertNotIn("merged:>=", log_text)
 
+    def test_search_query_ignores_open_issue_with_null_or_missing_created_at(
+        self,
+    ) -> None:
+        """Issues lacking created_at or with created_at null are ignored for windowing."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 10,
+                    "title": "missing created_at",
+                    "state": "open",
+                    "labels": [],
+                    "body": "",
+                },
+                {
+                    "number": 11,
+                    "title": "null created_at",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": None,
+                    "body": "",
+                },
+                {
+                    "number": 12,
+                    "title": "valid created_at",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2025-06-01T12:00:00Z",
+                    "body": "",
+                },
+            ],
+        )
+        gh_log = self.fixtures / "gh.log"
+        result = self._run(FAKE_GH_LOG=str(gh_log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log_text = gh_log.read_text(encoding="utf-8")
+        self.assertIn("q=repo:", log_text)
+        self.assertIn("merged:>=2025-06-01", log_text)
+
     def test_window_excludes_historical_prs_beyond_the_1000_result_cliff(
         self,
     ) -> None:
@@ -1959,6 +1998,45 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
         self.assertIn("approaching", result.stderr)
         snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
         self.assertTrue((snapshot_dir / "source-ask-inventory.json").exists())
+
+    def test_windowed_search_fails_closed_when_ancient_issue_exceeds_1000_results(
+        self,
+    ) -> None:
+        """When an ancient open issue pins the bound and >1,000 items match, preflight fails closed."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 5,
+                    "title": "ancient open issue",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2018-05-10T08:00:00Z",
+                    "body": "",
+                }
+            ],
+        )
+        items = [
+            {
+                "number": 1000 + i,
+                "body": (
+                    "Closes #5\n\n"
+                    "- [ ] ASK-1: old ask — requirements: REQ-COORD-00022\n"
+                ),
+                "merged_at": "2020-01-01T00:00:00Z",
+            }
+            for i in range(1100)
+        ]
+        self._write_dated_merged_prs_fixture(items)
+        result = self._run(
+            FAKE_GH_MERGED_PRS_DATED_FILE=str(self.fixtures / "merged_prs_dated.json")
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("exceeded the page bound", result.stderr)
+        self.assertIn("source-ask inventory not staged", result.stderr)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        inventory_file = snapshot_dir / "source-ask-inventory.json"
+        self.assertFalse(inventory_file.exists())
 
 
 class UntrustedAuthorTests(CoordinatorPreflightTests):
