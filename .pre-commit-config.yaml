@@ -659,3 +659,30 @@ repos:
         language: system
         pass_filenames: false
         files: ^(scripts/(check_markdown_line_length|check_markdown_atx_headings|check_markdown_emphasis_style|test_markdown_gate_parity|markdown_fence|markdown_scan|frontmatter)\.py|\.github/markdownlint-cli2\.yaml|tests/fixtures/markdownlint_parity/.+)$
+      # Offline Python cyclomatic complexity gate (issue #1023):
+      # .golangci.yml enforces gocyclo's complexity ceiling of 10 for
+      # every Go module, grandfathering pre-existing violations with
+      # named exclusions, but no equivalent gate existed for the
+      # Python scripts in scripts/. PR #987 grew
+      # scripts/coordinator_mutations.py's check_preconditions from 54
+      # to 91 decision points with no automated check flagging the
+      # growth. This hook enforces AGENTS.md Rule 2's Python
+      # complexity ceiling with a local, offline baseline
+      # (.python-complexity-baseline.json) that grandfathers
+      # pre-existing violations: the baseline must equal the current
+      # tree at check time (offline equality); an entry may only be
+      # lowered, never raised, and any increase fails -- but there is
+      # no cross-commit comparison against a previous revision. It
+      # needs no VCS access, matching the gate's other hooks.
+      - id: python-complexity
+        name: python-complexity
+        description: Enforce a cyclomatic complexity ceiling for scripts/*.py functions
+        entry: python3 scripts/check_python_complexity.py
+        language: system
+        files: ^scripts/[^/]+\.py$
+      - id: test-python-complexity
+        name: test-python-complexity
+        entry: python3 scripts/test_check_python_complexity.py
+        language: system
+        pass_filenames: false
+        files: ^(scripts/(check_python_complexity|test_check_python_complexity)\.py|\.python-complexity-baseline\.json)$
