@@ -565,12 +565,14 @@ Implementation completion is not demonstration readiness; see
 7. **Completion.** A merge produces main evidence and triggers the coordinator.
    Issues close only when every still-active scoped requirement has adequate
    tests that execute and pass in merged-main evidence. The system also
-   auto-closes a source issue once agent judgment and mechanical results verify
+   auto-closes a source issue once a mechanical evidence-report check verifies
    every approved ask is adequately implemented on current main or explicitly
-   excluded with human approval. Ambiguous or missing mappings keep it open for
-   reassessment; retirement alone is not delivery. A failed run or unmerged PR
-   close with no new main evidence triggers the caller to reassess existing
-   evidence and live work.
+   excluded with human approval; coordinator agent assertions alone never
+   authorize closure ([Completion and closure](#completion-and-closure),
+   [ADR-0007](../decisions/0007-source-closure-evidence-based-reading.md)).
+   Ambiguous or missing mappings keep it open for reassessment; retirement
+   alone is not delivery. A failed run or unmerged PR close with no new main
+   evidence triggers the caller to reassess existing evidence and live work.
 
 **Defects.** A defect report says the system behaves incorrectly. V2 divides
 the defect into two cases. **Undefined behavior**: no active requirement covers
@@ -1340,13 +1342,16 @@ current candidate. Initial squash-message sources and non-closing checks are
 configured as described in [Completion and closure](#completion-and-closure);
 linked-PR auto-close is disabled. No separate queue orchestration.
 
-**Source issues.** The system auto-closes them when agent judgment and
-mechanical test results verify every approved source ask is adequately
-implemented on current main or explicitly human-excluded. Missing mappings or
-replaced-ID ambiguity stay open for reassessment; retirement is not delivery.
-Specification and implementation merges follow the non-closing controls in
-[Completion and closure](#completion-and-closure); the coordinator owns
-verified closure. No human closure gate is required.
+**Source issues.** The system auto-closes them when a mechanical
+evidence-report check verifies every approved source ask is adequately
+implemented on current main or explicitly human-excluded; coordinator agent
+assertions alone never authorize closure ([Completion and
+closure](#completion-and-closure),
+[ADR-0007](../decisions/0007-source-closure-evidence-based-reading.md)). Missing
+mappings or replaced-ID ambiguity stay open for reassessment; retirement is not
+delivery. Specification and implementation merges follow the non-closing
+controls in [Completion and closure](#completion-and-closure); the coordinator
+owns verified closure. No human closure gate is required.
 
 ## Adoption path
 
