@@ -404,8 +404,15 @@ echo "${open_issues_stream}" | jq -s --arg status_issue "${status_issue_raw}" \
 # collapses to that old date, leaving the query covering most of the
 # repository's history. The 10-page / 1,000-result cap below and the
 # page-8 warning protect against silent truncation in that scenario.
+set +e
 open_issues_min_date="$(echo "${open_issues_stream}" | jq -s -r --arg status_issue "${status_issue_raw}" \
-  '[.[] | select((.number | tostring) != $status_issue) | select(has("pull_request") | not) | .created_at] | map(select(. != null)) | if length > 0 then (min | sub("T.*$"; "")) else empty end')"
+  '[.[] | select((.number | tostring) != $status_issue) | select(has("pull_request") | not) | .created_at] | map(select(. != null)) | if length > 0 then (min | sub("T.*$"; "")) else empty end' 2>&1)"
+min_date_status=$?
+set -e
+if [ "${min_date_status}" -ne 0 ]; then
+  log_error "Could not compute open issues minimum creation date: ${open_issues_min_date}"
+  exit 1
+fi
 
 set +e
 open_prs_stream="$(gh api "repos/${repo}/pulls?state=open&per_page=100" --paginate --jq '.[]' 2>&1)"
