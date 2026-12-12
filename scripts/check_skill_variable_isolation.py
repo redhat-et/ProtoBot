@@ -176,29 +176,42 @@ _COMMENT_OR_QUOTED_STR_RE = re.compile(
 )
 
 
+def _blank_non_newlines(s: str) -> str:
+    """Replace non-newline characters in ``s`` with spaces, preserving length."""
+    return "".join("\n" if c == "\n" else " " for c in s)
+
+
+def _find_arith_expansion_end(s: str, start: int) -> int:
+    """Return the end offset of a ``$((...))`` expansion starting at start, or -1."""
+    depth = 2
+    cursor = start + 3
+    n = len(s)
+    while cursor < n and depth > 0:
+        if s[cursor] == "(":
+            depth += 1
+        elif s[cursor] == ")":
+            depth -= 1
+        cursor += 1
+    if depth == 0:
+        return cursor
+    return -1
+
+
 def _mask_double_quoted_strings(match: re.Match[str]) -> str:
     """Mask double-quoted strings, preserving inner ``$((...))`` expansions."""
     s = match.group(0)
     if "$(( " not in s and "$((" not in s:
-        return "".join("\n" if c == "\n" else " " for c in s)
-    out = list("".join("\n" if c == "\n" else " " for c in s))
+        return _blank_non_newlines(s)
+    out = list(_blank_non_newlines(s))
     idx = 0
     n = len(s)
     while idx < n:
         if s.startswith("$((", idx):
-            start = idx
-            depth = 2
-            cursor = idx + 3
-            while cursor < n and depth > 0:
-                if s[cursor] == "(":
-                    depth += 1
-                elif s[cursor] == ")":
-                    depth -= 1
-                cursor += 1
-            if depth == 0:
-                for i in range(start, cursor):
+            end = _find_arith_expansion_end(s, idx)
+            if end != -1:
+                for i in range(idx, end):
                     out[i] = s[i]
-                idx = cursor
+                idx = end
                 continue
         idx += 1
     return "".join(out)
@@ -231,7 +244,7 @@ def _mask_comments_and_quotes(text: str) -> str:
         s = match.group(0)
         if s.startswith('"'):
             return _mask_double_quoted_strings(match)
-        return "".join("\n" if c == "\n" else " " for c in s)
+        return _blank_non_newlines(s)
 
     return _COMMENT_OR_QUOTED_STR_RE.sub(_mask_match, text)
 

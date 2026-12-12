@@ -653,6 +653,84 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         )
         self.assertEqual([], checker.check_skill_markdown(content))
 
+    def test_quoted_assignment_with_apostrophe_and_arithmetic_definition_in_same_block(
+        self,
+    ) -> None:
+        # A single block combining a quoted plain-variable assignment containing
+        # an apostrophe (e.g. NAME="it's a test") with an arithmetic definition
+        # or unary mutation must track both variables as definitions without
+        # cross-contamination or masking corruption.
+        content = (
+            "```bash\n"
+            'NAME="it\'s a test"\n'
+            "(( count++ ))\n"
+            "(( TOTAL = 10 ))\n"
+            "```\n\n"
+            "```bash\n"
+            'echo "$NAME"\n'
+            'echo "$count"\n'
+            'echo "$TOTAL"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(3, len(violations))
+        self.assertTrue(any("NAME" in v and "line 2" in v for v in violations))
+        self.assertTrue(any("count" in v and "line 2" in v for v in violations))
+        self.assertTrue(any("TOTAL" in v and "line 2" in v for v in violations))
+
+        # When all variables are redefined in the second block before use,
+        # none are flagged as cross-block leaks.
+        redefined_content = (
+            "```bash\n"
+            'NAME="it\'s a test"\n'
+            "(( count++ ))\n"
+            "(( TOTAL = 10 ))\n"
+            "```\n\n"
+            "```bash\n"
+            'NAME="other"\n'
+            "count=0\n"
+            "TOTAL=0\n"
+            'echo "$NAME"\n'
+            'echo "$count"\n'
+            'echo "$TOTAL"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(redefined_content))
+
+    def test_arithmetic_multiple_expansions_in_single_double_quoted_string_detected(
+        self,
+    ) -> None:
+        # A double-quoted string containing multiple $((...)) arithmetic
+        # expansions must preserve all expansions so every bare identifier
+        # is detected as a live variable reference.
+        content = (
+            "```bash\n"
+            "FIRST=1\n"
+            "SECOND=2\n"
+            "```\n\n"
+            "```bash\n"
+            'echo "first: $(( FIRST + 1 )), second: $(( SECOND + 2 ))"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(2, len(violations))
+        self.assertTrue(any("FIRST" in v for v in violations))
+        self.assertTrue(any("SECOND" in v for v in violations))
+
+        # Also verify multiple expansions with surrounding text and contractions
+        # in the same double-quoted string.
+        cases = (
+            "echo \"it's $(( FIRST + 1 )) and that's $(( SECOND + 2 ))\"",
+            'echo "$(( FIRST * 2 )) between $(( SECOND - 1 ))"',
+        )
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                content = f"```bash\nFIRST=1\nSECOND=2\n```\n\n```bash\n{cmd}\n```\n"
+                violations = checker.check_skill_markdown(content)
+                self.assertEqual(2, len(violations))
+                self.assertTrue(any("FIRST" in v for v in violations))
+                self.assertTrue(any("SECOND" in v for v in violations))
+
 
 class RepositorySkillFilesTests(unittest.TestCase):
     """The repository's own skill Markdown files pass the check cleanly."""
