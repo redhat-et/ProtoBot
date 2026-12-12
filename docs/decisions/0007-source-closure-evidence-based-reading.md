@@ -105,8 +105,9 @@ requirement records.
   invariants table describe this mechanical reading, citing this record,
   instead of describing a closure-time reviewer-adequacy gate that does
   not exist in the implementation. This record's companion change updates
-  only that architecture narrative to match already-implemented behavior;
-  no code or requirement record changes accompany it.
+  that architecture narrative and the matching `docs/architecture/ProtoBotV2.md`
+  sections and invariants rows to match already-implemented behavior; no
+  code or requirement record changes accompany it.
 - A stricter reading — an explicit closure-time reviewer re-verification
   step — remains open for a future decision. Adopting it requires
   retiring `REQ-COORD-00024` and `REQ-COORD-00034` and adding superseding
