@@ -1918,6 +1918,125 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
         self.assertIn("q=repo:", log_text)
         self.assertIn("merged:>=2025-06-01", log_text)
 
+    def test_search_query_omits_date_bound_when_created_at_is_empty_string(
+        self,
+    ) -> None:
+        """When created_at is an empty string, min date is empty and bound is omitted."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 10,
+                    "title": "empty string created_at",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "",
+                    "body": "",
+                },
+                {
+                    "number": 11,
+                    "title": "valid created_at",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2025-06-01T12:00:00Z",
+                    "body": "",
+                },
+            ],
+        )
+        gh_log = self.fixtures / "gh.log"
+        result = self._run(FAKE_GH_LOG=str(gh_log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log_text = gh_log.read_text(encoding="utf-8")
+        self.assertIn("q=repo:", log_text)
+        self.assertNotIn("merged:>=", log_text)
+
+    def test_search_query_embeds_malformed_non_iso_created_at(
+        self,
+    ) -> None:
+        """When created_at is a non-ISO string, it is passed into the query verbatim."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 20,
+                    "title": "non-ISO created_at",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "not-an-iso-date",
+                    "body": "",
+                },
+            ],
+        )
+        gh_log = self.fixtures / "gh.log"
+        result = self._run(FAKE_GH_LOG=str(gh_log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log_text = gh_log.read_text(encoding="utf-8")
+        self.assertIn("q=repo:", log_text)
+        self.assertIn("merged:>=not-an-iso-date", log_text)
+
+    def test_window_retains_merged_pr_on_exact_boundary_date(
+        self,
+    ) -> None:
+        """A merged PR on the exact boundary date of the oldest open issue is retained."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 99,
+                    "title": "source issue",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2026-03-01T10:00:00Z",
+                    "body": "",
+                }
+            ],
+        )
+        items = [
+            {
+                "number": 100,
+                "body": (
+                    "Closes #50\n\n"
+                    "- [ ] ASK-1: pre-window ask — requirements: REQ-COORD-00099\n"
+                ),
+                "merged_at": "2026-02-28T23:59:59Z",
+            },
+            {
+                "number": 101,
+                "body": (
+                    "Closes #99\n\n"
+                    "- [ ] ASK-2: boundary-date ask — requirements: REQ-COORD-00022\n"
+                ),
+                "merged_at": "2026-03-01T00:00:00Z",
+            },
+        ]
+        self._write_dated_merged_prs_fixture(items)
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+        gh_log = self.fixtures / "gh.log"
+        result = self._run(
+            FAKE_GH_LOG=str(gh_log),
+            FAKE_GH_MERGED_PRS_DATED_FILE=str(self.fixtures / "merged_prs_dated.json"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log_text = gh_log.read_text(encoding="utf-8")
+        self.assertIn("merged:>=2026-03-01", log_text)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        inventory_file = snapshot_dir / "source-ask-inventory.json"
+        self.assertTrue(inventory_file.exists())
+        inventory = json.loads(inventory_file.read_text(encoding="utf-8"))
+        ask_ids = {entry["ask_id"] for entry in inventory}
+        self.assertNotIn("ASK-1", ask_ids)
+        self.assertIn("ASK-2", ask_ids)
+        self.assertTrue(
+            next(e for e in inventory if e["ask_id"] == "ASK-2")["verified"]
+        )
+
     def test_window_excludes_historical_prs_beyond_the_1000_result_cliff(
         self,
     ) -> None:
