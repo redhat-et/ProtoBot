@@ -30,3 +30,8 @@ rules:
     limits:
       agents-md:
         warn: 2300
+      # Context-budget limit for skill files (.agents/skills/*/SKILL.md).
+      # Declared here for visibility; not ratchet-checked
+      # (scripts/check_baseline_ratchet.py tracks only agents-md).
+      skill:
+        warn: 3000

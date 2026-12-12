@@ -40,15 +40,13 @@
    module configs (`go.mod`, `.golangci.yml`); discovery adds it
    to shared checks. Keep cyclomatic complexity at or below 10
    (`gocyclo`). Do not create or modify
-   [`.github/workflows/ci-workflow.yaml`][ci-workflow] — reserved
-   for manual human pull requests.
+   [`.github/workflows/ci-workflow.yaml`](.github/workflows/ci-workflow.yaml) —
+   reserved for manual human pull requests.
 
 3. **Protect Specification-class and Process-class paths.**
    `REVIEW_PROTECTED_PATHS` must include `docs/` but not the
    Implementation-class directories `scripts/`, `validator/`, `tests/`.
    [protected-paths skill](.agents/skills/protected-paths/SKILL.md).
-
-[ci-workflow]: .github/workflows/ci-workflow.yaml
 
 ## Context budget and prompt efficiency
 
@@ -61,8 +59,9 @@ The `.skillsaw.yaml` `agents-md` warn limit triggers
    rejects increases. After shrinking, lower the `agents-md` warn limit
    and run `skillsaw baseline`.
 2. **Consolidate or extract when adding prose.** Offset additions by
-   consolidating prose or moving detail into an on-demand
-   `.agents/skills/` skill.
+   consolidating prose, moving detail into a new on-demand skill,
+   or splitting an oversized skill into siblings, each capped at
+   3,000 tokens.
 3. **Review agents must recognize budget consolidation.** Treat
    consolidation offsetting an `AGENTS.md` addition as budget compliance,
    not scope creep, if omitting no governance requirement, defined
@@ -118,7 +117,6 @@ the [adr-supersession skill](.agents/skills/adr-supersession/SKILL.md)'s
 pre-PR `check_adr_amendments.py` check.
 
 [agent-harness-doc]: docs/architecture/agent-harness/
-[ears-and-review-doc]: .agents/skills/eliciting-requirements/references/ears-and-review.md
 
 ## Agent skills
 
@@ -179,8 +177,9 @@ document. When creating, modifying, or reviewing one:
 
 4. **Emit machine-separable fields.** Distinguish vocabulary
    by layer: host-independent elicitation skills emit portable-response
-   fields in [`ears-and-review.md`][ears-and-review-doc] ("Portable
-   Response", including `Responsible system`). Cite [Adapter
+   fields in
+   [`ears-and-review.md`](.agents/skills/eliciting-requirements/references/ears-and-review.md)
+   ("Portable Response", including `Responsible system`). Cite [Adapter
    Contract][agent-harness-doc] only when mapping named fields
    (`Affected interfaces`, `Observable at the named boundary alone`)
    onto ADR-0002 persistence fields (`applies_to`, `verification.mode`).
