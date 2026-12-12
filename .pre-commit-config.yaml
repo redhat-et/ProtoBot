@@ -669,8 +669,11 @@ repos:
       # growth. This hook enforces AGENTS.md Rule 2's Python
       # complexity ceiling with a local, offline baseline
       # (.python-complexity-baseline.json) that grandfathers
-      # pre-existing violations and ratchets only downward -- it needs
-      # no VCS access, matching the gate's other hooks.
+      # pre-existing violations: the baseline must equal the current
+      # tree at check time (offline equality); an entry may only be
+      # lowered, never raised, and any increase fails -- but there is
+      # no cross-commit comparison against a previous revision. It
+      # needs no VCS access, matching the gate's other hooks.
       - id: python-complexity
         name: python-complexity
         description: Enforce a cyclomatic complexity ceiling for scripts/*.py functions

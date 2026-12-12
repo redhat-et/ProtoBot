@@ -40,11 +40,17 @@ at or below ``CEILING`` is rejected as unnecessary.
 A function not listed in the baseline must have complexity at or below
 ``CEILING`` (10, matching ``gocyclo``'s ``min-complexity`` setting). A
 listed function's current complexity must equal its baseline value exactly:
-higher is a regression (the baseline ratchets only downward); lower means
+the baseline must equal the current tree at check time (offline equality);
+an entry may only be lowered, never raised, and any increase fails -- but
+there is no cross-commit comparison against a previous revision. Lower means
 the baseline entry was not lowered to match a completed refactor. A baseline
 entry naming a function that no longer exists in the file (renamed, removed,
 or decomposed away, e.g. by issue #1024) is also rejected, so the baseline
 cannot silently point at history that no longer matches the file.
+
+Raising an entry requires both a matching complexity growth and an explicit
+review-visible edit; the accepted risk (an entry raised together with growth
+passes) was authorized by the maintainer, referencing this PR (PR #1050).
 
 Only ``scripts/*.py`` (direct children of ``scripts/``, not subdirectories
 such as ``scripts/nulldevice/``, which holds Go source) is in scope, matching
@@ -279,8 +285,11 @@ def check_file(
                 f"ERROR: {rel_path}:{entry.lineno}: function "
                 f"'{entry.qualname}' complexity increased from the "
                 f"baselined {baseline_value} to {entry.complexity}. "
-                "Baseline ceilings only ratchet downward; reduce the "
-                "complexity instead of raising the baseline."
+                "The baseline must equal the current tree at check time "
+                "(offline equality); an entry may only be lowered, never "
+                "raised, and any increase fails -- but there is no "
+                "cross-commit comparison against a previous revision. "
+                "Reduce the complexity instead of raising the baseline."
             )
         elif entry.complexity < baseline_value:
             diagnostics.append(
