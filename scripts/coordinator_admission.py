@@ -157,6 +157,11 @@ try:
         reviewer_links_for_issue,
     )
     from parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
+    from validate_coordinator_proposal import (
+        ASSIGNMENT_ACTIVE_LABEL,
+        COORDINATION_LABELS,
+        is_managed_issue,
+    )
     from verify_source_exclusions import matches_ask_id
 except ImportError:  # imported as ``scripts.<module>``
     from scripts.coordinator_mutations import (
@@ -165,12 +170,18 @@ except ImportError:  # imported as ``scripts.<module>``
         reviewer_links_for_issue,
     )
     from scripts.parse_managed_issue_scope import SCOPE_STATUS_OK, parse_scope
+    from scripts.validate_coordinator_proposal import (
+        ASSIGNMENT_ACTIVE_LABEL,
+        COORDINATION_LABELS,
+        is_managed_issue,
+    )
     from scripts.verify_source_exclusions import matches_ask_id
 
-COORDINATION_LABELS = frozenset(
-    {"queued", "ready-to-code", "needs-replan", "superseded"}
-)
-ASSIGNMENT_ACTIVE_LABEL = "assignment-active"
+# COORDINATION_LABELS and ASSIGNMENT_ACTIVE_LABEL (imported above from the
+# canonical scripts/validate_coordinator_proposal.py, issue #1024) are
+# re-exported as module attributes of this name by the import itself, so
+# existing callers of ``coordinator_admission.COORDINATION_LABELS`` /
+# ``coordinator_admission.ASSIGNMENT_ACTIVE_LABEL`` keep working unchanged.
 REPAIR_LABEL = "repair-assignment"
 REPAIR_ADMISSION_MARKER = "_(protobot-coordinator admission)_"
 
@@ -204,7 +215,7 @@ def _managed_issues(
             continue
         labels = set(issue.get("labels") or [])
         coordination_labels = labels & COORDINATION_LABELS
-        if not coordination_labels and ASSIGNMENT_ACTIVE_LABEL not in labels:
+        if not is_managed_issue(labels):
             continue
         coordination_label = min(coordination_labels) if coordination_labels else None
         scope = parse_scope(issue.get("body"))

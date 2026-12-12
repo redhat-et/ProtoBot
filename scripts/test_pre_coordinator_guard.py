@@ -44,10 +44,20 @@ def _module_assignments(path: Path) -> dict[str, ast.AST]:
     return assignments
 
 
+# scripts/coordinator_admission.py imported COORDINATION_LABELS and
+# ASSIGNMENT_ACTIVE_LABEL as its own module-level assignments before issue
+# #1024 centralized both constants in scripts/validate_coordinator_proposal.py
+# (the root of the coordinator scripts' internal import graph) to stop
+# scripts/coordinator_admission.py, scripts/coordinator_mutations.py, and
+# scripts/validate_coordinator_proposal.py each maintaining their own,
+# independently drifting copy. This helper now reads the canonical module.
+_ADMISSION_PREDICATE_SOURCE = "validate_coordinator_proposal.py"
+
+
 def _admission_predicate_from_source() -> set[str]:
     """Return COORDINATION_LABELS | {ASSIGNMENT_ACTIVE_LABEL} from source."""
     assignments = _module_assignments(
-        REPO_ROOT / "scripts" / "coordinator_admission.py"
+        REPO_ROOT / "scripts" / _ADMISSION_PREDICATE_SOURCE
     )
     value = assignments.get("COORDINATION_LABELS")
     if not (
@@ -62,14 +72,14 @@ def _admission_predicate_from_source() -> set[str]:
         )
     ):
         raise TypeError(
-            "COORDINATION_LABELS in scripts/coordinator_admission.py "
+            f"COORDINATION_LABELS in scripts/{_ADMISSION_PREDICATE_SOURCE} "
             "is not a frozenset of string literals"
         )
     labels = {element.value for element in value.args[0].elts}
     active = assignments.get("ASSIGNMENT_ACTIVE_LABEL")
     if not (isinstance(active, ast.Constant) and isinstance(active.value, str)):
         raise TypeError(
-            "ASSIGNMENT_ACTIVE_LABEL in scripts/coordinator_admission.py "
+            f"ASSIGNMENT_ACTIVE_LABEL in scripts/{_ADMISSION_PREDICATE_SOURCE} "
             "is not a string constant"
         )
     return labels | {active.value}

@@ -26,6 +26,28 @@ empty list means the proposal is valid. It never raises on malformed input
 -- a proposal that is not even a JSON object produces a single top-level
 error -- so a caller can always render every diagnostic in one pass rather
 than stopping at the first `TypeError`.
+
+This module also holds the canonical `COORDINATION_LABELS` and
+`ASSIGNMENT_ACTIVE_LABEL` definitions (issue #1024):
+`scripts/coordinator_mutations.py` (issue #369),
+`scripts/coordinator_admission.py` (issue #370), and this module itself
+previously each defined their own copy, and the copies drifted -- this
+module's own `_COORDINATION_LABELS` omitted `ready-to-code`, the label
+`scripts/coordinator_admission.py`'s dispatch applies. This module is the
+right canonical home: it is the root of the coordinator scripts' internal
+import graph (it imports no sibling coordinator module), so
+`scripts/parse_managed_issue_scope.py` (which already imports this
+module's `REQUIREMENT_ID_PATTERN`), `scripts/coordinator_mutations.py`,
+and `scripts/coordinator_admission.py` can all import the labels from here
+without an import cycle; the reverse -- defining them in
+`scripts/parse_managed_issue_scope.py`, as Architecture.md's sibling
+issue first suggested -- would cycle back through this module's own
+import of it. Keeping the canonical definition in one of the four
+scripts `scripts/test_post_protobot_coordinator.py` and
+`scripts/test_pre_coordinator_guard.py` stage into their hermetic
+checkouts, rather than a fifth new module, also keeps those tests'
+existing file lists -- which neither test's validation criteria permit
+changing -- sufficient unmodified.
 """
 
 from __future__ import annotations
@@ -34,6 +56,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +71,28 @@ SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
 
 SCHEMA_VERSION = 1
 
-_COORDINATION_LABELS = frozenset({"queued", "needs-replan", "superseded"})
+# A managed issue carries one of these coordination labels, or
+# `ASSIGNMENT_ACTIVE_LABEL`. `ready-to-code` is applied by
+# `scripts/coordinator_admission.py`'s dispatch alongside
+# `assignment-active`; an issue can be observed holding only
+# `ready-to-code` between the two label writes of a dispatch, so it is
+# part of this set and not only paired with `assignment-active`. Neither
+# constant is used by this module's own validation logic (it validates
+# proposal shape, not issue labels) -- they are defined here, the root of
+# the coordinator scripts' import graph, so every coordinator script
+# importing them gets the same canonical value (issue #1024; see the
+# module docstring).
+COORDINATION_LABELS = frozenset(
+    {"queued", "ready-to-code", "needs-replan", "superseded"}
+)
+
+# Applied together with the coordination label `ready-to-code` on dispatch
+# (`scripts/coordinator_admission.py`), replacing `queued`. An issue can
+# end up carrying only this label if the second label write of a dispatch
+# fails, so it is checked independently of `COORDINATION_LABELS` everywhere
+# a managed issue is identified.
+ASSIGNMENT_ACTIVE_LABEL = "assignment-active"
+
 _DISPOSITIONS = frozenset({"queued", "active", "dependency-blocked", "unassigned"})
 _REVIEWER_TOKENS = frozenset({"review-intent-gap", "review-bad-plan"})
 _SOURCE_ISSUE_ACTIONS = frozenset({"open", "link"})
@@ -59,6 +103,20 @@ _UNRESOLVED_ITEM_TYPES = frozenset(
     {"requirement", "finding", "managed_issue", "source_issue"}
 )
 _UNRESOLVED_STATUSES = frozenset({"unresolved", "needs_human_decision"})
+
+
+def is_managed_issue(labels: Collection[str]) -> bool:
+    """Return whether *labels* marks an issue as managed by the coordinator.
+
+    True when *labels* intersects `COORDINATION_LABELS` or contains
+    `ASSIGNMENT_ACTIVE_LABEL`. Callers can pass any collection of labels
+    (sets, frozensets, lists, etc.) directly. Not used by this module's
+    own validation logic (see `COORDINATION_LABELS`); defined here, the
+    canonical home for the label constants it is built from (issue #1024).
+    """
+    return bool(
+        not COORDINATION_LABELS.isdisjoint(labels) or ASSIGNMENT_ACTIVE_LABEL in labels
+    )
 
 
 def _is_object(value: Any) -> bool:
