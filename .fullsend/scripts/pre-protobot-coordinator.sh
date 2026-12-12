@@ -92,6 +92,16 @@ log_error() {
   fi
 }
 
+log_warning() {
+  local message
+  message="$(sanitize_log_text "$*" 512)"
+  if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    echo "::warning::${message}" >&2
+  else
+    echo "warning: ${message}" >&2
+  fi
+}
+
 require_tool() {
   command -v "$1" >/dev/null 2>&1 || {
     log_error "required tool not found on the runner: $1"
@@ -406,12 +416,22 @@ echo "${open_issues_stream}" | jq -s --arg status_issue "${status_issue_raw}" \
 # page-8 warning protect against silent truncation in that scenario.
 set +e
 open_issues_min_date="$(echo "${open_issues_stream}" | jq -s -r --arg status_issue "${status_issue_raw}" \
-  '[.[] | select((.number | tostring) != $status_issue) | select(has("pull_request") | not) | .created_at] | map(select(. != null and . != "")) | if length > 0 then (min | sub("T.*$"; "")) else empty end' 2>&1)"
+  '[.[] | select((.number | tostring) != $status_issue) | select(has("pull_request") | not) | .created_at] | map(select(type == "string")) | map(select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}"))) | if length > 0 then (min | sub("T.*$"; "")) else empty end' 2>&1)"
 min_date_status=$?
 set -e
 if [ "${min_date_status}" -ne 0 ]; then
-  log_error "Could not compute open issues minimum creation date: ${open_issues_min_date}"
-  exit 1
+  log_warning "Could not compute open issues minimum creation date; source-issue closure disabled this run (${open_issues_min_date})"
+  open_issues_min_date=""
+else
+  # jq exits 0 with empty output when every open source issue's
+  # created_at is unusable (non-string or non-date-shaped). That is a
+  # failure to window the search, not a valid zero-result bound.
+  source_issue_count="$(echo "${open_issues_stream}" | jq -s --arg status_issue "${status_issue_raw}" \
+    '[.[] | select((.number | tostring) != $status_issue) | select(has("pull_request") | not)] | length' 2>&1)" || source_issue_count=0
+  if [ -z "${open_issues_min_date}" ] && [ "${source_issue_count}" != "0" ]; then
+    log_warning "Could not compute open issues minimum creation date; source-issue closure disabled this run (no open source issue has a usable created_at)"
+    open_issues_min_date=""
+  fi
 fi
 
 set +e

@@ -2002,10 +2002,10 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
         ask_ids = {entry["ask_id"] for entry in inventory}
         self.assertIn("ASK-1", ask_ids)
 
-    def test_search_query_embeds_malformed_non_iso_created_at(
+    def test_search_query_omits_window_when_created_at_is_malformed(
         self,
     ) -> None:
-        """When created_at is a non-ISO string, it is passed into the query verbatim."""
+        """When created_at is a non-ISO string, the window bound is omitted."""
         self._write_jq_stream_fixture(
             "open_issues",
             [
@@ -2022,14 +2022,24 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
         gh_log = self.fixtures / "gh.log"
         result = self._run(FAKE_GH_LOG=str(gh_log))
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "source-issue closure disabled this run",
+            result.stderr,
+        )
         log_text = gh_log.read_text(encoding="utf-8")
         self.assertIn("q=repo:", log_text)
-        self.assertIn("merged:>=not-an-iso-date", log_text)
+        self.assertNotIn("merged:>=", log_text)
 
-    def test_preflight_fails_closed_when_created_at_is_non_string_json_value(
+    def test_preflight_disables_closure_when_created_at_is_non_string_json_value(
         self,
     ) -> None:
-        """When an open issue has a non-string created_at, preflight fails closed."""
+        """A non-string created_at on one open issue is skipped when computing the bound.
+
+        The bound degrades to the next-valid date or is omitted; if EVERY open
+        issue's created_at is malformed (or jq fails), the preflight logs the
+        condition, omits the bound, and exits 0 with source-issue closure
+        disabled for the run.
+        """
         self._write_jq_stream_fixture(
             "open_issues",
             [
@@ -2044,11 +2054,79 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
             ],
         )
         result = self._run()
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            "Could not compute open issues minimum creation date",
+            "source-issue closure disabled this run",
             result.stderr,
         )
+
+    def test_window_uses_valid_date_when_another_created_at_is_empty_string(
+        self,
+    ) -> None:
+        """An empty-string created_at is skipped; the valid date still bounds the search."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 40,
+                    "title": "empty created_at",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "",
+                    "body": "",
+                },
+                {
+                    "number": 41,
+                    "title": "valid created_at",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2026-03-01T10:00:00Z",
+                    "body": "",
+                },
+            ],
+        )
+        gh_log = self.fixtures / "gh.log"
+        result = self._run(FAKE_GH_LOG=str(gh_log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log_text = gh_log.read_text(encoding="utf-8")
+        self.assertIn("q=repo:", log_text)
+        self.assertIn("merged:>=2026-03-01", log_text)
+
+    def test_window_disabled_when_all_created_at_are_malformed(
+        self,
+    ) -> None:
+        """When every open issue's created_at is malformed, the window is omitted."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 50,
+                    "title": "non-ISO created_at",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "not-a-date",
+                    "body": "",
+                },
+                {
+                    "number": 51,
+                    "title": "empty created_at",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "",
+                    "body": "",
+                },
+            ],
+        )
+        gh_log = self.fixtures / "gh.log"
+        result = self._run(FAKE_GH_LOG=str(gh_log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "source-issue closure disabled this run",
+            result.stderr,
+        )
+        log_text = gh_log.read_text(encoding="utf-8")
+        self.assertIn("q=repo:", log_text)
+        self.assertNotIn("merged:>=", log_text)
 
     def test_window_retains_merged_pr_on_exact_boundary_date(
         self,

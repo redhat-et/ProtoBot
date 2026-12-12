@@ -676,7 +676,11 @@ GitHub search for merged pull requests whose body mentions ASK-
 ASK- in:body"`, dynamically bounded with
 `merged:>=<oldest open source issue creation date>`
 (`merged:>=${open_issues_min_date}`) when open source issues exist,
-`per_page=100`). Because the bound is pinned to the oldest currently open
+`per_page=100`). A malformed `created_at` on any single open issue is
+skipped when computing the oldest date; if the computation itself fails,
+the preflight logs a warning and omits the window bound (source-issue
+closure is disabled for that run, the same as when the merged-PR search
+itself fails). Because the bound is pinned to the oldest currently open
 source issue, a long-lived open issue keeps the query window broad; the
 search warns if pagination reaches 8 pages and fails closed if it hits the
 10-page (1,000-result) GitHub Search API cap. The combined open+merged list
