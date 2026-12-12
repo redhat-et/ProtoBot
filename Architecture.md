@@ -700,7 +700,7 @@ Implementation completion is not demonstration readiness; see
    every approved ask is adequately implemented on current main or explicitly
    excluded with human approval; coordinator agent assertions alone never
    authorize closure ([Completion and closure](#completion-and-closure),
-   [ADR-0007](decisions/0007-source-closure-evidence-based-reading.md)).
+   [ADR-0007](docs/decisions/0007-source-closure-evidence-based-reading.md)).
    Ambiguous or missing mappings keep it open for reassessment; retirement
    alone is not delivery. A failed run or unmerged PR close with no new main
    evidence triggers the caller to reassess existing evidence and live work.
@@ -1137,7 +1137,7 @@ Source issues auto-close when the system verifies that every approved source
 ask is adequately implemented on current main or has an explicit human-approved
 exclusion verified as described in [Source provenance](#source-provenance). Per
 the maintainer-approved MVP reading recorded in
-[ADR-0007](decisions/0007-source-closure-evidence-based-reading.md), a
+[ADR-0007](docs/decisions/0007-source-closure-evidence-based-reading.md), a
 requirements-mapped ask is verified mechanically: every requirement ID it names
 must be `passing` in a complete latest-main evidence report; the coordinator
 agent's own assertion that an ask is satisfied never substitutes for this
@@ -1332,7 +1332,7 @@ CI mechanics:
 | At most one active assignment holds a requirement ID; scope is frozen while work is live or dispatch ambiguous | Sole native caller in fixed non-cancelling workflow-level concurrency group covering upstream pre/agent/post; `assignment-active` plus issue scope; runner preflight | Duplicate ownership and conflicting coder work |
 | When the latest main evidence report contains failures, repair of the failing requirement IDs is a single serialized assignment, and parallel dispatch resumes only from a green main | Coordinator admission rule plus the full-suite merge gate | Parallel repair PRs deadlock under the full-suite gate |
 | A managed issue closes only on adequate reviewed latest-main evidence, and issue text never overrides current specification | Coordinator, evidence report, independent review, current-candidate CI | Closure from stale scope or stale runs |
-| Source issues auto-close only after every approved ask is verified on current main as adequately implemented or explicitly human-excluded | Evidence-report mechanical check, verified exclusions, source-ask mapping; independent-reviewer adequacy links recorded as supporting context, not re-verified at closure ([Completion and closure](#completion-and-closure), [ADR-0007](decisions/0007-source-closure-evidence-based-reading.md)) | Retirement, stale mappings, or partial implementation mistaken for delivery |
+| Source issues auto-close only after every approved ask is verified on current main as adequately implemented or explicitly human-excluded | Evidence-report mechanical check, verified exclusions, source-ask mapping; independent-reviewer adequacy links recorded as supporting context, not re-verified at closure ([Completion and closure](#completion-and-closure), [ADR-0007](docs/decisions/0007-source-closure-evidence-based-reading.md)) | Retirement, stale mappings, or partial implementation mistaken for delivery |
 | PR merge does not automatically close source or managed issues; the coordinator owns verified closure | Linked-PR auto-close disabled; checked squash-message inputs and procedural non-closing rule for human edits ([Completion and closure](#completion-and-closure)) | Merge bypasses evidence-based closure |
 
 ### Regeneration and delta experiment
@@ -1448,11 +1448,12 @@ evidence-report check verifies every approved source ask is adequately
 implemented on current main or explicitly human-excluded; coordinator agent
 assertions alone never authorize closure ([Completion and
 closure](#completion-and-closure),
-[ADR-0007](decisions/0007-source-closure-evidence-based-reading.md)). Missing
-mappings or replaced-ID ambiguity stay open for reassessment; retirement is not
-delivery. Specification and implementation merges follow the non-closing
-controls in [Completion and closure](#completion-and-closure); the coordinator
-owns verified closure. No human closure gate is required.
+[ADR-0007](docs/decisions/0007-source-closure-evidence-based-reading.md)).
+Missing mappings or replaced-ID ambiguity stay open for reassessment;
+retirement is not delivery. Specification and implementation merges
+follow the non-closing controls in [Completion and
+closure](#completion-and-closure); the coordinator owns verified closure.
+No human closure gate is required.
 
 ### Adoption path
 
