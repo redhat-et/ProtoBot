@@ -867,7 +867,6 @@ def _validate_gap_accounting(
     open_issues: list[dict[str, Any]],
     status_issue_number: int,
     proposal_claims: dict[str, list[str]],
-    requirement_statuses: dict[str, str] | None,
     errors: list[str],
 ) -> None:
     """Validate `gap_accounting` entries' issue references and completeness.
@@ -890,8 +889,6 @@ def _validate_gap_accounting(
         proposal_update_entries,
         errors,
     )
-    if requirement_statuses is not None:
-        _validate_gap_accounting_evidence(proposal, requirement_statuses, errors)
 
 
 def _validate_requirement_references(
@@ -1119,11 +1116,11 @@ def check_preconditions(
         open_issues,
         status_issue_number,
         proposal_claims,
-        requirement_statuses,
         errors,
     )
     if requirement_statuses is not None:
         _validate_requirement_references(proposal_claims, requirement_statuses, errors)
+        _validate_gap_accounting_evidence(proposal, requirement_statuses, errors)
 
     _validate_managed_issue_targets(
         proposal,
