@@ -238,7 +238,7 @@ match. Quoted references retain quotes; the tag comment stays outside them.
 The same `--write` run rewrites standalone harness `image:` digests and
 `policy:` pins from `harness/<role>.yaml` and `policies/base.yaml` at the
 target release, exiting `2` if `role:` or the upstream `image:` pin is missing.
-On ProtoBot, `docs/architecture.md` Appendix C, `docs/architecture/ProtoBotV2.md`,
+On ProtoBot, `Architecture.md` Appendix C, `docs/architecture/ProtoBotV2.md`,
 and `scripts/test_check_harness_integrity.py`
 (`test_real_protobot_coordinator_yaml`) embed the `policy:` and `image:` pins
 verbatim; update all three when a bump changes them (on another target, its

@@ -309,9 +309,9 @@ ProtoBot's own components need (CLI tools, Go binaries, etc.).
 
 ## Related Documents
 
-- [Vision](../vision.md) — Purpose, intended users, desired
+- [Vision](../../Vision.md) — Purpose, intended users, desired
   outcomes, prototype scope, and non-goals.
-- [Architecture](../architecture.md) — External interface
+- [Architecture](../../Architecture.md) — External interface
   inventory, pluggable boundaries, persistent state,
   environmental constraints, and Drafting Table boundary.
 - [User Interaction Flow](user-interaction-flow.md) — Phase

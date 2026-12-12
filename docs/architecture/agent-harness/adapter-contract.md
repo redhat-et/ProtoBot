@@ -1337,10 +1337,10 @@ same for all of them, so the specification history they produce is the
 same.
 
 A binding runs on the user's machine and needs no cluster
-([Vision — Intended users](../../vision.md#intended-users)). The
+([Vision — Intended users](../../../Vision.md#intended-users)). The
 deployment-level registry of hosted modes decides which projects a user
 may open and never supplies the project identity
-([Persistent State](../../architecture.md#persistent-state)).
+([Persistent State](../../../Architecture.md#persistent-state)).
 
 ---
 
@@ -1401,7 +1401,7 @@ The adapter places three more facts in it:
   project. A redacted export, where the harness offers one, shows the
   shape of a session without its content.
 - The session record is harness state. It is not one of the six stores
-  in [Persistent State](../../architecture.md#persistent-state), no
+  in [Persistent State](../../../Architecture.md#persistent-state), no
   component reads it to resume or decide, and a harness-neutral trace
   format remains an open question.
 
@@ -1775,9 +1775,9 @@ material.
   binding: Claude Code files, native rules, and documented behaviors.
 - [Codex Harness Binding](codex.md) — The third harness binding: Codex
   files, the role profile, read forms, and observed behaviors.
-- [Vision](../../vision.md) — Purpose, intended users, desired
+- [Vision](../../../Vision.md) — Purpose, intended users, desired
   outcomes, prototype scope, and non-goals.
-- [Architecture](../../architecture.md) — External interface
+- [Architecture](../../../Architecture.md) — External interface
   inventory, persistent state, environmental constraints, and the
   Drafting Table Boundary.
 - [Overview](../overview.md) — Guiding principles, EARS format,
@@ -1818,7 +1818,7 @@ material.
 [adr2-relationships]: ../../decisions/0002-ears-specification-record-schema.md#relationship-structure
 [adr2-verification]: ../../decisions/0002-ears-specification-record-schema.md#verification
 [credential-isolation]: ../components.md#authentication-and-credential-isolation
-[env-constraints]: ../../architecture.md#environmental-constraints
+[env-constraints]: ../../../Architecture.md#environmental-constraints
 [interface-approach]: https://github.com/redhat-et/ProtoBot/blob/66870f479af8b52653bab6d7ea3265fef57763ea/docs/architecture.md#interface-specification-approach
 [layer-stops]: #what-the-harness-layer-stops
 [pre-stage]: ../git-integration.md#the-pre-stage-digest-comparison

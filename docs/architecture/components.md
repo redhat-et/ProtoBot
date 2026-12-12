@@ -2199,11 +2199,11 @@ confirmation.
 
 ## Related Documents
 
-- [Vision](../vision.md) — Purpose, intended users, desired
+- [Vision](../../Vision.md) — Purpose, intended users, desired
   outcomes, prototype scope, and non-goals
 - [Overview](overview.md) — What ProtoBot is, guiding principles,
   and workflow summary
-- [Architecture](../architecture.md) — External interface inventory,
+- [Architecture](../../Architecture.md) — External interface inventory,
   pluggable boundaries, persistent state, and environmental
   constraints
 - [Validation Rules Contract](validation-rules.md) — Lifecycle states,

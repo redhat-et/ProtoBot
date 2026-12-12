@@ -86,7 +86,7 @@ agents:
       runtime: pi
       model: google-vertex/gemini-3.8-flash
       source: harness/protobot-coordinator.yaml
-      harness_digest: "sha256:61a2a1cf56fbfa901bff0f167d4c04e94af5ddb930c576761407bc7ef055b617"
+      harness_digest: "sha256:d97a2cea9fcaf013e15dd9cf45565288106205f0ca43f50ab8404bd19b5ef066"
 inference:
     project: it-gcp-octo-fullsend
     wif_provider: projects/554959098399/locations/global/workloadIdentityPools/fullsend-inference/providers/gh-redhat-et-protobot

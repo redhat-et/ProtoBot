@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Trusted preflight for the standalone repository-owned coordinator harness
-# (issue #367; docs/architecture.md "Appendix C: Coordinator execution
+# (issue #367; Architecture.md "Appendix C: Coordinator execution
 # contract" and "Repository-owned coordinator and Fullsend integration").
 # Runs on the trusted runner before the sandbox exists, at
 # `privilege_levels.pre_script: read` (.fullsend/harness/protobot-coordinator.yaml).
@@ -18,7 +18,7 @@
 #   4. Identifies the latest completed main evidence run (the "CI Workflow"
 #      / `evidence` job, .github/workflows/ci-workflow.yaml), downloads its
 #      report artifact, and verifies the artifact's digest and the report's
-#      completeness (docs/architecture.md "Evidence report").
+#      completeness (Architecture.md "Evidence report").
 #   5. Strips persisted Git credentials from the checkout before it is
 #      staged for sandbox upload (Appendix C, "Trusted state and credential
 #      boundary").
@@ -26,13 +26,13 @@
 #      open pull requests, live runs, review comments, verified source-ask
 #      exclusions and requirements discovered from open AND merged pull
 #      request checklists, and the combined per-ask inventory; issues #733 and #983;
-#      docs/architecture.md
+#      Architecture.md
 #      "Source provenance"; .fullsend/README.md "Source-ask exclusion
 #      verification" and "Source-ask requirement verification and
 #      source-issue closure") and exits early -- via the
 #      pre-script output protocol -- when its digest matches the last
 #      one a state-mutating run recorded, so an unchanged run skips model
-#      inference (docs/architecture.md, "Repository-owned coordinator and
+#      inference (Architecture.md, "Repository-owned coordinator and
 #      Fullsend integration", item 4, and its Notes).
 #
 # Documented scope decisions (see .fullsend/README.md "Coordinator
@@ -443,7 +443,7 @@ echo "${review_comments_stream}" | jq -s \
   >"${snapshot_dir}/review-comments.json"
 
 # --- 6b. Source-ask exclusion discovery and verification -------------------
-# docs/architecture.md "Source provenance": a specification pull request's
+# Architecture.md "Source provenance": a specification pull request's
 # source-ask checklist maps each ask to a requirement or to an exclusion
 # that links an explicit human review or comment. "An author's claim or
 # quoted approval is not sufficient" -- this fetches the linked review or

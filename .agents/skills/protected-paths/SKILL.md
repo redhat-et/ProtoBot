@@ -144,5 +144,5 @@ the checker rejects only this named three-directory set
 
 ## Related design documents
 
-- [Protected paths](../../../docs/architecture.md#protected-paths) in
-  `docs/architecture.md`: requirement-text policy.
+- [Protected paths](../../../Architecture.md#protected-paths) in
+  `Architecture.md`: requirement-text policy.

@@ -4,8 +4,8 @@
 >
 > Defines the system's components, external interfaces, persistent state, and
 > environmental constraints. Adopted by
-> [ADR-0004](decisions/0004-adopt-protobot-v2.md). The complete V2 design is
-> carried in the [appendix](#appendix-protobot-v2-design).
+> [ADR-0004](docs/decisions/0004-adopt-protobot-v2.md). The complete V2
+> design is carried in the [appendix](#appendix-protobot-v2-design).
 
 **Contents:**
 
@@ -152,10 +152,10 @@ incompatible decisions.
 
 ## Related Documents
 
-- [Vision](vision.md) — Purpose, intended users, and desired outcomes.
-- [ADR-0004: Adopt ProtoBot V2](decisions/0004-adopt-protobot-v2.md) — The
-  decision to adopt V2 and the staged removal sequence.
-- [Related Work](architecture/related-work.md) — Internal and external
+- [Vision](Vision.md) — Purpose, intended users, and desired outcomes.
+- [ADR-0004: Adopt ProtoBot V2](docs/decisions/0004-adopt-protobot-v2.md) —
+  The decision to adopt V2 and the staged removal sequence.
+- [Related Work](docs/architecture/related-work.md) — Internal and external
   projects informing the design.
 
 ---
@@ -1445,9 +1445,9 @@ verified closure. No human closure gate is required.
 
 ### Adoption path
 
-[ADR-0004](decisions/0004-adopt-protobot-v2.md) adopts V2. Rollout proceeds in
-independently gated stages, each separately reviewed. Issue #346 tracks the
-discussion and adoption scope.
+[ADR-0004](docs/decisions/0004-adopt-protobot-v2.md) adopts V2. Rollout
+proceeds in independently gated stages, each separately reviewed. Issue #346
+tracks the discussion and adoption scope.
 
 1. **Proceed decision.** ADR-0004 records the decision to build and evaluate
    V2 in four milestones.
@@ -1581,7 +1581,7 @@ runs the implementation profile. Process paths require human approval in either
 profile. Tests are implementation, not specification. Background documents under
 `docs/`, such as the architecture decision records, are Process-class:
 human-reviewed, and free to accompany either class
-([ADR-0004](decisions/0004-adopt-protobot-v2.md)).
+([ADR-0004](docs/decisions/0004-adopt-protobot-v2.md)).
 
 ### Appendix B: Reference checks
 
@@ -1815,5 +1815,5 @@ configuration.
 [retro-role]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/mintcore/github.go#L80-L113
 [install-mode]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/.github/workflows/reusable-dispatch.yml#L40-L41
 [mint-trust]: https://github.com/fullsend-ai/fullsend/blob/c34159a7bda2872758778b456b6fb9b9e211bd62/internal/mintcore/claims.go#L86-L154
-[branch-protection-settings]: architecture/git-integration.md#branch-protection-settings
-[adr-0006]: decisions/0006-coordinator-inference-credential-boundary.md
+[branch-protection-settings]: docs/architecture/git-integration.md#branch-protection-settings
+[adr-0006]: docs/decisions/0006-coordinator-inference-credential-boundary.md
