@@ -1789,8 +1789,8 @@ model-invocation-only boundary. Any repository writer can obtain this
 credential through a branch workflow that requests `id-token: write`. The grant
 is repository-wide and pre-existing. The maintainer accepted the residual scope
 on 2026-12-04. The live IAM and live mint checks are not planned (issue #735).
-All coordinator agent judgments, including ask and closure verification, use
-only staged data and model access. Product suites remain separate and
+All coordinator agent output, including ask-review and closure-input generation,
+uses only staged data and model access. Product suites remain separate and
 secret-free ([Evidence report](#evidence-report)).
 
 After successful inference and sandbox teardown, the trusted post-script
