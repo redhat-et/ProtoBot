@@ -5506,7 +5506,11 @@ class StandaloneSandboxPinMainTests(unittest.TestCase):
 class HarnessShellCompatibilityTests(unittest.TestCase):
     """static Bash 3.2/5.x compatibility of .fullsend/scripts/*.sh:
 
-    (1) no Bash 4+ case-modification expansions (regex),
+    (1) no Bash 4+ constructs that parse under `bash3.2 -n` but fail only
+        at runtime (regex): case-modification expansions, the mapfile/
+        readarray/coproc builtins, associative-array declare flags, the
+        `|&` and `&>>` redirection shorthands, and `${var@X}` parameter
+        transformations,
     (2) every EXIT trap is `trap cleanup EXIT` with a status-preserving
         cleanup(),
     (3) the prologue parses and the EXIT trap behaves under both bash 5.x
@@ -5519,6 +5523,28 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
     SCRIPTS_DIR = checker.REPO_ROOT / ".fullsend" / "scripts"
     BASH4_CASE_MOD = re.compile(
         r"\$\{[!]?[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?(,,|\^\^|,|\^)"
+    )
+    # Bash 4+ constructs that `bash3.2 -n` parses without error (issue
+    # #1033, following PR #1031 review finding N1): bash3.2 rejects only
+    # unknown-option syntax errors at parse time, not unknown builtins or
+    # parameter expansions, so these fail silently under a parse-only
+    # check and abort at runtime instead.
+    BASH4_MAPFILE_BUILTIN = re.compile(r"\b(?:mapfile|readarray|coproc)\b")
+    BASH4_ASSOC_ARRAY_DECLARE = re.compile(
+        r"\b(?:declare|local|typeset|readonly)\s+(?:-\S+\s+)*-[a-zA-Z]*A"
+    )
+    BASH4_PIPE_BOTH_REDIRECT = re.compile(r"\|&")
+    BASH4_APPEND_BOTH_REDIRECT = re.compile(r"&>>")
+    BASH4_PARAM_TRANSFORM = re.compile(
+        r"\$\{[!]?[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?@[a-zA-Z]\}"
+    )
+    BASH4_RUNTIME_FAILING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+        ("case-modification expansion", BASH4_CASE_MOD),
+        ("mapfile/readarray/coproc builtin", BASH4_MAPFILE_BUILTIN),
+        ("associative-array declare flag", BASH4_ASSOC_ARRAY_DECLARE),
+        ("|& pipe-both redirection", BASH4_PIPE_BOTH_REDIRECT),
+        ("&>> append-both redirection", BASH4_APPEND_BOTH_REDIRECT),
+        ("${var@X} parameter transformation", BASH4_PARAM_TRANSFORM),
     )
 
     def _discover_scripts(self) -> list[Path]:
@@ -5676,22 +5702,21 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
             "actual: none found"
         )
 
-    def test_no_bash4_case_modification_expansion(self) -> None:
+    def test_no_bash4_runtime_failing_constructs(self) -> None:
         for script in self._discover_scripts():
             rel = self._relative(script)
             with self.subTest(script=rel):
+                lines = script.read_text(encoding="utf-8").splitlines()
                 offenders = [
-                    f"{match.group(0)!r} on line {lineno}: {line.rstrip()!r}"
-                    for lineno, line in enumerate(
-                        script.read_text(encoding="utf-8").splitlines(),
-                        start=1,
-                    )
-                    for match in self.BASH4_CASE_MOD.finditer(line)
+                    f"{match.group(0)!r} on line {lineno} ({name}): {line.rstrip()!r}"
+                    for name, pattern in self.BASH4_RUNTIME_FAILING_PATTERNS
+                    for lineno, line in enumerate(lines, start=1)
+                    for match in pattern.finditer(line)
                 ]
                 self.assertEqual(
                     [],
                     offenders,
-                    f"expected no Bash 4+ case-modification expansion in "
+                    f"expected no Bash 4+ runtime-failing construct in "
                     f"{rel}, actual: {'; '.join(offenders)}",
                 )
 
@@ -5723,6 +5748,68 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
                     self.BASH4_CASE_MOD.search(case),
                     f"expected BASH4_CASE_MOD {self.BASH4_CASE_MOD.pattern!r} "
                     f"not to match {case!r}, actual: it matched",
+                )
+
+    def test_bash4_runtime_failing_patterns_match_positive_and_negative_cases(
+        self,
+    ) -> None:
+        """Each non-case-modification pattern in
+        BASH4_RUNTIME_FAILING_PATTERNS detects its banned construct and
+        allows valid Bash 3.2 syntax (issue #1033, following PR #1031
+        review finding N1)."""
+        matches = (
+            ("mapfile/readarray/coproc builtin", "mapfile -t items < input.txt"),
+            ("mapfile/readarray/coproc builtin", "readarray -t lines"),
+            ("mapfile/readarray/coproc builtin", "coproc my_proc { cmd; }"),
+            ("associative-array declare flag", "declare -A assoc_map"),
+            ("associative-array declare flag", "declare -gA global_map"),
+            ("associative-array declare flag", "declare -r -A x"),
+            ("associative-array declare flag", "local -A m"),
+            ("associative-array declare flag", "typeset -A m"),
+            ("|& pipe-both redirection", "command1 |& command2"),
+            ("&>> append-both redirection", "command &>> output.log"),
+            ("${var@X} parameter transformation", "${var@U}"),
+            ("${var@X} parameter transformation", "${!name@Q}"),
+            ("${var@X} parameter transformation", "${arr[0]@Q}"),
+            ("${var@X} parameter transformation", "${arr[@]@Q}"),
+        )
+        must_not_match = (
+            "declare -a indexed_array",
+            "local -a indexed_array",
+            "typeset -a indexed_array",
+            "command1 2>&1 | command2",
+            "command >> output.log 2>&1",
+            "${var:-default}",
+            "${#var}",
+            "${var%suffix}",
+            "${arr[0]}",
+            "${arr[@]}",
+        )
+        for expected_pattern, case in matches:
+            with self.subTest(case=case, expected=expected_pattern):
+                hits = [
+                    name
+                    for name, pattern in self.BASH4_RUNTIME_FAILING_PATTERNS
+                    if pattern.search(case)
+                ]
+                self.assertEqual(
+                    [expected_pattern],
+                    hits,
+                    f"expected only {expected_pattern!r} to match {case!r}, "
+                    f"actual: {hits!r}",
+                )
+        for case in must_not_match:
+            with self.subTest(case=case, expected="no match"):
+                hits = [
+                    name
+                    for name, pattern in self.BASH4_RUNTIME_FAILING_PATTERNS
+                    if pattern.search(case)
+                ]
+                self.assertEqual(
+                    [],
+                    hits,
+                    f"expected no BASH4_RUNTIME_FAILING_PATTERNS entry to "
+                    f"match {case!r}, actual: matched by {hits!r}",
                 )
 
     def test_exit_trap_preserves_original_status(self) -> None:
@@ -5791,57 +5878,52 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
                     )
 
     def test_injected_syntax_error_exits_nonzero(self) -> None:
+        # Bash 3.2 invokes the EXIT trap with status 0 for parse-time
+        # syntax errors, so the $?-preserving cleanup() cannot recover it
+        # (reproduced on bash 3.2.57, tracked in issue #959): a bash3.2
+        # leg here would assert nothing behavioral and only exercise the
+        # missing-binary contract, which test_scripts_parse_under_both_
+        # shells already covers (issue #1033, following PR #1031 review
+        # finding N3). This test therefore runs only the required bash
+        # leg.
+        shell = host_tool.require_host_binary("bash")
         for script in self._discover_scripts():
             rel = self._relative(script)
-            # Like the injection test, the guard needs the stub to pass
-            # its pre-trap environment validation; otherwise it exits 1
-            # before the injected line and stderr carries no syntax error.
-            stub = script.name == "pre-coordinator-guard.sh"
-            for label, shell in self._shell_legs():
-                with self.subTest(script=rel, shell=label):
-                    # Call the injector inside the subTest so an unhardened
-                    # script records a subTest failure per leg instead of
-                    # aborting the whole test.
-                    broken = self._insert_after_trap(script, rel, "}\n")
-                    if label == "bash3.2":
-                        # bash 3.2 invokes the EXIT trap with status 0 for
-                        # parse-time syntax errors; the $?-preserving
-                        # cleanup() cannot recover it (reproduced on bash
-                        # 3.2.57). Tracked in issue #959.
-                        # Still honor the missing-binary contract so a
-                        # missing bash3.2 never silently neuters the suite.
-                        self._shell_or_skip(label, shell)
-                        continue
-                    shell = self._shell_or_skip(label, shell)
-                    if shell is None:
-                        # bash unavailable; nothing to assert with.
-                        continue
-                    if self._is_bash_3_2(shell):
-                        # A PATH override can resolve bash to bash 3.2 when a
-                        # bash32 bin directory shadows the system bash. Same
-                        # residual as the bash3.2 leg: bash 3.2 invokes the
-                        # EXIT trap with status 0 for parse-time syntax
-                        # errors; the $?-preserving cleanup() cannot recover
-                        # it (reproduced on bash 3.2.57). Tracked in #959.
-                        continue
-                    result = self._run_script_copy(
-                        script, broken, label, shell, stub_guard_env=stub
-                    )
-                    stderr = result.stderr.decode(errors="replace")
-                    self.assertNotEqual(
-                        0,
-                        result.returncode,
-                        f"expected non-zero returncode for {rel} under "
-                        f"{label} (injected syntax error), "
-                        f"actual: returncode={result.returncode}, "
-                        f"stderr={stderr}",
-                    )
-                    self.assertIn(
-                        "syntax error",
-                        stderr,
-                        f"expected 'syntax error' in stderr for {rel} "
-                        f"under {label}, actual: stderr={stderr!r}",
-                    )
+            with self.subTest(script=rel, shell="bash"):
+                # Like the injection test, the guard needs the stub to
+                # pass its pre-trap environment validation; otherwise it
+                # exits 1 before the injected line and stderr carries no
+                # syntax error.
+                stub = script.name == "pre-coordinator-guard.sh"
+                broken = self._insert_after_trap(script, rel, "}\n")
+                if self._is_bash_3_2(shell):
+                    # A PATH override can resolve bash to bash 3.2 when a
+                    # bash32 bin directory shadows the system bash. Same
+                    # residual as the dropped bash3.2 leg: bash 3.2
+                    # invokes the EXIT trap with status 0 for parse-time
+                    # syntax errors; the $?-preserving cleanup() cannot
+                    # recover it (reproduced on bash 3.2.57). Tracked in
+                    # #959.
+                    continue
+                result = self._run_script_copy(
+                    script, broken, "bash", shell, stub_guard_env=stub
+                )
+                assert result is not None, "required bash leg must not skip"
+                stderr = result.stderr.decode(errors="replace")
+                self.assertNotEqual(
+                    0,
+                    result.returncode,
+                    f"expected non-zero returncode for {rel} under "
+                    f"bash (injected syntax error), "
+                    f"actual: returncode={result.returncode}, "
+                    f"stderr={stderr}",
+                )
+                self.assertIn(
+                    "syntax error",
+                    stderr,
+                    f"expected 'syntax error' in stderr for {rel} "
+                    f"under bash, actual: stderr={stderr!r}",
+                )
 
     def test_scripts_parse_under_both_shells(self) -> None:
         for script in self._discover_scripts():
