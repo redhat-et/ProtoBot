@@ -95,6 +95,7 @@ _CLOSING_PATTERN = re.compile(
 
 _INLINE_LINK = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>")
+_QUOTED_ATTR_VALUE = re.compile(r"""=\s*(?:"([^"]*)"|'([^']*)')""")
 _ATTR_VALUE = re.compile(r"""=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
 
 _LINE_ENDINGS = (
@@ -154,10 +155,11 @@ def _strip_tags(text: str) -> str:
     the pass linear on adversarial input: each character is buffered or
     emitted at most once.
 
-    When a tag is closed, any attribute values inside it -- quoted or
-    unquoted -- are preserved so entity-encoded closing directives in
-    attribute values remain visible to the rendered pass. Unmatched
-    ``>`` characters outside of any tag span are emitted as text.
+    When a tag is closed, quoted and unquoted attribute values inside it
+    (excluding unquoted values containing ``<``) are preserved so
+    entity-encoded closing directives in attribute values remain visible
+    to the rendered pass. Unmatched ``>`` characters outside of any tag
+    span are emitted as text.
     """
     out: list[str] = []
     buffer: list[str] = []
@@ -181,6 +183,17 @@ def _strip_tags(text: str) -> str:
                 in_tag = False
                 tag_str = "".join(buffer)
                 if not tag_str.startswith("<!--"):
+                    tag_preserved: list[str] = []
+                    tag_seen: set[str] = set()
+                    for match in _QUOTED_ATTR_VALUE.finditer(tag_str):
+                        val = (
+                            match.group(1)
+                            if match.group(1) is not None
+                            else match.group(2)
+                        )
+                        if val and val not in tag_seen:
+                            tag_seen.add(val)
+                            tag_preserved.append(val)
                     for match in _ATTR_VALUE.finditer(tag_str):
                         val = (
                             match.group(1)
@@ -191,8 +204,10 @@ def _strip_tags(text: str) -> str:
                                 else match.group(3)
                             )
                         )
-                        if val:
-                            preserved_attrs.append(val)
+                        if val and val not in tag_seen:
+                            tag_seen.add(val)
+                            tag_preserved.append(val)
+                    preserved_attrs.extend(tag_preserved)
                 buffer = []
             else:
                 out.append(char)

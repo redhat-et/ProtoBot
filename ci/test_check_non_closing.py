@@ -595,6 +595,12 @@ class RenderedTextPassTests(unittest.TestCase):
             "<img alt=fixes&#35;123'val>",
             "<img alt=fixes&#35;123=val>",
             "<img alt=fixes&#35;123`val>",
+            '<img alt=x="fixes &#35;123">',
+            "<img alt=x='fixes &#35;123'>",
+            '<img alt=x="fixes &num;123">',
+            "<img alt=x='fixes &num;123'>",
+            '<img alt=x="fixes &#x23;123">',
+            "<img alt=x='fixes &#x23;123'>",
         ):
             with self.subTest(text=text):
                 self.assertFalse(_check(body=text).is_valid, text)
@@ -615,6 +621,8 @@ class RenderedTextPassTests(unittest.TestCase):
             "fixes the bug in the parser",
             "see [#1](https://example.com/nothing)",
             "<img alt=diagram src=https://example.com/arch.png>",
+            '<img alt=x="diagram" src=https://example.com/arch.png>',
+            "<img alt=x='diagram' src=https://example.com/arch.png>",
             "<a href=https://example.com>link</a>",
         ):
             with self.subTest(text=text):
