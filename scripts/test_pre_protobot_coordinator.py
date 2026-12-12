@@ -1918,10 +1918,10 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
         self.assertIn("q=repo:", log_text)
         self.assertIn("merged:>=2025-06-01", log_text)
 
-    def test_search_query_omits_date_bound_when_created_at_is_empty_string(
+    def test_search_query_ignores_open_issue_with_empty_string_created_at(
         self,
     ) -> None:
-        """When created_at is an empty string, min date is empty and bound is omitted."""
+        """Issues with an empty-string created_at are ignored when computing the date bound."""
         self._write_jq_stream_fixture(
             "open_issues",
             [
@@ -1948,7 +1948,59 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
         self.assertEqual(result.returncode, 0, result.stderr)
         log_text = gh_log.read_text(encoding="utf-8")
         self.assertIn("q=repo:", log_text)
+        self.assertIn("merged:>=2025-06-01", log_text)
+
+    def test_search_query_omits_date_bound_when_created_at_is_empty_string(
+        self,
+    ) -> None:
+        """When created_at is an empty string, min date is empty and inventory stages."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 10,
+                    "title": "empty string created_at",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "",
+                    "body": "",
+                },
+            ],
+        )
+        items = [
+            {
+                "number": 100,
+                "body": (
+                    "Closes #10\n\n"
+                    "- [ ] ASK-1: ask item — requirements: REQ-COORD-00022\n"
+                ),
+                "merged_at": "2025-05-01T10:00:00Z",
+            }
+        ]
+        self._write_dated_merged_prs_fixture(items)
+        self._restage_report(
+            _complete_report(
+                self.commit_sha,
+                requirements=[
+                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
+                ],
+            )
+        )
+        gh_log = self.fixtures / "gh.log"
+        result = self._run(
+            FAKE_GH_LOG=str(gh_log),
+            FAKE_GH_MERGED_PRS_DATED_FILE=str(self.fixtures / "merged_prs_dated.json"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log_text = gh_log.read_text(encoding="utf-8")
+        self.assertIn("q=repo:", log_text)
         self.assertNotIn("merged:>=", log_text)
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        inventory_file = snapshot_dir / "source-ask-inventory.json"
+        self.assertTrue(inventory_file.exists())
+        inventory = json.loads(inventory_file.read_text(encoding="utf-8"))
+        ask_ids = {entry["ask_id"] for entry in inventory}
+        self.assertIn("ASK-1", ask_ids)
 
     def test_search_query_embeds_malformed_non_iso_created_at(
         self,
