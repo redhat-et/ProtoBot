@@ -20,11 +20,10 @@
   gate- and CI-configuration runs cover only hooks that ran: report
   counts from `python3 scripts/lint.py --files FILE [FILE ...]`, not
   "all hooks passed". If a gate check fails, do not hand-format files.
-  If `pre-commit run --files` cannot run, do not claim gate
-  checks passed; if [scripts/lint.py](scripts/lint.py) cannot
-  run, do not claim the CI configuration passed, even if the gate
-  did. If either cannot run, list the failing command, why, and
-  each skipped check in the pull request body.
+  If `pre-commit run --files` or [scripts/lint.py](scripts/lint.py)
+  cannot run, do not claim gate or CI configuration checks passed,
+  even if the other did; list the failing command, why, and each
+  skipped check in the pull request body.
 
 ## Workflow files and CI boundaries
 
@@ -35,11 +34,12 @@
    [`.github/pre-commit-ci.yaml`](.github/pre-commit-ci.yaml), are exempt;
    `REVIEW_PROTECTED_PATHS` governs them.
 
-2. **New Go modules receive shared checks.** When
+2. **Shared checks for Go modules and Python scripts.** When
    introducing a new Go module, implement code, local tests, and
    module configs (`go.mod`, `.golangci.yml`); discovery adds it
    to shared checks. Keep cyclomatic complexity at or below 10
-   (`gocyclo`). Do not create or modify
+   (`gocyclo`; `python-complexity` for `scripts/`). Do not create
+   or modify
    [`.github/workflows/ci-workflow.yaml`](.github/workflows/ci-workflow.yaml) —
    reserved for manual human pull requests.
 
