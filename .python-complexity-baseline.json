@@ -78,10 +78,10 @@
     "build_admission_plan": 77
   },
   "scripts/coordinator_mutations.py": {
-    "_existing_requirement_holders": 11,
     "build_plan": 16,
     "build_status_comment": 11,
-    "check_preconditions": 116
+    "_validate_gap_entry_managed_label": 11,
+    "_validate_requirement_duplicates": 11
   },
   "scripts/generate_evidence_report.py": {
     "_read_association_report": 15,
