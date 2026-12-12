@@ -23,7 +23,7 @@ requirement ID the ask names must be `passing` — with no step in the
 closure path re-consulting the independent reviewer for a separate
 adequacy judgment. The reviewer's adequacy links (from the ordinary
 merge-time review each implementing pull request already receives, per
-[Fullsend reviewer](../architecture.md#fullsend-reviewer)) are recorded in
+[Fullsend reviewer](../../Architecture.md#fullsend-reviewer)) are recorded in
 the closure comment's "Reviewer links" field as supporting context, not
 re-verified by the closure check itself. The maintainer approved this
 mechanical reading as the MVP interpretation on 2026-12-10, during review
@@ -68,7 +68,7 @@ check PR #1025 implemented, not by a closure-time reviewer re-adjudication:
    withholds closure rather than being silently dropped.
 4. A human-approved exclusion still requires the trusted-preflight
    verification described in
-   [Source provenance](../architecture.md#source-provenance): an explicit
+   [Source provenance](../../Architecture.md#source-provenance): an explicit
    GitHub review or comment from a human holding write, maintain, or admin
    permission, confirmed through the GitHub API, not a quoted claim.
 
@@ -101,7 +101,7 @@ requirement records.
 
 ## Consequences
 
-- `docs/architecture.md`'s "Completion and closure" section and
+- `Architecture.md`'s "Completion and closure" section and
   invariants table describe this mechanical reading, citing this record,
   instead of describing a closure-time reviewer-adequacy gate that does
   not exist in the implementation. This record's companion change updates
