@@ -164,6 +164,78 @@ def _mask_quoted_strings(text: str) -> str:
     return _QUOTED_STR_RE.sub('""', text)
 
 
+# A bash comment (from an unquoted '#' to end of line), a single-quoted
+# string ('...'), or a double-quoted string ("..."), scanned in a single
+# left-to-right pass. Combining comment and quote masking ensures that '#'
+# characters inside quotes are not mistaken for comments, and conversely
+# that apostrophes inside comments (such as in "don't") are not mistaken
+# for the start of a single-quoted string that spans across lines.
+_COMMENT_OR_QUOTED_STR_RE = re.compile(
+    r"(?:#.*$|'[^']*'|\"(?:[^\"\\]|\\(?:.|\n))*\")",
+    re.MULTILINE,
+)
+
+
+def _mask_double_quoted_strings(match: re.Match[str]) -> str:
+    """Mask double-quoted strings, preserving inner ``$((...))`` expansions."""
+    s = match.group(0)
+    if "$(( " not in s and "$((" not in s:
+        return "".join("\n" if c == "\n" else " " for c in s)
+    out = list("".join("\n" if c == "\n" else " " for c in s))
+    idx = 0
+    n = len(s)
+    while idx < n:
+        if s.startswith("$((", idx):
+            start = idx
+            depth = 2
+            cursor = idx + 3
+            while cursor < n and depth > 0:
+                if s[cursor] == "(":
+                    depth += 1
+                elif s[cursor] == ")":
+                    depth -= 1
+                cursor += 1
+            if depth == 0:
+                for i in range(start, cursor):
+                    out[i] = s[i]
+                idx = cursor
+                continue
+        idx += 1
+    return "".join(out)
+
+
+def _mask_comments_and_quotes(text: str) -> str:
+    """Mask single- and double-quoted strings, then comments, with same-length blanks.
+
+    Explanatory comments (``# bump (( COUNT )) here``) and literal
+    quoted examples (``'use (( LIMIT )) syntax'``, ``"use (( LIMIT )) syntax"``)
+    are not real Bash arithmetic constructs; without this masking,
+    ``_extract_arithmetic_expressions`` would still find the literal
+    ``((...))`` text inside them and treat it as live arithmetic.
+    Furthermore, legitimate '#' characters inside double-quoted strings
+    (e.g. ``echo "note #1" ; (( count > 0 ))``) must not be mistaken for the
+    start of a bash comment, which would otherwise discard the remainder of
+    the line, and apostrophes inside comments (e.g. ``# don't ...``) must not
+    be mistaken for the start of a single-quoted string that spans across
+    subsequent lines. Comments, single-quoted strings, and double-quoted
+    strings are scanned together in a single left-to-right pass so that
+    delimiters belonging to one construct are never misinterpreted as the
+    start of another. For double-quoted strings that contain live
+    ``$((...))`` arithmetic expansions, the expansion syntax is preserved
+    while the surrounding string contents are masked. Masking preserves
+    text length (and therefore offsets) by substituting spaces, while
+    preserving newlines.
+    """
+
+    def _mask_match(match: re.Match[str]) -> str:
+        s = match.group(0)
+        if s.startswith('"'):
+            return _mask_double_quoted_strings(match)
+        return "".join("\n" if c == "\n" else " " for c in s)
+
+    return _COMMENT_OR_QUOTED_STR_RE.sub(_mask_match, text)
+
+
 # A `for VAR in ...` loop header binds VAR for the rest of the block.
 _FOR_LOOP_RE = re.compile(r"^\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b", re.MULTILINE)
 
@@ -250,6 +322,18 @@ _ARITH_ASSIGNMENT_RE = re.compile(
     r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)"
 )
 
+# A unary increment or decrement mutation inside a Bash arithmetic
+# expression, e.g. the `count` in `(( count++ ))`, `(( ++count ))`,
+# `(( count-- ))`, or `(( --count ))`. Bash treats both prefix and postfix
+# forms as mutating (and, for a previously unset variable, defining) the
+# operand, the same as an `=`-style assignment, but `_ARITH_ASSIGNMENT_RE`
+# requires a trailing `=` and never matches `++`/`--`. Postfix matches
+# capture the identifier in group 1; prefix matches capture it in group 2.
+_ARITH_UNARY_MUTATION_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+\+|--)"
+    r"|(?:\+\+|--)\s*([A-Za-z_][A-Za-z0-9_]*))"
+)
+
 # Hexadecimal integer literals (0x..., 0X...) and based integer literals
 # (base#digits, e.g. 16#1A or 2#1010) inside Bash arithmetic expressions.
 # Plain decimal and octal literals contain only digits and need no masking
@@ -324,7 +408,14 @@ def _extract_arithmetic_expressions(text: str) -> list[str]:
     fixed-width regex cannot match arbitrarily nested parens; a Bash
     arithmetic expression is always internally balanced, so the two
     literal closing parens that end the construct are always adjacent.
+
+    Comments and quoted strings are masked first, so literal
+    ``((...))`` text inside a comment (``# bump (( COUNT )) here``) or a
+    quoted example (``'use (( LIMIT )) syntax'``) is never
+    mistaken for a live arithmetic construct, and '#' characters inside
+    quoted strings are never mistaken for the start of a comment.
     """
+    text = _mask_comments_and_quotes(text)
     expressions: list[str] = []
     index = 0
     length = len(text)
@@ -381,7 +472,10 @@ def _arithmetic_definitions(block_text: str) -> set[str]:
 
     Covers ``(( VAR = ... ))`` and compound arithmetic assignments
     (e.g. ``(( COUNT += 1 ))``, ``$(( TOTAL = A + B ))``), consistent with
-    plain variable assignments.
+    plain variable assignments, plus unary increment/decrement mutations
+    (e.g. ``(( count++ ))``, ``(( ++count ))``, ``(( count-- ))``,
+    ``(( --count ))``), which mutate (and, for a previously unset
+    variable, define) the operand the same as an ``=``-style assignment.
     """
     names: set[str] = set()
     for expression in _extract_arithmetic_expressions(block_text):
@@ -389,6 +483,8 @@ def _arithmetic_definitions(block_text: str) -> set[str]:
         cleaned = _mask_numeric_literals(cleaned)
         for match in _ARITH_ASSIGNMENT_RE.finditer(cleaned):
             names.add(match.group(1))
+        for match in _ARITH_UNARY_MUTATION_RE.finditer(cleaned):
+            names.add(match.group(1) or match.group(2))
     return names
 
 
@@ -398,7 +494,7 @@ def _local_definitions(block_text: str) -> set[str]:
     names = {match.group(1) for match in _ASSIGNMENT_RE.finditer(masked)}
     names.update(match.group(1) for match in _FOR_LOOP_RE.finditer(masked))
     names.update(_extract_read_definitions(masked))
-    names.update(_arithmetic_definitions(masked))
+    names.update(_arithmetic_definitions(block_text))
     return names
 
 
