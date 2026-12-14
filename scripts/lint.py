@@ -30,9 +30,12 @@ invokes directly. It prints ``profile=specification`` or
 ``profile=implementation`` and exits 0, or prints the classified path
 table and exits 1 when the diff mixes Specification-class and
 Implementation-class paths. BASE defaults to ``ci/run.py``'s own
-comparison-base resolution (outside CI: ``PRE_COMMIT_FROM_REF``,
-``GITHUB_BASE_SHA``, ``GITHUB_BASE_REF``, then ``upstream/main``,
-``origin/main``, or ``main``; see ``scripts/git_base.py``).
+comparison-base resolution: ``PROTOBOT_SPLIT_GATE_BASE``, then
+``GITHUB_BASE_SHA`` (checked unconditionally), then — only when both
+are unset and outside CI — the shared resolver's ``PRE_COMMIT_FROM_REF``,
+``GITHUB_BASE_SHA`` (again), ``GITHUB_BASE_REF``, CI event fields,
+and finally the default-branch candidates (``upstream/main``,
+``origin/main``, ``main``; see ``scripts/git_base.py``).
 
 A missing ``.github/pre-commit-ci.yaml`` is merge skew — a branch that
 predates the cutover — and counts as an empty configuration, so such a
@@ -141,10 +144,12 @@ def _diff_profile(base: str) -> int:
     ``validator/internal/splitgate``). When *base* is non-empty it is
     forwarded as ``PROTOBOT_SPLIT_GATE_BASE``, which ``ci/run.py``'s
     comparison-base resolution treats as an explicit override; an
-    empty *base* leaves that resolution to fall through to
-    ``PRE_COMMIT_FROM_REF``, ``GITHUB_BASE_SHA``, ``GITHUB_BASE_REF``,
-    then ``scripts/git_base.py``'s default-branch candidates
-    (``upstream/main``, ``origin/main``, ``main``) outside CI.
+    empty *base* leaves that resolution to check ``GITHUB_BASE_SHA``
+    unconditionally, then — only when both are unset and outside CI —
+    fall through to the shared resolver's ``PRE_COMMIT_FROM_REF``,
+    ``GITHUB_BASE_SHA`` (again), ``GITHUB_BASE_REF``, CI event fields,
+    and finally the default-branch candidates (``upstream/main``,
+    ``origin/main``, ``main``; see ``scripts/git_base.py``).
     ``ci/run.py`` reports its own diagnostics on stderr and stdout,
     which this process inherits unchanged.
     """
@@ -815,9 +820,11 @@ def main(argv: list[str] | None = None) -> int:
         metavar="BASE",
         help=(
             "evaluate this diff's split-gate profile against BASE (default: "
-            "ci/run.py's own comparison-base resolution -- PRE_COMMIT_FROM_REF, "
-            "GITHUB_BASE_SHA, GITHUB_BASE_REF, then upstream/main, origin/main, "
-            "or main) and exit; prints 'profile=specification' or "
+            "ci/run.py's own comparison-base resolution -- "
+            "PROTOBOT_SPLIT_GATE_BASE, then GITHUB_BASE_SHA, then outside CI "
+            "the shared resolver's PRE_COMMIT_FROM_REF, GITHUB_BASE_SHA, "
+            "GITHUB_BASE_REF, CI event fields, and finally upstream/main, "
+            "origin/main, or main) and exit; prints 'profile=specification' or "
             "'profile=implementation' and exits 0, or prints the classified path "
             "table and exits 1 when the diff mixes Specification-class and "
             "Implementation-class paths (ADR-0004)"
