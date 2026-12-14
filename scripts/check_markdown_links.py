@@ -70,8 +70,10 @@ target``) are checked. A reference-style link's usage site
 (``[text][label]``) itself has no destination to check -- only its
 separate ``[label]: target`` definition line does. An unwrapped
 destination containing a literal space is unsupported per CommonMark
-(which requires ``<...>`` wrapping or percent-encoding) and is
-truncated at the first space.
+(which requires ``<...>`` wrapping or percent-encoding): for an inline
+link, it is truncated at the first space; for a link reference
+definition, it is treated as a non-definition (skipped), preventing
+false positives on bracket-colon prose.
 
 ``docs/decisions/`` is excluded from the default repository-wide scan
 by ``_DEFAULT_EXCLUDE``, beyond the vendored and agent paths this

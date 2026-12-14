@@ -256,6 +256,13 @@ class FindViolationsPositiveTests(unittest.TestCase):
             )
             self.assertEqual([], checker.find_violations(text, source))
 
+    def test_unwrapped_reference_link_definition_with_space_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "docs" / "spec.md"
+            source.parent.mkdir(parents=True)
+            text = "[ref]: missing file.md\n"
+            self.assertEqual([], checker.find_violations(text, source))
+
 
 class CheckTests(unittest.TestCase):
     def test_check_reports_violation_and_returns_1(self) -> None:
