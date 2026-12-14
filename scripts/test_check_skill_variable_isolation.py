@@ -477,24 +477,44 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         # are not currently parsed for bare-identifier variable references.
         # This test documents that a cross-block reference via `let` is
         # currently unflagged, as noted in `_extract_arithmetic_expressions()`.
-        content = '```bash\nCOUNT=1\n```\n\n```bash\nlet "NEXT = COUNT + 1"\n```\n'
-        self.assertEqual([], checker.check_skill_markdown(content))
+        # PROBE is a companion probe variable: defined in block 1 and
+        # referenced live via '(( PROBE > 0 ))' in block 2, it proves the
+        # block was actually evaluated -- if arithmetic extraction silently
+        # skipped the block instead of merely failing to parse `let`, the
+        # PROBE leak would go undetected too.
+        content = (
+            "```bash\nCOUNT=1\nPROBE=1\n```\n\n"
+            '```bash\nlet "NEXT = COUNT + 1"\n(( PROBE > 0 ))\n```\n'
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("PROBE", violations[0])
+        self.assertNotIn("COUNT", violations[0])
 
     def test_arithmetic_in_comment_and_single_quotes_ignored(self) -> None:
         # Comments and single-quoted strings containing arithmetic syntax
         # must not be treated as active variable references: bash never
-        # evaluates '((...))' text inside a comment or single quotes.
+        # evaluates '((...))' text inside a comment or single quotes. PROBE
+        # is a companion probe variable defined in block 1 and referenced
+        # live in block 2: if comment/quote masking silently dropped the
+        # whole block instead of only the suppressed COUNT references, the
+        # PROBE leak would vanish too and this test would catch it.
         content = (
             "```bash\n"
             "COUNT=1\n"
+            "PROBE=1\n"
             "```\n\n"
             "```bash\n"
             "# bump (( COUNT )) here\n"
             "echo 'use (( COUNT )) syntax'\n"
             "echo '$(( COUNT + 1 ))'\n"
+            "(( PROBE > 0 ))\n"
             "```\n"
         )
-        self.assertEqual([], checker.check_skill_markdown(content))
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("PROBE", violations[0])
+        self.assertNotIn("COUNT", violations[0])
 
     def test_arithmetic_comment_mutation_not_treated_as_definition(self) -> None:
         # A unary mutation mentioned only inside a comment must not count as
@@ -658,17 +678,24 @@ class CheckSkillMarkdownTests(unittest.TestCase):
     def test_arithmetic_after_standalone_subshell_paren_hash_ignored(self) -> None:
         # Control: a '#' after a standalone ')' IS a comment boundary in
         # bash, so the arithmetic command text after '#' is a comment and
-        # must not be detected as an active reference.
+        # must not be detected as an active reference. PROBE is a companion
+        # probe variable referenced live before the comment boundary: it
+        # proves the line is scanned up to '#', while COUNT after '#' stays
+        # masked as a comment.
         content = (
             "```bash\n"
             "COUNT=1\n"
+            "PROBE=1\n"
             "```\n"
             "\n"
             "```bash\n"
-            "(echo x)#real_comment ; (( COUNT > 0 ))\n"
+            "(( PROBE > 0 )) ; (echo x)#real_comment ; (( COUNT > 0 ))\n"
             "```\n"
         )
-        self.assertEqual([], checker.check_skill_markdown(content))
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("PROBE", violations[0])
+        self.assertNotIn("COUNT", violations[0])
 
     def test_arithmetic_expansion_in_double_quotes_with_hash_detected(self) -> None:
         # Arithmetic expansion inside double quotes with a preceding '#' in
@@ -683,10 +710,16 @@ class CheckSkillMarkdownTests(unittest.TestCase):
     def test_arithmetic_syntax_in_double_quotes_without_dollar_ignored(self) -> None:
         # Literal (( ... )) text inside double quotes (without a leading $)
         # is ordinary string content in bash and not an arithmetic command.
+        # PROBE is a companion probe variable referenced live alongside the
+        # suppressed LIMIT text, proving the block was scanned.
         content = (
-            '```bash\nLIMIT=1\n```\n\n```bash\necho "use (( LIMIT )) syntax"\n```\n'
+            "```bash\nLIMIT=1\nPROBE=1\n```\n\n"
+            '```bash\necho "use (( LIMIT )) syntax" ; (( PROBE > 0 ))\n```\n'
         )
-        self.assertEqual([], checker.check_skill_markdown(content))
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("PROBE", violations[0])
+        self.assertNotIn("LIMIT", violations[0])
 
     def test_arithmetic_unary_increment_decrement_treated_as_definition(
         self,
@@ -707,10 +740,16 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         # 'count' is both defined and referenced in the same block via a
         # postfix increment, so it is not flagged -- consistent with the
         # existing redefinition rule for '='-style arithmetic assignments.
+        # PROBE is a companion probe variable referenced in block 2 without
+        # being redefined, proving the block was parsed.
         content = (
-            '```bash\ncount=1\n```\n\n```bash\n(( count++ ))\necho "$count"\n```\n'
+            "```bash\ncount=1\nPROBE=1\n```\n\n"
+            '```bash\n(( count++ ))\n(( PROBE > 0 ))\necho "$count"\n```\n'
         )
-        self.assertEqual([], checker.check_skill_markdown(content))
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("PROBE", violations[0])
+        self.assertNotIn("count", violations[0])
 
     def test_quoted_assignment_with_apostrophe_and_arithmetic_definition_in_same_block(
         self,
