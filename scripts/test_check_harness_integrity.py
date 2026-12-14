@@ -5529,7 +5529,9 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
     # unknown-option syntax errors at parse time, not unknown builtins or
     # parameter expansions, so these fail silently under a parse-only
     # check and abort at runtime instead.
-    BASH4_MAPFILE_BUILTIN = re.compile(r"\b(?:mapfile|readarray|coproc)\b")
+    BASH4_MAPFILE_BUILTIN = re.compile(
+        r"\b(?:mapfile|readarray|coproc)(?=\s|$|[<>&|;)])"
+    )
     BASH4_ASSOC_ARRAY_DECLARE = re.compile(
         r"\b(?:declare|local|typeset|readonly)\s+(?:-\S+\s+)*-[a-zA-Z]*A"
     )
@@ -5711,6 +5713,7 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
                     f"{match.group(0)!r} on line {lineno} ({name}): {line.rstrip()!r}"
                     for name, pattern in self.BASH4_RUNTIME_FAILING_PATTERNS
                     for lineno, line in enumerate(lines, start=1)
+                    if not line.lstrip().startswith("#")
                     for match in pattern.finditer(line)
                 ]
                 self.assertEqual(
@@ -5784,6 +5787,13 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
             "${var%suffix}",
             "${arr[0]}",
             "${arr[@]}",
+            "mapfile=5",
+            "local mapfile_path=items.txt",
+            "local mapfile=5",
+            "readarray=()",
+            "coproc=1",
+            'echo "mapfile"',
+            "echo 'readarray'",
         )
         for expected_pattern, case in matches:
             with self.subTest(case=case, expected=expected_pattern):
