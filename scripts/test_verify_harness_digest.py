@@ -231,7 +231,7 @@ class MainTests(unittest.TestCase):
         self.config_path = self.root / ".fullsend" / "config.yaml"
         self.relative_paths = [".fullsend/harness/protobot-coordinator.yaml"]
 
-    def _run(self) -> tuple[int, str]:
+    def _run(self, *extra_args: str) -> tuple[int, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             status = checker.main(
@@ -242,6 +242,7 @@ class MainTests(unittest.TestCase):
                     str(self.root),
                     "--agent-name",
                     "protobot-coordinator",
+                    *extra_args,
                     *self.relative_paths,
                 ]
             )
@@ -257,6 +258,16 @@ class MainTests(unittest.TestCase):
     def test_registered_agent_with_no_pin_is_a_no_op(self) -> None:
         """A registered agent with no harness_digest field is NO_PIN, exit 0."""
         self.config_path.write_text(CONFIG_WITH_COORDINATOR_NO_PIN, encoding="utf-8")
+        status, output = self._run()
+        self.assertEqual(status, 0)
+        self.assertIn("NO_PIN", output)
+
+    def test_registered_agent_with_no_pin_and_missing_harness_file_is_a_no_op(
+        self,
+    ) -> None:
+        """An unpinned agent with a missing harness file is still NO_PIN, exit 0."""
+        self.config_path.write_text(CONFIG_WITH_COORDINATOR_NO_PIN, encoding="utf-8")
+        self.relative_paths.append(".fullsend/scripts/post-protobot-coordinator.sh")
         status, output = self._run()
         self.assertEqual(status, 0)
         self.assertIn("NO_PIN", output)
@@ -299,6 +310,253 @@ agents:
         status, output = self._run()
         self.assertEqual(status, 1)
         self.assertIn("ERROR:", output)
+
+    def test_update_flag_replaces_mismatched_pin_and_preserves_comments(self) -> None:
+        """``--update`` rewrites a stale pin and keeps surrounding comments."""
+        config_before = (
+            CONFIG_NO_COORDINATOR
+            + "    - name: protobot-coordinator\n"
+            + "      # Coordinator harness pin\n"
+            + '      harness_digest: "sha256:'
+            + "0" * 64
+            + '" # inline comment\n'
+        )
+        self.config_path.write_text(config_before, encoding="utf-8")
+        computed = checker.compute_harness_digest(self.root, self.relative_paths)
+
+        status, output = self._run("--update")
+
+        self.assertEqual(status, 0)
+        self.assertIn(f"UPDATED:sha256:{'0' * 64}:{computed}", output)
+        updated_text = self.config_path.read_text(encoding="utf-8")
+        self.assertIn("# Coordinator harness pin", updated_text)
+        self.assertIn(f'harness_digest: "{computed}" # inline comment', updated_text)
+
+        verify_status, verify_output = self._run()
+        self.assertEqual(verify_status, 0)
+        self.assertIn("MATCH", verify_output)
+
+    def test_update_flag_when_already_matching_prints_match(self) -> None:
+        """``--update`` against an up-to-date pin is a no-op that prints MATCH."""
+        pin = checker.compute_harness_digest(self.root, self.relative_paths)
+        config_text = _config_with_pin(pin)
+        self.config_path.write_text(config_text, encoding="utf-8")
+
+        status, output = self._run("--update")
+
+        self.assertEqual(status, 0)
+        self.assertIn("MATCH", output)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), config_text)
+
+    def test_update_flag_inserts_a_missing_pin(self) -> None:
+        """``--update`` against a registered agent with no pin inserts one."""
+        self.config_path.write_text(CONFIG_WITH_COORDINATOR_NO_PIN, encoding="utf-8")
+        computed = checker.compute_harness_digest(self.root, self.relative_paths)
+
+        status, output = self._run("--update")
+
+        self.assertEqual(status, 0)
+        self.assertIn(f"UPDATED:{checker._NO_PIN_PLACEHOLDER}:{computed}", output)
+
+        verify_status, verify_output = self._run()
+        self.assertEqual(verify_status, 0)
+        self.assertIn("MATCH", verify_output)
+
+    def test_update_flag_does_not_affect_no_agent(self) -> None:
+        """``--update`` against an unregistered agent still prints NO_AGENT."""
+        config_text = CONFIG_NO_COORDINATOR
+        self.config_path.write_text(config_text, encoding="utf-8")
+
+        status, output = self._run("--update")
+
+        self.assertEqual(status, 0)
+        self.assertIn("NO_AGENT", output)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), config_text)
+
+    def test_update_flag_does_not_affect_missing_file(self) -> None:
+        """``--update`` makes no write when a harness file is missing."""
+        pin = "sha256:" + "a" * 64
+        config_text = _config_with_pin(pin)
+        self.config_path.write_text(config_text, encoding="utf-8")
+        self.relative_paths.append(".fullsend/scripts/post-protobot-coordinator.sh")
+
+        status, output = self._run("--update")
+
+        self.assertEqual(status, 1)
+        self.assertIn("MISSING_FILE", output)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), config_text)
+
+    def test_update_flag_does_not_affect_unparseable_pin(self) -> None:
+        """``--update`` leaves an unparseable existing pin failing closed."""
+        malformed_config = """\
+version: "1"
+agents:
+    - name: protobot-coordinator
+      harness_digest:
+        invalid: block
+"""
+        self.config_path.write_text(malformed_config, encoding="utf-8")
+
+        status, output = self._run("--update")
+
+        self.assertEqual(status, 1)
+        self.assertIn("ERROR:", output)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), malformed_config)
+
+
+class UpdateAgentHarnessDigestTests(unittest.TestCase):
+    """Unit tests for ``update_agent_harness_digest`` in isolation from ``main``."""
+
+    def setUp(self) -> None:
+        """Create an isolated config file containing several agent entries."""
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.config_path = Path(temporary_directory.name) / "config.yaml"
+
+    def test_replaces_an_existing_pin_in_place(self) -> None:
+        """An existing pin is replaced, and the prior value is returned."""
+        self.config_path.write_text(
+            _config_with_pin("sha256:" + "0" * 64), encoding="utf-8"
+        )
+        new_digest = "sha256:" + "1" * 64
+
+        previous = checker.update_agent_harness_digest(
+            self.config_path, "protobot-coordinator", new_digest
+        )
+
+        self.assertEqual(previous, "sha256:" + "0" * 64)
+        updated_text = self.config_path.read_text(encoding="utf-8")
+        self.assertIn(f'harness_digest: "{new_digest}"', updated_text)
+        self.assertNotIn("0" * 64, updated_text)
+
+    def test_inserts_a_pin_when_absent_and_returns_none(self) -> None:
+        """A registered agent with no existing pin gets one appended; returns None."""
+        self.config_path.write_text(CONFIG_WITH_COORDINATOR_NO_PIN, encoding="utf-8")
+        new_digest = "sha256:" + "2" * 64
+
+        previous = checker.update_agent_harness_digest(
+            self.config_path, "protobot-coordinator", new_digest
+        )
+
+        self.assertIsNone(previous)
+        updated_text = self.config_path.read_text(encoding="utf-8")
+        self.assertIn(f'harness_digest: "{new_digest}"', updated_text)
+        self.assertTrue(checker.has_agent(updated_text, "protobot-coordinator"))
+
+    def test_other_agent_entries_are_left_untouched(self) -> None:
+        """Updating one agent's pin does not alter sibling entries' fields."""
+        self.config_path.write_text(
+            _config_with_pin("sha256:" + "0" * 64), encoding="utf-8"
+        )
+        checker.update_agent_harness_digest(
+            self.config_path, "protobot-coordinator", "sha256:" + "3" * 64
+        )
+
+        updated_text = self.config_path.read_text(encoding="utf-8")
+        self.assertEqual(
+            checker.read_agent_field(updated_text, "code", "source"),
+            "harness/code.yaml",
+        )
+        self.assertEqual(
+            checker.read_agent_field(updated_text, "retro", "source"),
+            "harness/retro.yaml",
+        )
+
+    def test_unregistered_agent_raises(self) -> None:
+        """Updating an agent absent from the config raises HarnessDigestError."""
+        self.config_path.write_text(CONFIG_NO_COORDINATOR, encoding="utf-8")
+        with self.assertRaises(checker.HarnessDigestError):
+            checker.update_agent_harness_digest(
+                self.config_path, "protobot-coordinator", "sha256:" + "4" * 64
+            )
+
+    def test_preserves_file_without_trailing_newline(self) -> None:
+        """A config file with no trailing newline keeps that property after update."""
+        config_text = _config_with_pin("sha256:" + "0" * 64).rstrip("\n")
+        self.config_path.write_text(config_text, encoding="utf-8")
+
+        checker.update_agent_harness_digest(
+            self.config_path, "protobot-coordinator", "sha256:" + "5" * 64
+        )
+
+        self.assertFalse(self.config_path.read_text(encoding="utf-8").endswith("\n"))
+
+    def test_inserts_pin_before_following_agent_entry(self) -> None:
+        """A missing pin is inserted before a following sibling agent entry."""
+        config_text = """\
+version: "1"
+agents:
+    - name: protobot-coordinator
+      runtime: pi
+      model: google-vertex/gemini-3.8-flash
+      source: harness/protobot-coordinator.yaml
+    - name: reviewer
+      runtime: pi
+      model: sonnet
+      source: harness/reviewer.yaml
+"""
+        self.config_path.write_text(config_text, encoding="utf-8")
+        new_digest = "sha256:" + "6" * 64
+
+        previous = checker.update_agent_harness_digest(
+            self.config_path, "protobot-coordinator", new_digest
+        )
+
+        self.assertIsNone(previous)
+        updated_text = self.config_path.read_text(encoding="utf-8")
+        self.assertIn(f'harness_digest: "{new_digest}"', updated_text)
+        self.assertEqual(
+            checker.read_agent_field(
+                updated_text, "protobot-coordinator", "harness_digest"
+            ),
+            new_digest,
+        )
+        self.assertEqual(
+            checker.read_agent_field(updated_text, "reviewer", "source"),
+            "harness/reviewer.yaml",
+        )
+        self.assertIsNone(
+            checker.read_agent_field(updated_text, "reviewer", "harness_digest")
+        )
+        lines = updated_text.splitlines()
+        coord_idx = lines.index("    - name: protobot-coordinator")
+        reviewer_idx = lines.index("    - name: reviewer")
+        digest_idx = lines.index(f'      harness_digest: "{new_digest}"')
+        self.assertLess(coord_idx, digest_idx)
+        self.assertLess(digest_idx, reviewer_idx)
+
+    def test_replaces_an_unquoted_pin_preserving_unquoted_style(self) -> None:
+        """An unquoted pin is replaced with an unquoted value."""
+        old_digest = "sha256:" + "0" * 64
+        config_text = f"""\
+version: "1"
+agents:
+    - name: protobot-coordinator
+      runtime: pi
+      model: google-vertex/gemini-3.8-flash
+      source: harness/protobot-coordinator.yaml
+      harness_digest: {old_digest}
+"""
+        self.config_path.write_text(config_text, encoding="utf-8")
+        new_digest = "sha256:" + "1" * 64
+
+        previous = checker.update_agent_harness_digest(
+            self.config_path, "protobot-coordinator", new_digest
+        )
+
+        self.assertEqual(previous, old_digest)
+        updated_text = self.config_path.read_text(encoding="utf-8")
+        self.assertIn(f"harness_digest: {new_digest}\n", updated_text)
+        self.assertNotIn(f'"{new_digest}"', updated_text)
+
+    def test_update_leaves_no_temporary_files_in_config_directory(self) -> None:
+        """Atomic write cleans up temporary files in the config directory."""
+        self.config_path.write_text(CONFIG_WITH_COORDINATOR_NO_PIN, encoding="utf-8")
+        checker.update_agent_harness_digest(
+            self.config_path, "protobot-coordinator", "sha256:" + "0" * 64
+        )
+        parent_files = [f.name for f in self.config_path.parent.iterdir()]
+        self.assertEqual(parent_files, [self.config_path.name])
 
 
 class RealCoordinatorHarnessDigestTests(unittest.TestCase):
@@ -383,6 +641,89 @@ class RealCoordinatorHarnessDigestTests(unittest.TestCase):
                     f"Tampering with {relative_path} did not change the digest",
                 )
                 tampered_path.write_bytes(original_bytes)
+
+    def test_update_against_real_coordinator_config_and_harness(self) -> None:
+        """Assert --update round-trips against a copy of .fullsend/config.yaml."""
+        recorded_pin = self._recorded_pin()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_config = Path(tmp) / "config.yaml"
+            original_bytes = self.CONFIG_PATH.read_bytes()
+            tmp_config.write_bytes(original_bytes)
+
+            out_match = io.StringIO()
+            with (
+                contextlib.redirect_stdout(out_match),
+                contextlib.redirect_stderr(out_match),
+            ):
+                status = checker.main(
+                    [
+                        "--config",
+                        str(tmp_config),
+                        "--repo-root",
+                        str(self.REPO_ROOT),
+                        "--agent-name",
+                        "protobot-coordinator",
+                        "--update",
+                        *self.HARNESS_FILES,
+                    ]
+                )
+            self.assertEqual(status, 0)
+            self.assertIn("MATCH", out_match.getvalue())
+            self.assertEqual(tmp_config.read_bytes(), original_bytes)
+
+            stale_pin = "sha256:" + "0" * 64
+            tampered_text = original_bytes.decode("utf-8").replace(
+                recorded_pin, stale_pin
+            )
+            self.assertIn(stale_pin, tampered_text)
+            tmp_config.write_text(tampered_text, encoding="utf-8")
+
+            out_update = io.StringIO()
+            with (
+                contextlib.redirect_stdout(out_update),
+                contextlib.redirect_stderr(out_update),
+            ):
+                status_update = checker.main(
+                    [
+                        "--config",
+                        str(tmp_config),
+                        "--repo-root",
+                        str(self.REPO_ROOT),
+                        "--agent-name",
+                        "protobot-coordinator",
+                        "--update",
+                        *self.HARNESS_FILES,
+                    ]
+                )
+            self.assertEqual(status_update, 0)
+            self.assertIn(f"UPDATED:{stale_pin}:{recorded_pin}", out_update.getvalue())
+            self.assertEqual(
+                checker.read_agent_field(
+                    tmp_config.read_text(encoding="utf-8"),
+                    "protobot-coordinator",
+                    "harness_digest",
+                ),
+                recorded_pin,
+            )
+
+            out_verify = io.StringIO()
+            with (
+                contextlib.redirect_stdout(out_verify),
+                contextlib.redirect_stderr(out_verify),
+            ):
+                status_verify = checker.main(
+                    [
+                        "--config",
+                        str(tmp_config),
+                        "--repo-root",
+                        str(self.REPO_ROOT),
+                        "--agent-name",
+                        "protobot-coordinator",
+                        *self.HARNESS_FILES,
+                    ]
+                )
+            self.assertEqual(status_verify, 0)
+            self.assertIn("MATCH", out_verify.getvalue())
 
 
 if __name__ == "__main__":

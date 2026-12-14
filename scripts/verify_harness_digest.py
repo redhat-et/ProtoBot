@@ -23,6 +23,16 @@ must exist and match, or this fails closed (``MISMATCH`` / ``MISSING_FILE``)
 -- the materialized tree is treated as tampered or incompletely
 materialized, never as "close enough".
 
+Passing ``--update`` re-pins a stale or missing digest in place of failing
+closed: it computes the current digest and writes it into the registered
+agent's ``harness_digest`` field in ``--config``, preserving the file's
+other lines, indentation, and comments. This lets a harness file change
+and its digest re-pin land in the same commit, instead of a follow-up
+"re-pin coordinator harness digest" chore commit once the gate fails.
+``--update`` never edits a config it cannot safely parse (an unregistered
+agent, or an unparseable existing pin) -- those cases still fail closed
+exactly as they do without ``--update``.
+
 The digest format is this script's own, documented here because nothing
 upstream defines one for a repository verifying its own harness:
 ``sha256:<hex>`` over the UTF-8 string formed by joining, for each file
@@ -38,8 +48,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -181,14 +193,165 @@ def compute_harness_digest(repo_root: Path, relative_paths: Sequence[str]) -> st
     return f"{_DIGEST_PREFIX}{aggregate}"
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Verify the coordinator harness digest and report the outcome on stdout.
+_NO_PIN_PLACEHOLDER = "NO_PIN"
+_HARNESS_DIGEST_FIELD_RE = re.compile(
+    r"^( {6}harness_digest:\s*)(\"[^\"]*\"|'[^']*'|\S+)(.*)$"
+)
 
-    Prints exactly one of ``NO_AGENT``, ``NO_PIN``, ``MATCH``,
-    ``MISMATCH:<recorded>:<computed>``, or ``MISSING_FILE:<message>``, and
-    exits ``0`` for the first three (nothing to verify, or verified) and
-    ``1`` for the last two (fail closed). If the config file cannot be read,
-    reports the error on stderr and exits ``1``.
+
+def _quote_like(original_value: str, new_value: str) -> str:
+    """Wrap *new_value* in the same quote character *original_value* uses, if any."""
+    if (
+        len(original_value) >= 2
+        and original_value[0] == original_value[-1]
+        and original_value[0] in ('"', "'")
+    ):
+        quote = original_value[0]
+        return f"{quote}{new_value}{quote}"
+    return new_value
+
+
+def _is_entry_boundary(line: str) -> bool:
+    """Return whether *line* starts a new top-level key or ``agents:`` item.
+
+    Used to find where one agent entry's field block ends: a dedent back
+    to a top-level key, another 4-space-indented ``- name:`` item, or any
+    other dedented list bullet all end the current entry.
+    """
+    return (
+        _TOP_LEVEL_RE.match(line) is not None
+        or _LIST_ITEM_NAME_RE.match(line) is not None
+        or re.match(r"^ {1,4}- ", line) is not None
+    )
+
+
+def _find_agent_entry_bounds(
+    lines: list[str], agent_name: str
+) -> tuple[int | None, int]:
+    """Return the ``(start, end)`` line-index bounds of *agent_name*'s block.
+
+    *start* is the index of its ``- name:`` line; *end* is the exclusive
+    index where the entry's fields stop -- the next list item, a dedented
+    line, or end of file. Returns ``(None, len(lines))`` if *agent_name* is
+    not registered. Mirrors ``read_agent_field``'s traversal so the two
+    agree on where one entry ends and the next begins.
+    """
+    in_agents = False
+    start_index: int | None = None
+    for index, line in enumerate(lines):
+        if _AGENTS_KEY_RE.match(line):
+            in_agents = True
+            continue
+        if not in_agents:
+            continue
+        if start_index is None:
+            item_match = _LIST_ITEM_NAME_RE.match(line)
+            if item_match is not None and item_match.group(1) == agent_name:
+                start_index = index
+            elif _TOP_LEVEL_RE.match(line):
+                break
+            continue
+        if _is_entry_boundary(line):
+            return start_index, index
+    return start_index, len(lines)
+
+
+def _write_atomic(target_path: Path, content: str) -> None:
+    """Write *content* to *target_path* atomically via a temporary file."""
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=target_path.parent,
+        prefix=f".{target_path.name}.",
+        delete=False,
+    ) as temp_file:
+        temp_path = Path(temp_file.name)
+        temp_file.write(content)
+    try:
+        if target_path.exists():
+            try:
+                os.chmod(temp_path, target_path.stat().st_mode)
+            except OSError:
+                pass
+        os.replace(temp_path, target_path)
+    except BaseException:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+        raise
+
+
+def update_agent_harness_digest(
+    config_path: Path, agent_name: str, new_digest: str
+) -> str | None:
+    """Rewrite *agent_name*'s ``harness_digest`` in *config_path* to *new_digest*.
+
+    Replaces an existing ``harness_digest:`` line's value in place --
+    keeping its quoting style, indentation, and any trailing inline
+    comment -- or appends a new quoted ``harness_digest:`` line at the end
+    of the agent's field block when none is present. Every other line in
+    the file, including comments and other agents' entries, is written
+    back unchanged.
+
+    Returns the prior digest value, or ``None`` if the field was absent.
+    Raises ``HarnessDigestError`` if *agent_name* is not registered in the
+    config's ``agents:`` list.
+    """
+    original_text = config_path.read_text(encoding="utf-8")
+    ends_with_newline = original_text.endswith("\n")
+    lines = original_text.splitlines()
+
+    start_index, end_index = _find_agent_entry_bounds(lines, agent_name)
+    if start_index is None:
+        raise HarnessDigestError(f"agent '{agent_name}' is not registered")
+
+    previous_digest: str | None = None
+    digest_line_index: int | None = None
+    for index in range(start_index, end_index):
+        if _HARNESS_DIGEST_FIELD_RE.match(lines[index]) is not None:
+            digest_line_index = index
+            break
+
+    if digest_line_index is not None:
+        field_match = _HARNESS_DIGEST_FIELD_RE.match(lines[digest_line_index])
+        assert field_match is not None  # found by the loop above
+        prefix, old_value, suffix = field_match.groups()
+        previous_digest = _unquote_scalar(old_value)
+        lines[digest_line_index] = (
+            f"{prefix}{_quote_like(old_value, new_digest)}{suffix}"
+        )
+    else:
+        lines.insert(end_index, f'      harness_digest: "{new_digest}"')
+
+    new_text = "\n".join(lines)
+    if ends_with_newline:
+        new_text += "\n"
+    _write_atomic(config_path, new_text)
+    return previous_digest
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Verify, or with ``--update`` re-pin, the coordinator harness digest.
+
+    Without ``--update``, prints exactly one of ``NO_AGENT``, ``NO_PIN``,
+    ``MATCH``, ``MISMATCH:<recorded>:<computed>``, or
+    ``MISSING_FILE:<message>``, and exits ``0`` for the first three
+    (nothing to verify, or verified) and ``1`` for the last two (fail
+    closed).
+
+    With ``--update``, a stale or missing pin is rewritten in ``--config``
+    in place: prints ``UPDATED:<old>:<new>`` (``<old>`` is ``NO_PIN`` when
+    no pin was previously recorded) and exits ``0``. An already-matching
+    pin still prints ``MATCH`` and exits ``0`` -- ``--update`` makes no
+    write when there is nothing to update. ``NO_AGENT``, ``MISSING_FILE``,
+    and an unparseable existing pin are unaffected by ``--update``: there
+    is no safe entry to write into, so the output and exit code match the
+    non-update behavior.
+
+    If the config file cannot be read, reports the error on stderr and
+    exits ``1``.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -196,6 +359,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--repo-root", type=Path, required=True)
     parser.add_argument("--agent-name", required=True)
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help=(
+            "Rewrite the agent's harness_digest in --config to match the "
+            "computed digest, instead of only verifying it"
+        ),
+    )
     parser.add_argument(
         "relative_paths",
         nargs="+",
@@ -219,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    if pin is None:
+    if pin is None and not args.update:
         print("NO_PIN")
         return 0
 
@@ -229,11 +400,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"MISSING_FILE:{exc}")
         return 1
 
-    if computed != pin:
+    if pin == computed:
+        print("MATCH")
+        return 0
+
+    if not args.update:
         print(f"MISMATCH:{pin}:{computed}")
         return 1
 
-    print("MATCH")
+    update_agent_harness_digest(args.config, args.agent_name, computed)
+    old = pin if pin is not None else _NO_PIN_PLACEHOLDER
+    print(f"UPDATED:{old}:{computed}")
     return 0
 
 
