@@ -2,9 +2,11 @@
 name: "review-pr"
 description: >
   Provides a structured process and a comment format for reviewing pull
-  requests, including running `check_adr_amendments.py` against the local
-  merge base on any `docs/decisions/` change, and checking `.feature` file
-  diffs against the requirement evidence adequacy standards. Use when asked
+  requests, including running `check_spec_validator.py` against the local
+  merge base to verify PR base freshness before detailed specification
+  analysis, running `check_adr_amendments.py` against the local merge base
+  on any `docs/decisions/` change, and checking `.feature` file diffs
+  against the requirement evidence adequacy standards. Use when asked
   to "review a PR", "review PR #N", or "give me a review".
 ---
 

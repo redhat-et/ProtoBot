@@ -166,6 +166,7 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
     "review-pr": (
         "structured process",
         "comment format",
+        "check_spec_validator.py",
         "check_adr_amendments.py",
         "requirement evidence adequacy standards",
     ),

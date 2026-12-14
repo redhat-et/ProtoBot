@@ -383,6 +383,16 @@ class RepositorySkillFilesTests(unittest.TestCase):
             "branch-sync", checker.REQUIRED_DESCRIPTION_TERMS["upgrade-fullsend"]
         )
 
+    def test_review_pr_requires_check_spec_validator_term(self) -> None:
+        # Registering "check_spec_validator.py" for the review-pr skill
+        # keeps its frontmatter coverage from silently regressing now that
+        # the skill body mandates running the validator freshness check
+        # before detailed specification analysis (issue #1095).
+        self.assertIn(
+            "check_spec_validator.py",
+            checker.REQUIRED_DESCRIPTION_TERMS["review-pr"],
+        )
+
     def test_every_shipped_skill_has_a_table_entry_and_passes(self) -> None:
         skill_files = sorted(
             (checker.REPO_ROOT / ".agents" / "skills").glob("*/SKILL.md")
