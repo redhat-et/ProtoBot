@@ -48,8 +48,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -254,6 +256,33 @@ def _find_agent_entry_bounds(
     return start_index, len(lines)
 
 
+def _write_atomic(target_path: Path, content: str) -> None:
+    """Write *content* to *target_path* atomically via a temporary file."""
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=target_path.parent,
+        prefix=f".{target_path.name}.",
+        delete=False,
+    ) as temp_file:
+        temp_path = Path(temp_file.name)
+        temp_file.write(content)
+    try:
+        if target_path.exists():
+            try:
+                os.chmod(temp_path, target_path.stat().st_mode)
+            except OSError:
+                pass
+        os.replace(temp_path, target_path)
+    except BaseException:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+        raise
+
+
 def update_agent_harness_digest(
     config_path: Path, agent_name: str, new_digest: str
 ) -> str | None:
@@ -299,7 +328,7 @@ def update_agent_harness_digest(
     new_text = "\n".join(lines)
     if ends_with_newline:
         new_text += "\n"
-    config_path.write_text(new_text, encoding="utf-8")
+    _write_atomic(config_path, new_text)
     return previous_digest
 
 
