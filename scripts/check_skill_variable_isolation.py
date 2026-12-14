@@ -164,14 +164,16 @@ def _mask_quoted_strings(text: str) -> str:
     return _QUOTED_STR_RE.sub('""', text)
 
 
-# A bash comment (from an unquoted '#' to end of line), a single-quoted
-# string ('...'), or a double-quoted string ("..."), scanned in a single
-# left-to-right pass. Combining comment and quote masking ensures that '#'
-# characters inside quotes are not mistaken for comments, and conversely
-# that apostrophes inside comments (such as in "don't") are not mistaken
-# for the start of a single-quoted string that spans across lines.
+# A bash comment (from an unquoted '#' starting a word to end of line),
+# a single-quoted string ('...'), or a double-quoted string ("..."),
+# scanned in a single left-to-right pass. Combining comment and quote masking
+# ensures that '#' characters inside quotes are not mistaken for comments,
+# and conversely that apostrophes inside comments (such as in "don't") are not
+# mistaken for the start of a single-quoted string that spans across lines.
+# Comments must start at the beginning of a line or after whitespace or
+# word-boundary metacharacters (;, &, |, (, )) per bash comment semantics.
 _COMMENT_OR_QUOTED_STR_RE = re.compile(
-    r"(?:#.*$|'[^']*'|\"(?:[^\"\\]|\\(?:.|\n))*\")",
+    r"(?:(?:(?<=^)|(?<=[\s;&|()]))#.*$|'[^']*'|\"(?:[^\"\\]|\\(?:.|\n))*\")",
     re.MULTILINE,
 )
 
@@ -181,70 +183,11 @@ def _blank_non_newlines(s: str) -> str:
     return "".join("\n" if c == "\n" else " " for c in s)
 
 
-def _find_arith_expansion_end(s: str, start: int) -> int:
-    """Return the end offset of a ``$((...))`` expansion starting at start, or -1."""
-    depth = 2
-    cursor = start + 3
-    n = len(s)
-    while cursor < n and depth > 0:
-        if s[cursor] == "(":
-            depth += 1
-        elif s[cursor] == ")":
-            depth -= 1
-        cursor += 1
-    if depth == 0:
-        return cursor
-    return -1
-
-
-def _mask_double_quoted_strings(match: re.Match[str]) -> str:
-    """Mask double-quoted strings, preserving inner ``$((...))`` expansions."""
-    s = match.group(0)
-    if "$(( " not in s and "$((" not in s:
-        return _blank_non_newlines(s)
-    out = list(_blank_non_newlines(s))
-    idx = 0
-    n = len(s)
-    while idx < n:
-        if s.startswith("$((", idx):
-            end = _find_arith_expansion_end(s, idx)
-            if end != -1:
-                for i in range(idx, end):
-                    out[i] = s[i]
-                idx = end
-                continue
-        idx += 1
-    return "".join(out)
-
-
 def _mask_comments_and_quotes(text: str) -> str:
-    """Mask single- and double-quoted strings, then comments, with same-length blanks.
-
-    Explanatory comments (``# bump (( COUNT )) here``) and literal
-    quoted examples (``'use (( LIMIT )) syntax'``, ``"use (( LIMIT )) syntax"``)
-    are not real Bash arithmetic constructs; without this masking,
-    ``_extract_arithmetic_expressions`` would still find the literal
-    ``((...))`` text inside them and treat it as live arithmetic.
-    Furthermore, legitimate '#' characters inside double-quoted strings
-    (e.g. ``echo "note #1" ; (( count > 0 ))``) must not be mistaken for the
-    start of a bash comment, which would otherwise discard the remainder of
-    the line, and apostrophes inside comments (e.g. ``# don't ...``) must not
-    be mistaken for the start of a single-quoted string that spans across
-    subsequent lines. Comments, single-quoted strings, and double-quoted
-    strings are scanned together in a single left-to-right pass so that
-    delimiters belonging to one construct are never misinterpreted as the
-    start of another. For double-quoted strings that contain live
-    ``$((...))`` arithmetic expansions, the expansion syntax is preserved
-    while the surrounding string contents are masked. Masking preserves
-    text length (and therefore offsets) by substituting spaces, while
-    preserving newlines.
-    """
+    """Mask single- and double-quoted strings and comments with same-length blanks."""
 
     def _mask_match(match: re.Match[str]) -> str:
-        s = match.group(0)
-        if s.startswith('"'):
-            return _mask_double_quoted_strings(match)
-        return _blank_non_newlines(s)
+        return _blank_non_newlines(match.group(0))
 
     return _COMMENT_OR_QUOTED_STR_RE.sub(_mask_match, text)
 
@@ -408,7 +351,106 @@ def _mask_command_substitutions(expression: str) -> str:
     return "".join(result)
 
 
-def _extract_arithmetic_expressions(text: str) -> list[str]:
+def _skip_comment(s: str, i: int) -> int:
+    """Return the index after a comment starting at ``i``, or ``i + 1`` if not a comment."""
+    if i == 0 or s[i - 1] in " \t\n\r;&|()":
+        newline = s.find("\n", i)
+        return len(s) if newline == -1 else newline + 1
+    return i + 1
+
+
+def _skip_single_quote(s: str, i: int) -> int:
+    """Return the index after a single-quoted string starting at ``i``."""
+    end = s.find("'", i + 1)
+    return len(s) if end == -1 else end + 1
+
+
+def _skip_quoted(s: str, cursor: int, quote: str) -> int:
+    """Return the index after a quoted string starting at ``cursor``."""
+    n = len(s)
+    cursor += 1
+    while cursor < n and s[cursor] != quote:
+        if quote == '"' and s[cursor] == "\\":
+            cursor += 2
+        else:
+            cursor += 1
+    return cursor + 1 if cursor < n else cursor
+
+
+def _extract_arith_span(s: str, start: int, is_dollar: bool) -> tuple[str | None, int]:
+    """Extract one arithmetic expression span, preserving internal quotes."""
+    open_idx = start + (3 if is_dollar else 2)
+    depth = 2
+    cursor = open_idx
+    n = len(s)
+    while cursor < n and depth > 0:
+        c = s[cursor]
+        if c == "\\":
+            cursor += 2
+        elif c in ('"', "'"):
+            cursor = _skip_quoted(s, cursor, c)
+        elif c == "(":
+            depth += 1
+            cursor += 1
+        elif c == ")":
+            depth -= 1
+            cursor += 1
+        else:
+            cursor += 1
+    if depth == 0:
+        return s[open_idx : cursor - 2], cursor
+    return None, open_idx
+
+
+def _extract_cmd_subst(s: str, start: int) -> tuple[str | None, int]:
+    """Extract the contents and end index of a ``$(...)`` command substitution."""
+    depth = 1
+    cursor = start + 2
+    n = len(s)
+    while cursor < n and depth > 0:
+        c = s[cursor]
+        if c == "\\":
+            cursor += 2
+        elif c in ('"', "'"):
+            cursor = _skip_quoted(s, cursor, c)
+        elif c == "(":
+            depth += 1
+            cursor += 1
+        elif c == ")":
+            depth -= 1
+            cursor += 1
+        else:
+            cursor += 1
+    if depth == 0:
+        return s[start + 2 : cursor - 1], cursor
+    return None, start + 2
+
+
+def _scan_double_quote(s: str, i: int, expressions: list[str]) -> int:
+    """Scan a double-quoted string, collecting inner arithmetic expressions."""
+    cursor = i + 1
+    n = len(s)
+    while cursor < n:
+        if s[cursor] == "\\":
+            cursor += 2
+        elif s[cursor] == '"':
+            break
+        elif s.startswith("$((", cursor):
+            expr, next_cursor = _extract_arith_span(s, cursor, is_dollar=True)
+            if expr is not None:
+                expressions.append(expr)
+            cursor = next_cursor
+        elif s.startswith("$(", cursor):
+            cmd, next_cursor = _extract_cmd_subst(s, cursor)
+            if cmd is not None:
+                expressions.extend(_extract_arithmetic_expressions(cmd))
+            cursor = next_cursor
+        else:
+            cursor += 1
+    return cursor + 1
+
+
+def _extract_arithmetic_expressions(s: str) -> list[str]:
     """Return the inner expression text of each arithmetic construct.
 
     Matches both ``$(( ... ))`` arithmetic expansions and standalone
@@ -416,43 +458,38 @@ def _extract_arithmetic_expressions(text: str) -> list[str]:
     ``let "..."`` arithmetic command is not covered. This distinguishes
     the matched constructs from a plain ``$( ... )`` command substitution,
     which opens with only one paren after the ``$``. Parentheses inside
-    the expression itself (for example
-    grouping, as in ``$(( (a + b) * c ))``) are balanced by hand, since a
-    fixed-width regex cannot match arbitrarily nested parens; a Bash
-    arithmetic expression is always internally balanced, so the two
-    literal closing parens that end the construct are always adjacent.
+    the expression itself (for example grouping, as in
+    ``$(( (a + b) * c ))``) are balanced by hand, since a fixed-width regex
+    cannot match arbitrarily nested parens; a Bash arithmetic expression
+    is always internally balanced, so the two literal closing parens that
+    end the construct are always adjacent.
 
-    Comments and quoted strings are masked first, so literal
-    ``((...))`` text inside a comment (``# bump (( COUNT )) here``) or a
-    quoted example (``'use (( LIMIT )) syntax'``) is never
-    mistaken for a live arithmetic construct, and '#' characters inside
-    quoted strings are never mistaken for the start of a comment.
+    Quoted substrings inside arithmetic spans (e.g. ``$(( "COUNT" + 1 ))``
+    or ``(( "${#NAME}" > 3 ))``) are preserved, while comments and quotes
+    outside arithmetic are ignored.
     """
-    text = _mask_comments_and_quotes(text)
     expressions: list[str] = []
-    index = 0
-    length = len(text)
-    while index < length:
-        if text.startswith("$((", index):
-            open_index = index + 3
-        elif text.startswith("((", index) and not (
-            index > 0 and text[index - 1] == "$"
-        ):
-            open_index = index + 2
+    i = 0
+    n = len(s)
+    while i < n:
+        if s[i] == "'":
+            i = _skip_single_quote(s, i)
+        elif s[i] == '"':
+            i = _scan_double_quote(s, i, expressions)
+        elif s[i] == "#":
+            i = _skip_comment(s, i)
+        elif s.startswith("$((", i):
+            expr, next_i = _extract_arith_span(s, i, is_dollar=True)
+            if expr is not None:
+                expressions.append(expr)
+            i = next_i
+        elif s.startswith("((", i) and not (i > 0 and s[i - 1] == "$"):
+            expr, next_i = _extract_arith_span(s, i, is_dollar=False)
+            if expr is not None:
+                expressions.append(expr)
+            i = next_i
         else:
-            index += 1
-            continue
-        depth = 2  # the two opening parens already consumed above
-        cursor = open_index
-        while cursor < length and depth > 0:
-            if text[cursor] == "(":
-                depth += 1
-            elif text[cursor] == ")":
-                depth -= 1
-            cursor += 1
-        if depth == 0:
-            expressions.append(text[open_index : cursor - 2])
-        index = cursor
+            i += 1
     return expressions
 
 
@@ -507,7 +544,7 @@ def _local_definitions(block_text: str) -> set[str]:
     names = {match.group(1) for match in _ASSIGNMENT_RE.finditer(masked)}
     names.update(match.group(1) for match in _FOR_LOOP_RE.finditer(masked))
     names.update(_extract_read_definitions(masked))
-    names.update(_arithmetic_definitions(block_text))
+    names.update(_arithmetic_definitions(masked))
     return names
 
 
