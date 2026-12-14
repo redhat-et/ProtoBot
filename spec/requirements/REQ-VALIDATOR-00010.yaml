@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00010
+type: unwanted-behavior
+text: >-
+  If two requirement records declare the same identifier, then the validator
+  shall fail validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

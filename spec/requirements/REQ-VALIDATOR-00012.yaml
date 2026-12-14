@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00012
+type: unwanted-behavior
+text: >-
+  If a requirement identifier from the comparison base is reused for a different
+  record in the target checkout, then the validator shall fail validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

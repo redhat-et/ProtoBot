@@ -1,0 +1,12 @@
+---
+id: REQ-VALIDATOR-00008
+type: unwanted-behavior
+text: >-
+  If a requirement record declares a type other than ubiquitous, event-driven,
+  state-driven, unwanted-behavior, optional-feature, or complex, then the
+  validator shall fail validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

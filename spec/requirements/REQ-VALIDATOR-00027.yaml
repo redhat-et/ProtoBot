@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00027
+type: unwanted-behavior
+text: >-
+  If the command line is invoked with an invalid or missing argument, then the
+  validator shall exit with status 2.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

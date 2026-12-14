@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00006
+type: ubiquitous
+text: >-
+  The validator shall require a requirement record's text to match the EARS
+  pattern of its declared type.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

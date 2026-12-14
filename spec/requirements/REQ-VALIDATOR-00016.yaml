@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00016
+type: unwanted-behavior
+text: >-
+  If a supersedes relationship targets a requirement record that is not retired,
+  then the validator shall fail validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

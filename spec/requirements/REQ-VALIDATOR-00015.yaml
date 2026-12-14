@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00015
+type: unwanted-behavior
+text: >-
+  If the depends-on or supersedes relationships form a cycle, then the validator
+  shall fail validation and identify the participating requirement identifiers.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00021
+type: event-driven
+text: >-
+  When a test file declares a requirement association tag, the validator shall
+  resolve the tag against both active and retired requirement identifiers.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

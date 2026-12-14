@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00026
+type: unwanted-behavior
+text: >-
+  If validation reports a diagnostic, then the validator shall exit with status
+  1.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

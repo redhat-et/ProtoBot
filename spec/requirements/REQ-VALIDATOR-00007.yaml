@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00007
+type: ubiquitous
+text: >-
+  The validator shall require a requirement record's text to contain the
+  obligation keyword exactly once.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

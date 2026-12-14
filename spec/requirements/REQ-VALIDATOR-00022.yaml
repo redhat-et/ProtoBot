@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00022
+type: unwanted-behavior
+text: >-
+  If a test association tag does not resolve to a known requirement identifier,
+  then the validator shall fail validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

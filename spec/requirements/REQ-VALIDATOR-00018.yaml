@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00018
+type: ubiquitous
+text: >-
+  The validator shall permit a requirement record to be retired without a
+  superseding relationship.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active
