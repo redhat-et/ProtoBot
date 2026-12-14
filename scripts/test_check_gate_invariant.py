@@ -1961,6 +1961,29 @@ class TestScriptRegistrationTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(source, encoding="utf-8")
 
+    def write_ci_test_hook(
+        self,
+        script: str,
+        top_level: str = "",
+        hook_lines: str = "",
+    ) -> None:
+        """Write a CI configuration whose one ``repo: local`` hook runs *script*.
+
+        *top_level* goes before ``repos:`` (such as a ``default_stages``
+        line) and *hook_lines* is appended to the hook mapping (such as
+        a ``stages`` line).
+        """
+        repos = (
+            "repos:\n"
+            "  - repo: local\n"
+            "    hooks:\n"
+            "      - id: test-stages\n"
+            f"        entry: python3 {script}\n"
+            "        language: system\n"
+            "        pass_filenames: false\n"
+        )
+        self.write_file(".github/pre-commit-ci.yaml", top_level + repos + hook_lines)
+
     def run_checker(self) -> checker.GateReport:
         """Check the temporary gate configuration."""
         return checker.check_config(self.config_path, repo_root=self.root)
@@ -2099,6 +2122,87 @@ class TestScriptRegistrationTests(unittest.TestCase):
         registration_diagnostics = [d for d in diagnostics if "has no gate hook" in d]
         self.assertEqual(1, len(registration_diagnostics))
         self.assertIn("scripts/test_orphan.py", registration_diagnostics[0])
+
+    def test_script_registered_with_empty_stages_inheriting_gate_default_stages_passes(
+        self,
+    ) -> None:
+        """Accept a hook with ``stages: []`` under ``default_stages: [pre-commit]``.
+
+        pre-commit treats an empty ``stages`` list like a missing one and
+        falls back to ``default_stages`` (``if not ret['stages']`` in
+        ``pre_commit/repository.py``), so the hook runs during the gate
+        stage and registers its script (issue #1063).
+        """
+        self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
+        self.write_file("scripts/test_empty_stages.py", STDLIB_SCRIPT_SOURCE)
+        self.write_ci_test_hook(
+            "scripts/test_empty_stages.py",
+            top_level="default_stages: [pre-commit]\n",
+            hook_lines="        stages: []\n",
+        )
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_script_registered_with_empty_stages_and_no_default_stages_passes(
+        self,
+    ) -> None:
+        """Accept a hook with ``stages: []`` and no ``default_stages``.
+
+        With neither list set, pre-commit runs the hook in every stage,
+        the gate stage included (issue #1063).
+        """
+        self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
+        self.write_file("scripts/test_empty_stages.py", STDLIB_SCRIPT_SOURCE)
+        self.write_ci_test_hook(
+            "scripts/test_empty_stages.py",
+            hook_lines="        stages: []\n",
+        )
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_script_registered_with_empty_stages_inheriting_non_gate_default_stages_fails(
+        self,
+    ) -> None:
+        """Reject a hook with ``stages: []`` under ``default_stages: [manual]``.
+
+        The empty list falls back to ``default_stages``, which omits the
+        gate stage, so the hook never runs in a gate rehearsal
+        (issue #1063).
+        """
+        self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
+        self.write_file("scripts/test_empty_stages.py", STDLIB_SCRIPT_SOURCE)
+        self.write_ci_test_hook(
+            "scripts/test_empty_stages.py",
+            top_level="default_stages: [manual]\n",
+            hook_lines="        stages: []\n",
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/test_empty_stages.py", diagnostics[0])
+        self.assertIn("has no gate hook", diagnostics[0])
+
+    def test_script_registered_under_empty_default_stages_fails(self) -> None:
+        """Reject a hook that inherits an empty ``default_stages`` list.
+
+        Unlike an empty hook ``stages`` list, an empty ``default_stages``
+        list has no further fallback: pre-commit fills in every stage only
+        when the key is missing, so the hook runs in no stage
+        (issue #1063).
+        """
+        self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
+        self.write_file("scripts/test_empty_defaults.py", STDLIB_SCRIPT_SOURCE)
+        self.write_ci_test_hook(
+            "scripts/test_empty_defaults.py",
+            top_level="default_stages: []\n",
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/test_empty_defaults.py", diagnostics[0])
+        self.assertIn("has no gate hook", diagnostics[0])
 
     def test_script_referenced_under_third_party_repo_fails(self) -> None:
         """Reject a third-party (non-``local``) repo entry's registration.

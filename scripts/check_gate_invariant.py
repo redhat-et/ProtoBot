@@ -103,7 +103,19 @@ Rules (ADR-0005):
   checker's own companion test is already covered by the companion-hook
   rule above; this rule catches a standalone test suite with no checker
   to pair against, which can otherwise be committed without ever being
-  wired to a hook in either configuration.
+  wired to a hook in either configuration. Only a hook under a
+  ``repo: local`` entry registers a script: a hook from any other
+  ``repo:`` runs from a VCS clone, not this repository's ``scripts/``
+  (issue #1019). The hook must also run in the ``pre-commit`` stage,
+  resolved the way pre-commit resolves it: the hook's own non-empty
+  ``stages`` list, else the top-level ``default_stages`` list when that
+  key is set, else every stage. An empty ``stages: []`` list falls back
+  like a missing one, so it registers a script whenever the inherited
+  stages include ``pre-commit`` (issue #1063); the ``stages`` rule above
+  still rejects that empty list in the gate configuration. A sibling
+  configuration that exists but fails to load produces its own
+  diagnostic instead of being skipped, so the scripts it registers do
+  not surface only as "has no gate hook" diagnostics (issue #1019).
 
 PyYAML is used because this script runs only in CI, where the rehearsal
 environment installs it; the script is not itself a gate hook.
@@ -1264,14 +1276,19 @@ def _hook_runs_gate_stage(
 ) -> bool:
     """Return whether *hook* runs during the gate stage.
 
-    A hook's own ``stages`` list wins when present, matching
-    ``_check_hook_stages``. Otherwise, pre-commit falls back to the
-    configuration's ``default_stages`` when set (``_check_default_stages``),
-    and runs the hook in every stage, including the gate stage, when
-    neither is set.
+    This follows pre-commit's own stage resolution (``if not
+    ret['stages']`` in ``pre_commit/repository.py``). A hook's own
+    non-empty ``stages`` list wins. A missing or empty ``stages`` list
+    falls back to the configuration's ``default_stages`` when that key
+    is set (``_check_default_stages``); an empty ``default_stages`` list
+    has no further fallback, so the hook then runs in no stage. When
+    neither is set, pre-commit runs the hook in every stage, including
+    the gate stage (issue #1063). ``_check_hook_stages`` stays stricter
+    for the gate configuration itself: it rejects any ``stages`` list
+    without the gate stage, an empty one included.
     """
     stages = hook.get("stages")
-    if isinstance(stages, list):
+    if isinstance(stages, list) and stages:
         return GATE_STAGE in stages
     if isinstance(default_stages, list):
         return GATE_STAGE in default_stages
