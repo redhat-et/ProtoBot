@@ -443,7 +443,7 @@ class HarnessIntegrityTests(unittest.TestCase):
             any("missing required privilege_levels" in d for d in diagnostics),
             f"Expected missing privilege_levels diagnostic, got: {diagnostics}",
         )
-        standalone_diagnostics = checker.check_standalone_privilege_levels(
+        standalone_diagnostics = checker.check_coordinator_privilege_levels(
             path, harness_root=self.harness_dir
         )
         self.assertTrue(
@@ -486,7 +486,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         self.write_local_file("env/gcp-vertex.env")
         self.assertEqual(
             [],
-            checker.check_standalone_privilege_levels(
+            checker.check_coordinator_privilege_levels(
                 path, harness_root=self.harness_dir
             ),
         )
@@ -535,7 +535,7 @@ class HarnessIntegrityTests(unittest.TestCase):
             ),
             f"Expected duplicate privilege_levels diagnostic, got: {diagnostics}",
         )
-        standalone_diagnostics = checker.check_standalone_privilege_levels(
+        standalone_diagnostics = checker.check_coordinator_privilege_levels(
             path, harness_root=self.harness_dir
         )
         self.assertTrue(
@@ -564,7 +564,7 @@ class HarnessIntegrityTests(unittest.TestCase):
             any("missing required privilege_levels" in d for d in diagnostics),
             f"Expected missing required privilege_levels diagnostic, got: {diagnostics}",
         )
-        standalone_diagnostics = checker.check_standalone_privilege_levels(
+        standalone_diagnostics = checker.check_coordinator_privilege_levels(
             path, harness_root=self.harness_dir
         )
         self.assertTrue(
@@ -584,7 +584,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         )
         self.assertEqual(
             [],
-            checker.check_standalone_privilege_levels(
+            checker.check_coordinator_privilege_levels(
                 path, harness_root=self.harness_dir
             ),
         )
@@ -604,7 +604,7 @@ class HarnessIntegrityTests(unittest.TestCase):
             "privilege levels are not resolved by this offline check, so "
             "coordinator privilege levels cannot be determined"
         )
-        standalone_diagnostics = checker.check_standalone_privilege_levels(
+        standalone_diagnostics = checker.check_coordinator_privilege_levels(
             path, harness_root=self.harness_dir
         )
         self.assertTrue(
@@ -633,7 +633,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         )
         self.assertEqual(
             [],
-            checker.check_standalone_privilege_levels(
+            checker.check_coordinator_privilege_levels(
                 path, harness_root=self.harness_dir
             ),
         )
@@ -650,7 +650,7 @@ class HarnessIntegrityTests(unittest.TestCase):
             "  post_script: write\n",
             filename="protobot-coordinator.yaml",
         )
-        diagnostics = checker.check_standalone_privilege_levels(
+        diagnostics = checker.check_coordinator_privilege_levels(
             path, harness_root=self.harness_dir
         )
         self.assertTrue(
@@ -1412,7 +1412,7 @@ class LocalFileReferenceIntegrityTests(unittest.TestCase):
     def test_absent_fields_report_no_diagnostics(self) -> None:
         """Do not require agent/pre_script/post_script/policy to be set.
 
-        Other checks (e.g. check_standalone_privilege_levels) enforce which
+        Other checks (e.g. check_coordinator_privilege_levels) enforce which
         fields a given harness shape requires; this check only verifies
         existence for fields that are actually set.
         """
