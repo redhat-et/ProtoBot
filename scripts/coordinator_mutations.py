@@ -952,12 +952,30 @@ def _validate_target_issues_exist(
     errors: list[str],
 ) -> None:
     """Validate that every existing-issue target actually exists in the
-    staged snapshot and is a managed issue, not a pull request.
+    staged snapshot and is not a pull request.
+
+    `supersede` additionally requires the target to already be a managed
+    issue (issue #1018): a coordinator-proposed `supersede` must not be
+    able to close an unmanaged source issue -- that closure carries no
+    ask-verification gate, unlike the admission-side `completion`/
+    `source-completion` paths (`scripts/coordinator_admission.py`), and
+    docs/architecture.md's "Completion and closure" holds that
+    "coordinator agent assertions alone do not authorize closure."
+    Restricting `supersede` to managed issues keeps that guarantee by
+    construction rather than by consulting the staged source-ask
+    inventory a second time.
     """
     if action not in ("update", "relabel", "split", "combine", "supersede"):
         return
+    require_managed = action == "supersede"
     for number in target_numbers:
-        _validate_issue_ref(open_issues, number, f"{where}.issue", errors)
+        _validate_issue_ref(
+            open_issues,
+            number,
+            f"{where}.issue",
+            errors,
+            require_managed=require_managed,
+        )
 
 
 def _validate_queued_only_rewrite(
