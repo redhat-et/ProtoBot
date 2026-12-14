@@ -1779,6 +1779,76 @@ class PrintFullsendPreCommitVersionTests(unittest.TestCase):
                 self.assertIn("cannot be combined with", buf.getvalue())
 
 
+class DiffProfileTests(unittest.TestCase):
+    """``--diff-profile`` delegates to ``ci/run.py profile`` as a subprocess.
+
+    ``ci/run.py profile`` itself is exercised in ``ci/test_run.py``; these
+    tests only cover the argument wiring and subprocess invocation this
+    module adds (issue #1075).
+    """
+
+    def _expected_command(self) -> list[str]:
+        return [sys.executable, str(checker.REPO_ROOT / "ci" / "run.py"), "profile"]
+
+    def test_invokes_ci_run_profile_without_a_base_override(self) -> None:
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            rc = checker.main(["--diff-profile"])
+        self.assertEqual(0, rc)
+        mock_run.assert_called_once()
+        args, kwargs = mock_run.call_args
+        self.assertEqual((self._expected_command(),), args)
+        self.assertEqual(str(checker.REPO_ROOT), kwargs["cwd"])
+        self.assertFalse(kwargs["check"])
+        self.assertNotIn("PROTOBOT_SPLIT_GATE_BASE", kwargs["env"])
+
+    def test_sets_the_explicit_base_override(self) -> None:
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            rc = checker.main(["--diff-profile", "origin/main"])
+        self.assertEqual(0, rc)
+        _, kwargs = mock_run.call_args
+        self.assertEqual("origin/main", kwargs["env"]["PROTOBOT_SPLIT_GATE_BASE"])
+
+    def test_propagates_the_mixed_diff_exit_status(self) -> None:
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=1)
+            rc = checker.main(["--diff-profile", "main"])
+        self.assertEqual(1, rc)
+
+    def test_reports_a_launch_failure(self) -> None:
+        buf = io.StringIO()
+        with (
+            patch("subprocess.run", side_effect=OSError("no such file")),
+            contextlib.redirect_stderr(buf),
+        ):
+            rc = checker.main(["--diff-profile"])
+        self.assertEqual(1, rc)
+        self.assertIn("cannot run ci/run.py profile", buf.getvalue())
+
+    def test_rejects_mode_and_scope_flags(self) -> None:
+        for flags in (
+            ["--diff-profile", "--check-parity"],
+            ["--diff-profile", "--all-files"],
+            ["--diff-profile", "--files", "a.py"],
+            ["--diff-profile", "--print-pre-commit-version"],
+            ["--diff-profile", "--print-fullsend-pre-commit-version"],
+            ["--print-pre-commit-version", "--diff-profile"],
+            ["--print-fullsend-pre-commit-version", "--diff-profile"],
+        ):
+            with self.subTest(flags=flags):
+                buf = io.StringIO()
+                with (
+                    contextlib.redirect_stderr(buf),
+                    patch("subprocess.run") as mock_run,
+                    self.assertRaises(SystemExit) as raised,
+                ):
+                    checker.main(flags)
+                self.assertEqual(2, raised.exception.code)
+                mock_run.assert_not_called()
+                self.assertIn("cannot be combined with", buf.getvalue())
+
+
 class MainCiInvocationTests(unittest.TestCase):
     """The CI invocation must work without reading any configuration.
 

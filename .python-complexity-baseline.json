@@ -93,8 +93,7 @@
   },
   "scripts/lint.py": {
     "_check_top_level_filter_parity": 11,
-    "_hook_triggers": 13,
-    "main": 15
+    "_hook_triggers": 13
   },
   "scripts/parse_managed_issue_scope.py": {
     "parse_scope": 12
