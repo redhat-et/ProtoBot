@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00023
+type: ubiquitous
+text: >-
+  The validator shall produce the same diagnostics for the same target checkout
+  and comparison base.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

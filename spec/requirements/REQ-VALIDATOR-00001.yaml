@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00001
+type: ubiquitous
+text: >-
+  The validator shall require each requirement record to declare id, type, text,
+  applies_to, relationships, and status.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

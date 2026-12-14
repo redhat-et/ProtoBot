@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00011
+type: unwanted-behavior
+text: >-
+  If a requirement identifier present in the comparison base is absent from the
+  target checkout, then the validator shall fail validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

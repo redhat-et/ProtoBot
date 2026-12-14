@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00024
+type: ubiquitous
+text: >-
+  The validator shall validate the target checkout without contacting a network
+  service.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

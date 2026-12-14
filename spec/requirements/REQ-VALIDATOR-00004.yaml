@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00004
+type: unwanted-behavior
+text: >-
+  If a requirement or interface record declares a field outside its schema, then
+  the validator shall fail validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

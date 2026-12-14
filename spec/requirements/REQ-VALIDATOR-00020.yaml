@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00020
+type: unwanted-behavior
+text: >-
+  If a requirement record's relationship target does not resolve to a declared
+  requirement record, then the validator shall fail validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

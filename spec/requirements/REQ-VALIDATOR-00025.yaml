@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00025
+type: event-driven
+text: >-
+  When validation completes without a diagnostic, the validator shall exit with
+  status 0.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

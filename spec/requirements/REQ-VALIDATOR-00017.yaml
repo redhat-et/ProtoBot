@@ -1,0 +1,12 @@
+---
+id: REQ-VALIDATOR-00017
+type: unwanted-behavior
+text: >-
+  If a newly introduced supersedes relationship targets a requirement that was
+  not retired in the same specification change, then the validator shall fail
+  validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

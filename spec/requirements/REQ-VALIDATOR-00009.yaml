@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00009
+type: ubiquitous
+text: >-
+  The validator shall require each requirement identifier to match the
+  REQ-<SCOPE>-<NNNNN> format.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

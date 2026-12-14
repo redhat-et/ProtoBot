@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00013
+type: unwanted-behavior
+text: >-
+  If a requirement record's parsed text differs from its text in the comparison
+  base, then the validator shall fail validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00005
+type: ubiquitous
+text: >-
+  The validator shall restrict a requirement record's status to active or
+  retired.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

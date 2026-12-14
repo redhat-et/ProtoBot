@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00019
+type: unwanted-behavior
+text: >-
+  If a requirement record's applies_to.interfaces selector does not resolve to a
+  declared interface record, then the validator shall fail validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

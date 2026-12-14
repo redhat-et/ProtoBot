@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00014
+type: unwanted-behavior
+text: >-
+  If a relationship declares a type other than depends-on, supersedes, or
+  related-to, then the validator shall fail validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active

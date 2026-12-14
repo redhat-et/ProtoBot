@@ -1,0 +1,11 @@
+---
+id: REQ-VALIDATOR-00003
+type: ubiquitous
+text: >-
+  The validator shall require each interface record to declare name, kind, and
+  description.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active
