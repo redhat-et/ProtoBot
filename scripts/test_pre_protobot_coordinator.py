@@ -1953,7 +1953,7 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
     def test_search_query_omits_date_bound_when_created_at_is_empty_string(
         self,
     ) -> None:
-        """When created_at is an empty string, min date is empty and inventory stages."""
+        """When every open issue's created_at is unusable, the merged-PR search is skipped entirely (fail-closed)."""
         self._write_jq_stream_fixture(
             "open_issues",
             [
@@ -1967,45 +1967,23 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
                 },
             ],
         )
-        items = [
-            {
-                "number": 100,
-                "body": (
-                    "Closes #10\n\n"
-                    "- [ ] ASK-1: ask item — requirements: REQ-COORD-00022\n"
-                ),
-                "merged_at": "2025-05-01T10:00:00Z",
-            }
-        ]
-        self._write_dated_merged_prs_fixture(items)
-        self._restage_report(
-            _complete_report(
-                self.commit_sha,
-                requirements=[
-                    {"requirement_id": "REQ-COORD-00022", "status": "passing"}
-                ],
-            )
-        )
         gh_log = self.fixtures / "gh.log"
-        result = self._run(
-            FAKE_GH_LOG=str(gh_log),
-            FAKE_GH_MERGED_PRS_DATED_FILE=str(self.fixtures / "merged_prs_dated.json"),
-        )
+        result = self._run(FAKE_GH_LOG=str(gh_log))
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "source-issue closure disabled this run",
+            result.stderr,
+        )
         log_text = gh_log.read_text(encoding="utf-8")
-        self.assertIn("q=repo:", log_text)
-        self.assertNotIn("merged:>=", log_text)
+        self.assertNotIn("search/issues", log_text)
         snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
         inventory_file = snapshot_dir / "source-ask-inventory.json"
-        self.assertTrue(inventory_file.exists())
-        inventory = json.loads(inventory_file.read_text(encoding="utf-8"))
-        ask_ids = {entry["ask_id"] for entry in inventory}
-        self.assertIn("ASK-1", ask_ids)
+        self.assertFalse(inventory_file.exists())
 
     def test_search_query_omits_window_when_created_at_is_malformed(
         self,
     ) -> None:
-        """When created_at is a non-ISO string, the window bound is omitted."""
+        """When created_at is a non-ISO string, the merged-PR search is skipped entirely (fail-closed)."""
         self._write_jq_stream_fixture(
             "open_issues",
             [
@@ -2027,8 +2005,7 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
             result.stderr,
         )
         log_text = gh_log.read_text(encoding="utf-8")
-        self.assertIn("q=repo:", log_text)
-        self.assertNotIn("merged:>=", log_text)
+        self.assertNotIn("search/issues", log_text)
 
     def test_preflight_disables_closure_when_created_at_is_non_string_json_value(
         self,
@@ -2059,6 +2036,33 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
             "source-issue closure disabled this run",
             result.stderr,
         )
+
+    def test_window_disabled_when_min_date_computation_fails_skips_search(
+        self,
+    ) -> None:
+        """A min-date computation failure skips the merged-PR search entirely (fail-closed)."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 31,
+                    "title": "numeric created_at",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": 1718000000,
+                    "body": "",
+                },
+            ],
+        )
+        gh_log = self.fixtures / "gh.log"
+        result = self._run(FAKE_GH_LOG=str(gh_log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "source-issue closure disabled this run",
+            result.stderr,
+        )
+        log_text = gh_log.read_text(encoding="utf-8")
+        self.assertNotIn("search/issues", log_text)
 
     def test_window_uses_valid_date_when_another_created_at_is_empty_string(
         self,
@@ -2095,7 +2099,7 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
     def test_window_disabled_when_all_created_at_are_malformed(
         self,
     ) -> None:
-        """When every open issue's created_at is malformed, the window is omitted."""
+        """When every open issue's created_at is malformed, the merged-PR search is skipped entirely (fail-closed)."""
         self._write_jq_stream_fixture(
             "open_issues",
             [
@@ -2125,7 +2129,7 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
             result.stderr,
         )
         log_text = gh_log.read_text(encoding="utf-8")
-        self.assertIn("q=repo:", log_text)
+        self.assertNotIn("search/issues", log_text)
         self.assertNotIn("merged:>=", log_text)
 
     def test_window_retains_merged_pr_on_exact_boundary_date(
@@ -2145,6 +2149,10 @@ class MergedPrSearchWindowTests(CoordinatorPreflightTests):
                 }
             ],
         )
+        # Note: `merged:>=` boundary semantics (date granularity, inclusive
+        # of the full boundary day) are assumed to match GitHub's real API
+        # behavior; they are not independently verified by this fake-gh
+        # harness, which reimplements the comparison.
         items = [
             {
                 "number": 100,

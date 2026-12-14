@@ -415,6 +415,7 @@ echo "${open_issues_stream}" | jq -s --arg status_issue "${status_issue_raw}" \
 # repository's history. The 10-page / 1,000-result cap below and the
 # page-8 warning protect against silent truncation in that scenario.
 set +e
+min_date_failed=0
 open_issues_min_date="$(echo "${open_issues_stream}" | jq -s -r --arg status_issue "${status_issue_raw}" \
   '[.[] | select((.number | tostring) != $status_issue) | select(has("pull_request") | not) | .created_at] | map(select(type == "string")) | map(select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}"))) | if length > 0 then (min | sub("T.*$"; "")) else empty end' 2>&1)"
 min_date_status=$?
@@ -422,6 +423,7 @@ set -e
 if [ "${min_date_status}" -ne 0 ]; then
   log_warning "Could not compute open issues minimum creation date; source-issue closure disabled this run (${open_issues_min_date})"
   open_issues_min_date=""
+  min_date_failed=1
 else
   # jq exits 0 with empty output when every open source issue's
   # created_at is unusable (non-string or non-date-shaped). That is a
@@ -431,6 +433,7 @@ else
   if [ -z "${open_issues_min_date}" ] && [ "${source_issue_count}" != "0" ]; then
     log_warning "Could not compute open issues minimum creation date; source-issue closure disabled this run (no open source issue has a usable created_at)"
     open_issues_min_date=""
+    min_date_failed=1
   fi
 fi
 
@@ -541,7 +544,11 @@ open_prs_with_body_file="${trusted_open_prs_file}"
 # not written at all and admission fails source-issue closure closed for
 # this run. A bound-truncated or partial merged list must never be
 # presented as a complete inventory. A failure is a warning, never fatal
-# to the run itself.
+# to the run itself. The open-issue snapshot is taken at the start of
+# the script while this windowed search runs later; if an issue closes or
+# a new older issue opens between the two, the bound is stale -- the race
+# is accepted as a residual risk (the page-8 warning and the 10-page
+# fail-closed cap remain the protections).
 merged_prs_search_query="repo:${repo} is:pr is:merged ASK- in:body"
 if [ -n "${open_issues_min_date}" ]; then
   merged_prs_search_query="${merged_prs_search_query} merged:>=${open_issues_min_date}"
@@ -549,10 +556,18 @@ fi
 merged_prs_search_failed=0
 merged_pages_file="${work_dir}/merged-prs-pages.jsonl"
 : >"${merged_pages_file}"
+if [ "${min_date_failed}" -eq 1 ]; then
+  # Fail closed exactly as a failed search does: when the min-date
+  # computation failed, do not run the merged-PR search unbounded (it
+  # would risk the 1,000-result cap the window exists to avoid) and do
+  # not stage an inventory; the existing downstream path disables
+  # source-issue closure for this run.
+  merged_prs_search_failed=1
+else
 search_page=1
 while [ "${search_page}" -le 10 ]; do
   if [ "${search_page}" -ge 8 ]; then
-    echo "WARNING: merged pull request search is approaching the GitHub Search API's 1,000-result cap (requesting page ${search_page} of 10)" >&2
+    log_warning "merged pull request search is approaching the GitHub Search API's 1,000-result cap (requesting page ${search_page} of 10)"
   fi
   set +e
   search_response="$(gh api -X GET search/issues -f "q=${merged_prs_search_query}" -f per_page=100 -f page="${search_page}" -f sort=created -f order=asc 2>&1)"
@@ -591,6 +606,7 @@ while [ "${search_page}" -le 10 ]; do
   fi
   search_page=$((search_page + 1))
 done
+fi
 if [ "${merged_prs_search_failed}" -eq 0 ] && [ "${search_page}" -gt 10 ]; then
   log_error "Merged pull request search exceeded 1000 results; refusing to stage a partial inventory"
   echo "WARNING: merged pull request search exceeded the page bound; source-ask inventory not staged, source-issue closure disabled this run" >&2
