@@ -1004,6 +1004,43 @@ class LoadSkillsawConfigTests(unittest.TestCase):
 
         self.assertIn("must be a YAML mapping", str(raised.exception))
 
+    def test_non_utf8_config_fails_closed(self) -> None:
+        """Fail closed with a clean diagnostic on invalid UTF-8 (issue #855).
+
+        ``UnicodeDecodeError`` is a ``ValueError`` subclass, not an
+        ``OSError`` subclass; a bare ``except OSError`` around
+        ``read_text(encoding="utf-8")`` lets a non-UTF-8 file crash with
+        an unhandled traceback instead of raising
+        ``BaselineRatchetError``.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo_root = Path(tmp_dir)
+            config_path = repo_root / checker.SKILLSAW_CONFIG_RELATIVE_PATH
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            config_path.write_bytes(b"\xff\xfe\x00\x00")
+
+            with self.assertRaises(checker.BaselineRatchetError) as raised:
+                checker.load_skillsaw_config(repo_root)
+
+        self.assertIn("cannot read", str(raised.exception))
+        self.assertIn("UnicodeDecodeError", str(raised.exception))
+
+
+class LoadWorkingTreeBaselineTests(unittest.TestCase):
+    def test_non_utf8_baseline_fails_closed(self) -> None:
+        """Fail closed with a clean diagnostic on invalid UTF-8 (issue #855)."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo_root = Path(tmp_dir)
+            baseline_path = repo_root / checker.BASELINE_RELATIVE_PATH
+            baseline_path.parent.mkdir(parents=True, exist_ok=True)
+            baseline_path.write_bytes(b"\xff\xfe\x00\x00")
+
+            with self.assertRaises(checker.BaselineRatchetError) as raised:
+                checker.load_working_tree_baseline(repo_root)
+
+        self.assertIn("cannot read", str(raised.exception))
+        self.assertIn("UnicodeDecodeError", str(raised.exception))
+
 
 class ParseBaselineTests(unittest.TestCase):
     def test_invalid_json_is_rejected(self) -> None:

@@ -245,8 +245,10 @@ def _python_string_literals(path: Path) -> list[str]:
     """
     try:
         source = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise GovernanceCheckError(f"cannot read {path}: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GovernanceCheckError(
+            f"cannot read {path} ({type(exc).__name__}: {exc})"
+        ) from exc
     try:
         tree = ast.parse(source, filename=str(path))
     except SyntaxError as exc:
@@ -309,8 +311,10 @@ def missing_phrase_errors(
         source_rel = source.as_posix()
         try:
             source_text = source_path.read_text(encoding="utf-8")
-        except OSError as exc:
-            errors.append(f"ERROR: cannot read {source_path}: {exc}")
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(
+                f"ERROR: cannot read {source_path} ({type(exc).__name__}: {exc})"
+            )
             continue
         for governance_phrase in missing_phrases_in_text(
             source_text, phrases_for_source(source, phrases=phrases)

@@ -412,8 +412,10 @@ def check(files: list[str] | None) -> int:
             continue
         try:
             text = path.read_text(encoding="utf-8")
-        except OSError as error:
-            violations[rel_path] = [f"cannot read file: {error}"]
+        except (OSError, UnicodeDecodeError) as error:
+            violations[rel_path] = [
+                f"cannot read file ({type(error).__name__}: {error})"
+            ]
             continue
         errors = check_skill_file(skill_name, text)
         if errors:

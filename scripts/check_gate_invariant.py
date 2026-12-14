@@ -882,14 +882,29 @@ def _scan_repository_file(
     amendment, issue #854): a deferred import inside a function or
     method body is not invisible merely because it runs later than
     module import time.
+
+    A file this scan reaches that cannot be read or parsed stops the
+    scan from seeing any import the file makes, which could otherwise
+    hide a disallowed import behind a corrupt or non-UTF-8 file
+    (issue #855); report a violation instead of silently treating the
+    file as import-free.
     """
     extended = (*chain, frame)
     if frame.file in state.visited:
         return extended
     state.visited.add(frame.file)
-    tree = _parse_repository_module(frame.file, state.repo_root)
+    tree, error = _parse_repository_module_for_scan(frame.file, state.repo_root)
     if tree is not None:
         _scan_imports(_all_imports(tree), extended, state)
+    elif error is not None:
+        problem = f'reaches "{frame.file}" which cannot be read or parsed ({error})'
+        state.diagnostics.append(
+            _import_diagnostic(
+                extended,
+                problem,
+                "fix or remove the unreadable file so its imports can be verified",
+            )
+        )
     return extended
 
 
@@ -903,6 +918,25 @@ def _parse_repository_module(module_path: str, repo_root: Path) -> ast.Module | 
         return ast.parse(source)
     except SyntaxError:
         return None
+
+
+def _parse_repository_module_for_scan(
+    module_path: str, repo_root: Path
+) -> tuple[ast.Module | None, str | None]:
+    """Return ``(tree, error)`` for the import scan's reachability check.
+
+    Unlike ``_parse_repository_module``, the error reason is returned
+    alongside ``None`` so ``_scan_repository_file`` can report a gate
+    invariant violation instead of silently stopping the scan.
+    """
+    try:
+        source = (repo_root / module_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        return None, type(error).__name__
+    try:
+        return ast.parse(source), None
+    except SyntaxError as error:
+        return None, type(error).__name__
 
 
 def _module_files_in_base(base: str, dotted: str, repo_root: Path) -> list[str]:

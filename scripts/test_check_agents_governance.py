@@ -206,6 +206,24 @@ class MissingPhraseErrorsTests(unittest.TestCase):
         self.assertIn("beta phrase", errors[0])
         self.assertIn("source2.txt", errors[0])
 
+    def test_non_utf8_source_fails_closed(self) -> None:
+        """Fail closed with a clean diagnostic on invalid UTF-8 (issue #855)."""
+        custom_source = Path("source1.txt")
+        phrases = (
+            checker.GovernancePhrase(
+                phrase="alpha phrase",
+                rationale="test invalid UTF-8 source",
+                source=custom_source,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp)
+            (repo_root / custom_source).write_bytes(b"\xff\xfe\x00\x00")
+            errors = checker.missing_phrase_errors(repo_root, phrases=phrases)
+        self.assertEqual(1, len(errors))
+        self.assertIn("cannot read", errors[0])
+        self.assertIn("UnicodeDecodeError", errors[0])
+
 
 class PythonStringLiteralsTests(unittest.TestCase):
     def test_implicit_concatenation_spanning_lines_is_merged(self) -> None:
@@ -232,6 +250,22 @@ class PythonStringLiteralsTests(unittest.TestCase):
             path.write_text("def (:\n", encoding="utf-8")
             with self.assertRaises(checker.GovernanceCheckError):
                 checker._python_string_literals(path)
+
+    def test_non_utf8_file_raises_without_traceback(self) -> None:
+        """Fail closed with a clean diagnostic on invalid UTF-8 (issue #855).
+
+        ``UnicodeDecodeError`` is a ``ValueError`` subclass, not an
+        ``OSError`` subclass; a bare ``except OSError`` around
+        ``read_text(encoding="utf-8")`` lets a non-UTF-8 file crash with
+        an unhandled traceback instead of raising
+        ``GovernanceCheckError``.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "invalid_utf8.py"
+            path.write_bytes(b"\xff\xfe\x00\x00")
+            with self.assertRaises(checker.GovernanceCheckError) as raised:
+                checker._python_string_literals(path)
+        self.assertIn("UnicodeDecodeError", str(raised.exception))
 
     def test_module_docstring_excluded(self) -> None:
         """A module docstring must not count as a diagnostic string literal."""

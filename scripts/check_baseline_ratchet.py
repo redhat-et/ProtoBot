@@ -659,7 +659,7 @@ def load_skillsaw_config(repo_root: Path) -> dict[str, Any] | None:
         ) from None
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise BaselineRatchetError(
             f"ERROR: cannot read {SKILLSAW_CONFIG_RELATIVE_PATH} "
             f"({type(error).__name__})"
@@ -746,7 +746,7 @@ def load_working_tree_baseline(repo_root: Path) -> dict[str, Any] | None:
         return None
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise BaselineRatchetError(
             f"ERROR: cannot read {BASELINE_RELATIVE_PATH} ({type(error).__name__})"
         ) from None
