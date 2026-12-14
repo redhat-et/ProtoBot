@@ -164,8 +164,10 @@ def _strip_tags(text: str) -> str:
     When a tag is closed, quoted and unquoted attribute values inside it
     (excluding unquoted values containing ``<``) are preserved so
     entity-encoded closing directives in attribute values remain visible
-    to the rendered pass. Unmatched ``>`` characters outside of any tag
-    span are emitted as text.
+    to the rendered pass. Tag spans containing entity references (``&``)
+    are also preserved so entity-encoded directives outside attribute
+    assignments remain visible even when sibling attributes are present.
+    Unmatched ``>`` characters outside of any tag span are emitted as text.
     """
     out: list[str] = []
     buffer: list[str] = []
@@ -228,11 +230,13 @@ def _strip_tags(text: str) -> str:
                         if val and val not in tag_seen:
                             tag_seen.add(val)
                             tag_preserved.append(val)
-                    # A pseudo-tag without attribute assignments that
-                    # contains an entity reference (e.g. "<fixes&#35;123>")
-                    # must not be discarded whole: preserve the content
-                    # so entity-encoded directives remain visible.
-                    if not tag_preserved and "&" in tag_str:
+                    # A tag span containing an entity reference (e.g.
+                    # "<fixes&#35;123>" or "<fixes&#35;123 href=w>") must
+                    # not be discarded whole: preserve the content so
+                    # entity-encoded directives remain visible even when
+                    # sibling attribute assignments are present.
+                    if "&" in tag_str and tag_str[1:] not in tag_seen:
+                        tag_seen.add(tag_str[1:])
                         tag_preserved.append(tag_str[1:])
                     preserved_attrs.extend(tag_preserved)
                 buffer = []
