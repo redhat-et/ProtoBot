@@ -640,6 +640,34 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(check_markdown_emphasis_style|test_check_markdown_emphasis_style|markdown_fence|frontmatter|markdown_scan)\.py$
+      # Offline relative Markdown link check (issue #1074): PR #996
+      # (ADR-0004 Removal R2) renamed docs/vision.md and
+      # docs/architecture.md and broke relative links in over ten
+      # files; neither this gate nor CI validated relative link
+      # targets against the filesystem, so the breakage was caught
+      # only across eight iterative review rounds over two days.
+      - id: check-markdown-links
+        name: check-markdown-links
+        description: Flag a relative Markdown link to a nonexistent file
+        entry: python3 scripts/check_markdown_links.py
+        language: system
+        files: \.md$
+        # Match the markdownlint-cli2 ignores in .github/pre-commit-ci.yaml
+        # and .github/markdownlint-cli2.yaml, plus the intentionally
+        # non-compliant parity fixture corpus, so the offline gate does
+        # not fail on files CI never lints. docs/decisions/ is also
+        # excluded here (unlike this gate's other Markdown hooks):
+        # every record there is an immutable Accepted or Superseded
+        # ADR (ADR-0005, specification-hierarchy skill Rule 5), so a
+        # relative link broken by an unrelated later rename cannot be
+        # corrected in place.
+        exclude: ^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/|tests/fixtures/markdownlint_parity/|docs/decisions/)
+      - id: test-markdown-links
+        name: test-markdown-links
+        entry: python3 scripts/test_check_markdown_links.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(check_markdown_links|test_check_markdown_links|markdown_fence|markdown_scan)\.py$
       # Offline markdown gate parity check (issue #943): PR #907 added
       # scripts/test_markdown_gate_parity.py, which compares the
       # offline MD013/MD018/MD049 checkers above against recorded

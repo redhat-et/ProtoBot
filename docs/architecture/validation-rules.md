@@ -779,8 +779,8 @@ decisions.
 
 ## Related Documents
 
-- [Vision](../vision.md) — Purpose, users, outcomes, and prototype scope.
-- [Architecture](../architecture.md) — External interfaces, persistent
+- [Vision](../../Vision.md) — Purpose, users, outcomes, and prototype scope.
+- [Architecture](../../Architecture.md) — External interfaces, persistent
   state, deployment modes, and environmental constraints.
 - [Overview](overview.md) — Guiding principles, workflow, and platform.
 - [System Components](components.md) — WMS lifecycle, component ownership,

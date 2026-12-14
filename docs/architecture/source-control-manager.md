@@ -1961,9 +1961,9 @@ these checks, and the transcript has no record for them.
 
 ## Related Documents
 
-- [Vision](../vision.md) — Purpose, intended users, desired outcomes,
+- [Vision](../../Vision.md) — Purpose, intended users, desired outcomes,
   prototype scope, and non-goals.
-- [Architecture](../architecture.md) — External interface inventory,
+- [Architecture](../../Architecture.md) — External interface inventory,
   persistent state, environmental constraints, and the Drafting Table
   Boundary.
 - [Overview](overview.md) — Guiding principles, single-player and

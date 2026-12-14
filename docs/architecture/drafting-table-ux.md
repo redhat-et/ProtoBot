@@ -375,7 +375,7 @@ For ProtoBot projects, Architecture review must account for:
 - all relevant components and interfaces from
   [`components.md`](components.md);
 - all deployment topologies (single-player, multi-player, web) from
-  [`overview.md`](overview.md) and [`architecture.md`](../architecture.md);
+  [`overview.md`](overview.md) and [`architecture.md`](../../Architecture.md);
 - credential isolation and environmental constraints; and
 - every relevant persistent store.
 
@@ -669,7 +669,7 @@ These constraints are enforced structurally:
   records. In hosted modes, Bridges pre-fetch
   scoped tokens and Gates inject them at the mutation boundary. In single-player
   mode, the user's local Git token is used without OAuth 2.1 infrastructure
-  ([`architecture.md`](../architecture.md#environmental-constraints)).
+  ([`architecture.md`](../../Architecture.md#environmental-constraints)).
 - **Integrity gates:** Enforced by branch protection on `main`,
   `ears-manager check` in CI (including `artifact.digest_mismatch`,
   `artifact.operation_missing`, and `artifact.unregistered`), and path-based
@@ -966,11 +966,11 @@ OAuth tokens, hosted session manager, or live cloud services.
 
 ## Related Documents
 
-- [Vision](../vision.md) — Purpose, intended users, desired
+- [Vision](../../Vision.md) — Purpose, intended users, desired
   outcomes, prototype scope, and non-goals
 - [Overview](overview.md) — What ProtoBot is, guiding principles,
   and workflow summary
-- [Architecture](../architecture.md) — External interface inventory,
+- [Architecture](../../Architecture.md) — External interface inventory,
   pluggable boundaries, persistent state, and environmental
   constraints
 - [System Components](components.md) — Component architecture,

@@ -157,7 +157,7 @@ Required fixture fields:
 outcomes. `visible.architecture` records external interfaces,
 persistent state, and environmental constraints. Those three
 Architecture headings are the ones
-[architecture.md](../architecture.md) uses for ProtoBot itself.
+[architecture.md](../../Architecture.md) uses for ProtoBot itself.
 
 `visible.requirements` use ADR-0002 requirement fields: `id`,
 `type`, `text`, `applies_to`, `verification`, `provenance`, and
@@ -428,9 +428,9 @@ golden specifications and not a calibrated baseline.
 
 ## Related Documents
 
-- [Vision](../vision.md) — Purpose, users, outcomes, and prototype
+- [Vision](../../Vision.md) — Purpose, users, outcomes, and prototype
   scope.
-- [Architecture](../architecture.md) — External interfaces,
+- [Architecture](../../Architecture.md) — External interfaces,
   persistent state, deployment modes, and environmental
   constraints.
 - [Overview](overview.md) — Guiding principles, Sketch/Schematic

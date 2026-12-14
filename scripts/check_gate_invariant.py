@@ -188,6 +188,7 @@ HELPER_CONSUMERS: dict[str, frozenset[str]] = {
             "scripts/check_markdown_atx_headings.py",
             "scripts/check_markdown_line_length.py",
             "scripts/check_markdown_emphasis_style.py",
+            "scripts/check_markdown_links.py",
         }
     ),
     "scripts/markdown_scan.py": frozenset(
@@ -195,6 +196,7 @@ HELPER_CONSUMERS: dict[str, frozenset[str]] = {
             "scripts/check_markdown_atx_headings.py",
             "scripts/check_markdown_line_length.py",
             "scripts/check_markdown_emphasis_style.py",
+            "scripts/check_markdown_links.py",
         }
     ),
     "scripts/frontmatter.py": frozenset(

@@ -1860,3 +1860,86 @@ under `docs/architecture/`, `docs/architecture.md`, or
 `docs/vision.md` describes `PreCommitConfigTests`' internal parsing
 strategy. Therefore, no architecture document changes accompany this
 amendment.
+
+## Amendment (December 2026, #1074)
+
+**[Amended December 2026, #1074]**
+
+Issue #1074 added `scripts/check_markdown_links.py`, an offline gate
+check that flags a Markdown inline link or image whose relative
+destination does not resolve to an existing file. PR #996 (ADR-0004
+Removal R2) renamed `docs/vision.md` to `Vision.md` and
+`docs/architecture.md` to `Architecture.md` and broke relative links
+in more than ten documentation, skill, and harness files; neither
+this gate nor `.github/pre-commit-ci.yaml` validated a relative link
+target against the filesystem, so the breakage surfaced only across
+eight iterative review rounds over two days. This mirrors the `#801`,
+`#819`, and `#856` amendments above: the check imports
+`scripts/markdown_fence.py`'s `fenced_code_mask` and
+`scripts/markdown_scan.py`'s `find_repo_markdown_files` and
+`relative_posix_path` inside function bodies rather than at module
+scope. The `check-markdown-links` and `test-markdown-links` hooks'
+`files:` patterns name the new script, its test module, and the
+shared helpers it reaches.
+
+The allowlist `HELPER_CONSUMERS` gains
+`scripts/check_markdown_links.py` as declared consumers of
+`scripts/markdown_fence.py`, and `HELPER_CONSUMERS` gains
+`scripts/check_markdown_links.py` as declared consumers of
+`scripts/markdown_scan.py`, per the #856 amendment's correction above
+requiring an explicit clause per helper.
+
+The check matches an inline link or image destination
+(`[text](destination)` / `![alt](destination)`), skips an in-page
+anchor-only destination (`#section`), any URI scheme prefix (a
+superset of the `http:`/`https:`/`mailto:`/`ftp:` schemes issue #1074
+names explicitly), and a repository-root-relative destination (a
+leading `/`), then resolves the remainder against the source file's
+own directory and reports a violation when the resolved path does not
+exist. A fenced code block is masked via `fenced_code_mask`, and an
+inline code span is masked per line by the check's own
+`_strip_inline_code_spans`, so a literal link-syntax example quoted in
+prose (for instance, `` `[text](url)` `` in this record's own
+"Known differences" style of notation) is not mistaken for a live
+link. Reference-style links (`[text][label]` with a separate
+`[label]: target` definition) and HTML `<a href="...">` tags are not
+parsed; this is a documented limitation, not a defect, matching the
+narrower scope issue #1074 requested. The check also does not verify
+that an in-page heading anchor (`file.md#section`) exists in the
+target file, only that the file itself exists.
+
+Fixing the hook's own motivating regression, this amendment also
+corrects the dangling `../vision.md` and `../architecture.md` links
+the new check found still broken in nine files under
+`docs/architecture/` to `../../Vision.md` and `../../Architecture.md`,
+so `pre-commit run check-markdown-links --all-files` passes cleanly
+against the repository's current documentation tree, per the
+validation criteria of issue #1074.
+
+The same broken-link pattern also remains in
+`docs/decisions/0002-ears-specification-record-schema.md` (line 75)
+and `docs/decisions/0006-coordinator-inference-credential-boundary.md`
+(lines 488, 490, 621-622, 624, 643), both Accepted ADRs. Per Rule 5
+above, that body text is immutable and cannot be corrected in place,
+so `scripts/check_markdown_links.py`'s `_DEFAULT_EXCLUDE` excludes
+`docs/decisions/` from its default repository-wide scan, alongside the
+vendored and agent paths this gate's other Markdown checks already
+exclude; an explicit `docs/decisions/` path passed on the command line
+is still checked. A reference-style link definition
+(`[label]: ../architecture.md#...`), which the check does not parse
+regardless of directory, is also left unchanged in both files,
+consistent with the documented scope above.
+
+The check itself does not change the rules of this record. It is an
+offline, standard-library-only Markdown relative-link existence check;
+`markdownlint-cli2` has no equivalent rule and remains in
+`.github/pre-commit-ci.yaml` under this ADR for its own rules.
+
+Affected files are `scripts/check_gate_invariant.py`,
+`scripts/check_markdown_links.py`,
+`scripts/test_check_markdown_links.py`, `.pre-commit-config.yaml`,
+the nine corrected documentation files under `docs/architecture/`,
+and this record. No document under `docs/architecture/`,
+`docs/architecture.md`, or `docs/vision.md` describes the gate
+invariant's hook triggers. Therefore, no architecture document changes
+accompany this amendment beyond the link corrections above.
