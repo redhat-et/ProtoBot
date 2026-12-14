@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -66,6 +67,27 @@ def _pid_alive(pid: int) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
+        return True
+    return True
+
+
+def _can_signal_process_groups() -> bool:
+    """Probe whether this host allows process-group (negative-pid) signals.
+
+    Some sandboxes deny ``killpg``/negative-pid ``kill`` outright (even a
+    signal-0 no-op against the caller's own group), independent of target or
+    permissions. Tests that exercise descendant cleanup gate fallback
+    simulation on this probe so environments with genuine process-group
+    signaling test real OS semantics while sandboxes verify targeting without
+    skipping.
+    """
+    if not generator._SUPPORTS_PROCESS_GROUPS:
+        return False
+    try:
+        os.killpg(os.getpgid(0), 0)
+    except PermissionError:
+        return False
+    except ProcessLookupError:
         return True
     return True
 
@@ -523,6 +545,19 @@ class CollectionTests(unittest.TestCase):
             second_call.kwargs.get("timeout"),
         )
 
+    def test_kill_process_group_falls_back_to_single_kill_on_oserror(
+        self,
+    ) -> None:
+        process = self._fake_process(pid=4242)
+        with (
+            patch.object(generator, "_SUPPORTS_PROCESS_GROUPS", True),
+            patch.object(generator.os, "getpgid", return_value=4242),
+            patch.object(generator.os, "killpg", side_effect=PermissionError("denied")),
+        ):
+            generator._kill_process_group(process)
+
+        process.kill.assert_called_once()
+
     def test_wrapper_timeout_falls_back_to_single_kill_when_group_signal_denied(
         self,
     ) -> None:
@@ -680,6 +715,8 @@ class CollectionTests(unittest.TestCase):
                 "time.sleep(30)\n",
             )
 
+            killpg_calls: list[tuple[int, int]] = []
+
             def _fake_killpg(pgid: int, sig: int) -> None:
                 """Simulate a working ``killpg`` with permitted single-pid kills.
 
@@ -688,23 +725,36 @@ class CollectionTests(unittest.TestCase):
                 permitted (see ``_run_wrapper``'s fallback). Reproduce what a
                 real ``killpg`` would do -- terminate every process in the
                 wrapper's group, including descendants it spawned -- using
-                only signals this sandbox allows, so the test still proves
-                the timeout handler discovers and reaps the descendant
-                instead of skipping the assertion outright.
+                only signals this sandbox allows, while verifying that the
+                caller supplied SIGKILL and targeted the descendant's
+                actual process group.
                 """
+                killpg_calls.append((pgid, sig))
+                self.assertEqual(generator.signal.SIGKILL, sig)
                 try:
                     os.kill(pgid, sig)
                 except ProcessLookupError:
                     pass
                 if pid_path.exists():
+                    child_pid = int(pid_path.read_text())
                     try:
-                        os.kill(int(pid_path.read_text()), sig)
+                        self.assertEqual(pgid, os.getpgid(child_pid))
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        os.kill(child_pid, sig)
                     except ProcessLookupError:
                         pass
 
+            killpg_patch = (
+                patch.object(generator.os, "killpg", side_effect=_fake_killpg)
+                if not _can_signal_process_groups()
+                else contextlib.nullcontext()
+            )
+
             with (
                 patch.object(generator, "_GHERKIN_TIMEOUT_SECONDS", 1),
-                patch.object(generator.os, "killpg", side_effect=_fake_killpg),
+                killpg_patch,
             ):
                 associations, collection = generator.collect_associations(
                     root, "features"
@@ -712,6 +762,8 @@ class CollectionTests(unittest.TestCase):
 
             self.assertEqual([], associations)
             self.assertEqual("incomplete", collection["status"])
+            if not _can_signal_process_groups():
+                self.assertEqual(1, len(killpg_calls))
 
             child_pid = int(pid_path.read_text())
             deadline = time.monotonic() + 2
