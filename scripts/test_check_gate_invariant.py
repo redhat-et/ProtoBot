@@ -2249,6 +2249,102 @@ class TestScriptRegistrationTests(unittest.TestCase):
         self.assertIn(".github/pre-commit-ci.yaml", diagnostics[0])
         self.assertIn("gate configuration is not valid YAML", diagnostics[0])
 
+    def test_test_class_defined_after_unittest_main_fails(self) -> None:
+        """Flag a scripts/test_*.py module defining a class after unittest.main().
+
+        PR #1025 appended new TestCase subclasses after the
+        ``unittest.main()`` guard across four files; each class ran
+        zero tests and the gate reported a clean pass anyway
+        (issue #1053).
+        """
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class ValidTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n\n"
+                "class OmittedTests(unittest.TestCase):\n"
+                "    def test_two(self) -> None:\n"
+                "        pass\n"
+            ),
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/test_scanner.py", diagnostics[0])
+        self.assertIn("OmittedTests", diagnostics[0])
+        self.assertIn("after unittest.main()", diagnostics[0])
+
+    def test_test_script_with_main_at_eof_passes(self) -> None:
+        """Accept a test script where unittest.main() is at the end of the file."""
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class CleanTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n"
+            ),
+        )
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_function_defined_after_unittest_main_fails(self) -> None:
+        """Flag a helper function defined after the ``__main__`` guard.
+
+        A trailing ``ast.FunctionDef`` is unreachable the same way a
+        trailing ``ast.ClassDef`` is: ``unittest.main()`` calls
+        ``sys.exit()`` before the interpreter ever binds it.
+        """
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class ValidTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n\n"
+                "def helper() -> None:\n"
+                "    pass\n"
+            ),
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/test_scanner.py", diagnostics[0])
+        self.assertIn("function helper", diagnostics[0])
+        self.assertIn("after unittest.main()", diagnostics[0])
+
+    def test_test_script_without_main_guard_is_exempt(self) -> None:
+        """Accept a test script with no top-level ``__main__`` guard at all.
+
+        This rule only polices what follows an existing guard; a script
+        with none is not this rule's concern.
+        """
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class ValidTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n"
+            ),
+        )
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
 
 class GateInvariantMutationTests(unittest.TestCase):
     """Verify unit tests fail when hardened gate-invariant protections are mutated.

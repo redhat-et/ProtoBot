@@ -116,6 +116,14 @@ Rules (ADR-0005):
   configuration that exists but fails to load produces its own
   diagnostic instead of being skipped, so the scripts it registers do
   not surface only as "has no gate hook" diagnostics (issue #1019).
+* In every top-level ``scripts/test_*.py`` file, a top-level
+  ``if __name__ == "__main__":`` guard is the module's final statement:
+  no ``ast.ClassDef`` or ``ast.FunctionDef`` follows it in module scope
+  (issue #1053). The gate runs each such file as a direct interpreter
+  invocation, not through pytest discovery, so ``unittest.main()``
+  calls ``sys.exit()`` before the interpreter ever reaches a definition
+  placed after the guard; that definition silently never runs, the way
+  four ``TestCase`` subclasses added by PR #1025 did not.
 
 PyYAML is used because this script runs only in CI, where the rehearsal
 environment installs it; the script is not itself a gate hook.
@@ -1402,6 +1410,97 @@ def _check_test_script_registration(
     return diagnostics
 
 
+def _is_main_guard(statement: ast.stmt) -> bool:
+    """Return whether *statement* is a top-level ``__name__ == "__main__"`` guard.
+
+    Either comparison order (``__name__ == "__main__"`` or
+    ``"__main__" == __name__``) counts: both are equivalent and valid
+    Python, and nothing in this repository's test scripts relies on the
+    order, so neither should pass unflagged were a future script to
+    write it the other way.
+    """
+    if not isinstance(statement, ast.If):
+        return False
+    test = statement.test
+    if not (
+        isinstance(test, ast.Compare)
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+    ):
+        return False
+    operands = (test.left, test.comparators[0])
+    has_dunder_name = any(
+        isinstance(operand, ast.Name) and operand.id == "__name__"
+        for operand in operands
+    )
+    has_main_literal = any(
+        isinstance(operand, ast.Constant) and operand.value == "__main__"
+        for operand in operands
+    )
+    return has_dunder_name and has_main_literal
+
+
+def _trailing_definition_label(statement: ast.stmt) -> str | None:
+    """Return a diagnostic label for *statement*, or None when it is exempt.
+
+    Only a class or function definition placed after the ``__main__``
+    guard is silently unreachable the way issue #1053 describes: the
+    interpreter never executes far enough to bind it once
+    ``unittest.main()`` calls ``sys.exit()``. A trailing expression,
+    assignment, or other statement there is unusual but not the failure
+    mode this rule protects against, so it is left to other review.
+    """
+    if isinstance(statement, ast.ClassDef):
+        return f"class {statement.name}"
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return f"function {statement.name}"
+    return None
+
+
+def _check_test_script_main_placement(repo_root: Path, display: str) -> list[str]:
+    """Require ``unittest.main()``'s guard to be each test script's final statement.
+
+    ADR-0005 runs every top-level ``scripts/test_*.py`` suite as a
+    direct interpreter invocation (``python3 scripts/test_<module>.py``)
+    from a pre-commit hook, not through pytest discovery. When a class
+    or function is defined after the top-level
+    ``if __name__ == "__main__":`` guard, ``unittest.main()`` calls
+    ``sys.exit()`` once its own discovered tests finish, so the
+    interpreter never executes far enough to bind that trailing
+    definition. PR #1025 added four ``TestCase`` subclasses this way,
+    across three commits; each ran zero tests and reported no failure,
+    because the gate rehearsal and pre-commit both ran the file cleanly
+    up to the point where it called ``sys.exit()`` (issue #1053). A
+    script with no top-level ``__main__`` guard is not this rule's
+    concern; it is exempt here.
+    """
+    diagnostics: list[str] = []
+    for script in _discover_test_scripts(repo_root):
+        tree = _parse_repository_module(script, repo_root)
+        if tree is None:
+            continue
+        main_index = next(
+            (
+                index
+                for index, statement in enumerate(tree.body)
+                if _is_main_guard(statement)
+            ),
+            None,
+        )
+        if main_index is None:
+            continue
+        for statement in tree.body[main_index + 1 :]:
+            label = _trailing_definition_label(statement)
+            if label is None:
+                continue
+            message = (
+                f"defines {label} after unittest.main(); move the "
+                "__main__ block to the end of the file"
+            )
+            diagnostics.append(_violation(display, script, message))
+    return diagnostics
+
+
 def _name_bindings(tree: ast.Module) -> dict[str, list[ast.expr]]:
     """Return every value bound to each plain name in the script.
 
@@ -2134,6 +2233,7 @@ def check_config(config_path: Path, repo_root: Path = REPO_ROOT) -> GateReport:
     diagnostics.extend(
         _check_test_script_registration(test_script_registry, repo_root, display)
     )
+    diagnostics.extend(_check_test_script_main_placement(repo_root, display))
     if hooks_checked == 0:
         diagnostics.append(
             f"ERROR: {display}: gate configuration must define at least "
