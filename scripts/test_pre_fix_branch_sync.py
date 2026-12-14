@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 if __package__:
     from scripts import host_tool, rehearse_gate
@@ -1319,6 +1320,40 @@ class BranchSyncTests(unittest.TestCase):
 
     def test_lease_failure_stays_one_workflow_command(self) -> None:
         """Multi-line git output cannot start a second ::command:: line."""
+        _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
+        hook = self.target / ".git" / "hooks" / "pre-push"
+        hook.write_text(
+            "#!/usr/bin/env bash\n"
+            "unset GIT_DIR GIT_WORK_TREE\n"
+            f'git -C "{self.other}" commit -q --allow-empty -m moved\n'
+            f'git -C "{self.other}" push -q origin feature\n'
+        )
+        hook.chmod(0o755)
+        result = self._run(GITHUB_ACTIONS="true")
+        self.assertNotEqual(result.returncode, 0)
+        lines = [line for line in result.stderr.splitlines() if line]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("::error::"), lines[0])
+
+    def test_lease_failure_stays_one_workflow_command_with_leaked_graft_file(
+        self,
+    ) -> None:
+        """A GIT_GRAFT_FILE leaked into the ambient environment is stripped.
+
+        Git prints an 8-line deprecation hint to stderr on every invocation
+        that reads a grafts file named by GIT_GRAFT_FILE (issue #1125). The
+        fullsend post-script environment leaks such a variable, so this
+        rebuilds the fixture with GIT_GRAFT_FILE set in the ambient
+        environment, the same way setUp reads os.environ in production,
+        to prove without_untrusted_variables strips it before self.env is
+        built.
+        """
+        with tempfile.NamedTemporaryFile(delete=False) as graft_file:
+            graft_path = graft_file.name
+        self.addCleanup(os.unlink, graft_path)
+        with mock.patch.dict(os.environ, {"GIT_GRAFT_FILE": graft_path}):
+            self.setUp()
+        self.assertNotIn("GIT_GRAFT_FILE", self.env)
         _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
         hook = self.target / ".git" / "hooks" / "pre-push"
         hook.write_text(
