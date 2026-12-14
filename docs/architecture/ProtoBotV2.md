@@ -428,7 +428,11 @@ A specification pull request description records intent, source issue links,
 and a source-ask checklist. Each ask maps to a new or existing active
 requirement or an explicit human-approved exclusion; unrecorded existing
 behavior is not authority. The editable checklist is a planning hint, never
-proof of approval or completion. Exclusions link to an explicit GitHub human
+proof of approval or completion. The closure check takes the checklist's
+requirement mapping as merged; the review of that specification PR is the
+control on mapping fidelity, per
+[ADR-0007](../decisions/0007-source-closure-evidence-based-reading.md) and
+the accepted residual risk. Exclusions link to an explicit GitHub human
 review or comment that identifies the exact ask and the exclusion. The link
 alone is not proof. The coordinator's trusted preflight — a script that runs
 on the trusted host before the agent ([Repository-owned coordinator and
@@ -1027,9 +1031,11 @@ check. Verification reuses the applicable merge-time adequacy review
 ([Reviewer](#reviewer)) each implementing pull request already received; the
 independent reviewer is not re-invoked to judge ask adequacy at closure time,
 and its adequacy links are recorded as supporting context in the closure
-comment, not re-verified by the closure check. Use the current source issue
-and checklist reviewed with the specification, never trusting its declared
-mapping as proof. Changed or unclear asks, missing mappings, or replaced-ID
+comment, not re-verified by the closure check. Use the current source
+issue and the checklist of the merged specification PR. The closure check
+takes the checklist's requirement mapping as merged; the review of that
+specification PR is the control on mapping fidelity (ADR-0007). Changed or
+unclear asks, missing mappings, or replaced-ID
 ambiguity need reassessment; any named requirement ID not `passing` in a
 complete evidence report keeps the issue open. Exclusion approval is verified
 through trusted preflight, not quoted claims ([Source
@@ -1697,9 +1703,9 @@ model-invocation-only boundary. Any repository writer can obtain this
 credential through a branch workflow that requests `id-token: write`. The grant
 is repository-wide and pre-existing. The maintainer accepted the residual scope
 on 2026-12-04. The live IAM and live mint checks are not planned (issue #735).
-All coordinator agent output, including ask-review and closure-input generation,
-uses only staged data and model access. Product suites remain separate and
-secret-free ([Evidence report and CI](#evidence-report-and-ci)).
+All coordinator agent output, including proposed closure judgments, uses only
+staged data and model access. Product suites remain separate and secret-free
+([Evidence report and CI](#evidence-report-and-ci)).
 
 After successful inference and sandbox teardown, the trusted post-script
 validates result schema and proposed actions before any coordination mutation,
