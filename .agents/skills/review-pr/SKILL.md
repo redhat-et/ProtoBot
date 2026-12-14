@@ -3,8 +3,9 @@ name: "review-pr"
 description: >
   Provides a structured process and a comment format for reviewing pull
   requests, including running `check_adr_amendments.py` against the local
-  merge base on any `docs/decisions/` change. Use when asked to "review a
-  PR", "review PR #N", or "give me a review".
+  merge base on any `docs/decisions/` change, and checking `.feature` file
+  diffs against the requirement evidence adequacy standards. Use when asked
+  to "review a PR", "review PR #N", or "give me a review".
 ---
 
 # Reviewing a Pull Request
@@ -34,11 +35,6 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
   stops detailed specification analysis. Do not accept the script's `HEAD`
   fallback, or a passing result that skipped the base-relative checks, as a
   freshness pass.
-- For a diff touching `docs/decisions/`, run
-  `python3 scripts/check_adr_amendments.py <path-to-adr>` against the
-  local merge base, per the
-  [supersession skill](../adr-supersession/SKILL.md); a non-zero exit
-  is a blocking finding, never advisory.
 - Read the full diff. Then read every file the diff cites or depends on. For
   design documents, read the sibling documents end to end. Contradictions
   live in the parts that nobody cites.
@@ -46,6 +42,20 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
   Record what you checked and what you did not.
 - Write the review to `review-<PR number>.md` in the repository root. Do not
   commit it, do not post it, do not push.
+
+### Diff-specific checks
+
+- For a diff touching `docs/decisions/`, run
+  `python3 scripts/check_adr_amendments.py <path-to-adr>` against the
+  local merge base, per the
+  [supersession skill](../adr-supersession/SKILL.md); a non-zero exit
+  is a blocking finding, never advisory.
+- For a diff adding or modifying a `.feature` file under `tests/gherkin/`,
+  check it against the Requirement Evidence Adequacy Standards in
+  [`tests/gherkin/README.md`](../../../tests/gherkin/README.md): negative
+  assertions on exclusion and filtering clauses, fixture non-vacuity, and
+  layer boundary fidelity. A violation is a blocking finding, never
+  advisory.
 
 ## Review document
 

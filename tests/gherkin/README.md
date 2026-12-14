@@ -48,6 +48,48 @@ structured records on a clean checkout; the current V2 validator does
 not cover the registered-artifact clause (retiring the legacy V1 CLI
 requirement records is tracked in issue #417).
 
+## Requirement Evidence Adequacy Standards
+
+`ProtoBotV2.md` notes that the per-ID evidence report
+("Per-ID evidence report" below) gives only mechanical coverage —
+`scripts/generate_evidence_report.py` marks a requirement `passing` from a
+zero exit code and a collected `passed` scenario status, with no judgment
+about whether the scenario actually demonstrates the requirement. Human
+review on pull request #985 caught three such gaps in the
+`REQ-COORD-00013`/`00014`/`00015` scenarios (issue #997): a mutation of the
+production filtering expression still passed because no assertion checked
+the excluded case; a "does not fold" assertion could not have failed
+because the fixture never staged the entity it claimed to exclude; and a
+scenario asserting plan-generation behavior was worded to claim a broader,
+unverified guarantee. The following standards apply to every `.feature`
+file under `features/` and to review of pull requests that add or modify
+one.
+
+1. **Exclusion and Filtering Clauses Require Negative Assertions.** A
+   scenario demonstrating a requirement that filters, excludes, or
+   partitions entities (for example, settled versus unsettled work in
+   `REQ-COORD-00015`) must include an explicit negative assertion verifying
+   that each excluded identifier or action is absent from the emitted
+   operations. An assertion that only checks the included items are present
+   does not demonstrate the exclusion.
+2. **Fixture Non-Vacuity for Negative Assertions.** When a scenario asserts
+   that an entity is not affected (for example, "does not fold into the
+   repair issue" or "is not paused"), its fixture must stage the relevant
+   candidate entity (for example, an existing repair issue or a live
+   assignment) so the negative assertion is capable of failing if the guard
+   condition it demonstrates is broken. A negative assertion with no staged
+   candidate is vacuous: it passes whether or not the guard exists.
+3. **Layer Boundary Fidelity.** A scenario's steps and docstrings must
+   assert only what the boundary under test executes (for example, plan
+   generation, not post-script label application; cycle-member blocking,
+   not bystander admission) and must not claim broader behavior than that
+   boundary demonstrates. Claiming a broader guarantee requires staging the
+   bystander or boundary scenario that actually exercises it.
+
+A feature file or review comment that cites these standards should name the
+standard it applies ("negative assertion", "fixture non-vacuity", or
+"layer boundary fidelity") so authors and reviewers use the same terms.
+
 ## Runner commands
 
 Run the tagged feature files under `features/` and print a pretty-formatted
