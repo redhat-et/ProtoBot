@@ -1,6 +1,6 @@
 @req:REQ-COORD-00013
 Feature: Scope stays frozen and live activity is inspected before acting
-  docs/architecture.md, "Scoped parallel admission and assignment lifetime"
+  Architecture.md, "Scoped parallel admission and assignment lifetime"
   (points 3-4): while a live run or linked pull request exists for a
   managed issue, its requirement scope stays frozen and the coordinator
   inspects current main evidence and live activity before continuing,

@@ -1,6 +1,6 @@
 @req:REQ-COORD-00024
 Feature: A source issue stays open while an approved ask is unverified
-  docs/architecture.md, "Completion and closure" and "Source provenance": a source issue closes only
+  Architecture.md, "Completion and closure" and "Source provenance": a source issue closes only
   when every approved ask is adequately implemented on current main, or
   is covered by a human-approved exclusion verified by trusted preflight.
   While any approved ask is neither, the coordinator keeps the source

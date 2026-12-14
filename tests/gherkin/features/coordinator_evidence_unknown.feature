@@ -1,6 +1,6 @@
 @req:REQ-COORD-00005
 Feature: Unknown main evidence is never treated as a usable signal
-  docs/architecture.md, "Evidence report": missing, incomplete, or
+  Architecture.md, "Evidence report": missing, incomplete, or
   infrastructure/collection-error evidence is unknown and cannot support
   closure or evidence-driven admission. `coordinator_admission.py`'s
   `failing_requirement_ids` only reads failing IDs out of a report whose

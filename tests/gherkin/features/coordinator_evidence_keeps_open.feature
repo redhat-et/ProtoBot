@@ -1,6 +1,6 @@
 @req:REQ-COORD-00022
 Feature: A managed issue stays open while a scoped requirement lacks passing evidence
-  docs/architecture.md, "Completion and closure": a managed issue closes
+  Architecture.md, "Completion and closure": a managed issue closes
   only when every still-active scoped requirement has adequate tests that
   all execute and pass in the ordinary latest-main report. When evidence
   is failing, missing, or incomplete, the coordinator keeps the issue

@@ -1,6 +1,6 @@
 @req:REQ-COORD-00011
 Feature: Admission checks dependencies and scope overlap before dispatch
-  docs/architecture.md, "Scoped parallel admission and assignment lifetime"
+  Architecture.md, "Scoped parallel admission and assignment lifetime"
   (point 1): the coordinator checks dependencies, requirement scope, and
   active assignment labels before dispatch, and at most one active
   assignment may hold a requirement ID at a time.

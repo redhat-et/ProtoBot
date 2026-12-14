@@ -5,7 +5,7 @@
 // The first set drives scripts/coordinator_admission.py and
 // scripts/coordinator_mutations.py (the deterministic, network-free
 // coordinator planning modules) from crafted fixture snapshots. They
-// demonstrate the requirements under docs/architecture.md, "Scoped
+// demonstrate the requirements under Architecture.md, "Scoped
 // parallel admission and assignment lifetime" and "Completion and
 // closure".
 //

@@ -1,6 +1,6 @@
 @req:REQ-COORD-00034
 Feature: A source issue closes when every approved ask is verified
-  docs/architecture.md, "Completion and closure" and "Source provenance": a source issue closes once
+  Architecture.md, "Completion and closure" and "Source provenance": a source issue closes once
   every approved ask is adequately implemented on current main by the
   independent reviewer, or is covered by a human-approved exclusion
   verified by trusted preflight. The coordinator then closes the source

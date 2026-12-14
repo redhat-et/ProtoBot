@@ -1,6 +1,6 @@
 @req:REQ-COORD-00017
 Feature: Reviewer routing tokens open a source issue or flag a bad plan
-  docs/architecture.md, "Planning, issue scope, and queue reconciliation":
+  Architecture.md, "Planning, issue scope, and queue reconciliation":
   "When reconciling, the coordinator consumes the reviewer's routing
   tokens ([Fullsend reviewer](#fullsend-reviewer)). It opens or links a
   source issue for each `review-intent-gap` finding. It marks the managed

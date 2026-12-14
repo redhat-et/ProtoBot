@@ -1,6 +1,6 @@
 @req:REQ-COORD-00014
 Feature: A dependency cycle blocks dispatch and is flagged for replanning
-  docs/architecture.md, "Scoped parallel admission and assignment lifetime"
+  Architecture.md, "Scoped parallel admission and assignment lifetime"
   (point 1): if the dependency graph of scoped work contains a cycle,
   admission does not dispatch; the coordinator marks the involved managed
   issues `needs-replan` and reports the cycle for human replanning.

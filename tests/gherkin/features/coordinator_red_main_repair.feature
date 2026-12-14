@@ -1,6 +1,6 @@
 @req:REQ-COORD-00015
 Feature: Red main admits a single serialized repair assignment
-  docs/architecture.md, "Scoped parallel admission and assignment lifetime"
+  Architecture.md, "Scoped parallel admission and assignment lifetime"
   (point 6): when the latest main evidence report contains failures, the
   coordinator admits the failing requirement IDs not held by a live
   assignment as a single serialized repair assignment, dispatches no other
