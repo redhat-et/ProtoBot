@@ -40,7 +40,10 @@ and finally the default-branch candidates (``upstream/main``,
 A missing ``.github/pre-commit-ci.yaml`` is merge skew — a branch that
 predates the cutover — and counts as an empty configuration, so such a
 branch still passes with the gate configuration alone. A missing gate
-configuration is an error.
+configuration is an error. ``--gate-only`` opts into that same
+gate-alone scope on demand, for an offline sandbox that lacks VCS
+egress and would otherwise fail the CI configuration's hook clones
+(issue #1116).
 
 Usage::
 
@@ -48,6 +51,7 @@ Usage::
     python scripts/lint.py --files a.py b.yaml         # specific files
     python scripts/lint.py                             # changed files vs HEAD
     python scripts/lint.py --check-parity              # validate configurations
+    python scripts/lint.py --gate-only --files a.py    # gate configuration only
     python scripts/lint.py --online                    # allow zizmor's online audits
     python scripts/lint.py --online-if-ci              # --online when CI=true
     python scripts/lint.py --print-pre-commit-version  # pinned version
@@ -173,7 +177,7 @@ def _diff_profile(base: str) -> int:
 # ── Config helpers ──────────────────────────────────────────────
 
 
-def _existing_config_paths() -> list[Path]:
+def _existing_config_paths(*, gate_only: bool = False) -> list[Path]:
     """Return the existing configurations, gate first.
 
     The gate and CI configurations together hold the hook set
@@ -181,8 +185,14 @@ def _existing_config_paths() -> list[Path]:
     that predates the cutover — and counts as an empty configuration,
     so only the gate runs; ``main`` reports a missing gate
     configuration as an error.
+
+    When *gate_only* is set (``--gate-only``), the CI configuration is
+    omitted even when it exists, so an offline sandbox that lacks VCS
+    egress can report gate hook counts without the CI configuration's
+    guaranteed clone failures (issue #1116).
     """
-    return [path for path in (CONFIG_PATH, CI_CONFIG_PATH) if path.exists()]
+    paths = (CONFIG_PATH,) if gate_only else (CONFIG_PATH, CI_CONFIG_PATH)
+    return [path for path in paths if path.exists()]
 
 
 def _load_config(path: Path) -> dict[str, Any]:
@@ -212,9 +222,12 @@ def _load_config(path: Path) -> dict[str, Any]:
         return yaml.safe_load(fh) or {}
 
 
-def _load_each_config() -> list[tuple[Path, dict[str, Any]]]:
+def _load_each_config(*, gate_only: bool = False) -> list[tuple[Path, dict[str, Any]]]:
     """Load every existing configuration once, gate first."""
-    return [(path, _load_config(path)) for path in _existing_config_paths()]
+    return [
+        (path, _load_config(path))
+        for path in _existing_config_paths(gate_only=gate_only)
+    ]
 
 
 def _relative(path: Path) -> str:
@@ -704,7 +717,7 @@ def _check_parity() -> int:
     return 0
 
 
-def _bare_scope_args() -> list[str] | None:
+def _bare_scope_args(*, gate_only: bool = False) -> list[str] | None:
     """Return bare mode's scope arguments, or None when nothing runs.
 
     ``["--files", *changed]`` normally; when no file changed, the
@@ -713,11 +726,12 @@ def _bare_scope_args() -> list[str] | None:
     configuration running with ``--files`` and no file arguments
     (``pre-commit`` honours ``always_run`` itself). Reading the
     configurations for that decision is the only config read bare
-    mode performs.
+    mode performs. *gate_only* narrows that decision to the gate
+    configuration alone, matching the configurations ``main`` runs.
     """
     changed = _changed_files()
     if not changed:
-        configs = _load_each_config()
+        configs = _load_each_config(gate_only=gate_only)
         if not any(_any_always_run(config) for _, config in configs):
             print("No files to check.")
             return None
@@ -734,7 +748,36 @@ def _scope_args(args: argparse.Namespace) -> list[str] | None:
         return ["--all-files"]
     if args.files:
         return ["--files", *args.files]
-    return _bare_scope_args()
+    return _bare_scope_args(gate_only=args.gate_only)
+
+
+def _reject_combined_mode_flags(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> None:
+    """Error out on mode-flag combinations ``main`` does not support.
+
+    ``--print-pre-commit-version`` and
+    ``--print-fullsend-pre-commit-version`` each print one value and
+    exit; combining either with any scope or mode flag
+    (``--check-parity``, ``--all-files``, ``--files``, ``--gate-only``)
+    is rejected rather than silently ignored. ``--gate-only`` and
+    ``--check-parity`` conflict for a different reason:
+    ``--check-parity`` always compares both configurations, so
+    narrowing the scope to one makes no sense.
+    """
+    scope_or_mode = args.check_parity or args.all_files or args.files or args.gate_only
+    if args.print_pre_commit_version and scope_or_mode:
+        parser.error(
+            "--print-pre-commit-version cannot be combined with "
+            "--check-parity, --all-files, --files, or --gate-only"
+        )
+    if args.print_fullsend_pre_commit_version and scope_or_mode:
+        parser.error(
+            "--print-fullsend-pre-commit-version cannot be combined with "
+            "--check-parity, --all-files, --files, or --gate-only"
+        )
+    if args.gate_only and args.check_parity:
+        parser.error("--gate-only cannot be combined with --check-parity")
 
 
 def _maybe_print_pinned_version(args: argparse.Namespace) -> int | None:
@@ -804,6 +847,15 @@ def main(argv: list[str] | None = None) -> int:
             "always_run, stages) between them, without running any hooks"
         ),
     )
+    parser.add_argument(
+        "--gate-only",
+        action="store_true",
+        help=(
+            "run only the gate configuration (.pre-commit-config.yaml) and "
+            "skip CI-only configurations, for an offline sandbox that lacks "
+            "VCS egress"
+        ),
+    )
     online_group = parser.add_mutually_exclusive_group()
     online_group.add_argument(
         "--online",
@@ -850,6 +902,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+    _reject_combined_mode_flags(args, parser)
 
     if _exclusive_mode_count(args) > 1:
         parser.error(
@@ -882,7 +935,9 @@ def main(argv: list[str] | None = None) -> int:
     scope_args = _scope_args(args)
     if scope_args is None:
         return 0
-    return _run_each_config(_existing_config_paths(), scope_args)
+    return _run_each_config(
+        _existing_config_paths(gate_only=args.gate_only), scope_args
+    )
 
 
 if __name__ == "__main__":

@@ -345,6 +345,27 @@ class ExistingConfigPathsTests(unittest.TestCase):
             ):
                 self.assertEqual(expected, checker._existing_config_paths())
 
+    def test_gate_only_omits_the_ci_configuration_even_when_present(self) -> None:
+        gate = self.root / "gate.yaml"
+        ci = self.root / "ci.yaml"
+        gate.write_text("repos: []\n", encoding="utf-8")
+        ci.write_text("repos: []\n", encoding="utf-8")
+        with (
+            patch.object(checker, "CONFIG_PATH", gate),
+            patch.object(checker, "CI_CONFIG_PATH", ci),
+        ):
+            self.assertEqual([gate], checker._existing_config_paths(gate_only=True))
+
+    def test_gate_only_with_a_missing_gate_returns_an_empty_list(self) -> None:
+        absent_gate = self.root / "absent-gate.yaml"
+        ci = self.root / "ci.yaml"
+        ci.write_text("repos: []\n", encoding="utf-8")
+        with (
+            patch.object(checker, "CONFIG_PATH", absent_gate),
+            patch.object(checker, "CI_CONFIG_PATH", ci),
+        ):
+            self.assertEqual([], checker._existing_config_paths(gate_only=True))
+
 
 class ChangedFilesTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -522,6 +543,57 @@ class MainCliMappingTests(unittest.TestCase):
             mock_run.call_args_list,
         )
         self.assertEqual([], self.load_config_mock.call_args_list)
+        self.assertEqual(0, rc)
+
+    def _gate_only_aware_paths(self, *, gate_only: bool = False) -> list[Path]:
+        """Mirror ``_existing_config_paths``'s ``gate_only`` branch.
+
+        The suite-wide ``_existing_config_paths`` patch returns a fixed
+        value regardless of arguments, so a ``--gate-only`` test
+        installs this honoring side effect instead.
+        """
+        if gate_only:
+            return [checker.CONFIG_PATH]
+        return [checker.CONFIG_PATH, checker.CI_CONFIG_PATH]
+
+    def test_gate_only_runs_only_the_gate_configuration(self) -> None:
+        # --gate-only skips the CI configuration, matching the offline
+        # sandbox scope (issue #1116).
+        with (
+            patch.object(
+                checker,
+                "_existing_config_paths",
+                side_effect=self._gate_only_aware_paths,
+            ),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            rc = checker.main(["--gate-only", "--all-files"])
+        self.assertEqual(
+            self._expected_run_calls(["--all-files"], (checker.CONFIG_PATH,)),
+            mock_run.call_args_list,
+        )
+        self.assertEqual(0, rc)
+
+    def test_gate_only_bare_mode_checks_only_the_gate_for_always_run(self) -> None:
+        # Bare mode with no changed files only keeps running when some
+        # configuration has an always_run hook; --gate-only must base
+        # that decision on the gate configuration alone, ignoring an
+        # always_run hook that exists only in the CI configuration.
+        self.ci_config = {
+            "repos": [{"repo": "local", "hooks": [{"id": "a", "always_run": True}]}]
+        }
+        with (
+            patch.object(
+                checker,
+                "_existing_config_paths",
+                side_effect=self._gate_only_aware_paths,
+            ),
+            patch.object(checker, "_changed_files", return_value=[]),
+            patch("subprocess.run") as mock_run,
+        ):
+            rc = checker.main(["--gate-only"])
+        mock_run.assert_not_called()
         self.assertEqual(0, rc)
 
     def test_missing_gate_config_is_an_error(self) -> None:
@@ -1479,6 +1551,26 @@ class MainCheckParityTests(unittest.TestCase):
         self.assertEqual(self._PARITY_SUCCESS_LINE, buf.getvalue())
 
 
+class GateOnlyCheckParityConflictTests(unittest.TestCase):
+    """``--gate-only`` and ``--check-parity`` are mutually exclusive.
+
+    ``--check-parity`` always compares both configurations, so
+    narrowing the scope to the gate alone makes no sense (issue #1116).
+    """
+
+    def test_combining_the_flags_is_a_parser_error(self) -> None:
+        buf = io.StringIO()
+        with (
+            contextlib.redirect_stderr(buf),
+            patch("subprocess.run") as mock_run,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            checker.main(["--gate-only", "--check-parity"])
+        self.assertEqual(2, raised.exception.code)
+        mock_run.assert_not_called()
+        self.assertIn("cannot be combined with", buf.getvalue())
+
+
 _SAMPLE_PRE_COMMIT_OUTPUT = (
     "trim trailing whitespace.................................................Passed\n"
     "fix end of files.........................................................Passed\n"
@@ -1782,6 +1874,7 @@ class PrintPreCommitVersionTests(unittest.TestCase):
             ["--print-pre-commit-version", "--all-files"],
             ["--print-pre-commit-version", "--files", "a.py"],
             ["--print-pre-commit-version", "--print-fullsend-pre-commit-version"],
+            ["--print-pre-commit-version", "--gate-only"],
         ):
             with self.subTest(flags=flags):
                 buf = io.StringIO()
@@ -1843,6 +1936,7 @@ class PrintFullsendPreCommitVersionTests(unittest.TestCase):
             ["--print-fullsend-pre-commit-version", "--all-files"],
             ["--print-fullsend-pre-commit-version", "--files", "a.py"],
             ["--print-fullsend-pre-commit-version", "--print-pre-commit-version"],
+            ["--print-fullsend-pre-commit-version", "--gate-only"],
         ):
             with self.subTest(flags=flags):
                 buf = io.StringIO()

@@ -11,8 +11,8 @@
   time in CI.
 - When creating, modifying, or moving a `.pre-commit-config.yaml`
   hook, run `python3 scripts/rehearse_gate.py` before pushing;
-  `pre-commit run --files` on configuration files does not exercise
-  newly gated hooks; report, never hide, a failed rehearsal.
+  `pre-commit run --files` on configuration files skips newly gated
+  hooks; report, never hide, a failed rehearsal.
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
   there; never add them under `.claude/` directly. Rules for creating
@@ -20,8 +20,9 @@
   [skill-authoring skill](.agents/skills/skill-authoring/SKILL.md).
 - Do not claim merge-time-only checks passed after a gate pass;
   gate- and CI-configuration runs cover only hooks that ran: report
-  counts from `python3 scripts/lint.py --files FILE [FILE ...]`, not
-  "all hooks passed". If a gate check fails, do not hand-format files.
+  counts from `python3 scripts/lint.py --gate-only --files FILE
+  [FILE ...]`, not "all hooks passed". If a gate check fails, do not
+  hand-format files.
   If `pre-commit run --files` or [scripts/lint.py](scripts/lint.py)
   cannot run, do not claim gate or CI configuration checks passed,
   even if the other did; list the failing command, why, and each
