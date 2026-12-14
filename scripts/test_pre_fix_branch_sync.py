@@ -9,8 +9,8 @@ import re
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
-from unittest import mock
 
 if __package__:
     from scripts import host_tool, rehearse_gate
@@ -425,31 +425,8 @@ class BranchSyncTests(unittest.TestCase):
         self.gh_state.mkdir()
         (tmp / "stub.sh").write_text(STUB_UPSTREAM)
         self.stub = tmp / "stub.sh"
-        self.env = {
-            **rehearse_gate.without_untrusted_variables(os.environ),
-            **IDENTITY,
-            **HERMETIC_GIT,
-            "PATH": str(bin_dir),
-            "REPO_DIR": str(self.target),
-            "TARGET_BRANCH": "main",
-            "PUSH_TOKEN": "dummy-token",
-            "STUB_UPSTREAM": str(self.stub),
-            "MARKER": str(self.marker),
-            "REVIEW_PROTECTED_PATHS_FILE": str(
-                REPO_ROOT / ".fullsend" / "harness" / "review.yaml"
-            ),
-            "PR_NUMBER": "123",
-            "REPO_FULL_NAME": "org/repo",
-            "GH_STATE": str(self.gh_state),
-        }
-        for name in (
-            "GITHUB_ACTIONS",
-            "GITHUB_SIGNED_COMMITS",
-            "FULLSEND_FORGE",
-            "GH_TOKEN",
-            "FIX_HANDOFF_CAP",
-        ):
-            self.env.pop(name, None)
+        self.bin_dir = bin_dir
+        self.env = self._build_env()
 
         subprocess.run(
             ["git", "init", "-q", "--bare", "-b", "main", str(self.origin)],
@@ -481,6 +458,37 @@ class BranchSyncTests(unittest.TestCase):
         self.wrapper = self._wrapper_with_hash(
             hashlib.sha256(STUB_UPSTREAM.encode()).hexdigest()
         )
+
+    def _build_env(self, ambient: Mapping[str, str] | None = None) -> dict[str, str]:
+        """Build the wrapper environment from ambient, defaulting to os.environ."""
+        if ambient is None:
+            ambient = os.environ
+        env = {
+            **rehearse_gate.without_untrusted_variables(ambient),
+            **IDENTITY,
+            **HERMETIC_GIT,
+            "PATH": str(self.bin_dir),
+            "REPO_DIR": str(self.target),
+            "TARGET_BRANCH": "main",
+            "PUSH_TOKEN": "dummy-token",
+            "STUB_UPSTREAM": str(self.stub),
+            "MARKER": str(self.marker),
+            "REVIEW_PROTECTED_PATHS_FILE": str(
+                REPO_ROOT / ".fullsend" / "harness" / "review.yaml"
+            ),
+            "PR_NUMBER": "123",
+            "REPO_FULL_NAME": "org/repo",
+            "GH_STATE": str(self.gh_state),
+        }
+        for name in (
+            "GITHUB_ACTIONS",
+            "GITHUB_SIGNED_COMMITS",
+            "FULLSEND_FORGE",
+            "GH_TOKEN",
+            "FIX_HANDOFF_CAP",
+        ):
+            env.pop(name, None)
+        return env
 
     def _commit(self, repo: Path, name: str, content: str) -> None:
         """Commit one file in repo."""
@@ -1318,7 +1326,7 @@ class BranchSyncTests(unittest.TestCase):
             _git(self.other, "rev-parse", "HEAD"),
         )
 
-    def test_lease_failure_stays_one_workflow_command(self) -> None:
+    def _assert_lease_failure_stays_one_workflow_command(self) -> None:
         """Multi-line git output cannot start a second ::command:: line."""
         _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
         hook = self.target / ".git" / "hooks" / "pre-push"
@@ -1335,6 +1343,10 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(len(lines), 1, lines)
         self.assertTrue(lines[0].startswith("::error::"), lines[0])
 
+    def test_lease_failure_stays_one_workflow_command(self) -> None:
+        """Multi-line git output cannot start a second ::command:: line."""
+        self._assert_lease_failure_stays_one_workflow_command()
+
     def test_lease_failure_stays_one_workflow_command_with_leaked_graft_file(
         self,
     ) -> None:
@@ -1343,7 +1355,7 @@ class BranchSyncTests(unittest.TestCase):
         Git prints an 8-line deprecation hint to stderr on every invocation
         that reads a grafts file named by GIT_GRAFT_FILE (issue #1125). The
         fullsend post-script environment leaks such a variable, so this
-        rebuilds the fixture with GIT_GRAFT_FILE set in the ambient
+        rebuilds the environment with GIT_GRAFT_FILE set in the ambient
         environment, the same way setUp reads os.environ in production,
         to prove without_untrusted_variables strips it before self.env is
         built.
@@ -1351,23 +1363,11 @@ class BranchSyncTests(unittest.TestCase):
         with tempfile.NamedTemporaryFile(delete=False) as graft_file:
             graft_path = graft_file.name
         self.addCleanup(os.unlink, graft_path)
-        with mock.patch.dict(os.environ, {"GIT_GRAFT_FILE": graft_path}):
-            self.setUp()
+
+        self.env = self._build_env({**os.environ, "GIT_GRAFT_FILE": graft_path})
         self.assertNotIn("GIT_GRAFT_FILE", self.env)
-        _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
-        hook = self.target / ".git" / "hooks" / "pre-push"
-        hook.write_text(
-            "#!/usr/bin/env bash\n"
-            "unset GIT_DIR GIT_WORK_TREE\n"
-            f'git -C "{self.other}" commit -q --allow-empty -m moved\n'
-            f'git -C "{self.other}" push -q origin feature\n'
-        )
-        hook.chmod(0o755)
-        result = self._run(GITHUB_ACTIONS="true")
-        self.assertNotEqual(result.returncode, 0)
-        lines = [line for line in result.stderr.splitlines() if line]
-        self.assertEqual(len(lines), 1, lines)
-        self.assertTrue(lines[0].startswith("::error::"), lines[0])
+
+        self._assert_lease_failure_stays_one_workflow_command()
 
     def test_merge_commit_with_resolution_is_refused(self) -> None:
         """A rebase would drop a merge's conflict resolution, so it is refused."""
