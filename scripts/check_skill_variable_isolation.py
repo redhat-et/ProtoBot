@@ -164,34 +164,6 @@ def _mask_quoted_strings(text: str) -> str:
     return _QUOTED_STR_RE.sub('""', text)
 
 
-# A bash comment (from an unquoted '#' starting a word to end of line),
-# a single-quoted string ('...'), or a double-quoted string ("..."),
-# scanned in a single left-to-right pass. Combining comment and quote masking
-# ensures that '#' characters inside quotes are not mistaken for comments,
-# and conversely that apostrophes inside comments (such as in "don't") are not
-# mistaken for the start of a single-quoted string that spans across lines.
-# Comments must start at the beginning of a line or after whitespace or
-# word-boundary metacharacters (;, &, |, (, )) per bash comment semantics.
-_COMMENT_OR_QUOTED_STR_RE = re.compile(
-    r"(?:(?:(?<=^)|(?<=[\s;&|()]))#.*$|'[^']*'|\"(?:[^\"\\]|\\(?:.|\n))*\")",
-    re.MULTILINE,
-)
-
-
-def _blank_non_newlines(s: str) -> str:
-    """Replace non-newline characters in ``s`` with spaces, preserving length."""
-    return "".join("\n" if c == "\n" else " " for c in s)
-
-
-def _mask_comments_and_quotes(text: str) -> str:
-    """Mask single- and double-quoted strings and comments with same-length blanks."""
-
-    def _mask_match(match: re.Match[str]) -> str:
-        return _blank_non_newlines(match.group(0))
-
-    return _COMMENT_OR_QUOTED_STR_RE.sub(_mask_match, text)
-
-
 # A `for VAR in ...` loop header binds VAR for the rest of the block.
 _FOR_LOOP_RE = re.compile(r"^\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b", re.MULTILINE)
 
@@ -359,22 +331,44 @@ def _skip_comment(s: str, i: int) -> int:
     return i + 1
 
 
+def _is_ansi_c_quote(s: str, i: int) -> bool:
+    """Return True if the single quote at index ``i`` is preceded by an unescaped ``$``."""
+    if i == 0 or s[i - 1] != "$":
+        return False
+    k = i - 2
+    bs_count = 0
+    while k >= 0 and s[k] == "\\":
+        bs_count += 1
+        k -= 1
+    return bs_count % 2 == 0
+
+
 def _skip_single_quote(s: str, i: int) -> int:
     """Return the index after a single-quoted string starting at ``i``."""
-    end = s.find("'", i + 1)
-    return len(s) if end == -1 else end + 1
+    if not _is_ansi_c_quote(s, i):
+        end = s.find("'", i + 1)
+        return len(s) if end == -1 else end + 1
+    n = len(s)
+    cursor = i + 1
+    while cursor < n and s[cursor] != "'":
+        if s[cursor] == "\\":
+            cursor += 2
+        else:
+            cursor += 1
+    return cursor + 1 if cursor < n else n
 
 
 def _skip_quoted(s: str, cursor: int, quote: str) -> int:
     """Return the index after a quoted string starting at ``cursor``."""
+    is_ansi = quote == "'" and _is_ansi_c_quote(s, cursor)
     n = len(s)
     cursor += 1
     while cursor < n and s[cursor] != quote:
-        if quote == '"' and s[cursor] == "\\":
+        if (quote == '"' or is_ansi) and s[cursor] == "\\":
             cursor += 2
         else:
             cursor += 1
-    return cursor + 1 if cursor < n else cursor
+    return cursor + 1 if cursor < n else n
 
 
 def _extract_arith_span(s: str, start: int, is_dollar: bool) -> tuple[str | None, int]:

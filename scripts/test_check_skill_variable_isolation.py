@@ -788,6 +788,17 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         self.assertEqual(1, len(violations))
         self.assertTrue(any("COUNT" in v for v in violations))
 
+    def test_ansi_c_string_escaped_quote_preserves_arithmetic_cross_block_leak(
+        self,
+    ) -> None:
+        # An ANSI-C $'...' string with an escaped quote (\') does not terminate
+        # at the escaped quote; subsequent '#' characters inside the string do
+        # not start a comment, preserving subsequent arithmetic constructs.
+        content = "```bash\nCOUNT=1\n```\n\n```bash\necho $'it\\'s #1' ; (( COUNT > 0 ))\n```\n"
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertTrue(any("COUNT" in v for v in violations))
+
     def test_arithmetic_assignment_inside_command_substitution_in_double_quotes_not_definition(
         self,
     ) -> None:
