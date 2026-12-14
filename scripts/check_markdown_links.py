@@ -108,11 +108,18 @@ _MARKDOWN_LINK = re.compile(r"!?\[[^\]]*\]\(([^)]*)\)")
 
 # A CommonMark link reference definition: '[label]: destination', optionally
 # followed by a title, at the start of a line (with up to the three leading
-# spaces of indentation CommonMark permits). Only the text after the colon is
-# captured; it is passed through _extract_destination, the same helper that
-# strips an inline link destination's angle-bracket wrapping or trailing
-# quoted title, so both link forms share one parsing path.
-_REFERENCE_LINK_DEF = re.compile(r"^[ ]{0,3}\[[^\]]+\]:\s*(\S.*)$")
+# spaces of indentation CommonMark permits). Labels starting with '^' are
+# excluded so footnote definitions ('[^1]: ...') are never mistaken for link
+# reference definitions. The destination is captured: either angle-bracket-
+# wrapped ('<...>') or a non-whitespace token not starting with title
+# delimiters ('"', "'", '(') or '<'. Any trailing content must be an optional
+# title ('"..."', "'...'", or '(...)') followed only by optional whitespace,
+# preventing false positives on glossary- or prose-style '[label]: text' lines.
+_REFERENCE_LINK_DEF = re.compile(
+    r"^[ ]{0,3}\[(?!\^)[^\]]+\]:\s*"
+    r"(<[^>\r\n]+>|[^<\"'()\s\r\n]\S*)"
+    r"(?:\s+(?:\"[^\"]*\"|'[^'\r\n]*'|\([^)\r\n]*\)))?\s*$"
+)
 
 # A single-line inline code span: a run of one or more backticks, then
 # any text that does not itself contain that exact backtick run, then

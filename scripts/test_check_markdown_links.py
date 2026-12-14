@@ -93,6 +93,25 @@ class FindViolationsNegativeTests(unittest.TestCase):
             violations = checker.find_violations(text, source)
             self.assertEqual([(1, "missing space.md")], violations)
 
+    def test_missing_reference_link_definition_with_title_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "docs" / "spec.md"
+            source.parent.mkdir(parents=True)
+            text = (
+                '[ref-dq]: missing.md "Double quoted title"\n'
+                "[ref-sq]: missing.md 'Single quoted title'\n"
+                "[ref-paren]: <missing space.md> (Paren title)\n"
+            )
+            violations = checker.find_violations(text, source)
+            self.assertEqual(
+                [
+                    (1, "missing.md"),
+                    (2, "missing.md"),
+                    (3, "missing space.md"),
+                ],
+                violations,
+            )
+
 
 class FindViolationsPositiveTests(unittest.TestCase):
     """Links that must NOT be flagged."""
@@ -202,6 +221,39 @@ class FindViolationsPositiveTests(unittest.TestCase):
             source = Path(tmp) / "docs" / "spec.md"
             source.parent.mkdir(parents=True)
             text = "```markdown\n[ref]: does_not_exist.md\n```\n"
+            self.assertEqual([], checker.find_violations(text, source))
+
+    def test_valid_reference_link_definitions_with_titles_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "target.md").write_text("content\n", encoding="utf-8")
+            source = tmp_path / "docs" / "spec.md"
+            source.parent.mkdir(parents=True)
+            text = (
+                '[local]: ../target.md "Double quoted title"\n'
+                "[bracketed]: <../target.md> 'Single quoted title'\n"
+                "[paren]: ../target.md (Parenthesized title)\n"
+            )
+            self.assertEqual([], checker.find_violations(text, source))
+
+    def test_footnote_definitions_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "docs" / "spec.md"
+            source.parent.mkdir(parents=True)
+            text = (
+                "[^1]: This is a footnote explaining something important here.\n"
+                "[^note]: A single-word note: note\n"
+            )
+            self.assertEqual([], checker.find_violations(text, source))
+
+    def test_bracket_colon_prose_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "docs" / "spec.md"
+            source.parent.mkdir(parents=True)
+            text = (
+                "[glossary]: A term defined inline without being a real link target\n"
+                "[TODO]: Review this section before release\n"
+            )
             self.assertEqual([], checker.find_violations(text, source))
 
 
