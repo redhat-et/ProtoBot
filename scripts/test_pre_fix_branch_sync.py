@@ -265,7 +265,35 @@ case "${1:-}" in
             echo "fake gh: state call failed" >&2
             exit 1
           fi
-          printf '%s %s\\n' "${GH_PR_STATE:-OPEN}" "${GH_PR_MERGE_STATE_STATUS:-CLEAN}"
+          if [ -n "${GH_FAKE_RAW_STATE:-}" ]; then
+            printf '%s\\n' "${GH_FAKE_RAW_STATE}"
+            exit 0
+          fi
+          merge_state="${GH_PR_MERGE_STATE_STATUS:-CLEAN}"
+          if [ -n "${GH_MERGE_STATE_STATUS_SEQUENCE:-}" ]; then
+            idx_file="${state_dir}/state-index"
+            idx=0
+            if [ -f "${idx_file}" ]; then idx="$(< "${idx_file}")"; fi
+            case "${idx}" in
+              ''|*[!0-9]*) idx=0 ;;
+            esac
+            pos=$((idx + 1))
+            i=0
+            answer=""
+            last=""
+            for item in ${GH_MERGE_STATE_STATUS_SEQUENCE}; do
+              i=$((i + 1))
+              last="${item}"
+              if [ "${i}" -eq "${pos}" ]; then
+                answer="${item}"
+                break
+              fi
+            done
+            [ -z "${answer}" ] && answer="${last:-CLEAN}"
+            printf '%s\\n' "${pos}" > "${idx_file}"
+            merge_state="${answer}"
+          fi
+          printf '%s %s\\n' "${GH_PR_STATE:-OPEN}" "${merge_state}"
           ;;
         *)
           echo "fake gh: unsupported --json ${json}" >&2
@@ -1370,6 +1398,7 @@ class BranchSyncTests(unittest.TestCase):
         result = self._run(
             GITHUB_ACTIONS="true",
             FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
+            GH_MERGE_STATE_STATUS_SEQUENCE="CLEAN QUEUED",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("locked in GitHub Merge Queue", result.stdout + result.stderr)
@@ -1378,6 +1407,32 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
         content = prescript_output.read_text()
         self.assertIn("skipped=true", content)
+
+    def test_merge_queue_push_rejection_not_confirmed_by_forge_fails_closed(
+        self,
+    ) -> None:
+        """A push rejection with merge-queue text fails closed if forge does not confirm QUEUED."""
+        _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
+        hook = self.target / ".git" / "hooks" / "pre-push"
+        hook.write_text(
+            "#!/usr/bin/env bash\n"
+            "echo 'remote: error: GH006: Protected branch update failed for"
+            " refs/heads/feature.' >&2\n"
+            "echo 'remote: - A pull request for this branch has been added to"
+            " a merge queue. Branches that are queued for merging cannot be"
+            " updated.' >&2\n"
+            "exit 1\n"
+        )
+        hook.chmod(0o755)
+        prescript_output = Path(self._tmp.name) / "prescript_output.txt"
+        result = self._run(
+            GITHUB_ACTIONS="true",
+            FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Pushing the rebased feature failed", result.stderr)
+        self.assertNotIn("locked in GitHub Merge Queue", result.stdout + result.stderr)
+        self.assertFalse(prescript_output.exists())
 
     def test_unrelated_gh006_push_rejection_fails_closed(self) -> None:
         """An unrelated GH006 protected branch rejection is not treated as merge-queue skip."""
@@ -1400,6 +1455,20 @@ class BranchSyncTests(unittest.TestCase):
         self.assertIn("Pushing the rebased feature failed", result.stderr)
         self.assertNotIn("locked in GitHub Merge Queue", result.stdout + result.stderr)
         self.assertFalse(prescript_output.exists())
+
+    def test_merge_queue_preflight_unexpected_token_count_logs_error_and_does_not_skip(
+        self,
+    ) -> None:
+        """An unexpected token count in forge merge-queue state logs an error and does not skip."""
+        result = self._run(
+            GITHUB_ACTIONS="true",
+            GH_FAKE_RAW_STATE="OPEN",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "::error::Unexpected forge merge-queue state format", result.stderr
+        )
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
 
     def test_merge_queue_preflight_skips_before_rebasing(self) -> None:
         """A PR already queued for merge is skipped before any rebase or push."""

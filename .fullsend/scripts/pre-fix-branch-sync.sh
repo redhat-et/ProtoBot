@@ -216,9 +216,8 @@ count_handoff_comments() {
 }
 
 # Read the forge open state and merge-queue status for the pull request.
-# Used only by the merge-queue preflight below, which treats a failed read
-# as "no information" rather than failing closed: the Step 6 push-time
-# GH006 handler is the fallback if the queue locks the branch anyway.
+# Used by the merge-queue preflight and the Step 6 push-time confirmation
+# handler below.
 forge_pr_merge_queue_state() {
   gh_authed pr view "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --json state,mergeStateStatus --jq '"\(.state) \(.mergeStateStatus)"'
 }
@@ -351,15 +350,20 @@ fi
 # the sync here -- the Step 6 push-time GH006 handler remains the fallback.
 if [ -n "${PR_NUMBER:-}" ] && [ -n "${REPO_FULL_NAME:-}" ]; then
   if queue_state="$(forge_pr_merge_queue_state 2>/dev/null)"; then
-    queue_pr_state="${queue_state%% *}"
-    queue_merge_state_status="${queue_state#* }"
-    if [ "${queue_pr_state}" != "OPEN" ] || [ "${queue_merge_state_status}" = "QUEUED" ]; then
-      echo "PR ${PR_NUMBER} is ${queue_pr_state} with mergeStateStatus ${queue_merge_state_status}; skipping pre-fix branch synchronization because it is locked in GitHub Merge Queue or no longer open."
-      if [ -n "${FULLSEND_PRESCRIPT_OUTPUT:-}" ]; then
-        printf 'skipped=true\nreason=PR %s is %s with mergeStateStatus %s\n' \
-          "${PR_NUMBER}" "${queue_pr_state}" "${queue_merge_state_status}" >> "${FULLSEND_PRESCRIPT_OUTPUT}"
+    read -r -a queue_tokens <<< "${queue_state}"
+    if [ "${#queue_tokens[@]}" -ne 2 ]; then
+      log_error "Unexpected forge merge-queue state format for PR ${PR_NUMBER}: '${queue_state}'"
+    else
+      queue_pr_state="${queue_tokens[0]}"
+      queue_merge_state_status="${queue_tokens[1]}"
+      if [ "${queue_pr_state}" != "OPEN" ] || [ "${queue_merge_state_status}" = "QUEUED" ]; then
+        echo "PR ${PR_NUMBER} is ${queue_pr_state} with mergeStateStatus ${queue_merge_state_status}; skipping pre-fix branch synchronization because it is locked in GitHub Merge Queue or no longer open."
+        if [ -n "${FULLSEND_PRESCRIPT_OUTPUT:-}" ]; then
+          printf 'skipped=true\nreason=PR %s is %s with mergeStateStatus %s\n' \
+            "${PR_NUMBER}" "${queue_pr_state}" "${queue_merge_state_status}" >> "${FULLSEND_PRESCRIPT_OUTPUT}"
+        fi
+        exit 0
       fi
-      exit 0
     fi
   fi
 fi
@@ -656,14 +660,23 @@ if [ "${rebased}" = "true" ]; then
     "--force-with-lease=refs/heads/${pr_branch}:${lease_sha}" \
     origin "HEAD:refs/heads/${pr_branch}" 2>&1)" || push_status=$?
   if [ "${push_status}" -ne 0 ]; then
-    if [[ "${push_output}" == *"GH006: Protected branch update failed"* ]] && \
-       { [[ "${push_output}" == *"merge queue"* ]] || [[ "${push_output}" == *"queued for merging"* ]]; }; then
-      echo "PR branch ${pr_branch} is locked in GitHub Merge Queue; skipping pre-fix branch synchronization."
-      restore_original_head || exit 1
-      if [ -n "${FULLSEND_PRESCRIPT_OUTPUT:-}" ]; then
-        printf 'skipped=true\nreason=PR branch %s is locked in GitHub Merge Queue\n' "${pr_branch}" >> "${FULLSEND_PRESCRIPT_OUTPUT}"
+    if [[ "${push_output}" == *"GH006: Protected branch update failed for refs/heads/${pr_branch}"* ]] && \
+       { [[ "${push_output}" == *"added to a merge queue"* ]] || \
+         [[ "${push_output}" == *"queued for merging"* ]] || \
+         [[ "${push_output}" == *"merge queue"* ]]; }; then
+      if [ -n "${PR_NUMBER:-}" ] && [ -n "${REPO_FULL_NAME:-}" ]; then
+        if queue_state="$(forge_pr_merge_queue_state 2>/dev/null)"; then
+          read -r -a queue_tokens <<< "${queue_state}"
+          if [ "${#queue_tokens[@]}" -eq 2 ] && { [ "${queue_tokens[0]}" != "OPEN" ] || [ "${queue_tokens[1]}" = "QUEUED" ]; }; then
+            echo "PR branch ${pr_branch} is locked in GitHub Merge Queue (status ${queue_tokens[1]}, state ${queue_tokens[0]}); skipping pre-fix branch synchronization."
+            restore_original_head || exit 1
+            if [ -n "${FULLSEND_PRESCRIPT_OUTPUT:-}" ]; then
+              printf 'skipped=true\nreason=PR branch %s is locked in GitHub Merge Queue\n' "${pr_branch}" >> "${FULLSEND_PRESCRIPT_OUTPUT}"
+            fi
+            exit 0
+          fi
+        fi
       fi
-      exit 0
     fi
     log_error "Pushing the rebased ${pr_branch} failed: ${push_output}"
     exit 1
