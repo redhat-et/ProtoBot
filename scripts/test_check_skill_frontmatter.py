@@ -374,6 +374,20 @@ class RepositorySkillFilesTests(unittest.TestCase):
     plays for harness overlays in ``scripts/test_lint.py``).
     """
 
+    def test_required_description_terms_keys_are_alphabetized(self) -> None:
+        # REQUIRED_DESCRIPTION_TERMS is hand-maintained in alphabetical
+        # key order by convention (see the module docstring's "Maintaining
+        # the table"), but nothing enforced it: a new entry inserted out
+        # of order passed every gate check silently (issue #1133) and
+        # only surfaced as a review-agent style finding, costing a full
+        # fix-review cycle for a one-line reorder.
+        keys = list(checker.REQUIRED_DESCRIPTION_TERMS.keys())
+        self.assertEqual(
+            sorted(keys),
+            keys,
+            "REQUIRED_DESCRIPTION_TERMS keys must be sorted in alphabetical order",
+        )
+
     def test_upgrade_fullsend_requires_branch_sync_term(self) -> None:
         # Registering "branch-sync" for the upgrade-fullsend skill keeps
         # its frontmatter coverage from silently regressing now that the
