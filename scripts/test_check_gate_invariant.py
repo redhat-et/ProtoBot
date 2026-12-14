@@ -2904,6 +2904,56 @@ class RepositoryConfigTests(unittest.TestCase):
                 f"(path tags: {sorted(target_tags)})",
             )
 
+    def _find_hook(self, data: dict, hook_id: str, config_name: str | Path) -> dict:
+        """Find and return the unique hook with *hook_id* in *data*.
+
+        Raises ``AssertionError`` (via ``self.assertEqual``) if the
+        hook is missing or defined more than once in *data*, with a
+        diagnostic naming *hook_id* and *config_name*. Shared across
+        the hook-lookup call sites in this class to standardize that
+        diagnostic instead of repeating the lookup and assertion at
+        each site (issue #1058).
+        """
+        hooks = [
+            hook
+            for repo in data.get("repos", [])
+            if isinstance(repo, dict)
+            for hook in repo.get("hooks", [])
+            if isinstance(hook, dict) and hook.get("id") == hook_id
+        ]
+        self.assertEqual(
+            1,
+            len(hooks),
+            f"Expected exactly one {hook_id} hook in {config_name}",
+        )
+        return hooks[0]
+
+    def test_find_hook_helper_behavior(self) -> None:
+        """``_find_hook`` must find a unique hook and reject 0 or 2+ matches.
+
+        Covers the three cases the shared helper must handle correctly
+        since every hook-lookup call site in this class now depends on
+        it (issue #1058): a unique match is returned, a missing hook
+        raises ``AssertionError`` with the standardized diagnostic, and
+        a duplicated hook raises the same diagnostic rather than
+        silently picking one.
+        """
+        target_hook = {"id": "some-hook", "files": r"\.py$"}
+        data = {"repos": [{"hooks": [target_hook]}]}
+
+        self.assertIs(target_hook, self._find_hook(data, "some-hook", "config.yaml"))
+
+        with self.assertRaisesRegex(
+            AssertionError, "Expected exactly one missing-hook hook in config.yaml"
+        ):
+            self._find_hook(data, "missing-hook", "config.yaml")
+
+        duplicated_data = {"repos": [{"hooks": [target_hook, dict(target_hook)]}]}
+        with self.assertRaisesRegex(
+            AssertionError, "Expected exactly one some-hook hook in config.yaml"
+        ):
+            self._find_hook(duplicated_data, "some-hook", "config.yaml")
+
     def test_harness_integrity_hook_triggers_on_taxonomy(self) -> None:
         """The harness-integrity hook must fire on taxonomy.go edits.
 
@@ -2941,19 +2991,7 @@ class RepositoryConfigTests(unittest.TestCase):
             self.assertIsNone(error, f"Failed to load {rel_path}: {error}")
             self.assertIsNotNone(data)
 
-            hooks = [
-                hook
-                for repo in data.get("repos", [])
-                if isinstance(repo, dict)
-                for hook in repo.get("hooks", [])
-                if isinstance(hook, dict) and hook.get("id") == "harness-integrity"
-            ]
-            self.assertEqual(
-                1,
-                len(hooks),
-                f"Expected exactly one harness-integrity hook in {rel_path}",
-            )
-            hook = hooks[0]
+            hook = self._find_hook(data, "harness-integrity", rel_path)
 
             self._assert_hook_fires(hook, data, rel_path, target_path, target_tags)
 
@@ -3102,20 +3140,9 @@ class RepositoryConfigTests(unittest.TestCase):
             ".fullsend/config.yaml",
         ]
 
-        hooks = [
-            hook
-            for repo in data.get("repos", [])
-            if isinstance(repo, dict)
-            for hook in repo.get("hooks", [])
-            if isinstance(hook, dict) and hook.get("id") == "test-verify-harness-digest"
-        ]
-        self.assertEqual(
-            1,
-            len(hooks),
-            "Expected exactly one test-verify-harness-digest hook in "
-            f"{checker.DEFAULT_CONFIG_NAME}",
+        hook = self._find_hook(
+            data, "test-verify-harness-digest", checker.DEFAULT_CONFIG_NAME
         )
-        hook = hooks[0]
 
         for target_path in target_paths:
             target_tags = self._resolve_coordinator_target_tags(target_path)
@@ -3930,20 +3957,9 @@ class RepositoryConfigTests(unittest.TestCase):
         self.assertIsNotNone(data)
         assert data is not None
 
-        hooks = [
-            hook
-            for repo in data.get("repos", [])
-            if isinstance(repo, dict)
-            for hook in repo.get("hooks", [])
-            if isinstance(hook, dict) and hook.get("id") == "harness-integrity"
-        ]
-        self.assertEqual(
-            1,
-            len(hooks),
-            f"Expected exactly one harness-integrity hook in {checker.DEFAULT_CONFIG_NAME}",
-        )
+        hook = self._find_hook(data, "harness-integrity", checker.DEFAULT_CONFIG_NAME)
 
-        configured_pattern = hooks[0].get("files", "")
+        configured_pattern = hook.get("files", "")
         self.assertEqual(
             documented_pattern,
             configured_pattern,
@@ -3986,20 +4002,9 @@ class RepositoryConfigTests(unittest.TestCase):
         if identify is not None and target_full_path.exists():
             target_tags = identify.tags_from_path(str(target_full_path))
 
-        hooks = [
-            hook
-            for repo in data.get("repos", [])
-            if isinstance(repo, dict)
-            for hook in repo.get("hooks", [])
-            if isinstance(hook, dict) and hook.get("id") == "test-check-gate-invariant"
-        ]
-        self.assertEqual(
-            1,
-            len(hooks),
-            "Expected exactly one test-check-gate-invariant hook in "
-            ".github/pre-commit-ci.yaml",
+        hook = self._find_hook(
+            data, "test-check-gate-invariant", ".github/pre-commit-ci.yaml"
         )
-        hook = hooks[0]
 
         self._assert_hook_fires(
             hook,
