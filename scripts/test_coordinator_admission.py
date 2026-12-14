@@ -128,6 +128,32 @@ class ManagedIssuesTests(unittest.TestCase):
         self.assertEqual(managed[1]["requirements"], {"REQ-AAA-00001"})
         self.assertEqual(managed[1]["dependencies"], [2])
         self.assertEqual(managed[1]["coordination_label"], "queued")
+        self.assertFalse(managed[1]["is_torn"])
+        self.assertEqual(managed[1]["torn_labels"], [])
+
+    def test_torn_coordination_labels_yield_no_scalar_coordination_label(
+        self,
+    ) -> None:
+        """Issue #1026: a scalar ``min()`` pick left scalar-equality checks
+        free to treat a torn issue as validly in whichever state the pick
+        landed on. ``coordination_label`` must be ``None`` whenever more
+        than one coordination label is present, regardless of which labels
+        they are or their alphabetical order.
+        """
+        managed = admission._managed_issues(
+            [
+                _issue(
+                    1,
+                    ["queued", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ],
+            STATUS_ISSUE,
+        )
+        self.assertIsNone(managed[1]["coordination_label"])
+        self.assertTrue(managed[1]["is_torn"])
+        self.assertEqual(managed[1]["torn_labels"], ["queued", "ready-to-code"])
 
 
 class DependencyCycleTests(unittest.TestCase):
@@ -300,7 +326,8 @@ class BuildAdmissionPlanDispatchTests(unittest.TestCase):
         plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
         self.assertEqual(plan["issue_mutations"], [])
         self.assertIn(
-            "#1: not dispatched: torn coordination labels (['superseded']); needs human or coordinator review",
+            "#1: not dispatched: torn coordination labels (['queued', 'superseded']); "
+            "needs human or coordinator review",
             plan["notes"],
         )
 
@@ -318,7 +345,32 @@ class BuildAdmissionPlanDispatchTests(unittest.TestCase):
         plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
         self.assertEqual(plan["issue_mutations"], [])
         self.assertIn(
-            "#1: not dispatched: torn coordination labels (['needs-replan']); needs human or coordinator review",
+            "#1: not dispatched: torn coordination labels (['needs-replan', 'queued']); "
+            "needs human or coordinator review",
+            plan["notes"],
+        )
+
+    def test_torn_labels_queued_and_ready_to_code_is_not_dispatched(self) -> None:
+        """Issue #1026: alphabetical min() previously resolved this torn
+        pair to ``coordination_label == "queued"`` with no ad-hoc exclusion
+        catching it (the ad-hoc check only intersected ``{needs-replan,
+        superseded}``), so admission dispatched it despite the torn state.
+        """
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["queued", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                )
+            ]
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertEqual(plan["issue_mutations"], [])
+        self.assertIn(
+            "#1: not dispatched: torn coordination labels (['queued', 'ready-to-code']); "
+            "needs human or coordinator review",
             plan["notes"],
         )
 
@@ -572,7 +624,8 @@ class RedMainRepairTests(unittest.TestCase):
         plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
         self.assertFalse(any(m["op"] == "admit_issue" for m in plan["issue_mutations"]))
         self.assertIn(
-            "repair issue #1: not dispatched: torn coordination labels (['superseded']); needs human or coordinator review",
+            "repair issue #1: not dispatched: torn coordination labels "
+            "(['queued', 'superseded']); needs human or coordinator review",
             plan["notes"],
         )
 
@@ -592,7 +645,33 @@ class RedMainRepairTests(unittest.TestCase):
         plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
         self.assertFalse(any(m["op"] == "admit_issue" for m in plan["issue_mutations"]))
         self.assertIn(
-            "repair issue #1: not dispatched: torn coordination labels (['needs-replan']); needs human or coordinator review",
+            "repair issue #1: not dispatched: torn coordination labels "
+            "(['needs-replan', 'queued']); needs human or coordinator review",
+            plan["notes"],
+        )
+
+    def test_torn_labels_repair_queued_and_ready_to_code_is_not_dispatched(
+        self,
+    ) -> None:
+        """Issue #1026: the ad-hoc ``labels & {needs-replan, superseded}``
+        check never caught this pair -- ``is_torn`` does, regardless of
+        which coordination labels are involved.
+        """
+        snapshot = _snapshot(
+            open_issues=[
+                _repair_issue(
+                    1,
+                    [admission.REPAIR_LABEL, "queued", "ready-to-code"],
+                    requirements=["REQ-AAA-00001"],
+                )
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertFalse(any(m["op"] == "admit_issue" for m in plan["issue_mutations"]))
+        self.assertIn(
+            "repair issue #1: not dispatched: torn coordination labels "
+            "(['queued', 'ready-to-code']); needs human or coordinator review",
             plan["notes"],
         )
 
@@ -612,7 +691,8 @@ class RedMainRepairTests(unittest.TestCase):
             any(m["op"] == "update_issue" for m in plan["issue_mutations"])
         )
         self.assertIn(
-            "repair issue #1: not updating scope: torn coordination labels (['superseded']); needs human or coordinator review",
+            "repair issue #1: not updating scope: torn coordination labels "
+            "(['queued', 'superseded']); needs human or coordinator review",
             plan["notes"],
         )
 
