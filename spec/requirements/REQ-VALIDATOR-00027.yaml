@@ -5,6 +5,8 @@ text: >-
   If the command line is invoked with an invalid or missing argument, then the
   validator shall exit with status 2.
 applies_to:
+  interfaces:
+    - validator-cli
   scopes:
     - validator
 relationships: []
