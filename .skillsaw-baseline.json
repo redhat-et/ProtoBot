@@ -1,7 +1,7 @@
 {
   "version": "1",
   "generated_by": "skillsaw 0.23.0",
-  "generated_at": "2026-12-10T17:27:16.632461+00:00",
+  "generated_at": "2026-12-14T14:08:24.020067+00:00",
   "violations": [
     {
       "fingerprint": "d0aa041aff2100fd",
@@ -15,7 +15,15 @@
       "fingerprint": "fd3002e0167af00e",
       "rule_id": "content-inconsistent-terminology",
       "file_path": ".agents/skills/rebase-pr/SKILL.md",
-      "line": 19,
+      "line": 20,
+      "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
+      "severity": "info"
+    },
+    {
+      "fingerprint": "ead1369c2e1ddc60",
+      "rule_id": "content-inconsistent-terminology",
+      "file_path": ".agents/skills/single-pr-repairability/SKILL.md",
+      "line": 22,
       "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
       "severity": "info"
     },
@@ -24,207 +32,6 @@
       "rule_id": "content-inconsistent-terminology",
       "file_path": "AGENTS.md",
       "line": 16,
-      "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "267a4e245ac65cac",
-      "rule_id": "content-inconsistent-terminology",
-      "file_path": "docs/architecture.md",
-      "line": 46,
-      "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "61d209a528ee226a",
-      "rule_id": "content-inconsistent-terminology",
-      "file_path": "docs/vision.md",
-      "line": 53,
-      "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "c82a952c176f718c",
-      "rule_id": "content-negative-only",
-      "file_path": "docs/architecture.md",
-      "line": 1324,
-      "message": "Negative-only instruction without alternative: 'requirement text. Do not use historical issues, coordination metadata, old'",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "e415054e81965389",
-      "rule_id": "content-section-length",
-      "file_path": ".agents/skills/specification-hierarchy/SKILL.md",
-      "line": 58,
-      "message": "Section 'Rules for creating or modifying specification documents' is ~662 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "ee7070a3317a0345",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 39,
-      "message": "Section 'Component Inventory' is ~614 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "ee68cd1b8b951b5f",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 68,
-      "message": "Section 'External Interface Inventory' is ~656 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "118f4daf88827566",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 129,
-      "message": "Section 'Environmental Constraints' is ~991 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "16987139df812b00",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 555,
-      "message": "Section 'Source provenance' is ~514 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "6ffb4ccda2636952",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 662,
-      "message": "Section 'Step by step' is ~855 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "f9f0ee3a28fcea10",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 781,
-      "message": "Section 'Validator' is ~905 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "d08103a88fbbf352",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 847,
-      "message": "Section 'Specification pull request check' is ~616 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "6f87ed0579d4b643",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 892,
-      "message": "Section 'Repository-owned coordinator and Fullsend integration' is ~1816 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "778081d9bf879672",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 1028,
-      "message": "Section 'Scoped parallel admission and assignment lifetime' is ~852 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "7a86ee430d97d8f4",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 1080,
-      "message": "Section 'Completion and closure' is ~912 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "b4dbe0377f4e7ec0",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 1202,
-      "message": "Section 'Evidence report' is ~516 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "6c5dc0893ba04241",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 1250,
-      "message": "Section 'Check profiles' is ~772 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "39b32e6b47efae97",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 1294,
-      "message": "Section 'Invariants and enforcement' is ~800 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "d53af5eefa8e24c4",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 1346,
-      "message": "Section 'Template and instantiation' is ~575 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "4822b38afa5f9a7f",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 1388,
-      "message": "Section 'Operating model' is ~555 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "9e78ca1c41a15aab",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 1485,
-      "message": "Section 'Open questions' is ~946 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "0d9d10c7e8161095",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 1630,
-      "message": "Section 'Shared agent and standalone harness' is ~756 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "4174f8d58d245f6d",
-      "rule_id": "content-section-length",
-      "file_path": "docs/architecture.md",
-      "line": 1693,
-      "message": "Section 'Trusted state and credential boundary' is ~1620 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "39e3adb3a49cdfc4",
-      "rule_id": "content-weak-language",
-      "file_path": "docs/architecture.md",
-      "line": 1339,
-      "message": "Weak language (hedging): 'as needed' \u2014 Replace 'as needed' with specific triggers",
-      "severity": "info"
-    },
-    {
-      "fingerprint": "9ac2052ca695ae1d",
-      "rule_id": "context-budget",
-      "file_path": "AGENTS.md",
-      "message": "Estimated 2,338 tokens exceeds agents-md warn limit of 2,300",
-      "severity": "warning",
-      "value": 2338,
-      "baseline_mode": "ceiling"
-    },
-    {
-      "fingerprint": "ead1369c2e1ddc60",
-      "rule_id": "content-inconsistent-terminology",
-      "file_path": ".agents/skills/single-pr-repairability/SKILL.md",
-      "line": 22,
       "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
       "severity": "info"
     },
@@ -250,6 +57,14 @@
       "file_path": "Architecture.md",
       "line": 1343,
       "message": "Negative-only instruction without alternative: 'requirement text. Do not use historical issues, coordination metadata, old'",
+      "severity": "info"
+    },
+    {
+      "fingerprint": "e415054e81965389",
+      "rule_id": "content-section-length",
+      "file_path": ".agents/skills/specification-hierarchy/SKILL.md",
+      "line": 63,
+      "message": "Section 'Rules for creating or modifying specification documents' is ~960 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
@@ -411,6 +226,15 @@
       "line": 1358,
       "message": "Weak language (hedging): 'as needed' \u2014 Replace 'as needed' with specific triggers",
       "severity": "info"
+    },
+    {
+      "fingerprint": "9ac2052ca695ae1d",
+      "rule_id": "context-budget",
+      "file_path": "AGENTS.md",
+      "message": "Estimated 2,334 tokens exceeds agents-md warn limit of 2,300",
+      "severity": "warning",
+      "value": 2334,
+      "baseline_mode": "ceiling"
     }
   ]
 }
