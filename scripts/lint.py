@@ -22,6 +22,21 @@ three behaviours of its own:
   the hook status lines, because ``pre-commit run`` prints no totals
   and miscounting 50+ lines by hand is error-prone.
 
+``--diff-profile [BASE]`` is unrelated to the hook set above: it
+evaluates this diff's split-gate profile (ADR-0004,
+``validator/internal/splitgate``) locally, the same decision CI's
+split-gate job makes with ``ci/run.py profile``, which this flag
+invokes directly. It prints ``profile=specification`` or
+``profile=implementation`` and exits 0, or prints the classified path
+table and exits 1 when the diff mixes Specification-class and
+Implementation-class paths. BASE defaults to ``ci/run.py``'s own
+comparison-base resolution: ``PROTOBOT_SPLIT_GATE_BASE``, then
+``GITHUB_BASE_SHA`` (checked unconditionally), then — only when both
+are unset and outside CI — the shared resolver's ``PRE_COMMIT_FROM_REF``,
+``GITHUB_BASE_SHA`` (again), ``GITHUB_BASE_REF``, CI event fields,
+and finally the default-branch candidates (``upstream/main``,
+``origin/main``, ``main``; see ``scripts/git_base.py``).
+
 A missing ``.github/pre-commit-ci.yaml`` is merge skew — a branch that
 predates the cutover — and counts as an empty configuration, so such a
 branch still passes with the gate configuration alone. A missing gate
@@ -37,6 +52,7 @@ Usage::
     python scripts/lint.py --online-if-ci              # --online when CI=true
     python scripts/lint.py --print-pre-commit-version  # pinned version
     python scripts/lint.py --print-fullsend-pre-commit-version  # Fullsend pin
+    python scripts/lint.py --diff-profile [BASE]       # split-gate profile for this diff
 
 CI runs ``python3 scripts/lint.py --all-files --online-if-ci`` and
 installs the pre-commit version that ``--print-pre-commit-version``
@@ -101,6 +117,57 @@ def _ci_is_enabled() -> bool:
     except ImportError:  # imported as ``scripts.<module>``
         from scripts.ci import ci_is_enabled
     return ci_is_enabled()
+
+
+# ── Split gate ───────────────────────────────────────────────────
+
+
+def _diff_profile(base: str) -> int:
+    """Run the local split-gate diff-profile check against *base*.
+
+    Delegates to ``ci/run.py profile`` as a subprocess rather than an
+    import: ``ci/run.py`` inserts the repository root onto
+    ``sys.path`` itself and imports the top-level ``ci`` package from
+    there, but a plain ``import ci`` in this module would instead
+    resolve to ``scripts/ci.py`` when this script runs directly
+    (``python scripts/lint.py``, whose ``sys.path[0]`` is the
+    ``scripts`` directory) — the same ``ci`` name collision
+    ``_ci_is_enabled`` above already works around for
+    ``scripts/ci.py`` itself. Shelling out sidesteps the collision
+    entirely and matches how ``ci/Makefile`` invokes every other task.
+
+    ``ci/run.py profile`` prints ``profile=specification`` or
+    ``profile=implementation`` and exits 0 for a diff that does not mix
+    Specification-class and Implementation-class paths, or prints the
+    classified path table and a diagnostic naming the conflicting
+    paths and exits 1 for a Mixed diff (ADR-0004,
+    ``validator/internal/splitgate``). When *base* is non-empty it is
+    forwarded as ``PROTOBOT_SPLIT_GATE_BASE``, which ``ci/run.py``'s
+    comparison-base resolution treats as an explicit override; an
+    empty *base* leaves that resolution to check ``GITHUB_BASE_SHA``
+    unconditionally, then — only when both are unset and outside CI —
+    fall through to the shared resolver's ``PRE_COMMIT_FROM_REF``,
+    ``GITHUB_BASE_SHA`` (again), ``GITHUB_BASE_REF``, CI event fields,
+    and finally the default-branch candidates (``upstream/main``,
+    ``origin/main``, ``main``; see ``scripts/git_base.py``).
+    ``ci/run.py`` reports its own diagnostics on stderr and stdout,
+    which this process inherits unchanged.
+    """
+    env = os.environ.copy()
+    if base:
+        env["PROTOBOT_SPLIT_GATE_BASE"] = base
+    else:
+        env.pop("PROTOBOT_SPLIT_GATE_BASE", None)
+    try:
+        return subprocess.run(
+            [sys.executable, str(REPO_ROOT / "ci" / "run.py"), "profile"],
+            cwd=str(REPO_ROOT),
+            env=env,
+            check=False,
+        ).returncode
+    except OSError as error:
+        print(f"ERROR: cannot run ci/run.py profile: {error}", file=sys.stderr)
+        return 1
 
 
 # ── Config helpers ──────────────────────────────────────────────
@@ -670,6 +737,45 @@ def _scope_args(args: argparse.Namespace) -> list[str] | None:
     return _bare_scope_args()
 
 
+def _maybe_print_pinned_version(args: argparse.Namespace) -> int | None:
+    """Print a requested pinned version and return its exit code, or None.
+
+    Handles ``--print-pre-commit-version`` and
+    ``--print-fullsend-pre-commit-version`` together so ``main`` carries
+    only one check for the combined outcome, not one per flag (AGENTS.md
+    Rule 2's complexity ceiling).
+    """
+    if args.print_pre_commit_version:
+        print(PRE_COMMIT_VERSION)
+        return 0
+    if args.print_fullsend_pre_commit_version:
+        print(FULLSEND_PRE_COMMIT_VERSION)
+        return 0
+    return None
+
+
+def _exclusive_mode_count(args: argparse.Namespace) -> int:
+    """Return how many of the mutually exclusive run modes *args* selects.
+
+    ``--check-parity``, ``--all-files``, ``--files``,
+    ``--print-pre-commit-version``, ``--print-fullsend-pre-commit-version``,
+    and ``--diff-profile`` each select a distinct run mode; ``main``
+    rejects more than one. Built as a list-and-``sum`` rather than a
+    chained ``or`` of per-pair comparisons so a new mode flag adds no
+    branch to ``main`` itself (AGENTS.md Rule 2's complexity ceiling).
+    """
+    return sum(
+        (
+            args.check_parity,
+            args.all_files,
+            bool(args.files),
+            args.print_pre_commit_version,
+            args.print_fullsend_pre_commit_version,
+            args.diff_profile is not None,
+        )
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -725,25 +831,39 @@ def main(argv: list[str] | None = None) -> int:
             "gate-rehearsal installs, and exit"
         ),
     )
+    parser.add_argument(
+        "--diff-profile",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="BASE",
+        help=(
+            "evaluate this diff's split-gate profile against BASE (default: "
+            "ci/run.py's own comparison-base resolution -- "
+            "PROTOBOT_SPLIT_GATE_BASE, then GITHUB_BASE_SHA, then outside CI "
+            "the shared resolver's PRE_COMMIT_FROM_REF, GITHUB_BASE_SHA, "
+            "GITHUB_BASE_REF, CI event fields, and finally upstream/main, "
+            "origin/main, or main) and exit; prints 'profile=specification' or "
+            "'profile=implementation' and exits 0, or prints the classified path "
+            "table and exits 1 when the diff mixes Specification-class and "
+            "Implementation-class paths (ADR-0004)"
+        ),
+    )
     args = parser.parse_args(argv)
 
-    if args.print_pre_commit_version:
-        if args.check_parity or args.all_files or args.files:
-            parser.error(
-                "--print-pre-commit-version cannot be combined with "
-                "--check-parity, --all-files, or --files"
-            )
-        print(PRE_COMMIT_VERSION)
-        return 0
+    if _exclusive_mode_count(args) > 1:
+        parser.error(
+            "--check-parity, --all-files, --files, "
+            "--print-pre-commit-version, --print-fullsend-pre-commit-version, "
+            "and --diff-profile cannot be combined with each other"
+        )
 
-    if args.print_fullsend_pre_commit_version:
-        if args.check_parity or args.all_files or args.files:
-            parser.error(
-                "--print-fullsend-pre-commit-version cannot be combined with "
-                "--check-parity, --all-files, or --files"
-            )
-        print(FULLSEND_PRE_COMMIT_VERSION)
-        return 0
+    version_rc = _maybe_print_pinned_version(args)
+    if version_rc is not None:
+        return version_rc
+
+    if args.diff_profile is not None:
+        return _diff_profile(args.diff_profile)
 
     online = args.online or (args.online_if_ci and _ci_is_enabled())
     if not online:
