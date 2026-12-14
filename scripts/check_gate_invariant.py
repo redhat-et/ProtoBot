@@ -1525,7 +1525,7 @@ def _compound_child_blocks(statement: ast.stmt) -> list[list[ast.stmt]]:
     """Return the child statement lists belonging to compound *statement*."""
     if isinstance(statement, ast.If):
         return [statement.body, statement.orelse]
-    if isinstance(statement, ast.Try):
+    if isinstance(statement, (ast.Try, ast.TryStar)):
         blocks = [statement.body, statement.orelse, statement.finalbody]
         for handler in statement.handlers:
             blocks.append(handler.body)

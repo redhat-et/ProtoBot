@@ -2517,6 +2517,39 @@ class TestScriptRegistrationTests(unittest.TestCase):
         self.assertIn("class NestedInIf", diagnostics[0])
         self.assertIn("function nested_in_try", diagnostics[1])
 
+    def test_nested_definitions_inside_try_star_after_main_fail(self) -> None:
+        """Flag trailing definitions nested within ast.TryStar compound statements.
+
+        ``ast.TryStar`` (the ``try``/``except*`` syntax from PEP 654) is a
+        direct subclass of ``ast.stmt``, not ``ast.Try``, so it needs its
+        own branch in ``_compound_child_blocks`` (issue #1131).
+        """
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class ValidTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n\n"
+                "try:\n"
+                "    class BodyOmitted(unittest.TestCase):\n"
+                "        def test_body(self) -> None:\n"
+                "            pass\n"
+                "except* Exception:\n"
+                "    def handler_omitted() -> None:\n"
+                "        pass\n"
+            ),
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(2, len(diagnostics))
+        self.assertIn("class BodyOmitted", diagnostics[0])
+        self.assertIn("function handler_omitted", diagnostics[1])
+
     def test_early_main_guard_without_unittest_main_does_not_flag_intervening_definitions(
         self,
     ) -> None:
