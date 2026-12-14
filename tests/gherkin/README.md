@@ -52,9 +52,9 @@ requirement records is tracked in issue #417).
 
 `ProtoBotV2.md` notes that the per-ID evidence report
 ("Per-ID evidence report" below) gives only mechanical coverage —
-`scripts/generate_evidence_report.py` marks a requirement `passing` from a
-zero exit code and a collected `passed` scenario status, with no judgment
-about whether the scenario actually demonstrates the requirement. Human
+`scripts/generate_evidence_report.py` marks a requirement `passing` when
+every collected scenario status is `passed`, with no judgment about
+whether the scenario actually demonstrates the requirement. Human
 review on pull request #985 caught three such gaps in the
 `REQ-COORD-00013`/`00014`/`00015` scenarios (issue #997): a mutation of the
 production filtering expression still passed because no assertion checked
