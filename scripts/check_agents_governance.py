@@ -11,7 +11,11 @@ chronic context-budget ceiling thrashing, and the four governance
 phrases that moved with that text now declare
 ``.agents/skills/specification-hierarchy/SKILL.md`` as their
 ``source`` so this check keeps verifying them in their new home
-instead of in ``AGENTS.md``. Issue #761 is a regression of issue #545: a
+instead of in ``AGENTS.md``. Issue #389 moved the Agent skills
+authoring rules out of ``AGENTS.md`` into
+``.agents/skills/skill-authoring/SKILL.md`` for the same reason, and
+the grammatical-referent phrase below now declares that file as its
+``source``. Issue #761 is a regression of issue #545: a
 context-budget prose consolidation under ``AGENTS.md``'s token ceiling
 dropped four governance clauses (an ADR-immutability word, an
 exhaustive-search qualifier, a deployment-topology word, and a
@@ -63,6 +67,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AGENTS_MD_RELATIVE = Path("AGENTS.md")
 SPEC_HIERARCHY_SKILL_RELATIVE = Path(".agents/skills/specification-hierarchy/SKILL.md")
+SKILL_AUTHORING_SKILL_RELATIVE = Path(".agents/skills/skill-authoring/SKILL.md")
 
 
 @dataclass(frozen=True)
@@ -124,9 +129,10 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
         phrase="verify the PR meets Rule 2's issue-or-justification requirement",
         rationale=(
             "Grammatical referent for the skill-file review rule "
-            "(AGENTS.md Agent Skills, 'Review agents must check for a "
+            "(skill-authoring skill, 'Review agents must check for a "
             "linked issue or justification')"
         ),
+        source=SKILL_AUTHORING_SKILL_RELATIVE,
     ),
     GovernancePhrase(
         phrase="Accepted risks require authorization",

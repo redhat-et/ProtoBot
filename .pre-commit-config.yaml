@@ -402,7 +402,7 @@ repos:
         entry: python3 scripts/check_agents_governance.py
         language: system
         pass_filenames: false
-        files: ^(AGENTS\.md|\.agents/skills/specification-hierarchy/SKILL\.md|scripts/check_(agents_governance|adr_amendments)\.py)$
+        files: ^(AGENTS\.md|\.agents/skills/(specification-hierarchy|skill-authoring)/SKILL\.md|scripts/check_(agents_governance|adr_amendments)\.py)$
         always_run: true
       - id: test-agents-governance
         name: test-agents-governance

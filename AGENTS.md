@@ -15,7 +15,9 @@
   newly gated hooks; report, never hide, a failed rehearsal.
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
-  there; never add them under `.claude/` directly.
+  there; never add them under `.claude/` directly. Rules for creating
+  or modifying a skill file live in the
+  [skill-authoring skill](.agents/skills/skill-authoring/SKILL.md).
 - Do not claim merge-time-only checks passed after a gate pass;
   gate- and CI-configuration runs cover only hooks that ran: report
   counts from `python3 scripts/lint.py --files FILE [FILE ...]`, not
@@ -106,8 +108,9 @@ agents enforce them.
 
 ## Specification document hierarchy
 
-Every `docs/` Markdown file is a governed hierarchy member; prefix
-defines membership. See the
+Every `docs/` Markdown file, plus the root `Vision.md` and
+`Architecture.md`, is a governed hierarchy member; prefix or root
+placement defines membership. See the
 [specification-hierarchy skill](.agents/skills/specification-hierarchy/SKILL.md)
 for the document listing, cross-document coverage,
 deployment/security/persistent-state verification, ADR
@@ -116,79 +119,49 @@ accepted-risk and verification-table governance, and
 the [adr-supersession skill](.agents/skills/adr-supersession/SKILL.md)'s
 pre-PR `check_adr_amendments.py` check.
 
-[agent-harness-doc]: docs/architecture/agent-harness/
+## V2 path taxonomy, split gate, and check profiles
 
-## Agent skills
+Every path is Specification-class (`Vision.md`, `Architecture.md`,
+`spec/**`), Process-class (`ci/**`, `.github/**`, `AGENTS.md`,
+`.agents/**`, `.fullsend/**`, and siblings — see the
+[protected-paths skill](.agents/skills/protected-paths/SKILL.md)), or
+Implementation-class (everything else, including `src/**` and
+`tests/**`). The split gate fails a diff mixing Specification-class and
+Implementation-class paths; Process-class paths may accompany either.
+A diff with a Specification-class path runs the specification check
+profile (schema, EARS shape, immutability, relationships; the product
+suite is optional); every other diff runs the implementation profile
+(full suite plus evidence report). Authoritative: [Appendix
+A](docs/architecture/ProtoBotV2.md#appendix-a-path-taxonomy) and
+[ci/README.md's Profiles section](ci/README.md#profiles).
 
-### Rules for creating or modifying skill files
+## EARS and specification integrity
 
-For `.agents/skills/` skill files:
+A requirement `text` contains exactly one `shall`, matching its
+declared `type`'s EARS pattern; the validator's `requirement.*`
+diagnostics enforce this
+([Validator](docs/architecture/ProtoBotV2.md#validator)). An approved
+requirement's parsed `text` is immutable — only a
+whitespace-preserving YAML reformat is allowed. Replace an obligation
+with a new ID carrying `supersedes`, retire the old record, and re-tag
+its tests in the same specification PR
+([Core principles](docs/architecture/ProtoBotV2.md#core-principles)).
+The validator checks structure only; a replacement's semantic
+correctness — retagged or removed tests, no active requirement losing
+coverage unnoticed — is a human and independent Fullsend reviewer
+duty, not a mechanical one.
 
-1. **Follow sibling formatting and structural conventions; keep
-   behavioral fields independent.** Match sibling skills'
-   backtick-quoting of refs, command syntax, and structure;
-   inconsistent sibling formatting is a defect.
-   Behavioral fields must follow the skill's requirements, not copied
-   configuration.
+## Non-closing issue references and worktree conventions
 
-2. **Link a GitHub issue or justify why none is needed.**
-   When reversing or correcting a business rule, link an issue
-   describing incorrect prior behavior and impact, or justify why none
-   was filed in the PR description with that substance; comments do not
-   qualify; omitting both or a vacuous justification is a defect.
-   Gating-condition or gated-action diffs are in scope; other edits are
-   not (default in-scope if uncertain).
-
-3. **Keep frontmatter descriptions complete.** `description` must
-   enumerate skill-body operations, lifecycle transitions, and
-   diagnostic or hook rejection triggers; an omission is a defect.
-
-4. **Review agents must check for a linked issue or
-   justification.** When reviewing a PR creating or modifying a skill
-   file, verify the PR meets Rule 2's issue-or-justification requirement;
-   reject comments, vacuous justifications, and
-   non-substantive issues. Findings
-   must include missing or inadequate issues and justifications, not
-   only formatting and specification-hierarchy checks.
-
-5. **Review agents must check frontmatter descriptions.** When
-   reviewing a PR creating or modifying a skill file, verify Rule 3's
-   `description` requirement.
-
-### Aligning skills with the specification hierarchy
-
-A skill implementing or describing a ProtoBot or Specification
-Toolkit capability must be consistent with every governed `docs/`
-document. When creating, modifying, or reviewing one:
-
-1. **Register new Toolkit capabilities.** Add them to `components.md`,
-   distinct from repository process skills.
-
-2. **Keep Toolkit frontmatter harness-agnostic.** Use only `name`
-   and `description`, per the [Adapter Contract][agent-harness-doc];
-   do not add harness-specific fields or placeholders (e.g.,
-   `user-invocable`, `allowed-tools`, `$ARGUMENTS`).
-
-3. **Use ProtoBot's defined vocabulary.** State-driven EARS uses
-   `While`, not undeclared aliases. Skills persisting
-   records use ADR-0002 relationships (`depends-on`,
-   `conflicts-with`, `supersedes`, `related-to`); host-independent
-   skills use non-persisted companion-role labels.
-
-4. **Emit machine-separable fields.** Distinguish vocabulary
-   by layer: host-independent elicitation skills emit portable-response
-   fields in
-   [`ears-and-review.md`](.agents/skills/eliciting-requirements/references/ears-and-review.md)
-   ("Portable Response", including `Responsible system`). Cite [Adapter
-   Contract][agent-harness-doc] only when mapping named fields
-   (`Affected interfaces`, `Observable at the named boundary alone`)
-   onto ADR-0002 persistence fields (`applies_to`, `verification.mode`).
-   Do not demand persistence fields from host-independent skills;
-   emit required properties as fields, not only as prose.
-
-5. **Review agents must check skill-to-spec alignment.** When
-   reviewing a PR creating or modifying a skill file, verify it
-   against the specification hierarchy, not only sibling skills.
-   Findings must include capability-registration gaps, harness-specific
-   frontmatter violating Toolkit skill rules, and terminology
-   conflicting with `overview.md` or `components.md`.
+Never follow a GitHub closing keyword (`close`, `closes`, `closed`,
+`fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) with an
+issue reference in a pull request title, body, or commit message; the
+`non-closing` CI check rejects it
+([ci/README.md](ci/README.md#non-closing-references)). Use `Related
+to #<N>` instead. An isolated checkout for rebasing or review
+validation ([rebase-pr](.agents/skills/rebase-pr/SKILL.md) and
+[review-pr](.agents/skills/review-pr/SKILL.md) skills) uses a local Git
+worktree under `.worktrees/<name>` (or Claude Code's own
+`.claude/worktrees/`); both paths are gitignored and excluded from
+`skillsaw` and [`scripts/rehearse_gate.py`](scripts/rehearse_gate.py)
+copies — remove the worktree when the task finishes.
