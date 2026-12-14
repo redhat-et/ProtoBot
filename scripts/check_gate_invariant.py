@@ -900,7 +900,7 @@ def _scan_repository_file(
         problem = f'reaches "{frame.file}" which cannot be read or parsed ({error})'
         state.diagnostics.append(
             _import_diagnostic(
-                extended,
+                chain,
                 problem,
                 "fix or remove the unreadable file so its imports can be verified",
             )
