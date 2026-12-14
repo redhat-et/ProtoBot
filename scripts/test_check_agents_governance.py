@@ -435,9 +435,9 @@ class PreCommitConfigTests(unittest.TestCase):
         self.assertIsInstance(
             data, dict, ".pre-commit-config.yaml must parse as a mapping"
         )
-        for repo in data.get("repos", []):
-            for hook in repo.get("hooks", []):
-                if hook.get("id") == "agents-governance":
+        for repo in data.get("repos") or []:
+            for hook in repo.get("hooks") or []:
+                if isinstance(hook, dict) and hook.get("id") == "agents-governance":
                     return hook
         self.fail("agents-governance hook not found in .pre-commit-config.yaml")
 
@@ -499,6 +499,32 @@ class PreCommitConfigTests(unittest.TestCase):
             "agents-governance hook must specify always_run: true in "
             ".pre-commit-config.yaml",
         )
+
+    def test_get_agents_governance_hook_handles_null_repos_and_hooks(self) -> None:
+        """A null ``repos`` or ``hooks`` value must fail cleanly, not raise.
+
+        ``yaml.safe_load`` maps an explicit or implicit null value
+        (``repos: null``, ``hooks: ~``, or a key with no value) to
+        ``None``, so ``dict.get(key, default)`` returns ``None`` rather
+        than the fallback. Iterating over that ``None`` raises
+        ``TypeError: 'NoneType' object is not iterable`` instead of the
+        intended ``self.fail`` diagnostic.
+        """
+        synthetic_configs = [
+            "repos: null\n",
+            "repos:\n  - repo: local\n    hooks: null\n",
+            "repos:\n  - repo: local\n    hooks:\n      - null\n",
+        ]
+        for config_content in synthetic_configs:
+            with self.subTest(config=config_content):
+                with (
+                    mock.patch(
+                        "builtins.open", mock.mock_open(read_data=config_content)
+                    ),
+                    self.assertRaises(AssertionError) as ctx,
+                ):
+                    self._get_agents_governance_hook()
+                self.assertIn("agents-governance hook not found", str(ctx.exception))
 
 
 class CheckTests(unittest.TestCase):
