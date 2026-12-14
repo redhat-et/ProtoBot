@@ -396,8 +396,19 @@ def main(argv: list[str] | None = None) -> int:
             "With no arguments, every 'scripts/*.py' file is checked."
         ),
     )
+    parser.add_argument(
+        "--files",
+        nargs="*",
+        dest="flag_files",
+        help=(
+            "Python files to check (optional alias for positional "
+            "arguments, matching 'scripts/lint.py --files' and "
+            "'pre-commit run --files')"
+        ),
+    )
     args = parser.parse_args(argv)
-    return check(args.files if args.files else None)
+    target_files = (args.files or []) + (args.flag_files or [])
+    return check(target_files if target_files else None)
 
 
 if __name__ == "__main__":

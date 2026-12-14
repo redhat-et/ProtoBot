@@ -440,6 +440,18 @@ class MainTests(unittest.TestCase):
         mocked_check.assert_called_once_with(["scripts/a.py", "scripts/b.py"])
         self.assertEqual(1, exit_code)
 
+    def test_main_with_files_flag_forwards_target_files(self) -> None:
+        with mock.patch.object(checker, "check", return_value=0) as mocked_check:
+            exit_code = checker.main(["--files", "scripts/coordinator_admission.py"])
+        mocked_check.assert_called_once_with(["scripts/coordinator_admission.py"])
+        self.assertEqual(0, exit_code)
+
+    def test_main_merges_positional_and_flag_files(self) -> None:
+        with mock.patch.object(checker, "check", return_value=0) as mocked_check:
+            exit_code = checker.main(["scripts/a.py", "--files", "scripts/b.py"])
+        mocked_check.assert_called_once_with(["scripts/a.py", "scripts/b.py"])
+        self.assertEqual(0, exit_code)
+
 
 class RepositoryBaselineTests(unittest.TestCase):
     """The committed baseline must stay consistent with the repository."""
