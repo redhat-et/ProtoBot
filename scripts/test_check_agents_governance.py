@@ -16,12 +16,22 @@ if __package__:
 else:
     import check_agents_governance as checker
 
-# Only the one declared phrase whose ``source`` is AGENTS.md (the Rule
-# 4 grammatical referent) needs to live here; the other five declared
-# phrases live in the specification-hierarchy skill (four moved there
-# by issue #840; a fifth, 'Accepted risks require authorization', was
-# added there directly by issue #843).
+# No declared GOVERNANCE_PHRASES entry sources from AGENTS.md: the five
+# moved to the specification-hierarchy skill (four by issue #840, a
+# fifth, 'Accepted risks require authorization', added there directly
+# by issue #843) and the sixth, the Rule 4 grammatical referent, moved
+# to the skill-authoring skill by issue #389.
 _VALID_AGENTS_MD = """# AGENTS
+
+See the skill-authoring skill for skill-file rules.
+"""
+
+# The one declared phrase whose ``source`` is the skill-authoring skill
+# (the Rule 4 grammatical referent, moved out of AGENTS.md by issue #389).
+_VALID_SKILL_AUTHORING_SKILL = """---
+name: "skill-authoring"
+description: test fixture
+---
 
 4. **Review agents must check for a linked issue or
    justification.** When reviewing a PR creating or modifying a skill
@@ -76,9 +86,10 @@ def _write_fixture_repo(
     agents_md: str = _VALID_AGENTS_MD,
     adr_amendments: str = _VALID_ADR_AMENDMENTS,
     spec_hierarchy_skill: str = _VALID_SPEC_HIERARCHY_SKILL,
+    skill_authoring_skill: str = _VALID_SKILL_AUTHORING_SKILL,
 ) -> Path:
     """Write a minimal repo tree with AGENTS.md, the specification-hierarchy
-    skill, and the ADR checker."""
+    skill, the skill-authoring skill, and the ADR checker."""
     (tmp_path / "AGENTS.md").write_text(agents_md, encoding="utf-8")
     scripts_dir = tmp_path / "scripts"
     scripts_dir.mkdir()
@@ -88,6 +99,11 @@ def _write_fixture_repo(
     skill_dir = tmp_path / ".agents" / "skills" / "specification-hierarchy"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(spec_hierarchy_skill, encoding="utf-8")
+    skill_authoring_dir = tmp_path / ".agents" / "skills" / "skill-authoring"
+    skill_authoring_dir.mkdir(parents=True)
+    (skill_authoring_dir / "SKILL.md").write_text(
+        skill_authoring_skill, encoding="utf-8"
+    )
     return tmp_path
 
 
@@ -107,13 +123,29 @@ class MissingInAgentsMdTests(unittest.TestCase):
     def test_valid_file_has_no_missing_phrases(self) -> None:
         self.assertEqual([], checker.missing_in_agents_md(_VALID_AGENTS_MD))
 
+    def test_no_declared_phrases_source_from_agents_md(self) -> None:
+        """Issue #389 moved the last AGENTS.md-sourced phrase to skill-authoring."""
+        self.assertEqual((), checker.phrases_for_source(checker.AGENTS_MD_RELATIVE))
+
+
+class MissingInSkillAuthoringSkillTests(unittest.TestCase):
+    """The one phrase whose ``source`` moved to the skill-authoring skill (issue #389)."""
+
+    def _missing(self, text: str) -> list[checker.GovernancePhrase]:
+        return checker.missing_phrases_in_text(
+            text, checker.phrases_for_source(checker.SKILL_AUTHORING_SKILL_RELATIVE)
+        )
+
+    def test_valid_file_has_no_missing_phrases(self) -> None:
+        self.assertEqual([], self._missing(_VALID_SKILL_AUTHORING_SKILL))
+
     def test_dropped_rule_referent_is_detected(self) -> None:
         """Dropping 'the PR meets' from Rule 4 is the issue #761 regression."""
-        corrupted = _VALID_AGENTS_MD.replace(
+        corrupted = _VALID_SKILL_AUTHORING_SKILL.replace(
             "the PR meets ",
             "",
         )
-        missing = checker.missing_in_agents_md(corrupted)
+        missing = self._missing(corrupted)
         self.assertEqual(
             ["verify the PR meets Rule 2's issue-or-justification requirement"],
             [p.phrase for p in missing],

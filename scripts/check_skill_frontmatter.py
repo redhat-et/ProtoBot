@@ -2,8 +2,10 @@
 """Fail if a skill's frontmatter description omits an enumerated operation.
 
 Used as the ``skill-frontmatter`` local pre-commit hook, triggered on
-``.agents/skills/<name>/SKILL.md``. ``AGENTS.md``'s Agent skills "Rules for
-creating or modifying skill files" Rule 3 requires that a skill's
+``.agents/skills/<name>/SKILL.md``. The skill-authoring skill's "Rules for
+creating or modifying skill files" Rule 3 (issue #389 moved this rule out of
+``AGENTS.md`` into
+``.agents/skills/skill-authoring/SKILL.md``) requires that a skill's
 frontmatter ``description`` "enumerate skill-body operations, lifecycle
 transitions, and diagnostic or hook rejection triggers"; an omission is a
 defect. Relying on a review agent to compare prose against shell commands
@@ -177,6 +179,13 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "check_baseline_ratchet.py",
         "maintainer single-pr override",
         "red-to-green",
+    ),
+    "skill-authoring": (
+        "sibling formatting conventions",
+        "justify why none is needed",
+        "frontmatter descriptions complete",
+        "linked issue or justification",
+        "frontmatter completeness",
     ),
     "specification-hierarchy": (
         "components, interfaces, and constraints",
