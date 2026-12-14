@@ -262,6 +262,16 @@ class MainTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("NO_PIN", output)
 
+    def test_registered_agent_with_no_pin_and_missing_harness_file_is_a_no_op(
+        self,
+    ) -> None:
+        """An unpinned agent with a missing harness file is still NO_PIN, exit 0."""
+        self.config_path.write_text(CONFIG_WITH_COORDINATOR_NO_PIN, encoding="utf-8")
+        self.relative_paths.append(".fullsend/scripts/post-protobot-coordinator.sh")
+        status, output = self._run()
+        self.assertEqual(status, 0)
+        self.assertIn("NO_PIN", output)
+
     def test_matching_pin_passes(self) -> None:
         """A pin that matches the computed digest is MATCH, exit 0."""
         pin = checker.compute_harness_digest(self.root, self.relative_paths)

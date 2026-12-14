@@ -361,6 +361,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
+    if pin is None and not args.update:
+        print("NO_PIN")
+        return 0
+
     try:
         computed = compute_harness_digest(args.repo_root, args.relative_paths)
     except HarnessDigestError as exc:
@@ -372,9 +376,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not args.update:
-        if pin is None:
-            print("NO_PIN")
-            return 0
         print(f"MISMATCH:{pin}:{computed}")
         return 1
 
