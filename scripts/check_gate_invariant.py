@@ -1264,14 +1264,19 @@ def _hook_runs_gate_stage(
 ) -> bool:
     """Return whether *hook* runs during the gate stage.
 
-    A hook's own ``stages`` list wins when present, matching
-    ``_check_hook_stages``. Otherwise, pre-commit falls back to the
-    configuration's ``default_stages`` when set (``_check_default_stages``),
-    and runs the hook in every stage, including the gate stage, when
-    neither is set.
+    This follows pre-commit's own stage resolution (``if not
+    ret['stages']`` in ``pre_commit/repository.py``). A hook's own
+    non-empty ``stages`` list wins. A missing or empty ``stages`` list
+    falls back to the configuration's ``default_stages`` when that key
+    is set (``_check_default_stages``); an empty ``default_stages`` list
+    has no further fallback, so the hook then runs in no stage. When
+    neither is set, pre-commit runs the hook in every stage, including
+    the gate stage (issue #1063). ``_check_hook_stages`` stays stricter
+    for the gate configuration itself: it rejects any ``stages`` list
+    without the gate stage, an empty one included.
     """
     stages = hook.get("stages")
-    if isinstance(stages, list):
+    if isinstance(stages, list) and stages:
         return GATE_STAGE in stages
     if isinstance(default_stages, list):
         return GATE_STAGE in default_stages
