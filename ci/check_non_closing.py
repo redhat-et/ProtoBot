@@ -181,12 +181,12 @@ def _strip_tags(text: str) -> str:
                 # attribute value (e.g. "<img alt=x<fixes&#35;123>")
                 # split off a trailing, attribute-free pseudo-tag that
                 # gets silently discarded whole. Flush the buffered span
-                # and suppress further tag reopening until all nested
-                # spans have closed or end of input.
+                # and suppress further tag reopening until the next
+                # unmatched ">" or end of input.
                 out.extend(buffer)
                 buffer = []
                 in_tag = False
-                suppress_depth = 2
+                suppress_depth = 1
                 out.append(char)
                 continue
             if suppress_depth > 0:
@@ -228,6 +228,12 @@ def _strip_tags(text: str) -> str:
                         if val and val not in tag_seen:
                             tag_seen.add(val)
                             tag_preserved.append(val)
+                    # A pseudo-tag without attribute assignments that
+                    # contains an entity reference (e.g. "<fixes&#35;123>")
+                    # must not be discarded whole: preserve the content
+                    # so entity-encoded directives remain visible.
+                    if not tag_preserved and "&" in tag_str:
+                        tag_preserved.append(tag_str[1:])
                     preserved_attrs.extend(tag_preserved)
                 buffer = []
             elif suppress_depth > 0:

@@ -639,6 +639,24 @@ class RenderedTextPassTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(_check(body=text).is_valid, text)
 
+        # Content following the triggering span (plain text and subsequent
+        # legitimate HTML tags) must resume normal tag stripping immediately
+        # after the unmatched ">": the closing reference is still rejected,
+        # and subsequent tags are correctly tag-stripped rather than leaked
+        # as raw markup.
+        for text in (
+            "<img alt=x<fixes&#35;123> trailing text <p>legit</p>",
+            "<img alt=x<fixes#123> trailing text <p>legit</p>",
+            "<img alt=x<y<fixes&#35;123>> trailing text <p>legit</p>",
+            "<a href=https://example.com/item<closes&#35;456>link <p>legit</p>",
+        ):
+            with self.subTest(trailing=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+                stripped = check_non_closing._strip_tags(text)
+                self.assertNotIn("<p>", stripped, text)
+                self.assertNotIn("</p>", stripped, text)
+                self.assertIn("legit", stripped, text)
+
     def test_entity_hidden_adjacency_rejected(self) -> None:
         for text in (
             "fixes&nbsp;#12",
