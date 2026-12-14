@@ -397,6 +397,13 @@ sandbox value, that `count-fix-commits.jq` excludes both commit classes, and
 that the status-comment markers `<!-- fullsend:agent-status:` and
 `<!-- fullsend:status:terminal -->` still match the pinned status-comment
 contract used by the conflict-dispatch in-flight guard (issue #991).
+The post-job reconciler is `internal/cli/reconcilestatus.go` (lines 61-62
+describe the markers it matches). The marker constants live at
+`internal/statuscomment/statuscomment.go:32` (terminal tag) and
+`internal/tracker/tracker.go:165` (agent-status prefix) in
+`fullsend-ai/fullsend` at the pinned `reusable-dispatch.yml` commit
+`c34159a7bda2872758778b456b6fb9b9e211bd62` (v0.58.0); re-check each
+location on every bump.
 
 The override does not unblock a branch that is behind its base and holds a
 merge commit between the base and `HEAD`. The branch-sync pre-script refuses

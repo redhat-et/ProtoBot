@@ -165,28 +165,6 @@ class ApiGetTests(FakeGhTestCase):
         )
         self.assertNotEqual(result.returncode, 0)
 
-    def test_fail_inflight_fails_only_the_agent_status_probe(self) -> None:
-        self._write_json("comments.json", [])
-        probe = self._run(
-            "api",
-            "--paginate",
-            "repos/o/r/issues/42/comments?per_page=100",
-            "--jq",
-            '.[] | select(.body | contains("<!-- fullsend:agent-status:")) | .id',
-            FAKE_GH_FAIL_INFLIGHT="1",
-        )
-        self.assertNotEqual(probe.returncode, 0)
-
-        handoff = self._run(
-            "api",
-            "--paginate",
-            "repos/o/r/issues/42/comments?per_page=100",
-            "--jq",
-            '.[] | select(.user.type == "Bot") | .id',
-            FAKE_GH_FAIL_INFLIGHT="1",
-        )
-        self.assertEqual(handoff.returncode, 0, handoff.stderr)
-
     def test_unhandled_api_path_fails(self) -> None:
         result = self._run("api", "repos/o/r/unknown")
         self.assertNotEqual(result.returncode, 0)

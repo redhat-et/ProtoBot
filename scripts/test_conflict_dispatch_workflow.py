@@ -190,23 +190,44 @@ class DispatchWorkflowTest(unittest.TestCase):
         text = DISPATCH.read_text(encoding="utf-8")
         self.assertIn('select(.user.type == "Bot")', text)
 
-    def test_status_comment_gate_probes_agent_status_marker(self) -> None:
+    def _inflight_probe_line(self) -> str:
         text = DISPATCH.read_text(encoding="utf-8")
         probe = next(
-            ln
-            for ln in text.splitlines()
-            if 'contains("<!-- fullsend:agent-status:")' in ln
+            (
+                ln
+                for ln in text.splitlines()
+                if ln.lstrip().startswith("inflight_count=") and "jq" in ln
+            ),
+            None,
         )
+        if probe is None:
+            self.fail("no inflight_count= jq probe line in the workflow")
+        return probe
+
+    def test_status_comment_gate_probes_agent_status_marker(self) -> None:
+        probe = self._inflight_probe_line()
         self.assertIn('contains("<!-- fullsend:status:terminal -->")', probe)
         self.assertIn('select(.user.type == "Bot")', probe)
-        self.assertIn('contains("<!-- fullsend:agent-status:")', text)
+        self.assertIn('contains("<!-- fullsend:agent-status:")', probe)
 
     def test_status_markers_match_router_constants(self) -> None:
         # The workflow gate and the router encode the same fullsend
         # status-comment contract; the literals must not drift apart.
-        text = DISPATCH.read_text(encoding="utf-8")
-        self.assertIn(conflict_router.AGENT_STATUS_MARKER_PREFIX, text)
-        self.assertIn(conflict_router.STATUS_TERMINAL_MARKER, text)
+        # Assert on the jq probe line, not the whole file, so a marker
+        # left in a comment cannot satisfy the check.
+        probe = self._inflight_probe_line()
+        self.assertIn(conflict_router.AGENT_STATUS_MARKER_PREFIX, probe)
+        self.assertIn(conflict_router.STATUS_TERMINAL_MARKER, probe)
+
+    def test_comments_are_fetched_once(self) -> None:
+        # Scope to the prepare job's run scripts and count every `gh api`
+        # call that targets the issue comments endpoint, with or without
+        # --paginate, so a duplicate fetch cannot hide behind a flag.
+        scripts = [
+            step.get("run", "") for step in self.dispatch["jobs"]["prepare"]["steps"]
+        ]
+        fetches = re.findall(r"gh api\b[^\n]*?/comments", "\n".join(scripts))
+        self.assertEqual(len(fetches), 1, fetches)
 
     def test_head_repo_comparison_is_case_insensitive(self) -> None:
         text = DISPATCH.read_text(encoding="utf-8")
@@ -719,21 +740,12 @@ class PrepareStepTest(unittest.TestCase):
         )
 
     def test_comments_fetch_failure_is_skipped(self) -> None:
-        # The comments fetch feeds both the handoff count and the
+        # The single comments fetch feeds both the handoff count and the
         # in-flight status-comment probe; a failure must fail closed.
         self._happy()
         result = self._run_step(self.matrix_script, FAKE_GH_FAIL_COMMENTS="1")
         self._assert_skipped(result)
-        self.assertIn("cannot count the handoff comments", result.stdout)
-
-    def test_inflight_probe_failure_is_skipped(self) -> None:
-        # A regression that defaults the in-flight probe to zero on a
-        # fetch failure would let a dispatch through; the probe's own
-        # failure path must fail closed. Only the probe fetch fails.
-        self._happy()
-        result = self._run_step(self.matrix_script, FAKE_GH_FAIL_INFLIGHT="1")
-        self._assert_skipped(result)
-        self.assertIn("cannot check fullsend status comments", result.stdout)
+        self.assertIn("cannot fetch the comments", result.stdout)
 
     def test_bot_comment_without_agent_status_marker_does_not_skip(self) -> None:
         self._happy()
