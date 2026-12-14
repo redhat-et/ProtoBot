@@ -70,12 +70,16 @@ they are implementation detail, not specification (the same convention
   (retirement is the human decision above, not a mechanical one), a
   cyclic issue, an issue targeted by this run's validated proposal
   (proposal-skipped; an issue the run validated proposal targets is never a
-  completion candidate), and an issue whose label set intersects
+  completion candidate), an issue whose label set intersects
   `{"needs-replan", "superseded"}` (already flagged for human or
   coordinator replanning, or superseded; auto-closing as completed would
-  conflict with or bypass that review). An issue whose scope cannot be
-  verified, or that claims no requirements, is never a candidate -- there
-  is nothing to verify as "every scoped requirement passing". It reuses
+  conflict with or bypass that review), and a torn-coordination-label
+  issue (`is_torn`; issue #1026) regardless of which coordination labels
+  are torn -- `_managed_issues`'s docstring covers why a scalar
+  `coordination_label` cannot represent that state. An issue whose scope
+  cannot be verified, or that claims no requirements, is never a
+  candidate -- there is nothing to verify as "every scoped requirement
+  passing". It reuses
   the same `closure_candidates` shape
   (`reason: "completion"`) and the live main-HEAD recheck, settled
   recheck, and evaluated-SHA/evidence/reviewer-link comment mechanics the
@@ -186,19 +190,47 @@ REPAIR_LABEL = "repair-assignment"
 REPAIR_ADMISSION_MARKER = "_(protobot-coordinator admission)_"
 
 
+def _coordination_state(labels: set[str]) -> tuple[str | None, bool, list[str]]:
+    """Classify *labels*' coordination state.
+
+    Returns ``(coordination_label, is_torn, torn_labels)``. ``is_torn`` is
+    True when *labels* carries more than one `COORDINATION_LABELS` member;
+    `_managed_issues`'s docstring explains why ``coordination_label`` is
+    then ``None`` rather than a scalar pick (issue #1026). ``torn_labels``
+    holds every coordination label present, sorted, for reporting; it is
+    empty when not torn.
+    """
+    coordination_labels = labels & COORDINATION_LABELS
+    is_torn = len(coordination_labels) > 1
+    if is_torn:
+        return None, True, sorted(coordination_labels)
+    if coordination_labels:
+        return min(coordination_labels), False, []
+    return None, False, []
+
+
 def _managed_issues(
     open_issues: list[dict[str, Any]], status_issue_number: int
 ) -> dict[int, dict[str, Any]]:
-    """Return ``{issue_number: {labels, coordination_label, requirements, dependencies, scope_status, body}}``.
+    """Return ``{issue_number: {labels, coordination_label, is_torn, torn_labels, requirements, dependencies, scope_status, body}}``.
 
     A managed issue is any open, non-pull-request issue (other than the
     excluded coordinator status issue) carrying a recognized coordination
     label *or* `assignment-active` -- an issue can end up with only
     `assignment-active` if the second label write of a dispatch fails, and
     its requirement IDs must still be claimed and paused in that state.
-    Malformed state (more than one coordination label) still admits the
-    issue to the graph so cycle/overlap detection can see it,
-    deterministically picking one label for reporting purposes.
+    Malformed state (more than one coordination label, ``is_torn``) still
+    admits the issue to the graph so cycle/overlap detection can see it,
+    but ``coordination_label`` is set to ``None`` rather than
+    deterministically picking one label: a scalar pick (issue #1026) left
+    scalar-equality admission checks (``coordination_label == "queued"``)
+    free to treat a torn issue as validly in that state whenever the
+    alphabetically smallest coordination label happened to match, which
+    silently admitted and dispatched torn issues such as
+    ``["queued", "ready-to-code"]``. ``None`` structurally prevents any
+    scalar-equality admission check from matching a torn issue; callers
+    use ``is_torn``/``torn_labels`` to detect and report the torn state
+    instead.
 
     ``scope_status`` records how `parse_scope` read the body. An issue
     whose scope cannot be verified stays in the graph (its dependencies
@@ -214,14 +246,15 @@ def _managed_issues(
         if issue.get("pull_request"):
             continue
         labels = set(issue.get("labels") or [])
-        coordination_labels = labels & COORDINATION_LABELS
         if not is_managed_issue(labels):
             continue
-        coordination_label = min(coordination_labels) if coordination_labels else None
+        coordination_label, is_torn, torn_labels = _coordination_state(labels)
         scope = parse_scope(issue.get("body"))
         managed[number] = {
             "labels": labels,
             "coordination_label": coordination_label,
+            "is_torn": is_torn,
+            "torn_labels": torn_labels,
             "requirements": set(scope["requirements"]),
             "dependencies": list(scope["dependencies"]),
             "scope_status": scope["status"],
@@ -264,6 +297,22 @@ def find_dependency_cycles(managed: dict[int, dict[str, Any]]) -> set[int]:
         if color[node] == WHITE:
             visit(node)
     return cyclic
+
+
+def _flagged_or_torn(info: dict[str, Any]) -> bool:
+    """True when *info* is already flagged for review or carries torn labels.
+
+    Excludes an `assignment-active` issue already carrying `needs-replan`
+    or `superseded` (human or coordinator review pending -- auto-closing
+    would conflict with or bypass it) from evidence-driven completion
+    closure, as well as any torn-coordination-label state (`is_torn`,
+    issue #1026): a scalar `coordination_label` cannot represent a torn
+    issue, but the raw label set can still carry `needs-replan` or
+    `superseded` alongside another coordination label, and a torn pair
+    carrying neither (e.g. ``["queued", "ready-to-code"]``) is caught only
+    by `is_torn`.
+    """
+    return bool(info["labels"] & {"needs-replan", "superseded"}) or info["is_torn"]
 
 
 def failing_requirement_ids(evidence_report: dict[str, Any]) -> set[str]:
@@ -739,7 +788,7 @@ def build_admission_plan(
         and info["requirements"]
         and info["requirements"] <= passing_ids
         and REPAIR_LABEL not in info["labels"]
-        and not (info["labels"] & {"needs-replan", "superseded"})
+        and not _flagged_or_torn(info)
         and number not in skipped
         and number not in cyclic
     )
@@ -931,7 +980,8 @@ def build_admission_plan(
                         "dispatching it"
                     )
                 else:
-                    torn = repair_info["labels"] & {"needs-replan", "superseded"}
+                    torn = repair_info["is_torn"]
+                    torn_labels = repair_info["torn_labels"]
                     if (
                         "queued" in repair_info["labels"]
                         or repair_info["coordination_label"] == "queued"
@@ -939,7 +989,7 @@ def build_admission_plan(
                         if torn:
                             notes.append(
                                 f"repair issue #{repair_number}: not updating scope: "
-                                f"torn coordination labels ({sorted(torn)}); "
+                                f"torn coordination labels ({torn_labels}); "
                                 "needs human or coordinator review"
                             )
                         else:
@@ -970,7 +1020,7 @@ def build_admission_plan(
                         if torn:
                             notes.append(
                                 f"repair issue #{repair_number}: not dispatched: "
-                                f"torn coordination labels ({sorted(torn)}); "
+                                f"torn coordination labels ({torn_labels}); "
                                 "needs human or coordinator review"
                             )
                         else:
@@ -1014,11 +1064,11 @@ def build_admission_plan(
                     and number not in cyclic
                     and REPAIR_LABEL not in info["labels"]
                 ):
-                    torn = info["labels"] & {"needs-replan", "superseded"}
-                    if torn:
+                    if info["is_torn"]:
                         notes.append(
                             f"#{number}: not dispatched: torn coordination labels "
-                            f"({sorted(torn)}); needs human or coordinator review"
+                            f"({info['torn_labels']}); needs human or coordinator "
+                            "review"
                         )
                     else:
                         candidates.append(number)
