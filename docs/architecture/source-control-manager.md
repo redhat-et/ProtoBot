@@ -1961,9 +1961,9 @@ these checks, and the transcript has no record for them.
 
 ## Related Documents
 
-- [Vision](../vision.md) — Purpose, intended users, desired outcomes,
+- [Vision](../../Vision.md) — Purpose, intended users, desired outcomes,
   prototype scope, and non-goals.
-- [Architecture](../architecture.md) — External interface inventory,
+- [Architecture](../../Architecture.md) — External interface inventory,
   persistent state, environmental constraints, and the Drafting Table
   Boundary.
 - [Overview](overview.md) — Guiding principles, single-player and
@@ -2014,7 +2014,7 @@ these checks, and the transcript has no record for them.
 [credentials]: agent-harness/adapter-contract.md#credentials
 [em-change-sets]: ears-manager-cli.md#change-sets
 [em-init-grammar]: ears-manager-cli.md#project-initialization-grammar
-[env-constraints]: ../architecture.md#environmental-constraints
+[env-constraints]: ../../Architecture.md#environmental-constraints
 [evaluability]: components.md#evaluability
 [exit-conditions]: agent-harness/adapter-contract.md#exit-conditions
 [fullsend]: related-work.md#fullsend-pnt-devops
@@ -2029,7 +2029,7 @@ these checks, and the transcript has no record for them.
 [mcp-versioning]: https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning#backward-compatibility-with-initialization-based-versions
 [multi-player]: components.md#multi-player-workflow
 [path-rules]: git-integration.md#path-rules
-[persistent-state]: ../architecture.md#persistent-state
+[persistent-state]: ../../Architecture.md#persistent-state
 [pr-body]: git-integration.md#title-and-body
 [pre-stage]: git-integration.md#the-pre-stage-digest-comparison
 [project-root]: git-integration.md#the-project-root
@@ -2045,7 +2045,7 @@ these checks, and the transcript has no record for them.
 [ux-invariants]: drafting-table-ux.md#protocol-invariants
 [ux-resume]: drafting-table-ux.md#resuming-an-existing-session
 [ux-stale]: drafting-table-ux.md#stale-git-or-wms-state
-[vision-mvp-deferrals]: ../vision.md#deferred-from-the-mvp
+[vision-mvp-deferrals]: ../../Vision.md#deferred-from-the-mvp
 [web-dt]: https://github.com/redhat-et/ProtoBot/blob/66870f479af8b52653bab6d7ea3265fef57763ea/docs/architecture.md#user-facing-interfaces
 [what-committed]: git-integration.md#what-is-committed
 [wms-fixture]: drafting-table-wms.md#fake-adapter-fixture

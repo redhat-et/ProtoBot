@@ -522,9 +522,9 @@ and credential broker, then pass this same suite.
 
 ## Related Documents
 
-- [Vision](../vision.md) — Purpose, users, outcomes, and prototype
+- [Vision](../../Vision.md) — Purpose, users, outcomes, and prototype
   scope.
-- [Architecture](../architecture.md) — External interfaces,
+- [Architecture](../../Architecture.md) — External interfaces,
   persistent state, deployment modes, and environmental constraints.
 - [Overview](overview.md) — Guiding principles, workflow, and
   platform, including the backend-neutral sandbox requirement.

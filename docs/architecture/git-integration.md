@@ -144,7 +144,7 @@ authority](ears-manager-cli.md#read-authority)).
 A hosted deployment keeps its own registry of project
 registrations and adapter configurations outside any project's
 `.protobot/`
-([Deployment-level registry](../architecture.md#persistent-state)).
+([Deployment-level registry](../../Architecture.md#persistent-state)).
 That registry decides which projects a user may open. It never
 supplies or overrides the identity in the working tree.
 
@@ -194,7 +194,7 @@ The registry cannot record a digest for `project.yaml` itself, so
 **`project.yaml` never contains credentials.** Tokens, client
 secrets, and private keys are supplied by the environment in
 single-player mode and by an external broker in hosted modes
-([Environmental Constraints](../architecture.md#environmental-constraints)).
+([Environmental Constraints](../../Architecture.md#environmental-constraints)).
 A `.protobot/` file that carries one is a `check` failure.
 
 ### Every change arrives by pull request
@@ -1241,7 +1241,7 @@ IdeaBot research artifacts seed the first Sketching session. The
 handoff is manual: the user pastes or references IdeaBot output in
 the conversation ([Q4](open-questions.md#q4-ideabot-handoff-format),
 and the IdeaBot handoff deferred from the MVP in the
-[Vision](../vision.md#deferred-from-the-mvp)).
+[Vision](../../Vision.md#deferred-from-the-mvp)).
 
 For this contract, that means three things:
 
@@ -1377,9 +1377,9 @@ resurface.
 
 ## Related Documents
 
-- [Vision](../vision.md) — Purpose, intended users, desired
+- [Vision](../../Vision.md) — Purpose, intended users, desired
   outcomes, prototype scope, and non-goals.
-- [Architecture](../architecture.md) — External interface
+- [Architecture](../../Architecture.md) — External interface
   inventory, persistent state, environmental constraints, and the
   Project Repository contract.
 - [Overview](overview.md) — Guiding principles, EARS format,

@@ -1410,8 +1410,8 @@ new design track.
 
 ## Related Documents
 
-- [Vision](../vision.md) — Purpose, users, outcomes, and prototype boundary
-- [Architecture](../architecture.md) — External interfaces, persistent
+- [Vision](../../Vision.md) — Purpose, users, outcomes, and prototype boundary
+- [Architecture](../../Architecture.md) — External interfaces, persistent
   state, and environmental constraints
 - [Overview](overview.md) — Specification hierarchy, modes, and workflow
 - [System Components](components.md) — Component responsibilities and
