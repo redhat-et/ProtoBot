@@ -219,7 +219,7 @@ _STANDALONE_HARNESS_BASENAMES = frozenset(
 )
 _PRIVILEGE_LEVELS_KEY = "privilege_levels"
 _PRIVILEGE_LEVELS_LINE = re.compile(r"^privilege_levels:[ \t]*(?P<rest>.*)$")
-_REQUIRED_STANDALONE_PRIVILEGE_LEVELS = {
+_REQUIRED_COORDINATOR_PRIVILEGE_LEVELS = {
     "pre_script": "read",
     "runtime": "read",
     "post_script": "write",
@@ -1700,7 +1700,7 @@ def check_coordinator_privilege_levels(
             ]
         return [f"{display_path}: missing required privilege_levels"]
 
-    if levels != _REQUIRED_STANDALONE_PRIVILEGE_LEVELS:
+    if levels != _REQUIRED_COORDINATOR_PRIVILEGE_LEVELS:
         return [
             (
                 f"{display_path}: invalid privilege_levels "

@@ -604,12 +604,12 @@ class HarnessIntegrityTests(unittest.TestCase):
             "privilege levels are not resolved by this offline check, so "
             "coordinator privilege levels cannot be determined"
         )
-        standalone_diagnostics = checker.check_coordinator_privilege_levels(
+        coordinator_diagnostics = checker.check_coordinator_privilege_levels(
             path, harness_root=self.harness_dir
         )
         self.assertTrue(
-            any(expected_msg in d for d in standalone_diagnostics),
-            f"Expected offline base diagnostic, got: {standalone_diagnostics}",
+            any(expected_msg in d for d in coordinator_diagnostics),
+            f"Expected offline base diagnostic, got: {coordinator_diagnostics}",
         )
         diagnostics = checker.check_harness_file(path, harness_root=self.harness_dir)
         self.assertTrue(
