@@ -52,9 +52,9 @@ The core principles are:
 
 At the system level, the Drafting Table hosts interactive specification work,
 the V2 specification validator checks `spec/` against the approved baseline,
-the Job Site runs autonomous Building and Inspecting, and a pluggable WMS
-Adapter tracks work-item lifecycle. Project content remains in Git; workflow
-state and commit-scoped conformance evidence are recorded separately.
+and a pluggable WMS Adapter tracks work-item lifecycle. Project content
+remains in Git; workflow state and commit-scoped conformance evidence are
+recorded separately.
 
 ## Repository Layout
 
@@ -69,13 +69,6 @@ drafting-table/
   cmd/drafting-table-guard/ # shared harness guard
   guard.go, shell.go, ...   # tool policy, path checks, and shell validation
   testdata/                 # guard security vectors
-source-control-manager/
-  go.mod
-  cmd/source-control-manager/
-  internal/{cli,mcpserver,scm,gitx,host,ears,render,...}/
-  internal/golden/          # the golden repository fixture, replayed
-  internal/testing/         # the gh and ears-manager stubs of the fixture
-  internal/jobsite/         # Worker projection isolation and sandbox contract (#78, #79)
 validator/
   go.mod
   cmd/split-gate/           # split gate and profile selection CLI
@@ -108,7 +101,6 @@ component development convenient without coupling other languages to Go.
 The install targets are:
 
 ```text
-go install github.com/redhat-et/protobot/source-control-manager/cmd/source-control-manager@latest
 go install github.com/redhat-et/protobot/drafting-table/cmd/drafting-table-guard@latest
 go install github.com/redhat-et/protobot/validator/cmd/validator@latest
 ```
@@ -174,7 +166,6 @@ human review and protected checks remain the trust boundary.
 - [Vision](Vision.md)
 - [Architecture overview](docs/architecture/overview.md)
 - [Architecture interfaces and constraints](Architecture.md)
-- [Source Control Manager](docs/architecture/source-control-manager.md)
 - [System components](docs/architecture/components.md)
 - [User interaction flow](docs/architecture/user-interaction-flow.md)
 - [Related work](docs/architecture/related-work.md)

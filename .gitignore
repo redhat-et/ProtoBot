@@ -17,3 +17,6 @@ __pycache__/
 # .fullsend/scripts/pre-protobot-coordinator.sh into the checkout for
 # sandbox upload, never committed.
 /.fullsend-coordinator-snapshot/
+
+# Go build output of the nulldevice module (created by go build ./...)
+/scripts/nulldevice/nulldevice

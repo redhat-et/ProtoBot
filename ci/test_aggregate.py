@@ -67,13 +67,13 @@ class AggregateTests(unittest.TestCase):
         self.assertEqual(1, code)
         self.assertEqual(["::error::validator was skipped"], _error_lines(stdout))
 
-    def test_specification_profile_rejects_skipped_scm(self) -> None:
+    def test_specification_profile_rejects_a_skipped_non_closing(self) -> None:
         skipped = {name: "skipped" for name in aggregate.IMPLEMENTATION_ONLY}
-        skipped["scm"] = "skipped"
+        skipped["non-closing"] = "skipped"
         code, stdout = _evaluate(_environ("specification", **skipped))
 
         self.assertEqual(1, code)
-        self.assertEqual(["::error::scm was skipped"], _error_lines(stdout))
+        self.assertEqual(["::error::non-closing was skipped"], _error_lines(stdout))
 
     def test_implementation_profile_requires_all_jobs(self) -> None:
         code, stdout = _evaluate(_environ("implementation"))
@@ -82,10 +82,12 @@ class AggregateTests(unittest.TestCase):
         self.assertIn("ALL REQUIRED JOBS PASSED", stdout)
 
     def test_implementation_profile_rejects_a_failure(self) -> None:
-        code, stdout = _evaluate(_environ("implementation", scm="failure"))
+        code, stdout = _evaluate(
+            _environ("implementation", **{"non-closing": "failure"})
+        )
 
         self.assertEqual(1, code)
-        self.assertEqual(["::error::scm was failure"], _error_lines(stdout))
+        self.assertEqual(["::error::non-closing was failure"], _error_lines(stdout))
 
     def test_tag_push_allows_skipped_split_gate(self) -> None:
         environ = _environ("", **{"split-gate": "skipped"})
@@ -224,10 +226,14 @@ class AggregateTests(unittest.TestCase):
             _evaluate(environ)
 
     def test_cancelled_job_is_rejected(self) -> None:
-        code, stdout = _evaluate(_environ("implementation", scm="cancelled"))
+        code, stdout = _evaluate(
+            _environ("implementation", **{"gate-rehearsal": "cancelled"})
+        )
 
         self.assertEqual(1, code)
-        self.assertEqual(["::error::scm was cancelled"], _error_lines(stdout))
+        self.assertEqual(
+            ["::error::gate-rehearsal was cancelled"], _error_lines(stdout)
+        )
 
     def test_unrecognized_member_failure_fails_and_is_named(self) -> None:
         environ = _environ("implementation")

@@ -12,8 +12,10 @@ PYTHONDONTWRITEBYTECODE=1 OPENCODE_BIN=/path/to/opencode-1.18.30/bin/opencode \
 The driver builds the `ears-manager`, `source-control-manager`, and
 `drafting-table-guard` binaries from the Go modules. Removal R1
 ([#406](https://github.com/redhat-et/ProtoBot/issues/406)) deleted the
-`ears-manager` module, so the replay does not run until the Drafting Table
-wiring is reworked
+`ears-manager` module, and removal R5
+([#393](https://github.com/redhat-et/ProtoBot/issues/393)) deleted the
+`source-control-manager` module, so the replay does not run until the
+Drafting Table wiring is reworked and replacements are sourced
 ([#428](https://github.com/redhat-et/ProtoBot/issues/428)); re-enable the
 replay with that change.
 

@@ -125,19 +125,22 @@ class and require human review.
 
 | Check profile | Selected when | Jobs |
 | --- | --- | --- |
-| Specification | Diff has Specification-class and no Implementation-class paths. | `pre-commit`, `split-gate`, `validator`, `gate-rehearsal`, `scm`, `wms`, and `non-closing`; skips `discover-go-modules`, `go-module-checks`, and `evidence`. `wms` is not a required aggregate member; it leaves this row when Removal R4 (#391) lands. |
-| Implementation | Diff has no Specification-class paths (including Process-class-only). | All jobs. |
+| Specification | Diff has Specification-class and no Implementation-class paths. | `pre-commit`, `split-gate`, `validator`, `gate-rehearsal`, and `non-closing`; the no-op `scm` stub and `wms` also run; skips `discover-go-modules`, `go-module-checks`, and `evidence`. `wms` is not a required aggregate member; it leaves this row when Removal R4 (#391) lands. |
+| Implementation | Diff has no Specification-class paths (including Process-class-only). | All jobs (including the no-op `scm` stub). |
 
 The `validator` runs in both profiles because it checks test-tag references. The
+no-op `scm` stub runs in both profiles but is not part of the aggregate's
+job set. The
 split gate already prevents Specification-class paths in the implementation
 profile. The specification profile skips the product suite. The implementation
-profile runs the full suite and produces the evidence report. The `scm` and
-`wms` jobs stay always-running. The trusted aggregate no longer requires
-`wms` (Removal R4, #391); `wms` stays always-running until that removal
-lands. `scm` stays always-running because issue #393
-(Removal R5: Delete source-control-manager module and tests) has not
-landed. The `non-closing` job also stays always-running; it exits 0
-without pull-request context, like `scm` and `wms`.
+profile runs the full suite and produces the evidence report. Issue #393
+(Removal R5) deleted the `scm` module; its job remains as a no-op stub so the
+trusted base aggregate, which required `scm`, stayed satisfied on the removal
+pull request. Issue #1146 tracks the human-executed pull request that deletes
+the stub and its `ci-success` needs entry. The `wms` job stays always-running;
+the trusted aggregate no longer requires `wms` (Removal R4, #391). The
+`non-closing` job also stays always-running; it exits 0 without pull-request
+context.
 
 The `evidence` task is the CI wiring for the Gherkin runner
 (`scripts/run_gherkin_tests.py`) through `scripts/generate_evidence_report.py`.

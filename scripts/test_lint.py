@@ -2982,7 +2982,6 @@ class CiWorkflowContractTests(unittest.TestCase):
     _SPLIT_GATE_JOB = "split-gate"
     _DISCOVER_JOB = "discover-go-modules"
     _GO_MODULE_CHECKS_JOB = "go-module-checks"
-    _SCM_JOB = "scm"
     _WMS_JOB = "wms"
     _CI_SUCCESS_JOB = "ci-success"
     _FULLSEND_PIN_COMMAND = (
@@ -3435,7 +3434,6 @@ class CiWorkflowContractTests(unittest.TestCase):
             self._VALIDATOR_JOB,
             self._SPLIT_GATE_JOB,
             self._GATE_REHEARSAL_JOB,
-            self._SCM_JOB,
             self._WMS_JOB,
         ):
             with self.subTest(job=job):

@@ -1027,7 +1027,6 @@ class WorkflowBindingTests(unittest.TestCase):
             "discover-go-modules",
             "go-module-checks",
             "validator",
-            "scm",
             "wms",
         ):
             with self.subTest(job=job):

@@ -202,7 +202,6 @@ class RepositoryRegressionTests(unittest.TestCase):
     # so the tuple is a guard, not the complete roster.
     CURRENT_MODULES = (
         "drafting-table",
-        "source-control-manager",
         "tests/gherkin",
         "validator",
         "wms",
