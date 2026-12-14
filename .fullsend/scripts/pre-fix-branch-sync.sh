@@ -215,6 +215,14 @@ count_handoff_comments() {
   printf '%s' "${count}"
 }
 
+# Read the forge open state and merge-queue status for the pull request.
+# Used only by the merge-queue preflight below, which treats a failed read
+# as "no information" rather than failing closed: the Step 6 push-time
+# GH006 handler is the fallback if the queue locks the branch anyway.
+forge_pr_merge_queue_state() {
+  gh_authed pr view "${PR_NUMBER}" --repo "${REPO_FULL_NAME}" --json state,mergeStateStatus --jq '"\(.state) \(.mergeStateStatus)"'
+}
+
 # Read the forge mergeable state and the base ref name for the pull
 # request. Return non-zero on failure so callers fail closed.
 forge_pr_state() {
@@ -334,6 +342,26 @@ fi
 if [ -n "$(git_repo status --porcelain --untracked-files=no)" ]; then
   log_error "The workspace has uncommitted changes; refusing to rebase"
   exit 1
+fi
+
+# A pull request that GitHub Merge Queue has already queued rejects a
+# protected-branch push with GH006, so rebasing and publishing it here would
+# only race the queue for no benefit. Check the forge state up front and skip
+# cleanly; a missing PR_NUMBER/REPO_FULL_NAME or a failed read does not block
+# the sync here -- the Step 6 push-time GH006 handler remains the fallback.
+if [ -n "${PR_NUMBER:-}" ] && [ -n "${REPO_FULL_NAME:-}" ]; then
+  if queue_state="$(forge_pr_merge_queue_state 2>/dev/null)"; then
+    queue_pr_state="${queue_state%% *}"
+    queue_merge_state_status="${queue_state#* }"
+    if [ "${queue_pr_state}" != "OPEN" ] || [ "${queue_merge_state_status}" = "QUEUED" ]; then
+      echo "PR ${PR_NUMBER} is ${queue_pr_state} with mergeStateStatus ${queue_merge_state_status}; skipping pre-fix branch synchronization because it is locked in GitHub Merge Queue or no longer open."
+      if [ -n "${FULLSEND_PRESCRIPT_OUTPUT:-}" ]; then
+        printf 'skipped=true\nreason=PR %s is %s with mergeStateStatus %s\n' \
+          "${PR_NUMBER}" "${queue_pr_state}" "${queue_merge_state_status}" >> "${FULLSEND_PRESCRIPT_OUTPUT}"
+      fi
+      exit 0
+    fi
+  fi
 fi
 
 # --- 3. Fetch with the token scoped to the command ------------------------
@@ -628,6 +656,14 @@ if [ "${rebased}" = "true" ]; then
     "--force-with-lease=refs/heads/${pr_branch}:${lease_sha}" \
     origin "HEAD:refs/heads/${pr_branch}" 2>&1)" || push_status=$?
   if [ "${push_status}" -ne 0 ]; then
+    if [[ "${push_output}" == *"GH006"* ]] || [[ "${push_output}" == *"queued for merging"* ]]; then
+      echo "PR branch ${pr_branch} is locked in GitHub Merge Queue; skipping pre-fix branch synchronization."
+      restore_original_head || exit 1
+      if [ -n "${FULLSEND_PRESCRIPT_OUTPUT:-}" ]; then
+        printf 'skipped=true\nreason=PR branch %s is locked in GitHub Merge Queue\n' "${pr_branch}" >> "${FULLSEND_PRESCRIPT_OUTPUT}"
+      fi
+      exit 0
+    fi
     log_error "Pushing the rebased ${pr_branch} failed: ${push_output}"
     exit 1
   fi

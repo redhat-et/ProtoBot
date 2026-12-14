@@ -260,6 +260,13 @@ case "${1:-}" in
           done < "${labels_file}"
           printf '%s\\n' "${seen}"
           ;;
+        state,mergeStateStatus)
+          if [ "${FAKE_GH_FAIL_STATE:-0}" = "1" ]; then
+            echo "fake gh: state call failed" >&2
+            exit 1
+          fi
+          printf '%s %s\\n' "${GH_PR_STATE:-OPEN}" "${GH_PR_MERGE_STATE_STATUS:-CLEAN}"
+          ;;
         *)
           echo "fake gh: unsupported --json ${json}" >&2
           exit 2
@@ -1342,6 +1349,66 @@ class BranchSyncTests(unittest.TestCase):
         lines = [line for line in result.stderr.splitlines() if line]
         self.assertEqual(len(lines), 1, lines)
         self.assertTrue(lines[0].startswith("::error::"), lines[0])
+
+    def test_merge_queue_push_rejection_restores_head_and_exits_cleanly(self) -> None:
+        """A push rejected with GH006 because the PR is queued is skipped cleanly."""
+        _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
+        hook = self.target / ".git" / "hooks" / "pre-push"
+        hook.write_text(
+            "#!/usr/bin/env bash\n"
+            "echo 'remote: error: GH006: Protected branch update failed for"
+            " refs/heads/feature.' >&2\n"
+            "echo 'remote: - A pull request for this branch has been added to"
+            " a merge queue. Branches that are queued for merging cannot be"
+            " updated.' >&2\n"
+            "exit 1\n"
+        )
+        hook.chmod(0o755)
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        prescript_output = Path(self._tmp.name) / "prescript_output.txt"
+        result = self._run(
+            GITHUB_ACTIONS="true",
+            FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("locked in GitHub Merge Queue", result.stdout + result.stderr)
+        self.assertNotIn("::error::", result.stderr)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        content = prescript_output.read_text()
+        self.assertIn("skipped=true", content)
+
+    def test_merge_queue_preflight_skips_before_rebasing(self) -> None:
+        """A PR already queued for merge is skipped before any rebase or push."""
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        prescript_output = Path(self._tmp.name) / "prescript_output.txt"
+        result = self._run(
+            GH_PR_MERGE_STATE_STATUS="QUEUED",
+            FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("locked in GitHub Merge Queue", result.stdout)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        content = prescript_output.read_text()
+        self.assertIn("skipped=true", content)
+
+    def test_merge_queue_preflight_skips_when_pr_not_open(self) -> None:
+        """A merged or closed pull request is skipped before any rebase."""
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run(GH_PR_STATE="MERGED")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+
+    def test_merge_queue_preflight_failure_does_not_block_sync(self) -> None:
+        """A failed merge-queue read does not stop the normal rebase and push."""
+        result = self._run(FAKE_GH_FAIL_STATE="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
 
     def test_lease_failure_stays_one_workflow_command(self) -> None:
         """Multi-line git output cannot start a second ::command:: line."""
