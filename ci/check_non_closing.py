@@ -171,7 +171,7 @@ def _strip_tags(text: str) -> str:
     buffer: list[str] = []
     preserved_attrs: list[str] = []
     in_tag = False
-    suppress_reopen = False
+    suppress_depth = 0
     length = len(text)
     for i, char in enumerate(text):
         if char == "<":
@@ -181,15 +181,16 @@ def _strip_tags(text: str) -> str:
                 # attribute value (e.g. "<img alt=x<fixes&#35;123>")
                 # split off a trailing, attribute-free pseudo-tag that
                 # gets silently discarded whole. Flush the buffered span
-                # and suppress further tag reopening until the next
-                # unmatched ">" or end of input.
+                # and suppress further tag reopening until all nested
+                # spans have closed or end of input.
                 out.extend(buffer)
                 buffer = []
                 in_tag = False
-                suppress_reopen = True
+                suppress_depth = 2
                 out.append(char)
                 continue
-            if suppress_reopen:
+            if suppress_depth > 0:
+                suppress_depth += 1
                 out.append(char)
                 continue
             next_char = text[i + 1] if i + 1 < length else ""
@@ -229,8 +230,10 @@ def _strip_tags(text: str) -> str:
                             tag_preserved.append(val)
                     preserved_attrs.extend(tag_preserved)
                 buffer = []
+            elif suppress_depth > 0:
+                suppress_depth -= 1
+                out.append(char)
             else:
-                suppress_reopen = False
                 out.append(char)
         elif in_tag:
             buffer.append(char)
