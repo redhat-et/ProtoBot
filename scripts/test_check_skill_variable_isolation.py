@@ -479,9 +479,9 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         )
         violations = checker.check_skill_markdown(content)
         self.assertEqual(1, len(violations))
-        self.assertIn("PROBE", violations[0])
-        self.assertNotIn("x1A", violations[0])
-        self.assertNotIn("A", violations[0])
+        self.assertIn("'PROBE'", violations[0])
+        self.assertNotIn("'x1A'", violations[0])
+        self.assertNotIn("'A'", violations[0])
 
     def test_arithmetic_let_command_unparsed_known_limitation(self) -> None:
         # Acknowledged limitation (issue #966): `let "..."` arithmetic commands
