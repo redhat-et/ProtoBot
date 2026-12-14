@@ -1,16 +1,16 @@
 ---
 name: "review-pr"
 description: >
-  Provides a structured process and a comment format for reviewing pull
-  requests, including running `check_spec_validator.py` against the local
-  merge base to verify PR base freshness before detailed specification
-  analysis, running `check_adr_amendments.py` against the local merge base
-  on any `docs/decisions/` change, checking `.feature` file diffs against
-  the requirement evidence adequacy standards, and running
-  `check_baseline_ratchet.py` to verify token headroom before demanding
-  prose additions on files carrying a `.skillsaw-baseline.json` ceiling
-  entry (currently only `AGENTS.md`). Use when asked to "review a PR",
-  "review PR #N", or "give me a review".
+  Provides a structured process and comment format for reviewing pull
+  requests: check CI with `gh pr checks`, verify PR base freshness with
+  `check_spec_validator.py` (an unresolved base is a blocking freshness
+  finding), run `check_adr_amendments.py` on `docs/decisions/` changes,
+  check `.feature` diffs against the requirement evidence adequacy
+  standards, check `baseline_mode: "ceiling"` files with
+  `check_baseline_ratchet.py` before prose-adding findings, and write the
+  local review document to `review-<PR number>.md`. Use when asked to
+  "review a PR", "review PR #N", or "give me a review".
+
 ---
 
 # Reviewing a Pull Request
