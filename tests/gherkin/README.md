@@ -51,7 +51,7 @@ requirement records is tracked in issue #417).
 ## Requirement Evidence Adequacy Standards
 
 `ProtoBotV2.md` notes that the per-ID evidence report
-("Per-ID evidence report" above) gives only mechanical coverage —
+("Per-ID evidence report" below) gives only mechanical coverage —
 `scripts/generate_evidence_report.py` marks a requirement `passing` from a
 zero exit code and a collected `passed` scenario status, with no judgment
 about whether the scenario actually demonstrates the requirement. Human
