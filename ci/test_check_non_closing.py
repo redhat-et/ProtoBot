@@ -605,6 +605,24 @@ class RenderedTextPassTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(_check(body=text).is_valid, text)
 
+    def test_unquoted_attribute_embedded_less_than_closing_references_rejected(
+        self,
+    ) -> None:
+        # An embedded "<" inside an unquoted attribute value must not
+        # split off a trailing, attribute-free pseudo-tag that gets
+        # silently discarded whole (finding N1 from the review of
+        # PR #1062).
+        for text in (
+            "<img alt=x<fixes&#35;123>",
+            "<img alt=x<fixes#123>",
+            "<img alt=x<fixes&num;123>",
+            "<img alt=x<fixes&#x23;123>",
+            "<a href=https://example.com/item<closes&#35;456>link</a>",
+            "<a href=https://example.com/item<resolves#789>link</a>",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+
     def test_entity_hidden_adjacency_rejected(self) -> None:
         for text in (
             "fixes&nbsp;#12",

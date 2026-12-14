@@ -151,9 +151,15 @@ def _strip_tags(text: str) -> str:
     characters (including the opening ``<``) are emitted rather than
     discarded, so the text that follows an unmatched tag start stays
     visible to the matcher and an unrelated later ``>`` cannot
-    retroactively discard text preceding a subsequent tag. This keeps
-    the pass linear on adversarial input: each character is buffered or
-    emitted at most once.
+    retroactively discard text preceding a subsequent tag. A ``<``
+    encountered while already buffering a span never opens a nested tag
+    span of its own: it, and every character that follows up to the
+    next unmatched ``>`` or the end of input, is emitted as text
+    instead. This keeps an embedded ``<`` inside an unquoted attribute
+    value (for example ``<img alt=x<fixes&#35;123>``) from being
+    mistaken for a fresh, attribute-free tag and silently discarded
+    whole; it also keeps the pass linear on adversarial input, since
+    each character is still buffered or emitted at most once.
 
     When a tag is closed, quoted and unquoted attribute values inside it
     (excluding unquoted values containing ``<``) are preserved so
@@ -169,9 +175,17 @@ def _strip_tags(text: str) -> str:
     for i, char in enumerate(text):
         if char == "<":
             if in_tag:
+                # A nested "<" never opens a tag span of its own: doing
+                # so would let an embedded "<" inside an unquoted
+                # attribute value (e.g. "<img alt=x<fixes&#35;123>")
+                # split off a trailing, attribute-free pseudo-tag that
+                # gets silently discarded whole. Flush the buffered span
+                # and fall through to plain-text handling instead.
                 out.extend(buffer)
                 buffer = []
                 in_tag = False
+                out.append(char)
+                continue
             next_char = text[i + 1] if i + 1 < length else ""
             if next_char.isascii() and (next_char.isalpha() or next_char in "/!"):
                 in_tag = True
