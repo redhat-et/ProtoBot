@@ -69,6 +69,30 @@ class FindViolationsNegativeTests(unittest.TestCase):
             violations = checker.find_violations(text, source)
             self.assertEqual([(1, "missing")], violations)
 
+    def test_missing_reference_link_definition_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "docs" / "spec.md"
+            source.parent.mkdir(parents=True)
+            text = "[ref-label]: missing.md\n"
+            violations = checker.find_violations(text, source)
+            self.assertEqual([(1, "missing.md")], violations)
+
+    def test_missing_reference_link_definition_with_anchor_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "docs" / "spec.md"
+            source.parent.mkdir(parents=True)
+            text = "[ref-label]: ../missing.md#anchor\n"
+            violations = checker.find_violations(text, source)
+            self.assertEqual([(1, "../missing.md")], violations)
+
+    def test_missing_angle_bracket_reference_link_definition_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "docs" / "spec.md"
+            source.parent.mkdir(parents=True)
+            text = "[ref-label]: <missing space.md>\n"
+            violations = checker.find_violations(text, source)
+            self.assertEqual([(1, "missing space.md")], violations)
+
 
 class FindViolationsPositiveTests(unittest.TestCase):
     """Links that must NOT be flagged."""
@@ -148,6 +172,36 @@ class FindViolationsPositiveTests(unittest.TestCase):
             (tmp_path / "docs" / "my doc.md").write_text("content\n", encoding="utf-8")
             source = tmp_path / "docs" / "spec.md"
             text = "[Doc](<my doc.md>)\n"
+            self.assertEqual([], checker.find_violations(text, source))
+
+    def test_valid_reference_link_definitions_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "target.md").write_text("content\n", encoding="utf-8")
+            source = tmp_path / "docs" / "spec.md"
+            source.parent.mkdir(parents=True)
+            text = (
+                "[local]: ../target.md\n"
+                "[bracketed]: <../target.md>\n"
+                "[anchor]: #section\n"
+            )
+            self.assertEqual([], checker.find_violations(text, source))
+
+    def test_external_scheme_reference_link_definitions_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "docs" / "spec.md"
+            source.parent.mkdir(parents=True)
+            text = (
+                "[web]: https://external-site.invalid/path\n"
+                "[mail]: mailto:test@example.com\n"
+            )
+            self.assertEqual([], checker.find_violations(text, source))
+
+    def test_reference_link_definition_in_fenced_code_block_masked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "docs" / "spec.md"
+            source.parent.mkdir(parents=True)
+            text = "```markdown\n[ref]: does_not_exist.md\n```\n"
             self.assertEqual([], checker.find_violations(text, source))
 
 
