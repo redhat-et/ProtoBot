@@ -169,6 +169,7 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "check_spec_validator.py",
         "check_adr_amendments.py",
         "requirement evidence adequacy standards",
+        "check_baseline_ratchet.py",
     ),
     "single-pr-repairability": (
         "diff/content-scoped",
