@@ -5358,6 +5358,40 @@ class StandaloneSandboxPinTests(unittest.TestCase):
             diagnostics,
         )
 
+    def test_base_backed_coordinator_base_tag_disagreement_triggers_diagnostic(
+        self,
+    ) -> None:
+        """A mismatched base-backed coordinator tag surfaces the disagreement.
+
+        Regression test for PR #1038 review finding N2: ``_harness_base_tags``
+        must not skip a base-backed ``protobot-coordinator.yaml`` when
+        collecting fleet base tags, and that discovery must actually reach
+        ``check_standalone_sandbox_pin``'s ``len(base_tags) > 1`` diagnostic,
+        not just the tag-discovery helper tested in isolation by
+        ``test_harness_base_tags_includes_base_backed_coordinator``.
+        """
+        (self.harness_dir / "protobot-coordinator.yaml").rename(
+            self.harness_dir / "protobot-coordinator.yml"
+        )
+        (self.harness_dir / "code.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v1.2.3/harness/code.yaml#sha256={"a" * 64}"\n',
+            encoding="utf-8",
+        )
+        (self.harness_dir / "protobot-coordinator.yaml").write_text(
+            'base: "https://raw.githubusercontent.com/fullsend-ai/agents/'
+            f'v2.0.0/harness/protobot-coordinator.yaml#sha256={"b" * 64}"\n',
+            encoding="utf-8",
+        )
+        with patch.object(
+            checker, "_fetch_pinned_content", side_effect=self._fake_fetch()
+        ):
+            diagnostics = checker.check_standalone_sandbox_pin(self.root, online=True)
+        self.assertEqual(
+            [".fullsend/harness: harness base tags disagree (v1.2.3, v2.0.0)"],
+            diagnostics,
+        )
+
     def test_single_base_tag_from_multiple_files_still_compares(self) -> None:
         """One shared base tag across files keeps the policy tag comparison."""
         (self.harness_dir / "code.yaml").write_text(
