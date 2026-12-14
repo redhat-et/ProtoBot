@@ -158,10 +158,29 @@ def _relative(path: Path) -> str:
         return str(path)
 
 
+def _as_list(value: object) -> list[dict[str, Any]]:
+    """Return mapping items in *value*, treating a non-list as empty.
+
+    ``dict.get(key, default)`` returns *default* only when *key* is
+    absent. A YAML null value (``key: null``, ``key: ~``, or an empty
+    value) populates the key with ``None`` instead, so a caller
+    iterating the raw ``.get`` result crashes with ``TypeError:
+    'NoneType' object is not iterable``. A malformed YAML list item
+    (such as a null entry ``- null`` or a scalar) similarly crashes
+    callers expecting mapping elements with ``AttributeError: 'NoneType'
+    object has no attribute 'get'``. Routing the result through this
+    helper normalizes missing-key, null-value, and non-mapping list
+    elements to empty lists without adding branching to the caller.
+    """
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
 def _any_always_run(config: dict[str, Any]) -> bool:
     """Return True when any configured hook is marked ``always_run``."""
-    for repo in config.get("repos", []):
-        for hook in repo.get("hooks", []):
+    for repo in _as_list(config.get("repos")):
+        for hook in _as_list(repo.get("hooks")):
             if hook.get("always_run"):
                 return True
     return False
@@ -470,8 +489,8 @@ def _hook_triggers(config: dict[str, Any]) -> dict[str, _HookTriggers]:
         )
     )
     triggers: dict[str, _HookTriggers] = {}
-    for repo in config.get("repos", []):
-        for hook in repo.get("hooks", []):
+    for repo in _as_list(config.get("repos")):
+        for hook in _as_list(repo.get("hooks")):
             hook_id = hook.get("id")
             if hook_id is None:
                 continue

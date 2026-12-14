@@ -232,6 +232,18 @@ class HarnessOverlayGuardFixtureTests(unittest.TestCase):
                     self.assertIn(token, " ".join(violations[overlay]))
 
 
+class AsListTests(unittest.TestCase):
+    def test_empty_or_non_list_returns_empty_list(self) -> None:
+        self.assertEqual([], checker._as_list(None))
+        self.assertEqual([], checker._as_list("string"))
+        self.assertEqual([], checker._as_list(123))
+        self.assertEqual([], checker._as_list({}))
+
+    def test_filters_non_mapping_elements(self) -> None:
+        items = [None, "scalar", 42, {"repo": "local"}, [], None, {"id": "x"}]
+        self.assertEqual([{"repo": "local"}, {"id": "x"}], checker._as_list(items))
+
+
 class AnyAlwaysRunTests(unittest.TestCase):
     def test_true_when_a_hook_declares_always_run(self) -> None:
         config = {
@@ -242,6 +254,70 @@ class AnyAlwaysRunTests(unittest.TestCase):
     def test_false_when_no_hook_declares_it(self) -> None:
         config = {"repos": [{"repo": "local", "hooks": [{"id": "x"}]}]}
         self.assertFalse(checker._any_always_run(config))
+
+    def test_handles_null_and_malformed_repos_and_hooks(self) -> None:
+        configs = [
+            {"repos": None},
+            {"repos": [None]},
+            {"repos": ["scalar"]},
+            {"repos": [{"repo": "local", "hooks": None}]},
+            {"repos": [{"repo": "local", "hooks": [None]}]},
+            {"repos": [{"repo": "local", "hooks": ["scalar"]}]},
+        ]
+        for config in configs:
+            with self.subTest(config=config):
+                self.assertFalse(checker._any_always_run(config))
+
+    def test_finds_always_run_despite_malformed_entries(self) -> None:
+        config = {
+            "repos": [
+                None,
+                "not-a-dict",
+                {
+                    "repo": "local",
+                    "hooks": [
+                        None,
+                        "not-a-hook",
+                        {"id": "a", "always_run": True},
+                    ],
+                },
+            ]
+        }
+        self.assertTrue(checker._any_always_run(config))
+
+
+class HookTriggersTests(unittest.TestCase):
+    def test_handles_null_and_malformed_repos_and_hooks(self) -> None:
+        configs = [
+            {"repos": None},
+            {"repos": [None]},
+            {"repos": ["scalar"]},
+            {"repos": [{"repo": "local", "hooks": None}]},
+            {"repos": [{"repo": "local", "hooks": [None]}]},
+            {"repos": [{"repo": "local", "hooks": ["scalar"]}]},
+        ]
+        for config in configs:
+            with self.subTest(config=config):
+                self.assertEqual({}, checker._hook_triggers(config))
+
+    def test_extracts_triggers_despite_malformed_entries(self) -> None:
+        config = {
+            "repos": [
+                None,
+                "not-a-dict",
+                {
+                    "repo": "local",
+                    "hooks": [
+                        None,
+                        "not-a-hook",
+                        {"id": "my-hook", "files": r"\.py$"},
+                    ],
+                },
+            ]
+        }
+        triggers = checker._hook_triggers(config)
+        self.assertIn("my-hook", triggers)
+        self.assertEqual(r"\.py$", triggers["my-hook"].files)
 
 
 class ExistingConfigPathsTests(unittest.TestCase):

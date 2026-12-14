@@ -57,10 +57,10 @@ Rules (ADR-0005):
   file's path and the import's root module name are registered in
   ``ALLOWED_DEFERRED_IMPORTS`` (``scripts/lint.py`` and
   ``scripts/check_gate_invariant.py`` each permit ``yaml`` for the deferred
-  PyYAML import in their own ``_load_config``; ``scripts/test_check_agents_governance.py``
-  permits ``yaml`` for the deferred PyYAML import in its own
-  ``_get_agents_governance_hook``); any other such import is a
-  violation (ADR-0005 item 1).
+  PyYAML import in their own ``_load_config``;
+  ``scripts/test_check_agents_governance.py`` permits ``yaml`` for the deferred
+  PyYAML import in its own ``_get_agents_governance_hook``); any other such
+  import is a violation (ADR-0005 item 1).
 * Every ``scripts/check_NAME.py`` gate checker has a companion hook
   that runs ``scripts/test_check_NAME.py``, so its negative fixtures
   run in the rehearsal. That companion hook's own ``id`` follows the
