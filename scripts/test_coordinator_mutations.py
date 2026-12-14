@@ -475,6 +475,48 @@ class CheckPreconditionsTests(unittest.TestCase):
         errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
         self.assertTrue(any("assignment-active" in e for e in errors))
 
+    def test_supersede_rejects_unmanaged_source_issue(self) -> None:
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "supersede",
+                    "issue": 100,
+                    "coordination_label": "superseded",
+                    "replacement_issues": [101],
+                    "rationale": "superseded by #101",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            open_issues=[
+                {
+                    "number": 100,
+                    "title": "unmanaged source issue",
+                    "state": "open",
+                    "labels": [],
+                    "pull_request": False,
+                },
+                {
+                    "number": 101,
+                    "title": "replacement",
+                    "state": "open",
+                    "labels": ["queued"],
+                    "pull_request": False,
+                },
+            ],
+            source_ask_inventory=[
+                {"source_issue": 100, "ask_id": "ASK-1", "verified": False}
+            ],
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        self.assertTrue(
+            any(
+                "managed_issue_proposals[0].issue: #100 is not a managed issue" in e
+                for e in errors
+            ),
+            f"Expected managed issue rejection, got: {errors}",
+        )
+
     def test_duplicate_requirements_within_entry_reported(self) -> None:
         proposal = _valid_proposal(
             managed_issue_proposals=[
