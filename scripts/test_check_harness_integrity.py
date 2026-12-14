@@ -5607,7 +5607,7 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
 
     SCRIPTS_DIR = checker.REPO_ROOT / ".fullsend" / "scripts"
     BASH4_CASE_MOD = re.compile(
-        r"\$\{[!]?[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?(,,|\^\^|,|\^)"
+        r"\$\{[!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(\[[^]]*\])?(,,|\^\^|,|\^)"
     )
     # Bash 4+ constructs that `bash3.2 -n` parses without error (issue
     # #1033, following PR #1031 review finding N1): bash3.2 rejects only
@@ -5621,7 +5621,7 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
     BASH4_PIPE_BOTH_REDIRECT = re.compile(r"\|&")
     BASH4_APPEND_BOTH_REDIRECT = re.compile(r"&>>")
     BASH4_PARAM_TRANSFORM = re.compile(
-        r"\$\{[!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(\[[^]]*\])?@[a-zA-Z]\}"
+        r"\$\{[!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$-])(\[[^]]*\])?@[a-zA-Z]\}"
     )
     BASH4_RUNTIME_FAILING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ("case-modification expansion", BASH4_CASE_MOD),
@@ -5818,6 +5818,11 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
             "${a[k+1],}",
             "${!name^}",
             "${!name,,}",
+            "${1,,}",
+            "${2^^}",
+            "${0^^}",
+            "${@^^}",
+            "${*,,}",
         )
         must_not_match = ("${joined:+, }", "${var:-x}", "${#var}", "${var}", "${1:-}")
         for case in matches:
@@ -5861,6 +5866,10 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
             ("${var@X} parameter transformation", "${2@Q}"),
             ("${var@X} parameter transformation", "${@@Q}"),
             ("${var@X} parameter transformation", "${*@Q}"),
+            ("${var@X} parameter transformation", "${-@Q}"),
+            ("${var@X} parameter transformation", "${?@Q}"),
+            ("${var@X} parameter transformation", "${#@Q}"),
+            ("${var@X} parameter transformation", "${$@Q}"),
         )
         must_not_match = (
             "declare -a indexed_array",
