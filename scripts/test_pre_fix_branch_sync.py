@@ -1379,6 +1379,28 @@ class BranchSyncTests(unittest.TestCase):
         content = prescript_output.read_text()
         self.assertIn("skipped=true", content)
 
+    def test_unrelated_gh006_push_rejection_fails_closed(self) -> None:
+        """An unrelated GH006 protected branch rejection is not treated as merge-queue skip."""
+        _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
+        hook = self.target / ".git" / "hooks" / "pre-push"
+        hook.write_text(
+            "#!/usr/bin/env bash\n"
+            "echo 'remote: error: GH006: Protected branch update failed for"
+            " refs/heads/feature.' >&2\n"
+            "echo 'remote: - Changes must be made through a pull request.' >&2\n"
+            "exit 1\n"
+        )
+        hook.chmod(0o755)
+        prescript_output = Path(self._tmp.name) / "prescript_output.txt"
+        result = self._run(
+            GITHUB_ACTIONS="true",
+            FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Pushing the rebased feature failed", result.stderr)
+        self.assertNotIn("locked in GitHub Merge Queue", result.stdout + result.stderr)
+        self.assertFalse(prescript_output.exists())
+
     def test_merge_queue_preflight_skips_before_rebasing(self) -> None:
         """A PR already queued for merge is skipped before any rebase or push."""
         before_remote = _git(self.origin, "rev-parse", "feature")
@@ -1409,6 +1431,32 @@ class BranchSyncTests(unittest.TestCase):
         result = self._run(FAKE_GH_FAIL_STATE="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.marker.exists(), "upstream script did not run")
+
+    def test_merge_queue_preflight_missing_pr_number_does_not_block_sync(self) -> None:
+        """A missing PR_NUMBER skips the merge-queue preflight and syncs normally."""
+        self.env.pop("PR_NUMBER")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+        _git(self.target, "fetch", "-q", "origin")
+        self.assertEqual(
+            _git(self.target, "rev-parse", "HEAD"),
+            _git(self.target, "rev-parse", "origin/feature"),
+        )
+
+    def test_merge_queue_preflight_missing_repo_full_name_does_not_block_sync(
+        self,
+    ) -> None:
+        """A missing REPO_FULL_NAME skips the merge-queue preflight and syncs normally."""
+        self.env.pop("REPO_FULL_NAME")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+        _git(self.target, "fetch", "-q", "origin")
+        self.assertEqual(
+            _git(self.target, "rev-parse", "HEAD"),
+            _git(self.target, "rev-parse", "origin/feature"),
+        )
 
     def test_lease_failure_stays_one_workflow_command(self) -> None:
         """Multi-line git output cannot start a second ::command:: line."""

@@ -656,7 +656,8 @@ if [ "${rebased}" = "true" ]; then
     "--force-with-lease=refs/heads/${pr_branch}:${lease_sha}" \
     origin "HEAD:refs/heads/${pr_branch}" 2>&1)" || push_status=$?
   if [ "${push_status}" -ne 0 ]; then
-    if [[ "${push_output}" == *"GH006"* ]] || [[ "${push_output}" == *"queued for merging"* ]]; then
+    if [[ "${push_output}" == *"GH006: Protected branch update failed"* ]] && \
+       { [[ "${push_output}" == *"merge queue"* ]] || [[ "${push_output}" == *"queued for merging"* ]]; }; then
       echo "PR branch ${pr_branch} is locked in GitHub Merge Queue; skipping pre-fix branch synchronization."
       restore_original_head || exit 1
       if [ -n "${FULLSEND_PRESCRIPT_OUTPUT:-}" ]; then
