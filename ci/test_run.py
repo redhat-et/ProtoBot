@@ -959,14 +959,16 @@ class DiscoverTaskTests(unittest.TestCase):
         with patch.object(
             task_runner.subprocess,
             "run",
-            return_value=_result(stdout='["validator","wms"]\n'),
+            return_value=_result(stdout='["validator","source-control-manager"]\n'),
         ):
             code = task_runner.main(
                 ["discover"], environ={}, stdout=stdout, stderr=io.StringIO()
             )
 
         self.assertEqual(0, code)
-        self.assertEqual('modules=["validator","wms"]\n', stdout.getvalue())
+        self.assertEqual(
+            'modules=["validator","source-control-manager"]\n', stdout.getvalue()
+        )
 
     def test_writes_the_modules_line_to_github_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

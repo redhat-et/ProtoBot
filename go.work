@@ -3,5 +3,4 @@ go 1.25.12
 use (
 	./drafting-table
 	./validator
-	./wms
 )

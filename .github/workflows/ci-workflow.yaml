@@ -395,33 +395,6 @@ jobs:
       - name: No-op placeholder for the removed module
         run: 'echo "source-control-manager was removed in issue #393"'
 
-  wms:
-    name: WMS validation and in-memory adapter checks
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        # https://github.com/actions/checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          submodules: recursive
-
-      - name: Set up Go
-        # The shared module checks moved to the go-module-checks job
-        # (issue #628). This job keeps the pinned toolchain for its
-        # module-specific build. This job builds only, so it opens no
-        # module cache.
-        # https://github.com/actions/setup-go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: wms/go.mod
-          cache: false
-
-      - name: Build Go packages
-        run: CGO_ENABLED=0 go build -trimpath -buildvcs=false ./...
-        working-directory: wms
-
   evidence:
     name: Requirement evidence report
     needs: split-gate
@@ -535,7 +508,6 @@ jobs:
       - validator
       - split-gate
       - scm
-      - wms
       - evidence
       - gate-rehearsal
       - non-closing

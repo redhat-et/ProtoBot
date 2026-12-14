@@ -27,10 +27,10 @@ class ModuleDirsTests(unittest.TestCase):
     def test_sorts_repository_relative_posix_paths(self) -> None:
         """Sort module directories from an unsorted input list."""
         self.assertEqual(
-            ["a-module", "drafting-table", "tests/gherkin", "wms"],
+            ["a-module", "drafting-table", "source-control-manager", "tests/gherkin"],
             discovery.module_dirs(
                 [
-                    "wms/go.mod",
+                    "source-control-manager/go.mod",
                     "tests/gherkin/go.mod",
                     "a-module/go.mod",
                     "drafting-table/go.mod",
@@ -46,14 +46,18 @@ class ModuleDirsTests(unittest.TestCase):
         """Keep tests/lint/fixtures out of the CI matrix."""
         self.assertNotIn(
             "tests/lint/fixtures",
-            discovery.module_dirs(["tests/lint/fixtures/go.mod", "wms/go.mod"]),
+            discovery.module_dirs(
+                ["tests/lint/fixtures/go.mod", "source-control-manager/go.mod"]
+            ),
         )
 
     def test_excludes_modules_below_the_lint_fixture(self) -> None:
         """A nested fixture module must not silently join the matrix."""
         self.assertEqual(
-            ["wms"],
-            discovery.module_dirs(["tests/lint/fixtures/nested/go.mod", "wms/go.mod"]),
+            ["source-control-manager"],
+            discovery.module_dirs(
+                ["tests/lint/fixtures/nested/go.mod", "source-control-manager/go.mod"]
+            ),
         )
 
     def test_does_not_exclude_a_sibling_of_the_lint_fixture(self) -> None:
@@ -105,12 +109,14 @@ class MainTests(unittest.TestCase):
         # back unchanged as one JSON line.
         with (
             patch.object(
-                discovery, "discover_modules", return_value=["validator", "wms"]
+                discovery,
+                "discover_modules",
+                return_value=["source-control-manager", "validator"],
             ),
             redirect_stdout(io.StringIO()) as stdout,
         ):
             self.assertEqual(0, discovery.main())
-        self.assertEqual('["validator", "wms"]\n', stdout.getvalue())
+        self.assertEqual('["source-control-manager", "validator"]\n', stdout.getvalue())
 
     def test_empty_discovery_exits_one_with_stderr_diagnostic(self) -> None:
         """An empty matrix is a failure, not a silent no-op."""
@@ -204,7 +210,6 @@ class RepositoryRegressionTests(unittest.TestCase):
         "drafting-table",
         "tests/gherkin",
         "validator",
-        "wms",
     )
 
     def test_excluded_modules_stays_at_the_lint_fixture_only(self) -> None:
