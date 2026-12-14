@@ -103,6 +103,7 @@ PINNED_DEPENDENCIES_LINE = (
 )
 STAGES_MANUAL_LINE = "        stages: [manual]\n"
 STAGES_WITH_GATE_LINE = "        stages: [pre-commit, manual]\n"
+STAGES_EMPTY_LINE = "        stages: []\n"
 STDLIB_SCRIPT_SOURCE = (
     "from __future__ import annotations\nimport argparse\nfrom pathlib import Path\n"
 )
@@ -1269,6 +1270,27 @@ class CheckConfigTests(unittest.TestCase):
 
         self.assertEqual([], self.run_checker().diagnostics)
 
+    def test_hook_stages_empty_fails(self) -> None:
+        """Reject a hook whose stages list is explicitly empty.
+
+        Unlike the CI configuration's ``_hook_runs_gate_stage`` fallback
+        (issue #1063), the gate configuration's own ``_check_hook_stages``
+        stays stricter: an empty ``stages: []`` list does not contain the
+        pre-commit stage, so it is rejected here like any other list that
+        omits it.
+        """
+        self.write_config(
+            gate_config(python_hook(PINNED_DEPENDENCIES_LINE) + STAGES_EMPTY_LINE)
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("check-json", diagnostics[0])
+        self.assertIn("pre-commit", diagnostics[0])
+        self.assertIn("cannot be rehearsed", diagnostics[0])
+        self.assertNotIn("has no gate hook", diagnostics[0])
+
     def test_hook_without_stages_passes(self) -> None:
         """Accept a hook that sets no stages list."""
         self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
@@ -2022,18 +2044,21 @@ class TestScriptRegistrationTests(unittest.TestCase):
         script: str,
         top_level: str = "",
         hook_lines: str = "",
+        hook_id: str = "test-stages",
     ) -> None:
         """Write a CI configuration whose one ``repo: local`` hook runs *script*.
 
         *top_level* goes before ``repos:`` (such as a ``default_stages``
         line) and *hook_lines* is appended to the hook mapping (such as
-        a ``stages`` line).
+        a ``stages`` line). *hook_id* names the hook; override it when a
+        test asserts on hook identity or when a descriptive id aids
+        failure output.
         """
         repos = (
             "repos:\n"
             "  - repo: local\n"
             "    hooks:\n"
-            "      - id: test-stages\n"
+            f"      - id: {hook_id}\n"
             f"        entry: python3 {script}\n"
             "        language: system\n"
             "        pass_filenames: false\n"
@@ -2071,18 +2096,7 @@ class TestScriptRegistrationTests(unittest.TestCase):
         """
         self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
         self.write_file("scripts/test_ci_only.py", STDLIB_SCRIPT_SOURCE)
-        self.write_file(
-            ".github/pre-commit-ci.yaml",
-            (
-                "repos:\n"
-                "  - repo: local\n"
-                "    hooks:\n"
-                "      - id: test-ci-only\n"
-                "        entry: python3 scripts/test_ci_only.py\n"
-                "        language: system\n"
-                "        pass_filenames: false\n"
-            ),
-        )
+        self.write_ci_test_hook("scripts/test_ci_only.py", hook_id="test-ci-only")
 
         self.assertEqual([], self.run_checker().diagnostics)
 
@@ -2133,18 +2147,10 @@ class TestScriptRegistrationTests(unittest.TestCase):
         """
         self.write_config(gate_config(python_hook(PINNED_DEPENDENCIES_LINE)))
         self.write_file("scripts/test_manual.py", STDLIB_SCRIPT_SOURCE)
-        self.write_file(
-            ".github/pre-commit-ci.yaml",
-            (
-                "repos:\n"
-                "  - repo: local\n"
-                "    hooks:\n"
-                "      - id: test-manual\n"
-                "        entry: python3 scripts/test_manual.py\n"
-                "        language: system\n"
-                "        pass_filenames: false\n"
-                "        stages: [manual]\n"
-            ),
+        self.write_ci_test_hook(
+            "scripts/test_manual.py",
+            hook_lines=STAGES_MANUAL_LINE,
+            hook_id="test-manual",
         )
 
         diagnostics = self.run_checker().diagnostics
@@ -2194,7 +2200,7 @@ class TestScriptRegistrationTests(unittest.TestCase):
         self.write_ci_test_hook(
             "scripts/test_empty_stages.py",
             top_level="default_stages: [pre-commit]\n",
-            hook_lines="        stages: []\n",
+            hook_lines=STAGES_EMPTY_LINE,
         )
 
         self.assertEqual([], self.run_checker().diagnostics)
@@ -2211,7 +2217,7 @@ class TestScriptRegistrationTests(unittest.TestCase):
         self.write_file("scripts/test_empty_stages.py", STDLIB_SCRIPT_SOURCE)
         self.write_ci_test_hook(
             "scripts/test_empty_stages.py",
-            hook_lines="        stages: []\n",
+            hook_lines=STAGES_EMPTY_LINE,
         )
 
         self.assertEqual([], self.run_checker().diagnostics)
@@ -2230,7 +2236,7 @@ class TestScriptRegistrationTests(unittest.TestCase):
         self.write_ci_test_hook(
             "scripts/test_empty_stages.py",
             top_level="default_stages: [manual]\n",
-            hook_lines="        stages: []\n",
+            hook_lines=STAGES_EMPTY_LINE,
         )
 
         diagnostics = self.run_checker().diagnostics
@@ -2252,6 +2258,7 @@ class TestScriptRegistrationTests(unittest.TestCase):
         self.write_ci_test_hook(
             "scripts/test_empty_defaults.py",
             top_level="default_stages: []\n",
+            hook_id="test-empty-defaults",
         )
 
         diagnostics = self.run_checker().diagnostics

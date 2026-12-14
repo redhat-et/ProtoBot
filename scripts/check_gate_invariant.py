@@ -106,12 +106,21 @@ Rules (ADR-0005):
   wired to a hook in either configuration. Only a hook under a
   ``repo: local`` entry registers a script: a hook from any other
   ``repo:`` runs from a VCS clone, not this repository's ``scripts/``
-  (issue #1019). The hook must also run in the ``pre-commit`` stage,
-  resolved the way pre-commit resolves it: the hook's own non-empty
-  ``stages`` list, else the top-level ``default_stages`` list when that
-  key is set, else every stage. An empty ``stages: []`` list falls back
-  like a missing one, so it registers a script whenever the inherited
-  stages include ``pre-commit`` (issue #1063); the ``stages`` rule above
+  (issue #1019); this includes ``repo: meta``, whose built-in hooks run
+  bundled with pre-commit itself without cloning anything but are not
+  ``repo: local`` either, so they cannot register a script here. The
+  hook must also run in the ``pre-commit`` stage, resolved the way
+  pre-commit resolves it: the hook's own non-empty ``stages`` list,
+  else the top-level ``default_stages`` list when that key is set,
+  else every stage. pre-commit itself maps a legacy stage alias
+  (``commit``, ``merge-commit``, ``push``) to its current name
+  (``pre-commit``, ``pre-merge-commit``, ``pre-push``) before this
+  resolution runs; this script performs no such mapping, so a hook
+  whose ``stages`` list names only the legacy ``commit`` alias is
+  flagged here even though pre-commit still runs it in the gate stage.
+  An empty ``stages: []`` list falls back like a missing one, so it
+  registers a script whenever the inherited stages include
+  ``pre-commit`` (issue #1063); the ``stages`` rule above
   still rejects that empty list in the gate configuration. A sibling
   configuration that exists but fails to load produces its own
   diagnostic instead of being skipped, so the scripts it registers do
