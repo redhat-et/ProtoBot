@@ -3,6 +3,11 @@
 > Interface contract — issue #215 — September 2026
 > Document revision: `eval-corpus-doc/v1` (document revision,
 > distinct from fixture `schema_version` and `corpus_revision`)
+>
+> **Status:** Preserved as design history. Removal PR R7 (issue #396)
+> deleted the V1 implementation under `eval/corpus/`; retiring
+> superseded V1 architecture specification files is tracked
+> separately as removal PR R6 (issue #394).
 
 Defines the versioned fixture and result records shared by ProtoBot
 requirements evaluation and Job Site evaluation.
@@ -285,16 +290,17 @@ blocked by #63, #69, and #79.
 
 ## Local execution
 
-Schema validation is a local, deterministic program:
+In the V1 implementation prior to deletion in removal PR R7
+(issue #396), schema validation was a local, deterministic program:
 
 ```text
 python3 eval/corpus/validate.py
 python3 eval/corpus/test_contract.py
 ```
 
-The validator loads JSON Schema from disk, hashes holdout bytes,
-projects elicitation-input and job-site-input, and rejects invalid
-documents. It does not call a model, a Git host, a WMS backend, or
+The validator loaded JSON Schema from disk, hashed holdout bytes,
+projected elicitation-input and job-site-input, and rejected invalid
+documents. It did not call a model, a Git host, a WMS backend, or
 a cloud API.
 
 Example fixtures declare local runtimes, `credentials: none`, and
@@ -331,10 +337,11 @@ Security posture:
 Persistent state:
 
 The Architecture enumerates eight project stores. The evaluation
-corpus is not one of them. Fixtures and results live in the
-ProtoBot repository under `eval/corpus/`. They are not written
-through `ears-manager`, the WMS Adapter, the claim coordinator, the
-Gate, the evidence store, or the deployment-level registry.
+corpus is not one of them. In the V1 design, fixtures and results
+lived in the ProtoBot repository under `eval/corpus/` (deleted in
+removal PR R7, issue #396). They were not written through
+`ears-manager`, the WMS Adapter, the claim coordinator, the Gate,
+the evidence store, or the deployment-level registry.
 
 A live Job Site run of a fixture may still use those stores inside
 the sandbox under test. The evaluation record of that run remains a
@@ -375,7 +382,9 @@ Environmental constraints that apply:
 
 ## Examples
 
-Illustrative fixtures:
+In the V1 implementation prior to deletion in removal PR R7
+(issue #396), illustrative fixtures were organized under
+`eval/corpus/examples/`:
 
 | Directory | Archetype | Interface |
 | --- | --- | --- |
@@ -383,34 +392,35 @@ Illustrative fixtures:
 | `eval/corpus/examples/api-registry/` | `network-service` | local HTTP record registry |
 | `eval/corpus/examples/web-status/` | `web-gui` | local status page |
 
-Each fixture directory contains `fixture.yaml` and
+Each fixture directory contained `fixture.yaml` and
 `holdout/checks.yaml`. Sample results under
-`eval/corpus/examples/results/` cover a requirements run, a Job
+`eval/corpus/examples/results/` covered a requirements run, a Job
 Site run, and an end-to-end run of `cli-sync`.
 
-These examples exist to validate the schema. They are not reviewed
+These examples existed to validate the schema. They were not reviewed
 golden specifications and not a calibrated baseline.
 
 ## Validation
 
-`eval/corpus/validate.py` is the deterministic checker. It:
+In the V1 implementation prior to deletion in removal PR R7
+(issue #396), `eval/corpus/validate.py` was the deterministic checker. It:
 
-- validates fixtures, holdout assets, projections, and results
+- validated fixtures, holdout assets, projections, and results
   against the version-1 schemas;
-- verifies holdout digests and relative `holdout/` paths;
-- rejects unknown interface or requirement references;
-- rejects elicitation-input that contains golden artifacts or
+- verified holdout digests and relative `holdout/` paths;
+- rejected unknown interface or requirement references;
+- rejected elicitation-input that contained golden artifacts or
   holdouts;
-- rejects a Worker file set that includes `holdout/`;
-- rejects a requirements result that carries Job Site scores, a
-  Job Site result that carries requirements scores, and an
-  end-to-end result that omits either stage;
-- rejects a local result that claims a hosted cluster or external
+- rejected a Worker file set that included `holdout/`;
+- rejected a requirements result that carried Job Site scores, a
+  Job Site result that carried requirements scores, and an
+  end-to-end result that omitted either stage;
+- rejected a local result that claimed a hosted cluster or external
   service credentials;
-- fails deterministically on missing Vision, Architecture,
+- failed deterministically on missing Vision, Architecture,
   requirements, or interface metadata.
 
-`eval/corpus/test_contract.py` covers those cases.
+`eval/corpus/test_contract.py` covered those cases.
 
 ## Out-of-scope decisions
 

@@ -6,8 +6,8 @@ This directory contains the Agent Eval Harness configuration for
 It is not the project-level evaluation corpus defined by
 [`docs/architecture/evaluation-corpus.md`](../../docs/architecture/evaluation-corpus.md).
 That corpus measured Sketch, Schematic, and Job Site outcomes;
-removal PR R7 (issue #396) deleted its V1 implementation under
-`eval/corpus/`. The contract document remains as design history
+removal PR R7 (issue #396) deleted the `eval/corpus/` directory
+from the repository. The contract document remains as design history
 pending issue #346 scope.
 
 ## Corpus
