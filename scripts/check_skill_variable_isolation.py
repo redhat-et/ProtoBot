@@ -323,9 +323,35 @@ def _mask_command_substitutions(expression: str) -> str:
     return "".join(result)
 
 
-def _skip_comment(s: str, i: int) -> int:
-    """Return the index after a comment starting at ``i``, or ``i + 1`` if not a comment."""
-    if i == 0 or s[i - 1] in " \t\n\r;&|()":
+def _opens_standalone(s: str, i: int) -> bool:
+    """Return True if the construct opening at ``i`` is standalone.
+
+    A construct is standalone when its opening ``(`` is at start-of-line or
+    follows whitespace; anything else (for example ``$(`` or a word-internal
+    ``(``) continues the current word.
+    """
+    return i == 0 or s[i - 1] in " \t\n\r"
+
+
+def _skip_comment(s: str, i: int, prev_close_standalone: bool = False) -> int:
+    """Return the index after a comment starting at ``i``, or ``i + 1`` if not a comment.
+
+    A ``#`` only opens a comment at the start of a word. When the previous
+    character is ``)``, the boundary holds only if that ``)`` closed a
+    standalone construct (its opening ``(`` at start-of-line or after
+    whitespace). A ``)`` closing a word-internal ``$(...)`` command
+    substitution or ``$((...))`` expansion does not end the word, so ``#``
+    after it is not a comment.
+    """
+    if i == 0:
+        boundary = True
+    else:
+        prev = s[i - 1]
+        if prev == ")":
+            boundary = prev_close_standalone
+        else:
+            boundary = prev in " \t\n\r;&|("
+    if boundary:
         newline = s.find("\n", i)
         return len(s) if newline == -1 else newline + 1
     return i + 1
@@ -396,7 +422,22 @@ def _extract_arith_span(s: str, start: int, is_dollar: bool) -> tuple[str | None
     return None, open_idx
 
 
-def _extract_cmd_subst(s: str, start: int) -> tuple[str | None, int]:
+def _append_arith_span(
+    expressions: list[str], s: str, start: int, is_dollar: bool
+) -> int:
+    """Extract the arithmetic span at ``start``; record it; return the next index."""
+    expr, next_i = _extract_arith_span(s, start, is_dollar=is_dollar)
+    if expr is not None:
+        expressions.append(expr)
+    return next_i
+
+
+def _pop_close_standalone(close_stack: list[bool]) -> bool:
+    """Pop the standalone-ness of the innermost open paren, or False if unmatched."""
+    return close_stack.pop() if close_stack else False
+
+
+def _extract_command_substitution(s: str, start: int) -> tuple[str | None, int]:
     """Extract the contents and end index of a ``$(...)`` command substitution."""
     depth = 1
     cursor = start + 2
@@ -435,7 +476,7 @@ def _scan_double_quote(s: str, i: int, expressions: list[str]) -> int:
                 expressions.append(expr)
             cursor = next_cursor
         elif s.startswith("$(", cursor):
-            cmd, next_cursor = _extract_cmd_subst(s, cursor)
+            cmd, next_cursor = _extract_command_substitution(s, cursor)
             if cmd is not None:
                 expressions.extend(_extract_arithmetic_expressions(cmd))
             cursor = next_cursor
@@ -465,25 +506,39 @@ def _extract_arithmetic_expressions(s: str) -> list[str]:
     expressions: list[str] = []
     i = 0
     n = len(s)
+    # Tracks standalone-ness of each unconsumed ``(`` so that a matching
+    # ``)`` followed by ``#`` can be recognised as a comment boundary only
+    # in standalone contexts (see ``_skip_comment``).
+    close_stack: list[bool] = []
+    prev_close_standalone = False
     while i < n:
         if s[i] == "'":
             i = _skip_single_quote(s, i)
+            prev_close_standalone = False
         elif s[i] == '"':
             i = _scan_double_quote(s, i, expressions)
+            prev_close_standalone = False
         elif s[i] == "#":
-            i = _skip_comment(s, i)
+            i = _skip_comment(s, i, prev_close_standalone)
+            prev_close_standalone = False
         elif s.startswith("$((", i):
-            expr, next_i = _extract_arith_span(s, i, is_dollar=True)
-            if expr is not None:
-                expressions.append(expr)
-            i = next_i
+            i = _append_arith_span(expressions, s, i, is_dollar=True)
+            # A ``$(( ... ))`` expansion is word-internal.
+            prev_close_standalone = False
         elif s.startswith("((", i) and not (i > 0 and s[i - 1] == "$"):
-            expr, next_i = _extract_arith_span(s, i, is_dollar=False)
-            if expr is not None:
-                expressions.append(expr)
-            i = next_i
+            standalone = _opens_standalone(s, i)
+            i = _append_arith_span(expressions, s, i, is_dollar=False)
+            prev_close_standalone = standalone
+        elif s[i] == "(":
+            close_stack.append(_opens_standalone(s, i))
+            prev_close_standalone = False
+            i += 1
+        elif s[i] == ")":
+            prev_close_standalone = _pop_close_standalone(close_stack)
+            i += 1
         else:
             i += 1
+            prev_close_standalone = False
     return expressions
 
 

@@ -491,6 +491,7 @@ class CheckSkillMarkdownTests(unittest.TestCase):
             "```bash\n"
             "# bump (( COUNT )) here\n"
             "echo 'use (( COUNT )) syntax'\n"
+            "echo '$(( COUNT + 1 ))'\n"
             "```\n"
         )
         self.assertEqual([], checker.check_skill_markdown(content))
@@ -613,6 +614,62 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         self.assertEqual(1, len(violations))
         self.assertIn("VAR", violations[0])
 
+    def test_arithmetic_reference_after_apostrophe_hash_double_quoted_string_detected(
+        self,
+    ) -> None:
+        # A double-quoted string combining an apostrophe and a '#' must not
+        # be misparsed as a comment or single-quoted string; a following
+        # arithmetic construct on the same line is live and must still be
+        # checked.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            'echo "it\'s #not-a-comment" ; (( COUNT > 0 ))\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_reference_after_word_internal_cmd_subst_paren_hash_detected(
+        self,
+    ) -> None:
+        # Regression: 'echo $(echo x)#not_a_comment' must not treat the '#'
+        # as a comment boundary. Bash keeps the ')' that closes a
+        # word-internal '$(...)' command substitution inside the current
+        # word, so a following arithmetic construct on the same line is live
+        # and must still be checked.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "echo $(echo x)#not_a_comment ; (( COUNT > 0 ))\n"
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_after_standalone_subshell_paren_hash_ignored(self) -> None:
+        # Control: a '#' after a standalone ')' IS a comment boundary in
+        # bash, so the arithmetic command text after '#' is a comment and
+        # must not be detected as an active reference.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "(echo x)#real_comment ; (( COUNT > 0 ))\n"
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
     def test_arithmetic_expansion_in_double_quotes_with_hash_detected(self) -> None:
         # Arithmetic expansion inside double quotes with a preceding '#' in
         # the string must still be detected as a live variable reference.
@@ -636,8 +693,10 @@ class CheckSkillMarkdownTests(unittest.TestCase):
     ) -> None:
         # Unary mutations (( count++ )), (( ++count )), (( count-- )), and
         # (( --count )) define/mutate 'count', so a later block that
-        # references it without redefining it is a cross-block leak.
-        for op in ("count++", "++count", "count--", "--count"):
+        # references it without redefining it is a cross-block leak. The
+        # whitespace-separated forms count as definitions like the tight
+        # forms.
+        for op in ("count++", "++count", "count--", "--count", "count ++", "-- count"):
             with self.subTest(op=op):
                 content = f'```bash\n(( {op} ))\n```\n\n```bash\necho "$count"\n```\n'
                 violations = checker.check_skill_markdown(content)
@@ -957,6 +1016,40 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 exit_code = checker.check(None)
         self.assertEqual(0, exit_code)
+
+    def test_comment_masking_and_unary_fixture_reports_leak(self) -> None:
+        # End-to-end fixture exercising the ANSI-C quote masking and the
+        # unary-mutation definition behavior through the checker: a block
+        # whose ANSI-C-quoted string contains an apostrophe and a '#' must
+        # not swallow the rest of the line, and an arithmetic unary mutation
+        # in a separate block defines the variable, so a later reference is
+        # reported.
+        self._write_skill(
+            "arithmetic-masking",
+            (
+                "# Arithmetic Masking\n"
+                "\n"
+                "```bash\n"
+                "echo $'it\\'s #1'\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                "(( count++ ))\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                'echo "$count"\n'
+                "```\n"
+            ),
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = checker.check(None)
+        self.assertEqual(1, exit_code)
+        self.assertIn("arithmetic-masking/SKILL.md", stderr.getvalue())
+        self.assertIn("count", stderr.getvalue())
 
     def test_same_shell_marker_fixture_passes(self) -> None:
         self._write_skill(
