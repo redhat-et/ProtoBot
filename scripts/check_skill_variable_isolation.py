@@ -250,6 +250,18 @@ _ARITH_ASSIGNMENT_RE = re.compile(
     r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)"
 )
 
+# A unary increment or decrement mutation inside a Bash arithmetic
+# expression, e.g. the `count` in `(( count++ ))`, `(( ++count ))`,
+# `(( count-- ))`, or `(( --count ))`. Bash treats both prefix and postfix
+# forms as mutating (and, for a previously unset variable, defining) the
+# operand, the same as an `=`-style assignment, but `_ARITH_ASSIGNMENT_RE`
+# requires a trailing `=` and never matches `++`/`--`. Postfix matches
+# capture the identifier in group 1; prefix matches capture it in group 2.
+_ARITH_UNARY_MUTATION_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+\+|--)"
+    r"|(?:\+\+|--)\s*([A-Za-z_][A-Za-z0-9_]*))"
+)
+
 # Hexadecimal integer literals (0x..., 0X...) and based integer literals
 # (base#digits, e.g. 16#1A or 2#1010) inside Bash arithmetic expressions.
 # Plain decimal and octal literals contain only digits and need no masking
@@ -311,7 +323,169 @@ def _mask_command_substitutions(expression: str) -> str:
     return "".join(result)
 
 
-def _extract_arithmetic_expressions(text: str) -> list[str]:
+def _opens_standalone(s: str, i: int) -> bool:
+    """Return True if the construct opening at ``i`` is standalone.
+
+    A construct is standalone when its opening ``(`` is at start-of-line or
+    follows whitespace; anything else (for example ``$(`` or a word-internal
+    ``(``) continues the current word.
+    """
+    return i == 0 or s[i - 1] in " \t\n\r"
+
+
+def _skip_comment(s: str, i: int, prev_close_standalone: bool = False) -> int:
+    """Return the index after a comment starting at ``i``, or ``i + 1`` if not a comment.
+
+    A ``#`` only opens a comment at the start of a word. When the previous
+    character is ``)``, the boundary holds only if that ``)`` closed a
+    standalone construct (its opening ``(`` at start-of-line or after
+    whitespace). A ``)`` closing a word-internal ``$(...)`` command
+    substitution or ``$((...))`` expansion does not end the word, so ``#``
+    after it is not a comment.
+    """
+    if i == 0:
+        boundary = True
+    else:
+        prev = s[i - 1]
+        if prev == ")":
+            boundary = prev_close_standalone
+        else:
+            boundary = prev in " \t\n\r;&|("
+    if boundary:
+        newline = s.find("\n", i)
+        return len(s) if newline == -1 else newline + 1
+    return i + 1
+
+
+def _is_ansi_c_quote(s: str, i: int) -> bool:
+    """Return True if the single quote at index ``i`` is preceded by an unescaped ``$``."""
+    if i == 0 or s[i - 1] != "$":
+        return False
+    k = i - 2
+    bs_count = 0
+    while k >= 0 and s[k] == "\\":
+        bs_count += 1
+        k -= 1
+    return bs_count % 2 == 0
+
+
+def _skip_single_quote(s: str, i: int) -> int:
+    """Return the index after a single-quoted string starting at ``i``."""
+    if not _is_ansi_c_quote(s, i):
+        end = s.find("'", i + 1)
+        return len(s) if end == -1 else end + 1
+    n = len(s)
+    cursor = i + 1
+    while cursor < n and s[cursor] != "'":
+        if s[cursor] == "\\":
+            cursor += 2
+        else:
+            cursor += 1
+    return cursor + 1 if cursor < n else n
+
+
+def _skip_quoted(s: str, cursor: int, quote: str) -> int:
+    """Return the index after a quoted string starting at ``cursor``."""
+    is_ansi = quote == "'" and _is_ansi_c_quote(s, cursor)
+    n = len(s)
+    cursor += 1
+    while cursor < n and s[cursor] != quote:
+        if (quote == '"' or is_ansi) and s[cursor] == "\\":
+            cursor += 2
+        else:
+            cursor += 1
+    return cursor + 1 if cursor < n else n
+
+
+def _extract_arith_span(s: str, start: int, is_dollar: bool) -> tuple[str | None, int]:
+    """Extract one arithmetic expression span, preserving internal quotes."""
+    open_idx = start + (3 if is_dollar else 2)
+    depth = 2
+    cursor = open_idx
+    n = len(s)
+    while cursor < n and depth > 0:
+        c = s[cursor]
+        if c == "\\":
+            cursor += 2
+        elif c in ('"', "'"):
+            cursor = _skip_quoted(s, cursor, c)
+        elif c == "(":
+            depth += 1
+            cursor += 1
+        elif c == ")":
+            depth -= 1
+            cursor += 1
+        else:
+            cursor += 1
+    if depth == 0:
+        return s[open_idx : cursor - 2], cursor
+    return None, open_idx
+
+
+def _append_arith_span(
+    expressions: list[str], s: str, start: int, is_dollar: bool
+) -> int:
+    """Extract the arithmetic span at ``start``; record it; return the next index."""
+    expr, next_i = _extract_arith_span(s, start, is_dollar=is_dollar)
+    if expr is not None:
+        expressions.append(expr)
+    return next_i
+
+
+def _pop_close_standalone(close_stack: list[bool]) -> bool:
+    """Pop the standalone-ness of the innermost open paren, or False if unmatched."""
+    return close_stack.pop() if close_stack else False
+
+
+def _extract_command_substitution(s: str, start: int) -> tuple[str | None, int]:
+    """Extract the contents and end index of a ``$(...)`` command substitution."""
+    depth = 1
+    cursor = start + 2
+    n = len(s)
+    while cursor < n and depth > 0:
+        c = s[cursor]
+        if c == "\\":
+            cursor += 2
+        elif c in ('"', "'"):
+            cursor = _skip_quoted(s, cursor, c)
+        elif c == "(":
+            depth += 1
+            cursor += 1
+        elif c == ")":
+            depth -= 1
+            cursor += 1
+        else:
+            cursor += 1
+    if depth == 0:
+        return s[start + 2 : cursor - 1], cursor
+    return None, start + 2
+
+
+def _scan_double_quote(s: str, i: int, expressions: list[str]) -> int:
+    """Scan a double-quoted string, collecting inner arithmetic expressions."""
+    cursor = i + 1
+    n = len(s)
+    while cursor < n:
+        if s[cursor] == "\\":
+            cursor += 2
+        elif s[cursor] == '"':
+            break
+        elif s.startswith("$((", cursor):
+            expr, next_cursor = _extract_arith_span(s, cursor, is_dollar=True)
+            if expr is not None:
+                expressions.append(expr)
+            cursor = next_cursor
+        elif s.startswith("$(", cursor):
+            cmd, next_cursor = _extract_command_substitution(s, cursor)
+            if cmd is not None:
+                expressions.extend(_extract_arithmetic_expressions(cmd))
+            cursor = next_cursor
+        else:
+            cursor += 1
+    return cursor + 1
+
+
+def _extract_arithmetic_expressions(s: str) -> list[str]:
     """Return the inner expression text of each arithmetic construct.
 
     Matches both ``$(( ... ))`` arithmetic expansions and standalone
@@ -319,36 +493,52 @@ def _extract_arithmetic_expressions(text: str) -> list[str]:
     ``let "..."`` arithmetic command is not covered. This distinguishes
     the matched constructs from a plain ``$( ... )`` command substitution,
     which opens with only one paren after the ``$``. Parentheses inside
-    the expression itself (for example
-    grouping, as in ``$(( (a + b) * c ))``) are balanced by hand, since a
-    fixed-width regex cannot match arbitrarily nested parens; a Bash
-    arithmetic expression is always internally balanced, so the two
-    literal closing parens that end the construct are always adjacent.
+    the expression itself (for example grouping, as in
+    ``$(( (a + b) * c ))``) are balanced by hand, since a fixed-width regex
+    cannot match arbitrarily nested parens; a Bash arithmetic expression
+    is always internally balanced, so the two literal closing parens that
+    end the construct are always adjacent.
+
+    Quoted substrings inside arithmetic spans (e.g. ``$(( "COUNT" + 1 ))``
+    or ``(( "${#NAME}" > 3 ))``) are preserved, while comments and quotes
+    outside arithmetic are ignored.
     """
     expressions: list[str] = []
-    index = 0
-    length = len(text)
-    while index < length:
-        if text.startswith("$((", index):
-            open_index = index + 3
-        elif text.startswith("((", index) and not (
-            index > 0 and text[index - 1] == "$"
-        ):
-            open_index = index + 2
+    i = 0
+    n = len(s)
+    # Tracks standalone-ness of each unconsumed ``(`` so that a matching
+    # ``)`` followed by ``#`` can be recognised as a comment boundary only
+    # in standalone contexts (see ``_skip_comment``).
+    close_stack: list[bool] = []
+    prev_close_standalone = False
+    while i < n:
+        if s[i] == "'":
+            i = _skip_single_quote(s, i)
+            prev_close_standalone = False
+        elif s[i] == '"':
+            i = _scan_double_quote(s, i, expressions)
+            prev_close_standalone = False
+        elif s[i] == "#":
+            i = _skip_comment(s, i, prev_close_standalone)
+            prev_close_standalone = False
+        elif s.startswith("$((", i):
+            i = _append_arith_span(expressions, s, i, is_dollar=True)
+            # A ``$(( ... ))`` expansion is word-internal.
+            prev_close_standalone = False
+        elif s.startswith("((", i) and not (i > 0 and s[i - 1] == "$"):
+            standalone = _opens_standalone(s, i)
+            i = _append_arith_span(expressions, s, i, is_dollar=False)
+            prev_close_standalone = standalone
+        elif s[i] == "(":
+            close_stack.append(_opens_standalone(s, i))
+            prev_close_standalone = False
+            i += 1
+        elif s[i] == ")":
+            prev_close_standalone = _pop_close_standalone(close_stack)
+            i += 1
         else:
-            index += 1
-            continue
-        depth = 2  # the two opening parens already consumed above
-        cursor = open_index
-        while cursor < length and depth > 0:
-            if text[cursor] == "(":
-                depth += 1
-            elif text[cursor] == ")":
-                depth -= 1
-            cursor += 1
-        if depth == 0:
-            expressions.append(text[open_index : cursor - 2])
-        index = cursor
+            i += 1
+            prev_close_standalone = False
     return expressions
 
 
@@ -381,7 +571,10 @@ def _arithmetic_definitions(block_text: str) -> set[str]:
 
     Covers ``(( VAR = ... ))`` and compound arithmetic assignments
     (e.g. ``(( COUNT += 1 ))``, ``$(( TOTAL = A + B ))``), consistent with
-    plain variable assignments.
+    plain variable assignments, plus unary increment/decrement mutations
+    (e.g. ``(( count++ ))``, ``(( ++count ))``, ``(( count-- ))``,
+    ``(( --count ))``), which mutate (and, for a previously unset
+    variable, define) the operand the same as an ``=``-style assignment.
     """
     names: set[str] = set()
     for expression in _extract_arithmetic_expressions(block_text):
@@ -389,6 +582,8 @@ def _arithmetic_definitions(block_text: str) -> set[str]:
         cleaned = _mask_numeric_literals(cleaned)
         for match in _ARITH_ASSIGNMENT_RE.finditer(cleaned):
             names.add(match.group(1))
+        for match in _ARITH_UNARY_MUTATION_RE.finditer(cleaned):
+            names.add(match.group(1) or match.group(2))
     return names
 
 

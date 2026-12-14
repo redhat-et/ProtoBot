@@ -480,6 +480,457 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         content = '```bash\nCOUNT=1\n```\n\n```bash\nlet "NEXT = COUNT + 1"\n```\n'
         self.assertEqual([], checker.check_skill_markdown(content))
 
+    def test_arithmetic_in_comment_and_single_quotes_ignored(self) -> None:
+        # Comments and single-quoted strings containing arithmetic syntax
+        # must not be treated as active variable references: bash never
+        # evaluates '((...))' text inside a comment or single quotes.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n\n"
+            "```bash\n"
+            "# bump (( COUNT )) here\n"
+            "echo 'use (( COUNT )) syntax'\n"
+            "echo '$(( COUNT + 1 ))'\n"
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_comment_mutation_not_treated_as_definition(self) -> None:
+        # A unary mutation mentioned only inside a comment must not count as
+        # a definition; 'count' is never defined anywhere in the file, and
+        # block 2's reference to it is an undefined-variable reference rather
+        # than a cross-block leak -- not flagged, per the existing 'referenced
+        # but never assigned' rule.
+        content = (
+            "```bash\n"
+            "# note: (( count++ )) increments the counter\n"
+            "```\n\n"
+            "```bash\n"
+            'echo "$count"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+        # To isolate comment-masking from the 'never defined' pass-through
+        # rule, define 'count' in block 2 and reference it in block 3:
+        # the cross-block leak identifies block 2 (line 6) as the earliest
+        # defining block, not the comment in block 1 (line 2).
+        content_with_def = (
+            "```bash\n"
+            "# note: (( count++ )) increments the counter\n"
+            "```\n\n"
+            "```bash\n"
+            "count=1\n"
+            "```\n\n"
+            "```bash\n"
+            'echo "$count"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content_with_def)
+        self.assertEqual(1, len(violations))
+        self.assertIn("line 6", violations[0])
+        self.assertIn("count", violations[0])
+
+    def test_arithmetic_reference_between_double_quotes_with_apostrophes_detected(
+        self,
+    ) -> None:
+        # Multiple double-quoted strings containing apostrophes (e.g. "it's"
+        # and "that's") must not cause intervening or trailing arithmetic
+        # constructs to be masked as if single-quoted.
+        cases = (
+            # Arithmetic expansion between two double-quoted strings with apostrophes:
+            'echo "it\'s fine" ; echo $(( COUNT + 1 )) ; echo "that\'s all"',
+            # Arithmetic command between two double-quoted strings with apostrophes:
+            'echo "it\'s fine" ; (( COUNT > 0 )) ; echo "that\'s all"',
+            # Arithmetic expansion inside double-quoted string with apostrophes:
+            'echo "it\'s $(( COUNT + 1 ))" ; echo "that\'s all"',
+            # Arithmetic construct after double-quoted strings with apostrophes:
+            'echo "it\'s fine" ; echo "that\'s all" ; (( COUNT > 0 ))',
+        )
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                content = f"```bash\nCOUNT=1\n```\n\n```bash\n{cmd}\n```\n"
+                violations = checker.check_skill_markdown(content)
+                self.assertEqual(1, len(violations))
+                self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_reference_after_comment_with_apostrophe_detected(
+        self,
+    ) -> None:
+        # A comment containing an apostrophe (e.g. "don't" or "it's") must
+        # not cause intervening text or subsequent lines to be masked as a
+        # single-quoted string; following arithmetic constructs and
+        # single-quoted string literals in the same block must still be
+        # detected as active references.
+        cases = (
+            # Arithmetic expansion on next line after comment with apostrophe:
+            "# don't increment count here\necho $(( COUNT + 1 ))",
+            # Arithmetic command on next line after comment with apostrophe:
+            "# don't increment count here\n(( COUNT > 0 ))",
+            # Comment with apostrophe followed by single-quoted string and arithmetic:
+            "# don't increment count here\necho 'literal'\n(( COUNT > 0 ))",
+            # Comment with apostrophe and quotes on same line followed by arithmetic:
+            "# don't do 'this'\n(( COUNT > 0 ))",
+        )
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                content = f"```bash\nCOUNT=1\n```\n\n```bash\n{cmd}\n```\n"
+                violations = checker.check_skill_markdown(content)
+                self.assertEqual(1, len(violations))
+                self.assertIn("COUNT", violations[0])
+
+        # A unary mutation after a comment with an apostrophe defines the
+        # variable; a later block referencing it without redefining is flagged.
+        mutation_content = (
+            '```bash\n# it\'s fine\n(( COUNT++ ))\n```\n\n```bash\necho "$COUNT"\n```\n'
+        )
+        violations = checker.check_skill_markdown(mutation_content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("COUNT", violations[0])
+        self.assertIn("line 2", violations[0])
+
+        # A comment containing an apostrophe and arithmetic syntax must
+        # still be ignored as an active reference.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n\n"
+            "```bash\n"
+            "# don't use (( COUNT )) here\n"
+            "echo 'done'\n"
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_reference_after_double_quoted_hash_detected(self) -> None:
+        # A '#' legitimately inside a double-quoted string must not cause the
+        # rest of the line to be discarded as a comment; a following arithmetic
+        # construct on the same line is live and must still be checked.
+        content = (
+            '```bash\nVAR=1\n```\n\n```bash\necho "text #tag" ; (( VAR > 0 ))\n```\n'
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("VAR", violations[0])
+
+    def test_arithmetic_reference_after_apostrophe_hash_double_quoted_string_detected(
+        self,
+    ) -> None:
+        # A double-quoted string combining an apostrophe and a '#' must not
+        # be misparsed as a comment or single-quoted string; a following
+        # arithmetic construct on the same line is live and must still be
+        # checked.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            'echo "it\'s #not-a-comment" ; (( COUNT > 0 ))\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_reference_after_word_internal_cmd_subst_paren_hash_detected(
+        self,
+    ) -> None:
+        # Regression: 'echo $(echo x)#not_a_comment' must not treat the '#'
+        # as a comment boundary. Bash keeps the ')' that closes a
+        # word-internal '$(...)' command substitution inside the current
+        # word, so a following arithmetic construct on the same line is live
+        # and must still be checked.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "echo $(echo x)#not_a_comment ; (( COUNT > 0 ))\n"
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_after_standalone_subshell_paren_hash_ignored(self) -> None:
+        # Control: a '#' after a standalone ')' IS a comment boundary in
+        # bash, so the arithmetic command text after '#' is a comment and
+        # must not be detected as an active reference.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n"
+            "\n"
+            "```bash\n"
+            "(echo x)#real_comment ; (( COUNT > 0 ))\n"
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_expansion_in_double_quotes_with_hash_detected(self) -> None:
+        # Arithmetic expansion inside double quotes with a preceding '#' in
+        # the string must still be detected as a live variable reference.
+        content = (
+            '```bash\nCOUNT=1\n```\n\n```bash\necho "note #1: $(( COUNT + 1 ))"\n```\n'
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("COUNT", violations[0])
+
+    def test_arithmetic_syntax_in_double_quotes_without_dollar_ignored(self) -> None:
+        # Literal (( ... )) text inside double quotes (without a leading $)
+        # is ordinary string content in bash and not an arithmetic command.
+        content = (
+            '```bash\nLIMIT=1\n```\n\n```bash\necho "use (( LIMIT )) syntax"\n```\n'
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_arithmetic_unary_increment_decrement_treated_as_definition(
+        self,
+    ) -> None:
+        # Unary mutations (( count++ )), (( ++count )), (( count-- )), and
+        # (( --count )) define/mutate 'count', so a later block that
+        # references it without redefining it is a cross-block leak. The
+        # whitespace-separated forms count as definitions like the tight
+        # forms.
+        for op in ("count++", "++count", "count--", "--count", "count ++", "-- count"):
+            with self.subTest(op=op):
+                content = f'```bash\n(( {op} ))\n```\n\n```bash\necho "$count"\n```\n'
+                violations = checker.check_skill_markdown(content)
+                self.assertEqual(1, len(violations))
+                self.assertIn("count", violations[0])
+
+    def test_arithmetic_unary_increment_redefined_in_same_block_allowed(self) -> None:
+        # 'count' is both defined and referenced in the same block via a
+        # postfix increment, so it is not flagged -- consistent with the
+        # existing redefinition rule for '='-style arithmetic assignments.
+        content = (
+            '```bash\ncount=1\n```\n\n```bash\n(( count++ ))\necho "$count"\n```\n'
+        )
+        self.assertEqual([], checker.check_skill_markdown(content))
+
+    def test_quoted_assignment_with_apostrophe_and_arithmetic_definition_in_same_block(
+        self,
+    ) -> None:
+        # A single block combining a quoted plain-variable assignment containing
+        # an apostrophe (e.g. NAME="it's a test") with an arithmetic definition
+        # or unary mutation must track both variables as definitions without
+        # cross-contamination or masking corruption.
+        content = (
+            "```bash\n"
+            'NAME="it\'s a test"\n'
+            "(( count++ ))\n"
+            "(( TOTAL = 10 ))\n"
+            "```\n\n"
+            "```bash\n"
+            'echo "$NAME"\n'
+            'echo "$count"\n'
+            'echo "$TOTAL"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(3, len(violations))
+        self.assertTrue(any("NAME" in v and "line 2" in v for v in violations))
+        self.assertTrue(any("count" in v and "line 2" in v for v in violations))
+        self.assertTrue(any("TOTAL" in v and "line 2" in v for v in violations))
+
+        # When all variables are redefined in the second block before use,
+        # none are flagged as cross-block leaks.
+        redefined_content = (
+            "```bash\n"
+            'NAME="it\'s a test"\n'
+            "(( count++ ))\n"
+            "(( TOTAL = 10 ))\n"
+            "```\n\n"
+            "```bash\n"
+            'NAME="other"\n'
+            "count=0\n"
+            "TOTAL=0\n"
+            'echo "$NAME"\n'
+            'echo "$count"\n'
+            'echo "$TOTAL"\n'
+            "```\n"
+        )
+        self.assertEqual([], checker.check_skill_markdown(redefined_content))
+
+    def test_arithmetic_multiple_expansions_in_single_double_quoted_string_detected(
+        self,
+    ) -> None:
+        # A double-quoted string containing multiple $((...)) arithmetic
+        # expansions must preserve all expansions so every bare identifier
+        # is detected as a live variable reference.
+        content = (
+            "```bash\n"
+            "FIRST=1\n"
+            "SECOND=2\n"
+            "```\n\n"
+            "```bash\n"
+            'echo "first: $(( FIRST + 1 )), second: $(( SECOND + 2 ))"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(2, len(violations))
+        self.assertTrue(any("FIRST" in v for v in violations))
+        self.assertTrue(any("SECOND" in v for v in violations))
+
+        # Also verify multiple expansions with surrounding text and contractions
+        # in the same double-quoted string.
+        cases = (
+            "echo \"it's $(( FIRST + 1 )) and that's $(( SECOND + 2 ))\"",
+            'echo "$(( FIRST * 2 )) between $(( SECOND - 1 ))"',
+        )
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                content = f"```bash\nFIRST=1\nSECOND=2\n```\n\n```bash\n{cmd}\n```\n"
+                violations = checker.check_skill_markdown(content)
+                self.assertEqual(2, len(violations))
+                self.assertTrue(any("FIRST" in v for v in violations))
+                self.assertTrue(any("SECOND" in v for v in violations))
+
+    def test_arithmetic_based_hex_literal_preserves_cross_block_leak(
+        self,
+    ) -> None:
+        # Based literal '16#1A' inside arithmetic must not be masked as a
+        # comment, preserving detection of subsequent variable references.
+        content = "```bash\nCOUNT=1\n```\n\n```bash\n(( x = 16#1A + COUNT ))\n```\n"
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertTrue(any("COUNT" in v for v in violations))
+
+    def test_arithmetic_based_binary_literal_preserves_cross_block_leak(
+        self,
+    ) -> None:
+        # Based literal '2#1010' inside arithmetic must not be masked as a
+        # comment, preserving detection of subsequent variable references.
+        content = "```bash\nCOUNT=1\n```\n\n```bash\n(( x = 2#1010 + COUNT ))\n```\n"
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertTrue(any("COUNT" in v for v in violations))
+
+    def test_parameter_length_expansion_preserves_arithmetic_cross_block_leak(
+        self,
+    ) -> None:
+        # Parameter length syntax '${#NAME}' must not be treated as starting
+        # a comment, so subsequent arithmetic constructs on the line are
+        # not blanked out.
+        content = (
+            "```bash\nCOUNT=1\n```\n\n```bash\necho ${#NAME} ; (( COUNT > 0 ))\n```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertTrue(any("COUNT" in v for v in violations))
+
+    def test_parameter_pattern_removal_preserves_arithmetic_cross_block_leak(
+        self,
+    ) -> None:
+        # Parameter expansion pattern removal '${VAR#pat}' must not be treated
+        # as starting a comment, preserving subsequent arithmetic constructs.
+        content = (
+            "```bash\nCOUNT=1\n```\n\n```bash\necho ${VAR#pat} ; (( COUNT > 0 ))\n```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertTrue(any("COUNT" in v for v in violations))
+
+    def test_ansi_c_string_adjacent_hash_preserves_arithmetic_cross_block_leak(
+        self,
+    ) -> None:
+        # A '#' immediately following an ANSI-C $'...' string does not begin
+        # a comment in bash, so subsequent arithmetic constructs are retained.
+        content = (
+            "```bash\nCOUNT=1\n```\n\n```bash\necho $'abc'#def ; (( COUNT > 0 ))\n```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertTrue(any("COUNT" in v for v in violations))
+
+    def test_ansi_c_string_escaped_quote_preserves_arithmetic_cross_block_leak(
+        self,
+    ) -> None:
+        # An ANSI-C $'...' string with an escaped quote (\') does not terminate
+        # at the escaped quote; subsequent '#' characters inside the string do
+        # not start a comment, preserving subsequent arithmetic constructs.
+        content = "```bash\nCOUNT=1\n```\n\n```bash\necho $'it\\'s #1' ; (( COUNT > 0 ))\n```\n"
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertTrue(any("COUNT" in v for v in violations))
+
+    def test_arithmetic_assignment_inside_command_substitution_in_double_quotes_not_definition(
+        self,
+    ) -> None:
+        # Arithmetic assignments inside double-quoted command substitutions
+        # must not be registered as definitions in _local_definitions.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n\n"
+            "```bash\n"
+            'result=$(echo "$(( COUNT = 5 ))")\n'
+            "(( COUNT > 0 ))\n"
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertTrue(any("COUNT" in v for v in violations))
+
+    def test_arithmetic_assignment_inside_escaped_literal_in_double_quotes_not_definition(
+        self,
+    ) -> None:
+        # Escaped arithmetic assignments inside double quotes must not be
+        # registered as definitions in _local_definitions.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n\n"
+            "```bash\n"
+            'echo "\\$(( COUNT = 5 ))"\n'
+            "(( COUNT > 0 ))\n"
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertTrue(any("COUNT" in v for v in violations))
+
+    def test_arithmetic_quoted_variable_name_cross_block_leak_detected(
+        self,
+    ) -> None:
+        # Double-quoted variable names evaluated inside arithmetic must
+        # be preserved and detected as variable references.
+        content = '```bash\nCOUNT=1\n```\n\n```bash\nx=$(( "COUNT" + 1 ))\n```\n'
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertTrue(any("COUNT" in v for v in violations))
+
+    def test_arithmetic_command_in_command_substitution_in_double_quotes_detected(
+        self,
+    ) -> None:
+        # Standalone arithmetic commands ((...)) inside $(...) within
+        # double quotes must be extracted and detected as variable references.
+        content = (
+            "```bash\n"
+            "COUNT=1\n"
+            "```\n\n"
+            "```bash\n"
+            'echo "$( (( COUNT > 0 )) && echo ready )"\n'
+            "```\n"
+        )
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertTrue(any("COUNT" in v for v in violations))
+
+    def test_arithmetic_quoted_parameter_length_cross_block_leak_detected(
+        self,
+    ) -> None:
+        # Quoted parameter expansions like "${#NAME}" inside arithmetic
+        # commands must be preserved and detected as variable references.
+        content = '```bash\nNAME=1\n```\n\n```bash\n(( "${#NAME}" > 3 ))\n```\n'
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertTrue(any("NAME" in v for v in violations))
+
 
 class RepositorySkillFilesTests(unittest.TestCase):
     """The repository's own skill Markdown files pass the check cleanly."""
@@ -565,6 +1016,40 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 exit_code = checker.check(None)
         self.assertEqual(0, exit_code)
+
+    def test_comment_masking_and_unary_fixture_reports_leak(self) -> None:
+        # End-to-end fixture exercising the ANSI-C quote masking and the
+        # unary-mutation definition behavior through the checker: a block
+        # whose ANSI-C-quoted string contains an apostrophe and a '#' must
+        # not swallow the rest of the line, and an arithmetic unary mutation
+        # in a separate block defines the variable, so a later reference is
+        # reported.
+        self._write_skill(
+            "arithmetic-masking",
+            (
+                "# Arithmetic Masking\n"
+                "\n"
+                "```bash\n"
+                "echo $'it\\'s #1'\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                "(( count++ ))\n"
+                "```\n"
+                "\n"
+                "```bash\n"
+                'echo "$count"\n'
+                "```\n"
+            ),
+        )
+        with patch.object(checker, "REPO_ROOT", self.root):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = checker.check(None)
+        self.assertEqual(1, exit_code)
+        self.assertIn("arithmetic-masking/SKILL.md", stderr.getvalue())
+        self.assertIn("count", stderr.getvalue())
 
     def test_same_shell_marker_fixture_passes(self) -> None:
         self._write_skill(
