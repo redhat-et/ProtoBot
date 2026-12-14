@@ -5536,7 +5536,7 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
     BASH4_PIPE_BOTH_REDIRECT = re.compile(r"\|&")
     BASH4_APPEND_BOTH_REDIRECT = re.compile(r"&>>")
     BASH4_PARAM_TRANSFORM = re.compile(
-        r"\$\{[!]?[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?@[a-zA-Z]\}"
+        r"\$\{[!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(\[[^]]*\])?@[a-zA-Z]\}"
     )
     BASH4_RUNTIME_FAILING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ("case-modification expansion", BASH4_CASE_MOD),
@@ -5772,6 +5772,10 @@ class HarnessShellCompatibilityTests(unittest.TestCase):
             ("${var@X} parameter transformation", "${!name@Q}"),
             ("${var@X} parameter transformation", "${arr[0]@Q}"),
             ("${var@X} parameter transformation", "${arr[@]@Q}"),
+            ("${var@X} parameter transformation", "${1@Q}"),
+            ("${var@X} parameter transformation", "${2@Q}"),
+            ("${var@X} parameter transformation", "${@@Q}"),
+            ("${var@X} parameter transformation", "${*@Q}"),
         )
         must_not_match = (
             "declare -a indexed_array",
