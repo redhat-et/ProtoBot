@@ -1705,6 +1705,7 @@ class PrintPreCommitVersionTests(unittest.TestCase):
             ["--print-pre-commit-version", "--check-parity"],
             ["--print-pre-commit-version", "--all-files"],
             ["--print-pre-commit-version", "--files", "a.py"],
+            ["--print-pre-commit-version", "--print-fullsend-pre-commit-version"],
         ):
             with self.subTest(flags=flags):
                 buf = io.StringIO()
@@ -1765,6 +1766,7 @@ class PrintFullsendPreCommitVersionTests(unittest.TestCase):
             ["--print-fullsend-pre-commit-version", "--check-parity"],
             ["--print-fullsend-pre-commit-version", "--all-files"],
             ["--print-fullsend-pre-commit-version", "--files", "a.py"],
+            ["--print-fullsend-pre-commit-version", "--print-pre-commit-version"],
         ):
             with self.subTest(flags=flags):
                 buf = io.StringIO()
@@ -1791,16 +1793,19 @@ class DiffProfileTests(unittest.TestCase):
         return [sys.executable, str(checker.REPO_ROOT / "ci" / "run.py"), "profile"]
 
     def test_invokes_ci_run_profile_without_a_base_override(self) -> None:
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
-            rc = checker.main(["--diff-profile"])
-        self.assertEqual(0, rc)
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        self.assertEqual((self._expected_command(),), args)
-        self.assertEqual(str(checker.REPO_ROOT), kwargs["cwd"])
-        self.assertFalse(kwargs["check"])
-        self.assertNotIn("PROTOBOT_SPLIT_GATE_BASE", kwargs["env"])
+        with patch.dict(os.environ, {"PROTOBOT_SPLIT_GATE_BASE": "inherited"}):
+            with patch("subprocess.run") as mock_run:
+                mock_run.return_value = subprocess.CompletedProcess(
+                    args=[], returncode=0
+                )
+                rc = checker.main(["--diff-profile"])
+            self.assertEqual(0, rc)
+            mock_run.assert_called_once()
+            args, kwargs = mock_run.call_args
+            self.assertEqual((self._expected_command(),), args)
+            self.assertEqual(str(checker.REPO_ROOT), kwargs["cwd"])
+            self.assertFalse(kwargs["check"])
+            self.assertNotIn("PROTOBOT_SPLIT_GATE_BASE", kwargs["env"])
 
     def test_sets_the_explicit_base_override(self) -> None:
         with patch("subprocess.run") as mock_run:
@@ -1835,6 +1840,8 @@ class DiffProfileTests(unittest.TestCase):
             ["--diff-profile", "--print-fullsend-pre-commit-version"],
             ["--print-pre-commit-version", "--diff-profile"],
             ["--print-fullsend-pre-commit-version", "--diff-profile"],
+            ["--print-pre-commit-version", "--print-fullsend-pre-commit-version"],
+            ["--print-fullsend-pre-commit-version", "--print-pre-commit-version"],
         ):
             with self.subTest(flags=flags):
                 buf = io.StringIO()
