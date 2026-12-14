@@ -1663,11 +1663,11 @@ def _parse_privilege_levels(
     return _PrivilegeLevelsParseResult(occurrences[0], [])
 
 
-def check_standalone_privilege_levels(
+def check_coordinator_privilege_levels(
     path: Path,
     harness_root: Path = REPO_ROOT / HARNESS_DIRECTORY,
 ) -> list[str]:
-    """Validate privilege_levels for approved standalone harness files.
+    """Validate privilege_levels for approved coordinator harness files.
 
     For coordinator harnesses (standalone or base-backed), privilege_levels
     is mandatory and must explicitly set pre_script: read, runtime: read,
@@ -2323,7 +2323,7 @@ def check_harness_local_file_references(
     ``http://`` or ``https://`` is a remote pinned policy (verified
     elsewhere, e.g. ``check_standalone_sandbox_pin``), not a local path, and
     is skipped. A field that is absent is not reported here -- other checks
-    (e.g. ``check_standalone_privilege_levels``) enforce which fields a
+    (e.g. ``check_coordinator_privilege_levels``) enforce which fields a
     given harness shape requires. A duplicate top-level declaration of one
     of these fields is diagnosed via ``_parse_top_level_scalar_fields``
     instead of silently keeping the first value (issue #851, observation
@@ -2565,7 +2565,7 @@ def check_harness_file(
 
     diagnostics.extend(check_review_protected_paths(path, harness_root=harness_root))
     diagnostics.extend(
-        check_standalone_privilege_levels(path, harness_root=harness_root)
+        check_coordinator_privilege_levels(path, harness_root=harness_root)
     )
     diagnostics.extend(
         check_harness_local_file_references(path, harness_root=harness_root)
