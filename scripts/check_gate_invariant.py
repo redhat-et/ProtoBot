@@ -125,6 +125,16 @@ Rules (ADR-0005):
   configuration that exists but fails to load produces its own
   diagnostic instead of being skipped, so the scripts it registers do
   not surface only as "has no gate hook" diagnostics (issue #1019).
+* In every top-level ``scripts/test_*.py`` file, a top-level
+  ``if __name__ == "__main__":`` guard that invokes ``unittest.main()``
+  is the module's final statement: no ``ast.ClassDef``,
+  ``ast.FunctionDef``, or ``ast.AsyncFunctionDef`` follows it, directly
+  or within compound blocks (issue #1053). The gate runs each such file
+  as a direct interpreter invocation, not through pytest discovery, so
+  ``unittest.main()`` calls ``sys.exit()`` before the interpreter ever
+  reaches a definition placed after the guard; that definition silently
+  never runs, the way four ``TestCase`` subclasses added by PR #1025 did
+  not.
 
 PyYAML is used because this script runs only in CI, where the rehearsal
 environment installs it; the script is not itself a gate hook.
@@ -1445,6 +1455,156 @@ def _check_test_script_registration(
     return diagnostics
 
 
+def _calls_unittest_main(statement: ast.If) -> bool:
+    """Return whether *statement*'s body contains a call to ``unittest.main()``."""
+    for stmt in statement.body:
+        for node in ast.walk(stmt):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "main"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "unittest"
+            ):
+                return True
+    return False
+
+
+def _is_main_guard(statement: ast.stmt) -> bool:
+    """Return whether *statement* is a top-level ``unittest.main()`` guard.
+
+    Either comparison order (``__name__ == "__main__"`` or
+    ``"__main__" == __name__``) counts: both are equivalent and valid
+    Python, and nothing in this repository's test scripts relies on the
+    order, so neither should pass unflagged were a future script to
+    write it the other way. The guard's body must also contain a call
+    to ``unittest.main()``; an unrelated ``__main__`` guard is not
+    treated as this rule's terminating guard.
+    """
+    if not isinstance(statement, ast.If):
+        return False
+    test = statement.test
+    if not (
+        isinstance(test, ast.Compare)
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+    ):
+        return False
+    operands = (test.left, test.comparators[0])
+    has_dunder_name = any(
+        isinstance(operand, ast.Name) and operand.id == "__name__"
+        for operand in operands
+    )
+    has_main_literal = any(
+        isinstance(operand, ast.Constant) and operand.value == "__main__"
+        for operand in operands
+    )
+    return has_dunder_name and has_main_literal and _calls_unittest_main(statement)
+
+
+def _trailing_definition_label(statement: ast.stmt) -> str | None:
+    """Return a diagnostic label for *statement*, or None when it is exempt.
+
+    Only a class or function definition placed after the ``__main__``
+    guard is silently unreachable the way issue #1053 describes: the
+    interpreter never executes far enough to bind it once
+    ``unittest.main()`` calls ``sys.exit()``. A trailing expression,
+    assignment, or other statement there is unusual but not the failure
+    mode this rule protects against, so it is left to other review.
+    """
+    if isinstance(statement, ast.ClassDef):
+        return f"class {statement.name}"
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return f"function {statement.name}"
+    return None
+
+
+def _compound_child_blocks(statement: ast.stmt) -> list[list[ast.stmt]]:
+    """Return the child statement lists belonging to compound *statement*."""
+    if isinstance(statement, ast.If):
+        return [statement.body, statement.orelse]
+    if isinstance(statement, ast.Try):
+        blocks = [statement.body, statement.orelse, statement.finalbody]
+        for handler in statement.handlers:
+            blocks.append(handler.body)
+        return blocks
+    if isinstance(statement, (ast.With, ast.AsyncWith)):
+        return [statement.body]
+    if isinstance(statement, (ast.For, ast.AsyncFor, ast.While)):
+        return [statement.body, statement.orelse]
+    if isinstance(statement, ast.Match):
+        return [case.body for case in statement.cases]
+    return []
+
+
+def _collect_trailing_definitions(
+    statements: list[ast.stmt], result: list[ast.stmt]
+) -> None:
+    for stmt in statements:
+        if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            result.append(stmt)
+        else:
+            for block in _compound_child_blocks(stmt):
+                _collect_trailing_definitions(block, result)
+
+
+def _trailing_definitions(statements: list[ast.stmt]) -> list[ast.stmt]:
+    """Return class and function definitions within *statements*, recursing into compound blocks.
+
+    Does not recurse into the bodies of definitions themselves, so
+    methods within a trailing class or nested functions within a
+    trailing helper are not reported as duplicate diagnostics.
+    """
+    result: list[ast.stmt] = []
+    _collect_trailing_definitions(statements, result)
+    return result
+
+
+def _check_test_script_main_placement(repo_root: Path, display: str) -> list[str]:
+    """Require ``unittest.main()``'s guard to be each test script's final statement.
+
+    ADR-0005 runs every top-level ``scripts/test_*.py`` suite as a
+    direct interpreter invocation (``python3 scripts/test_<module>.py``)
+    from a pre-commit hook, not through pytest discovery. When a class
+    or function is defined after the top-level
+    ``if __name__ == "__main__":`` guard that invokes
+    ``unittest.main()``, ``unittest.main()`` calls ``sys.exit()`` once
+    its own discovered tests finish, so the interpreter never executes
+    far enough to bind that trailing definition. PR #1025 added four
+    ``TestCase`` subclasses this way, across three commits; each ran
+    zero tests and reported no failure, because the gate rehearsal and
+    pre-commit both ran the file cleanly up to the point where it called
+    ``sys.exit()`` (issue #1053). A script with no top-level
+    ``unittest.main()`` guard is not this rule's concern; it is exempt
+    here.
+    """
+    diagnostics: list[str] = []
+    for script in _discover_test_scripts(repo_root):
+        tree = _parse_repository_module(script, repo_root)
+        if tree is None:
+            continue
+        main_index = next(
+            (
+                index
+                for index, statement in enumerate(tree.body)
+                if _is_main_guard(statement)
+            ),
+            None,
+        )
+        if main_index is None:
+            continue
+        for statement in _trailing_definitions(tree.body[main_index + 1 :]):
+            label = _trailing_definition_label(statement)
+            if label is None:
+                continue
+            message = (
+                f"defines {label} after unittest.main(); move the "
+                "__main__ block to the end of the file"
+            )
+            diagnostics.append(_violation(display, script, message))
+    return diagnostics
+
+
 def _name_bindings(tree: ast.Module) -> dict[str, list[ast.expr]]:
     """Return every value bound to each plain name in the script.
 
@@ -2177,6 +2337,7 @@ def check_config(config_path: Path, repo_root: Path = REPO_ROOT) -> GateReport:
     diagnostics.extend(
         _check_test_script_registration(test_script_registry, repo_root, display)
     )
+    diagnostics.extend(_check_test_script_main_placement(repo_root, display))
     if hooks_checked == 0:
         diagnostics.append(
             f"ERROR: {display}: gate configuration must define at least "

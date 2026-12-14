@@ -2312,6 +2312,248 @@ class TestScriptRegistrationTests(unittest.TestCase):
         self.assertIn(".github/pre-commit-ci.yaml", diagnostics[0])
         self.assertIn("gate configuration is not valid YAML", diagnostics[0])
 
+    def test_test_class_defined_after_unittest_main_fails(self) -> None:
+        """Flag a scripts/test_*.py module defining a class after unittest.main().
+
+        PR #1025 appended new TestCase subclasses after the
+        ``unittest.main()`` guard across four files; each class ran
+        zero tests and the gate reported a clean pass anyway
+        (issue #1053).
+        """
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class ValidTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n\n"
+                "class OmittedTests(unittest.TestCase):\n"
+                "    def test_two(self) -> None:\n"
+                "        pass\n"
+            ),
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/test_scanner.py", diagnostics[0])
+        self.assertIn("OmittedTests", diagnostics[0])
+        self.assertIn("after unittest.main()", diagnostics[0])
+
+    def test_test_script_with_main_at_eof_passes(self) -> None:
+        """Accept a test script where unittest.main() is at the end of the file."""
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class CleanTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n"
+            ),
+        )
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_function_defined_after_unittest_main_fails(self) -> None:
+        """Flag a helper function defined after the ``__main__`` guard.
+
+        A trailing ``ast.FunctionDef`` is unreachable the same way a
+        trailing ``ast.ClassDef`` is: ``unittest.main()`` calls
+        ``sys.exit()`` before the interpreter ever binds it.
+        """
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class ValidTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n\n"
+                "def helper() -> None:\n"
+                "    pass\n"
+            ),
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/test_scanner.py", diagnostics[0])
+        self.assertIn("function helper", diagnostics[0])
+        self.assertIn("after unittest.main()", diagnostics[0])
+
+    def test_test_script_without_main_guard_is_exempt(self) -> None:
+        """Accept a test script with no top-level ``__main__`` guard at all.
+
+        This rule only polices what follows an existing guard; a script
+        with none is not this rule's concern.
+        """
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class ValidTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n"
+            ),
+        )
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_reversed_main_guard_flags_trailing_definition(self) -> None:
+        """Flag a definition following a guard with reversed operand order."""
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class ValidTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n\n"
+                "if '__main__' == __name__:\n"
+                "    unittest.main()\n\n"
+                "class OmittedTests(unittest.TestCase):\n"
+                "    def test_two(self) -> None:\n"
+                "        pass\n"
+            ),
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/test_scanner.py", diagnostics[0])
+        self.assertIn("OmittedTests", diagnostics[0])
+        self.assertIn("after unittest.main()", diagnostics[0])
+
+    def test_async_function_defined_after_unittest_main_fails(self) -> None:
+        """Flag an async helper function defined after the ``__main__`` guard."""
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class ValidTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n\n"
+                "async def async_helper() -> None:\n"
+                "    pass\n"
+            ),
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/test_scanner.py", diagnostics[0])
+        self.assertIn("function async_helper", diagnostics[0])
+        self.assertIn("after unittest.main()", diagnostics[0])
+
+    def test_multiple_definitions_after_unittest_main_produce_multiple_diagnostics(
+        self,
+    ) -> None:
+        """Emit one diagnostic for each definition following unittest.main()."""
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class ValidTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n\n"
+                "class FirstOmitted(unittest.TestCase):\n"
+                "    def test_first(self) -> None:\n"
+                "        pass\n\n"
+                "def second_omitted() -> None:\n"
+                "    pass\n"
+            ),
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(2, len(diagnostics))
+        self.assertIn("class FirstOmitted", diagnostics[0])
+        self.assertIn("function second_omitted", diagnostics[1])
+
+    def test_nested_definitions_inside_compound_statements_after_main_fail(
+        self,
+    ) -> None:
+        """Flag trailing definitions nested within compound statements."""
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "class ValidTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n\n"
+                "if True:\n"
+                "    class NestedInIf(unittest.TestCase):\n"
+                "        def test_nested(self) -> None:\n"
+                "            pass\n\n"
+                "try:\n"
+                "    def nested_in_try() -> None:\n"
+                "        pass\n"
+                "except Exception:\n"
+                "    pass\n"
+            ),
+        )
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(2, len(diagnostics))
+        self.assertIn("class NestedInIf", diagnostics[0])
+        self.assertIn("function nested_in_try", diagnostics[1])
+
+    def test_early_main_guard_without_unittest_main_does_not_flag_intervening_definitions(
+        self,
+    ) -> None:
+        """Scan past an early __main__ guard lacking unittest.main() to find the real guard."""
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import unittest\n\n"
+                "if __name__ == '__main__':\n"
+                "    print('pre-test setup')\n\n"
+                "class ValidTests(unittest.TestCase):\n"
+                "    def test_one(self) -> None:\n"
+                "        pass\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n"
+            ),
+        )
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
+    def test_main_guard_without_unittest_main_call_is_exempt(self) -> None:
+        """Accept a test script whose __main__ guard does not invoke unittest.main()."""
+        self.write_config(gate_config(scanner_hook()))
+        self.write_file(
+            "scripts/test_scanner.py",
+            (
+                "import sys\n\n"
+                "if __name__ == '__main__':\n"
+                "    sys.exit(0)\n\n"
+                "class SomeHelper:\n"
+                "    pass\n"
+            ),
+        )
+
+        self.assertEqual([], self.run_checker().diagnostics)
+
 
 class GateInvariantMutationTests(unittest.TestCase):
     """Verify unit tests fail when hardened gate-invariant protections are mutated.
