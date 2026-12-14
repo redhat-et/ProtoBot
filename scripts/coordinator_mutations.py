@@ -1093,6 +1093,14 @@ def check_preconditions(
     `_validate_snapshot_metadata`, `_validate_reviewer_routing`,
     `_validate_proposal_claims`, `_validate_gap_accounting`,
     `_validate_requirement_references`, and `_validate_managed_issue_targets`.
+
+    Diagnostic emission order is an intentional invariant pinned by
+    `test_diagnostic_emission_order_requirement_reference_before_gap_evidence`
+    in `test_coordinator_mutations.py`: when both checks run,
+    `_validate_requirement_references` errors precede
+    `_validate_gap_accounting_evidence` errors. A refactoring in PR #1047
+    inverted this order without any test catching it (issue #1073); keep
+    the call order below in sync with this docstring.
     """
     errors: list[str] = []
     open_issues = snapshot.get("open_issues", [])
