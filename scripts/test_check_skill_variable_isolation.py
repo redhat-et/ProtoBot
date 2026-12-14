@@ -459,18 +459,29 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         # Hexadecimal (0x1A) and based (16#1A) integer literals contain
         # letters, but must not be extracted as variable references or
         # trigger false-positive leaks against variables with matching names.
+        # PROBE is a companion probe variable: defined uninitialized in
+        # block 1 and referenced live via '(( PROBE > 0 ))' in block 2, it
+        # proves the block was actually evaluated -- if arithmetic
+        # extraction silently dropped the based-literal expressions instead
+        # of merely ignoring them, the PROBE leak would go undetected too.
         content = (
             "```bash\n"
             "x1A=1\n"
             "A=1\n"
+            "PROBE=1\n"
             "```\n"
             "\n"
             "```bash\n"
             "RESULT=$(( 0x1A + 16#1A + 1 ))\n"
             "(( 0XFF > 2#1010 ))\n"
+            "(( PROBE > 0 ))\n"
             "```\n"
         )
-        self.assertEqual([], checker.check_skill_markdown(content))
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("PROBE", violations[0])
+        self.assertNotIn("x1A", violations[0])
+        self.assertNotIn("A", violations[0])
 
     def test_arithmetic_let_command_unparsed_known_limitation(self) -> None:
         # Acknowledged limitation (issue #966): `let "..."` arithmetic commands
@@ -611,17 +622,27 @@ class CheckSkillMarkdownTests(unittest.TestCase):
         self.assertIn("line 2", violations[0])
 
         # A comment containing an apostrophe and arithmetic syntax must
-        # still be ignored as an active reference.
+        # still be ignored as an active reference. PROBE is a companion
+        # probe variable: defined in block 1 and referenced live via
+        # '(( PROBE > 0 ))' in block 2, it proves the block was actually
+        # evaluated -- if comment masking silently dropped the whole block
+        # instead of only the suppressed COUNT reference, the PROBE leak
+        # would vanish too and this assertion would catch it.
         content = (
             "```bash\n"
             "COUNT=1\n"
+            "PROBE=1\n"
             "```\n\n"
             "```bash\n"
             "# don't use (( COUNT )) here\n"
             "echo 'done'\n"
+            "(( PROBE > 0 ))\n"
             "```\n"
         )
-        self.assertEqual([], checker.check_skill_markdown(content))
+        violations = checker.check_skill_markdown(content)
+        self.assertEqual(1, len(violations))
+        self.assertIn("PROBE", violations[0])
+        self.assertNotIn("COUNT", violations[0])
 
     def test_arithmetic_reference_after_double_quoted_hash_detected(self) -> None:
         # A '#' legitimately inside a double-quoted string must not cause the
