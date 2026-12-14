@@ -61,6 +61,14 @@ class FindViolationsNegativeTests(unittest.TestCase):
             violations = checker.find_violations(text, source)
             self.assertEqual([(1, "missing.png")], violations)
 
+    def test_unwrapped_destination_with_space_truncates_at_first_space(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "docs" / "spec.md"
+            source.parent.mkdir(parents=True)
+            text = "[Doc](missing doc.md)\n"
+            violations = checker.find_violations(text, source)
+            self.assertEqual([(1, "missing")], violations)
+
 
 class FindViolationsPositiveTests(unittest.TestCase):
     """Links that must NOT be flagged."""
@@ -131,6 +139,15 @@ class FindViolationsPositiveTests(unittest.TestCase):
             (tmp_path / "docs" / "my doc.md").write_text("content\n", encoding="utf-8")
             source = tmp_path / "docs" / "spec.md"
             text = "[Doc](my%20doc.md)\n"
+            self.assertEqual([], checker.find_violations(text, source))
+
+    def test_angle_bracket_target_with_spaces_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "docs").mkdir()
+            (tmp_path / "docs" / "my doc.md").write_text("content\n", encoding="utf-8")
+            source = tmp_path / "docs" / "spec.md"
+            text = "[Doc](<my doc.md>)\n"
             self.assertEqual([], checker.find_violations(text, source))
 
 
@@ -322,6 +339,19 @@ class CheckTests(unittest.TestCase):
                 os.chdir(orig_cwd)
             self.assertEqual(1, exit_code)
             self.assertIn("docs/sub/bad.md:1:", captured_err.getvalue())
+
+
+class ExtractDestinationTests(unittest.TestCase):
+    """Destination extraction and title stripping."""
+
+    def test_extract_destination_truncates_unwrapped_spaces(self) -> None:
+        """An unwrapped destination with spaces is truncated at the first space."""
+        self.assertEqual("path", checker._extract_destination("path with spaces.md"))
+        self.assertEqual("path.md", checker._extract_destination('path.md "Title"'))
+        self.assertEqual(
+            "path with spaces.md",
+            checker._extract_destination("<path with spaces.md>"),
+        )
 
 
 if __name__ == "__main__":

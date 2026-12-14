@@ -59,7 +59,10 @@ This check does not verify that an in-page heading anchor
 the file itself exists. It also does not parse reference-style links
 (``[text][label]`` with a separate ``[label]: target`` definition) or
 HTML ``<a href='...'>`` tags; only inline links and images
-(``[text](target)`` / ``![alt](target)``) are checked.
+(``[text](target)`` / ``![alt](target)``) are checked. An unwrapped
+destination containing a literal space is unsupported per CommonMark
+(which requires ``<...>`` wrapping or percent-encoding) and is
+truncated at the first space.
 
 ``docs/decisions/`` is excluded from the default repository-wide scan
 by ``_DEFAULT_EXCLUDE``, beyond the vendored and agent paths this
@@ -136,7 +139,10 @@ def _extract_destination(raw: str) -> str:
 
     A destination may be wrapped in angle brackets (``<path with space.md>``)
     or followed by a quoted title (``path.md "Title"``); in either case only
-    the URL itself is returned.
+    the URL itself is returned. An unwrapped destination containing a literal
+    space is unsupported per CommonMark (which requires ``<...>`` wrapping or
+    percent-encoding for paths with whitespace) and is truncated at the first
+    space.
     """
     raw = raw.strip()
     if raw.startswith("<"):
