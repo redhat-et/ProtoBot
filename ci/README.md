@@ -125,15 +125,18 @@ class and require human review.
 
 | Check profile | Selected when | Jobs |
 | --- | --- | --- |
-| Specification | Diff has Specification-class and no Implementation-class paths. | `pre-commit`, `split-gate`, `validator`, `gate-rehearsal`, `scm`, `wms`, and `non-closing`; skips `discover-go-modules`, `go-module-checks`, and `evidence`. |
+| Specification | Diff has Specification-class and no Implementation-class paths. | `pre-commit`, `split-gate`, `validator`, `gate-rehearsal`, `scm`, `wms`, and `non-closing`; skips `discover-go-modules`, `go-module-checks`, and `evidence`. `wms` is not a required aggregate member; it leaves this row when Removal R4 (#391) lands. |
 | Implementation | Diff has no Specification-class paths (including Process-class-only). | All jobs. |
 
 The `validator` runs in both profiles because it checks test-tag references. The
 split gate already prevents Specification-class paths in the implementation
 profile. The specification profile skips the product suite. The implementation
 profile runs the full suite and produces the evidence report. The `scm` and
-`wms` jobs stay always-running because issues #391 and #393 leave those legacy
-jobs unchanged. The `non-closing` job also stays always-running; it exits 0
+`wms` jobs stay always-running. The trusted aggregate no longer requires
+`wms` (Removal R4, #391); `wms` stays always-running until that removal
+lands. `scm` stays always-running because issue #393
+(Removal R5: Delete source-control-manager module and tests) has not
+landed. The `non-closing` job also stays always-running; it exits 0
 without pull-request context, like `scm` and `wms`.
 
 The `evidence` task is the CI wiring for the Gherkin runner
