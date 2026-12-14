@@ -663,6 +663,62 @@ class CheckConfigTests(unittest.TestCase):
         self.assertIn("yaml", diagnostics[0])
         self.assertIn("scripts/helper.py", diagnostics[0])
 
+    def test_reached_module_undecodable_file_fails_closed(self) -> None:
+        """Reject a reached module the scan cannot read or parse (issue #855).
+
+        ``_scan_repository_file`` previously stopped silently when
+        ``_parse_repository_module`` returned ``None`` for a reached
+        module, hiding any import the unreadable file made -- including
+        a disallowed third-party import -- instead of reporting a
+        violation.
+        """
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts("import helper\n")
+        self.write_script("scripts/helper.py", STDLIB_SCRIPT_SOURCE)
+        (self.root / "scripts" / "helper.py").write_bytes(b"\xff\xfe\x00\x00")
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/helper.py", diagnostics[0])
+        self.assertEqual(1, diagnostics[0].count("scripts/helper.py"))
+        self.assertNotIn("through", diagnostics[0])
+        self.assertIn("cannot be read or parsed", diagnostics[0])
+        self.assertIn("UnicodeDecodeError", diagnostics[0])
+
+    def test_reached_module_unparseable_file_fails_closed(self) -> None:
+        """Reject a reached module with a syntax error (issue #855)."""
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts("import helper\n")
+        self.write_script("scripts/helper.py", "def (:\n")
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("scripts/helper.py", diagnostics[0])
+        self.assertEqual(1, diagnostics[0].count("scripts/helper.py"))
+        self.assertNotIn("through", diagnostics[0])
+        self.assertIn("cannot be read or parsed", diagnostics[0])
+        self.assertIn("SyntaxError", diagnostics[0])
+
+    def test_reached_module_undecodable_file_indirect_reachability_reports_chain(
+        self,
+    ) -> None:
+        """Report intermediate chain without duplicating the unreadable file."""
+        self.write_config(gate_config(WIDGET_CHECKER_HOOK, WIDGET_COMPANION_HOOK))
+        self.write_widget_scripts("import helper\n")
+        self.write_script("scripts/helper.py", "import deep\n")
+        self.write_script("scripts/deep.py", STDLIB_SCRIPT_SOURCE)
+        (self.root / "scripts" / "deep.py").write_bytes(b"\xff\xfe\x00\x00")
+
+        diagnostics = self.run_checker().diagnostics
+
+        self.assertEqual(1, len(diagnostics))
+        self.assertEqual(1, diagnostics[0].count("scripts/deep.py"))
+        self.assertEqual(1, diagnostics[0].count("scripts/helper.py"))
+        self.assertIn('through "scripts/helper.py"', diagnostics[0])
+        self.assertIn('reaches "scripts/deep.py"', diagnostics[0])
+
     def test_repository_module_function_nested_import_fails(self) -> None:
         """Reject an unallowlisted function-nested import in a repository module.
 

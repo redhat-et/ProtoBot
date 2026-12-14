@@ -512,6 +512,23 @@ class DiscoverAndCheckFixtureTests(unittest.TestCase):
                 exit_code = checker.check(None)
         self.assertEqual(0, exit_code)
 
+    def test_negative_fixture_reports_undecodable_skill_file(self) -> None:
+        # A SKILL.md containing invalid UTF-8 bytes must fail closed with
+        # a clean diagnostic naming the decode error, not crash with an
+        # unhandled traceback (issue #855).
+        skill_dir = self.skills_dir / "widget-triage"
+        skill_dir.mkdir(parents=True)
+        path = skill_dir / "SKILL.md"
+        path.write_bytes(b"\xff\xfe\x00\x00")
+        with patch.object(checker, "REPO_ROOT", self.root):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = checker.check(None)
+        self.assertEqual(1, exit_code)
+        self.assertIn("cannot read file", stderr.getvalue())
+        self.assertIn("UnicodeDecodeError", stderr.getvalue())
+
     def test_explicit_files_filter_out_non_skill_paths(self) -> None:
         self._write_skill("widget-triage", _VALID_SKILL)
         with (

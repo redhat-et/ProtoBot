@@ -4193,6 +4193,27 @@ class ReviewProtectedPathsIntegrityTests(unittest.TestCase):
         self.assertEqual(1, len(diagnostics))
         self.assertIn("taxonomy.go", diagnostics[0])
 
+    def test_non_utf8_taxonomy_file_reports_diagnostic(self) -> None:
+        """Fail closed with a clean diagnostic on invalid UTF-8 (issue #855).
+
+        ``UnicodeDecodeError`` is a ``ValueError`` subclass, not an
+        ``OSError`` subclass; a bare ``except OSError`` around
+        ``read_text(encoding="utf-8")`` lets a non-UTF-8 taxonomy.go
+        crash with an unhandled traceback instead of raising
+        ``HarnessIntegrityError``.
+        """
+        self.taxonomy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.taxonomy_path.write_bytes(b"\xff\xfe\x00\x00")
+
+        with (
+            patch.object(checker, "REPO_ROOT", self.root),
+            self.assertRaises(checker.HarnessIntegrityError) as error,
+        ):
+            checker.load_taxonomy_protected_paths()
+
+        self.assertIn(str(checker.TAXONOMY_RELATIVE_PATH), str(error.exception))
+        self.assertIn("UnicodeDecodeError", str(error.exception))
+
     def test_check_review_protected_paths_attributes_malformed_taxonomy_to_taxonomy_file(
         self,
     ) -> None:
@@ -4918,6 +4939,21 @@ class BranchSyncPinTests(unittest.TestCase):
             checker.check_branch_sync_pin(self.root)
         fetch.assert_not_called()
 
+    def test_non_utf8_wrapper_is_reported(self) -> None:
+        """Fail closed with a clean diagnostic on invalid UTF-8 (issue #855).
+
+        The wrapper's ``read_text`` call had no exception handling at
+        all; a non-UTF-8 wrapper script crashed with an unhandled
+        traceback instead of reporting a diagnostic.
+        """
+        (self.root / ".fullsend" / "scripts" / "pre-fix-branch-sync.sh").write_bytes(
+            b"\xff\xfe\x00\x00"
+        )
+        diagnostics = checker.check_branch_sync_pin(self.root)
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("cannot read wrapper script", diagnostics[0])
+        self.assertIn("UnicodeDecodeError", diagnostics[0])
+
 
 class CoordinatorGuardPinTests(unittest.TestCase):
     """The coordinator guard's upstream pins agree with the harnesses and lock."""
@@ -5046,6 +5082,21 @@ class CoordinatorGuardPinTests(unittest.TestCase):
                 checker.check_coordinator_guard_pin(self.root, online=True),
                 ["fetch failed", "fetch failed"],
             )
+
+    def test_non_utf8_guard_is_reported(self) -> None:
+        """Fail closed with a clean diagnostic on invalid UTF-8 (issue #855).
+
+        The guard's ``read_text`` call had no exception handling at
+        all; a non-UTF-8 guard script crashed with an unhandled
+        traceback instead of reporting a diagnostic.
+        """
+        (self.root / ".fullsend" / "scripts" / "pre-coordinator-guard.sh").write_bytes(
+            b"\xff\xfe\x00\x00"
+        )
+        diagnostics = checker.check_coordinator_guard_pin(self.root)
+        self.assertEqual(1, len(diagnostics))
+        self.assertIn("cannot read guard script", diagnostics[0])
+        self.assertIn("UnicodeDecodeError", diagnostics[0])
 
 
 class StandaloneSandboxPinTests(unittest.TestCase):

@@ -1344,7 +1344,7 @@ def load_taxonomy_protected_paths() -> frozenset[str]:
     path = REPO_ROOT / TAXONOMY_RELATIVE_PATH
     try:
         source = path.read_text(encoding="utf-8")
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise HarnessIntegrityError(
             f"cannot read {TAXONOMY_RELATIVE_PATH} ({type(error).__name__})"
         ) from None
@@ -2598,6 +2598,29 @@ _UPSTREAM_HARNESS_URL = (
 )
 
 
+def _is_missing_wrapper_pin(
+    tag_match: re.Match[str] | None, sha_match: re.Match[str] | None
+) -> bool:
+    """Return True when either wrapper pin field failed to match."""
+    return tag_match is None or sha_match is None
+
+
+def _read_pin_script(
+    path: Path, display_path: str, kind: str
+) -> tuple[str | None, list[str]]:
+    """Return ``(content, diagnostics)`` for one pin script.
+
+    *kind* names the script in the diagnostic (for example ``"wrapper"``
+    or ``"guard"``). ``diagnostics`` is empty when *content* is not
+    ``None``.
+    """
+    try:
+        return path.read_text(encoding="utf-8"), []
+    except (OSError, UnicodeDecodeError) as error:
+        message = f"{display_path}: cannot read {kind} script ({type(error).__name__})"
+        return None, [message]
+
+
 def check_branch_sync_pin(
     repo_root: Path = REPO_ROOT, online: bool = False
 ) -> list[str]:
@@ -2612,10 +2635,12 @@ def check_branch_sync_pin(
     if not wrapper.is_file():
         return []
     display_path = _display_path(wrapper)
-    content = wrapper.read_text(encoding="utf-8")
+    content, diagnostics = _read_pin_script(wrapper, display_path, "wrapper")
+    if content is None:
+        return diagnostics
     tag_match = _WRAPPER_TAG.search(content)
     sha_match = _WRAPPER_SHA256.search(content)
-    if tag_match is None or sha_match is None:
+    if _is_missing_wrapper_pin(tag_match, sha_match):
         return [f"{display_path}: missing UPSTREAM_TAG or UPSTREAM_SHA256 pin"]
     tag = tag_match.group("tag")
 
@@ -2674,6 +2699,13 @@ def _locked_pre_script_sha256(lock_data: dict | None, role: str) -> str | None:
     return None
 
 
+def _is_missing_guard_pin(
+    tag_match: re.Match[str] | None, digests: dict[str, str]
+) -> bool:
+    """Return True when the guard tag or any upstream SHA256 pin is missing."""
+    return tag_match is None or len(digests) != len(_GUARD_UPSTREAMS)
+
+
 def _guard_tag_diagnostics(repo_root: Path, display_path: str, tag: str) -> list[str]:
     """Compare the guard tag with the base tag of each guarded harness."""
     diagnostics: list[str] = []
@@ -2712,7 +2744,9 @@ def check_coordinator_guard_pin(
     if not guard.is_file():
         return []
     display_path = _display_path(guard)
-    content = guard.read_text(encoding="utf-8")
+    content, diagnostics = _read_pin_script(guard, display_path, "guard")
+    if content is None:
+        return diagnostics
     tag_match = _WRAPPER_TAG.search(content)
     digests: dict[str, str] = {}
     for role, (variable, _name) in _GUARD_UPSTREAMS.items():
@@ -2721,7 +2755,7 @@ def check_coordinator_guard_pin(
         )
         if found is not None:
             digests[role] = found.group("sha256")
-    if tag_match is None or len(digests) != len(_GUARD_UPSTREAMS):
+    if _is_missing_guard_pin(tag_match, digests):
         return [f"{display_path}: missing UPSTREAM_TAG or upstream SHA256 pin"]
     tag = tag_match.group("tag")
 
