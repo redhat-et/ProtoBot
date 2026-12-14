@@ -715,36 +715,42 @@ class CollectionTests(unittest.TestCase):
                 "time.sleep(30)\n",
             )
 
+            orig_communicate = generator.subprocess.Popen.communicate
+
+            def _synchronized_communicate(proc: Any, *args: Any, **kwargs: Any) -> Any:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not pid_path.exists():
+                    time.sleep(0.02)
+                return orig_communicate(proc, *args, **kwargs)
+
             killpg_calls: list[tuple[int, int]] = []
 
             def _fake_killpg(pgid: int, sig: int) -> None:
-                """Simulate a working ``killpg`` with permitted single-pid kills.
+                """Simulate killpg to verify caller targeting in sandboxes.
 
                 This sandbox denies negative-pid (process-group) signals
                 with ``PermissionError`` even though per-pid ``os.kill`` is
-                permitted (see ``_run_wrapper``'s fallback). Reproduce what a
-                real ``killpg`` would do -- terminate every process in the
-                wrapper's group, including descendants it spawned -- using
-                only signals this sandbox allows, while verifying that the
-                caller supplied SIGKILL and targeted the descendant's
-                actual process group.
+                permitted. Record the call and verify the caller supplied
+                SIGKILL targeting the descendant's process group. Terminate
+                the wrapper process itself so communicate can complete,
+                without falsely simulating descendant reaping that production
+                code cannot provide in this environment.
                 """
                 killpg_calls.append((pgid, sig))
                 self.assertEqual(generator.signal.SIGKILL, sig)
+                self.assertTrue(
+                    pid_path.exists(),
+                    "child pid file was not written before killpg was invoked",
+                )
+                child_pid = int(pid_path.read_text())
+                try:
+                    self.assertEqual(pgid, os.getpgid(child_pid))
+                except ProcessLookupError:
+                    pass
                 try:
                     os.kill(pgid, sig)
                 except ProcessLookupError:
                     pass
-                if pid_path.exists():
-                    child_pid = int(pid_path.read_text())
-                    try:
-                        self.assertEqual(pgid, os.getpgid(child_pid))
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        os.kill(child_pid, sig)
-                    except ProcessLookupError:
-                        pass
 
             killpg_patch = (
                 patch.object(generator.os, "killpg", side_effect=_fake_killpg)
@@ -753,7 +759,13 @@ class CollectionTests(unittest.TestCase):
             )
 
             with (
-                patch.object(generator, "_GHERKIN_TIMEOUT_SECONDS", 1),
+                patch.object(generator, "_GHERKIN_TIMEOUT_SECONDS", 0.1),
+                patch.object(generator, "_POST_KILL_TIMEOUT_SECONDS", 0.1),
+                patch.object(
+                    generator.subprocess.Popen,
+                    "communicate",
+                    _synchronized_communicate,
+                ),
                 killpg_patch,
             ):
                 associations, collection = generator.collect_associations(
@@ -762,16 +774,87 @@ class CollectionTests(unittest.TestCase):
 
             self.assertEqual([], associations)
             self.assertEqual("incomplete", collection["status"])
-            if not _can_signal_process_groups():
-                self.assertEqual(1, len(killpg_calls))
-
-            child_pid = int(pid_path.read_text())
-            deadline = time.monotonic() + 2
-            while time.monotonic() < deadline and _pid_alive(child_pid):
-                time.sleep(0.05)
-            self.assertFalse(
-                _pid_alive(child_pid), "child process survived the timeout"
+            self.assertTrue(
+                pid_path.exists(),
+                "child pid file was not written during wrapper execution",
             )
+            child_pid = int(pid_path.read_text())
+            try:
+                if _can_signal_process_groups():
+                    deadline = time.monotonic() + 2
+                    while time.monotonic() < deadline and _pid_alive(child_pid):
+                        time.sleep(0.05)
+                    self.assertFalse(
+                        _pid_alive(child_pid), "child process survived the timeout"
+                    )
+                else:
+                    self.assertEqual(1, len(killpg_calls))
+            finally:
+                if not _can_signal_process_groups():
+                    try:
+                        os.kill(child_pid, generator.signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+    def test_wrapper_timeout_leaves_descendant_running_when_group_signal_denied(
+        self,
+    ) -> None:
+        """When process-group signaling raises OSError, fallback reaps only wrapper."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pid_path = root / "child.pid"
+            self._fake_wrapper(
+                root,
+                "import subprocess\n"
+                "import sys\n"
+                "import time\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                f"pathlib.Path({str(pid_path)!r}).write_text(str(child.pid))\n"
+                "time.sleep(30)\n",
+            )
+
+            orig_communicate = generator.subprocess.Popen.communicate
+
+            def _synchronized_communicate(proc: Any, *args: Any, **kwargs: Any) -> Any:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not pid_path.exists():
+                    time.sleep(0.02)
+                return orig_communicate(proc, *args, **kwargs)
+
+            with (
+                patch.object(generator, "_GHERKIN_TIMEOUT_SECONDS", 0.1),
+                patch.object(generator, "_POST_KILL_TIMEOUT_SECONDS", 0.1),
+                patch.object(
+                    generator.subprocess.Popen,
+                    "communicate",
+                    _synchronized_communicate,
+                ),
+                patch.object(
+                    generator.os,
+                    "killpg",
+                    side_effect=PermissionError("operation not permitted"),
+                ),
+            ):
+                associations, collection = generator.collect_associations(
+                    root, "features"
+                )
+
+            self.assertEqual([], associations)
+            self.assertEqual("incomplete", collection["status"])
+            self.assertTrue(pid_path.exists())
+            child_pid = int(pid_path.read_text())
+            try:
+                # The fallback only reaps the direct wrapper process; descendants
+                # survive when the sandbox denies process-group signaling.
+                self.assertTrue(
+                    _pid_alive(child_pid),
+                    "descendant should survive single-process fallback",
+                )
+            finally:
+                try:
+                    os.kill(child_pid, generator.signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
     def test_invalid_utf8_wrapper_output_is_decoded_with_replacement(self) -> None:
         valid = json.dumps([_association("REQ-A-00001", "passed", "passes")])
