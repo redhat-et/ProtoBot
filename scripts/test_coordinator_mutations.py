@@ -1622,6 +1622,47 @@ class CheckPreconditionsTests(unittest.TestCase):
             [],
         )
 
+    def test_diagnostic_emission_order_requirement_reference_before_gap_evidence(
+        self,
+    ) -> None:
+        """`check_preconditions` emits requirement-reference errors before
+        gap-accounting-evidence errors (canonical order documented on
+        `check_preconditions`; regression test for issue #1073, where a
+        refactoring in PR #1047 inverted this order undetected).
+        """
+        proposal = _valid_proposal(
+            managed_issue_proposals=[
+                {
+                    "action": "create",
+                    "issue": None,
+                    "intent": "new",
+                    "requirements": ["REQ-INVALID-00001"],
+                    "dependencies": [],
+                    "coordination_label": "queued",
+                    "evidence_links": [],
+                    "rationale": "r",
+                }
+            ]
+        )
+        snapshot = _snapshot(
+            evidence_report={
+                "status": "complete",
+                "requirements": [
+                    {"requirement_id": "REQ-API-00001", "status": "failing"}
+                ],
+            }
+        )
+        errors = mutations.check_preconditions(proposal, snapshot, STATUS_ISSUE)
+        expected_ref_error = (
+            "managed_issue_proposals[0] (create): REQ-INVALID-00001 is not an "
+            "active requirement in the staged evidence report"
+        )
+        expected_gap_error = (
+            "gap_accounting: active requirement REQ-API-00001 without passing "
+            "evidence is not accounted for"
+        )
+        self.assertEqual(errors, [expected_ref_error, expected_gap_error])
+
     def test_gap_accounting_nonexistent_managed_issue_is_rejected(self) -> None:
         proposal = _valid_proposal(
             gap_accounting=[
