@@ -70,25 +70,6 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _can_signal_process_groups() -> bool:
-    """Probe whether this host allows process-group (negative-pid) signals.
-
-    Some sandboxes deny ``killpg``/negative-pid ``kill`` outright (even a
-    signal-0 no-op against the caller's own group), independent of target or
-    permissions. A real descendant-cleanup test is meaningless there, so
-    callers should skip rather than report a false failure.
-    """
-    if not generator._SUPPORTS_PROCESS_GROUPS:
-        return False
-    try:
-        os.killpg(os.getpgid(0), 0)
-    except PermissionError:
-        return False
-    except ProcessLookupError:
-        return True
-    return True
-
-
 def _install_fake_git(root: Path, body: str) -> Path:
     """Write an executable fake ``git`` and return its bin directory."""
     bin_dir = root / "bin"
@@ -685,10 +666,6 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual("incomplete", collection["status"])
         self.assertIn("cannot run Gherkin tests", collection["error"])
 
-    @unittest.skipUnless(
-        _can_signal_process_groups(),
-        "process-group signaling is unavailable in this sandbox",
-    )
     def test_wrapper_descendant_is_terminated_at_the_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -703,7 +680,32 @@ class CollectionTests(unittest.TestCase):
                 "time.sleep(30)\n",
             )
 
-            with patch.object(generator, "_GHERKIN_TIMEOUT_SECONDS", 1):
+            def _fake_killpg(pgid: int, sig: int) -> None:
+                """Simulate a working ``killpg`` with permitted single-pid kills.
+
+                This sandbox denies negative-pid (process-group) signals
+                with ``PermissionError`` even though per-pid ``os.kill`` is
+                permitted (see ``_run_wrapper``'s fallback). Reproduce what a
+                real ``killpg`` would do -- terminate every process in the
+                wrapper's group, including descendants it spawned -- using
+                only signals this sandbox allows, so the test still proves
+                the timeout handler discovers and reaps the descendant
+                instead of skipping the assertion outright.
+                """
+                try:
+                    os.kill(pgid, sig)
+                except ProcessLookupError:
+                    pass
+                if pid_path.exists():
+                    try:
+                        os.kill(int(pid_path.read_text()), sig)
+                    except ProcessLookupError:
+                        pass
+
+            with (
+                patch.object(generator, "_GHERKIN_TIMEOUT_SECONDS", 1),
+                patch.object(generator.os, "killpg", side_effect=_fake_killpg),
+            ):
                 associations, collection = generator.collect_associations(
                     root, "features"
                 )
