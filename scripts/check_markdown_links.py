@@ -12,17 +12,24 @@ discovered piecemeal across eight review rounds over two days (issue
 #1074).
 
 This check parses each Markdown file for inline link destinations
-(``[text](relative/path.md)`` or ``[text](relative/path.md#anchor)``),
-skips a destination that is an in-page anchor only (``#section``) or
-uses an external URI scheme (``https:``, ``mailto:``, and similarly any
-``scheme:`` prefix -- a superset of the ``http:``/``https:``/``mailto:``/
-``ftp:`` schemes named in issue #1074, since none of those are relative
-filesystem paths either), resolves the remaining destination relative to
-the *source* file's own directory, and reports a violation when the
-resolved path does not exist on disk. A destination rooted at the
-repository (a leading ``/``) is out of scope -- issue #1074 asks only for
-"relative link destinations" resolved "relative to the source document's
-directory" -- and is skipped rather than guessed at.
+(``[text](relative/path.md)`` or ``[text](relative/path.md#anchor)``)
+and CommonMark link reference definitions (``[label]: relative/path.md``,
+used by a separate ``[text][label]`` reference-style link elsewhere in
+the document), skips a destination that is an in-page anchor only
+(``#section``) or uses an external URI scheme (``https:``, ``mailto:``,
+and similarly any ``scheme:`` prefix -- a superset of the
+``http:``/``https:``/``mailto:``/``ftp:`` schemes named in issue #1074,
+since none of those are relative filesystem paths either), resolves the
+remaining destination relative to the *source* file's own directory,
+and reports a violation when the resolved path does not exist on disk.
+A destination rooted at the repository (a leading ``/``) is out of
+scope -- issue #1074 asks only for "relative link destinations"
+resolved "relative to the source document's directory" -- and is
+skipped rather than guessed at. Issue #1134 added link reference
+definition parsing after three such definitions in
+``docs/architecture/source-control-manager.md`` were left broken by a
+file rename and went undetected by this check's original inline-only
+scope.
 
 Fenced code blocks (both backtick and tilde fences) are masked via
 ``scripts/markdown_fence.py``'s ``fenced_code_mask``, shared with
@@ -56,13 +63,17 @@ declares this module a consumer of both shared helpers.
 
 This check does not verify that an in-page heading anchor
 (``file.md#section``) actually exists in the target file -- only that
-the file itself exists. It also does not parse reference-style links
-(``[text][label]`` with a separate ``[label]: target`` definition) or
-HTML ``<a href='...'>`` tags; only inline links and images
-(``[text](target)`` / ``![alt](target)``) are checked. An unwrapped
+the file itself exists. It also does not parse HTML ``<a href='...'>``
+tags; only inline links and images (``[text](target)`` /
+``![alt](target)``) and link reference definitions (``[label]:
+target``) are checked. A reference-style link's usage site
+(``[text][label]``) itself has no destination to check -- only its
+separate ``[label]: target`` definition line does. An unwrapped
 destination containing a literal space is unsupported per CommonMark
-(which requires ``<...>`` wrapping or percent-encoding) and is
-truncated at the first space.
+(which requires ``<...>`` wrapping or percent-encoding): for an inline
+link, it is truncated at the first space; for a link reference
+definition, it is treated as a non-definition (skipped), preventing
+false positives on bracket-colon prose.
 
 ``docs/decisions/`` is excluded from the default repository-wide scan
 by ``_DEFAULT_EXCLUDE``, beyond the vendored and agent paths this
@@ -96,6 +107,21 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # is not expected to contain an unescaped ']', and the destination is not
 # expected to contain an unescaped ')'.
 _MARKDOWN_LINK = re.compile(r"!?\[[^\]]*\]\(([^)]*)\)")
+
+# A CommonMark link reference definition: '[label]: destination', optionally
+# followed by a title, at the start of a line (with up to the three leading
+# spaces of indentation CommonMark permits). Labels starting with '^' are
+# excluded so footnote definitions ('[^1]: ...') are never mistaken for link
+# reference definitions. The destination is captured: either angle-bracket-
+# wrapped ('<...>') or a non-whitespace token not starting with title
+# delimiters ('"', "'", '(') or '<'. Any trailing content must be an optional
+# title ('"..."', "'...'", or '(...)') followed only by optional whitespace,
+# preventing false positives on glossary- or prose-style '[label]: text' lines.
+_REFERENCE_LINK_DEF = re.compile(
+    r"^[ ]{0,3}\[(?!\^)[^\]]+\]:\s*"
+    r"(<[^>\r\n]+>|[^<\"'()\s\r\n]\S*)"
+    r"(?:\s+(?:\"[^\"]*\"|'[^'\r\n]*'|\([^)\r\n]*\)))?\s*$"
+)
 
 # A single-line inline code span: a run of one or more backticks, then
 # any text that does not itself contain that exact backtick run, then
@@ -170,13 +196,34 @@ def _relative_target(destination: str) -> str | None:
     return unquote(path_part)
 
 
+def _record_if_broken(
+    raw_destination: str,
+    source_dir: Path,
+    line_number: int,
+    violations: list[tuple[int, str]],
+) -> None:
+    """Append ``(line_number, target)`` to *violations* if the target is missing.
+
+    *raw_destination* is the unparsed text captured from either an inline
+    link/image or a link reference definition; both forms share this one
+    extract-resolve-check path.
+    """
+    destination = _extract_destination(raw_destination)
+    target = _relative_target(destination)
+    if target is None:
+        return
+    if not (source_dir / target).exists():
+        violations.append((line_number, target))
+
+
 def find_violations(text: str, source_path: Path) -> list[tuple[int, str]]:
     """Return ``(line_number, target)`` for each broken relative link.
 
     *source_path* is the Markdown file *text* was read from; a relative
     link target is resolved against ``source_path.parent``. Lines inside
     a fenced code block are skipped, and each remaining line has its
-    inline code spans masked before the link pattern is matched.
+    inline code spans masked before the link and link-reference-definition
+    patterns are matched.
     """
     try:
         from markdown_fence import fenced_code_mask
@@ -192,12 +239,12 @@ def find_violations(text: str, source_path: Path) -> list[tuple[int, str]]:
             continue
         unspanned = _strip_inline_code_spans(line)
         for match in _MARKDOWN_LINK.finditer(unspanned):
-            destination = _extract_destination(match.group(1))
-            target = _relative_target(destination)
-            if target is None:
-                continue
-            if not (source_dir / target).exists():
-                violations.append((index + 1, target))
+            _record_if_broken(match.group(1), source_dir, index + 1, violations)
+        reference_match = _REFERENCE_LINK_DEF.match(unspanned)
+        if reference_match:
+            _record_if_broken(
+                reference_match.group(1), source_dir, index + 1, violations
+            )
     return violations
 
 
