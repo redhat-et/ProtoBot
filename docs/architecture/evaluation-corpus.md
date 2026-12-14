@@ -135,9 +135,9 @@ archetypes are `cli`, `network-service`, and `web-gui`.
 
 ## Fixture contract
 
-Executable schemas live under
-[`eval/corpus/schema/`](../../eval/corpus/schema/). A fixture is a
-YAML document that validates against `fixture.schema.json`.
+Executable schemas lived under `eval/corpus/schema/`; removal PR R7
+(issue #396) deleted the V1 implementation. A fixture is a YAML
+document that validates against `fixture.schema.json`.
 
 Required fixture fields:
 
