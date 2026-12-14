@@ -163,7 +163,12 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
     ),
     "pull-request": ("force-with-lease", "ancestry", "auto-merge"),
     "rebase-pr": ("force-with-lease", "ancestry", "worktree"),
-    "review-pr": ("structured process", "comment format", "check_adr_amendments.py"),
+    "review-pr": (
+        "structured process",
+        "comment format",
+        "check_adr_amendments.py",
+        "requirement evidence adequacy standards",
+    ),
     "single-pr-repairability": (
         "diff/content-scoped",
         "base-anchored",
