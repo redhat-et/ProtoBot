@@ -11,7 +11,6 @@ import sys
 import tempfile
 import textwrap
 import threading
-import time
 import unittest
 import warnings
 from collections.abc import Iterator
@@ -1545,23 +1544,6 @@ class RunPreCommitCountingTests(unittest.TestCase):
             os.close(write_fd)
             reader.join(timeout=5)
 
-    @classmethod
-    def _forward(cls, writes: list[bytes]) -> tuple[str, checker._HookCounts]:
-        """Feed *writes* into ``_reader_thread`` and return what it produced.
-
-        A convenience helper for
-        ``test_tallies_a_trailing_partial_line_at_eof``, the only
-        remaining caller: it writes each chunk in *writes* to the pipe
-        opened by ``_reader_thread`` and returns the reader thread's
-        buffered stdout alongside the tallied hook counts.
-        """
-        counts = checker._HookCounts()
-        with cls._reader_thread(counts) as (write_fd, buf):
-            for chunk in writes:
-                os.write(write_fd, chunk)
-                time.sleep(0.01)
-        return buf.getvalue(), counts
-
     def test_forwards_a_partial_line_before_the_hook_finishes(self) -> None:
         """A hook's name and dots appear on stdout before its outcome line.
 
@@ -1589,8 +1571,10 @@ class RunPreCommitCountingTests(unittest.TestCase):
         self.assertEqual((1, 0, 0), (counts.passed, counts.skipped, counts.failed))
 
     def test_tallies_a_trailing_partial_line_at_eof(self) -> None:
-        forwarded, counts = self._forward([b"a....Passed"])
-        self.assertEqual("a....Passed", forwarded)
+        counts = checker._HookCounts()
+        with self._reader_thread(counts) as (write_fd, buf):
+            os.write(write_fd, b"a....Passed")
+        self.assertEqual("a....Passed", buf.getvalue())
         self.assertEqual((1, 0, 0), (counts.passed, counts.skipped, counts.failed))
 
     def test_decodes_a_multibyte_character_split_across_chunks(self) -> None:
