@@ -197,12 +197,16 @@ GATE_ENVIRONMENT_VARIABLES: tuple[str, ...] = (
 # Git reads these variables before it reads the directory the script
 # names. GIT_DIR and GIT_WORK_TREE redirect the repository and the work
 # tree, GIT_INDEX_FILE redirects the index, and the rest redirect the git
-# directory layout, object store, and path resolution. The job run
-# intentionally inherits the process environment, so every command strips
-# these: otherwise a caller with GIT_DIR exported could point a setup
-# command (for example the update-ref that deletes a ref) at the caller's
-# repository and change its refs or working tree. The copy must stay the
-# only repository the rehearsal touches.
+# directory layout, object store, and path resolution. GIT_GRAFT_FILE
+# redirects the deprecated grafts file that normally lives at
+# <GIT_DIR>/info/grafts; grafts rewrite a commit's recorded parents, so a
+# caller-named grafts file could make a rebase or merge-base check in the
+# rehearsal see fabricated ancestry. The job run intentionally inherits
+# the process environment, so every command strips these: otherwise a
+# caller with GIT_DIR exported could point a setup command (for example
+# the update-ref that deletes a ref) at the caller's repository and
+# change its refs or working tree. The copy must stay the only repository
+# the rehearsal touches.
 REPOSITORY_REDIRECT_VARIABLES: tuple[str, ...] = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -213,6 +217,7 @@ REPOSITORY_REDIRECT_VARIABLES: tuple[str, ...] = (
     "GIT_CEILING_DIRECTORIES",
     "GIT_NAMESPACE",
     "GIT_PREFIX",
+    "GIT_GRAFT_FILE",
 )
 
 # Git also reads configuration-injection variables before any file or

@@ -461,6 +461,7 @@ class UntrustedVariableSetTests(unittest.TestCase):
                 "GIT_CEILING_DIRECTORIES",
                 "GIT_NAMESPACE",
                 "GIT_PREFIX",
+                "GIT_GRAFT_FILE",
             ),
             rehearsal.REPOSITORY_REDIRECT_VARIABLES,
         )
