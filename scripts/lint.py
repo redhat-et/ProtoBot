@@ -158,18 +158,23 @@ def _relative(path: Path) -> str:
         return str(path)
 
 
-def _as_list(value: object) -> list[Any]:
-    """Return *value* as a list, treating a non-list as empty.
+def _as_list(value: object) -> list[dict[str, Any]]:
+    """Return mapping items in *value*, treating a non-list as empty.
 
     ``dict.get(key, default)`` returns *default* only when *key* is
     absent. A YAML null value (``key: null``, ``key: ~``, or an empty
     value) populates the key with ``None`` instead, so a caller
     iterating the raw ``.get`` result crashes with ``TypeError:
-    'NoneType' object is not iterable``. Routing the result through
-    this helper normalizes both the missing-key and null-value cases
-    to an empty list without adding a boolean branch to the caller.
+    'NoneType' object is not iterable``. A malformed YAML list item
+    (such as a null entry ``- null`` or a scalar) similarly crashes
+    callers expecting mapping elements with ``AttributeError: 'NoneType'
+    object has no attribute 'get'``. Routing the result through this
+    helper normalizes missing-key, null-value, and non-mapping list
+    elements to empty lists without adding branching to the caller.
     """
-    return value if isinstance(value, list) else []
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
 
 
 def _any_always_run(config: dict[str, Any]) -> bool:

@@ -436,6 +436,8 @@ class PreCommitConfigTests(unittest.TestCase):
             data, dict, ".pre-commit-config.yaml must parse as a mapping"
         )
         for repo in data.get("repos") or []:
+            if not isinstance(repo, dict):
+                continue
             for hook in repo.get("hooks") or []:
                 if isinstance(hook, dict) and hook.get("id") == "agents-governance":
                     return hook
@@ -512,6 +514,7 @@ class PreCommitConfigTests(unittest.TestCase):
         """
         synthetic_configs = [
             "repos: null\n",
+            "repos:\n  - null\n",
             "repos:\n  - repo: local\n    hooks: null\n",
             "repos:\n  - repo: local\n    hooks:\n      - null\n",
         ]
