@@ -8,9 +8,9 @@ description: >
   on any `docs/decisions/` change, checking `.feature` file diffs against
   the requirement evidence adequacy standards, and running
   `check_baseline_ratchet.py` to verify token headroom before demanding
-  prose additions on `AGENTS.md` or other `.skillsaw-baseline.json`-governed
-  files. Use when asked to "review a PR", "review PR #N", or "give me a
-  review".
+  prose additions on files carrying a `.skillsaw-baseline.json` ceiling
+  entry (currently only `AGENTS.md`). Use when asked to "review a PR",
+  "review PR #N", or "give me a review".
 ---
 
 # Reviewing a Pull Request
@@ -61,14 +61,14 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
   assertions on exclusion and filtering clauses, fixture non-vacuity, and
   layer boundary fidelity. A violation is a blocking finding, never
   advisory.
-- For a diff modifying `AGENTS.md` or another file governed by
-  `.skillsaw-baseline.json`, run `python3 scripts/check_baseline_ratchet.py`
-  against the base branch, then run `skillsaw lint` to compare the file's
-  current estimated token count against the ceiling recorded in
-  `.skillsaw-baseline.json` for its `context-budget` entry; the difference
-  is its remaining token headroom. If headroom cannot absorb a
-  prose-adding finding without breaching the ceiling, post it
-  non-blocking or with an offsetting consolidation, never
+- For a diff modifying a file carrying a `baseline_mode: "ceiling"`
+  entry in `.skillsaw-baseline.json` (currently only `AGENTS.md`), run
+  `python3 scripts/check_baseline_ratchet.py` against the base branch,
+  then run `skillsaw lint` to compare the file's current estimated token
+  count against the ceiling recorded in `.skillsaw-baseline.json` for its
+  `context-budget` entry; the difference is its remaining token headroom.
+  If headroom cannot absorb a prose-adding finding without breaching the
+  ceiling, post it non-blocking or with an offsetting consolidation, never
   `issue (blocking)`.
 
 ## Review document
