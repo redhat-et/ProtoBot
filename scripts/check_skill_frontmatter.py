@@ -172,19 +172,19 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "check_adr_amendments.py",
         "requirement evidence adequacy standards",
     ),
-    "skill-authoring": (
-        "sibling formatting conventions",
-        "justify why none is needed",
-        "frontmatter descriptions complete",
-        "linked issue or justification",
-        "frontmatter completeness",
-    ),
     "single-pr-repairability": (
         "diff/content-scoped",
         "base-anchored",
         "check_baseline_ratchet.py",
         "maintainer single-pr override",
         "red-to-green",
+    ),
+    "skill-authoring": (
+        "sibling formatting conventions",
+        "justify why none is needed",
+        "frontmatter descriptions complete",
+        "linked issue or justification",
+        "frontmatter completeness",
     ),
     "specification-hierarchy": (
         "components, interfaces, and constraints",
