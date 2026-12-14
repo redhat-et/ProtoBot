@@ -657,6 +657,46 @@ class RenderedTextPassTests(unittest.TestCase):
                 self.assertNotIn("</p>", stripped, text)
                 self.assertIn("legit", stripped, text)
 
+    def test_unquoted_attribute_embedded_less_than_without_closing_reference_is_valid(
+        self,
+    ) -> None:
+        # Benign content containing an embedded "<" inside an unquoted
+        # attribute value without a closing reference must remain valid.
+        # This exercises single embedded "<", multiple nested "<",
+        # intervening closed tags, unbalanced bracket counts (locking
+        # in suppression-state reset), and subsequent legitimate tags.
+        for text in (
+            "<img alt=x<y> some benign text",
+            "<img alt=x<y> benign text <p>legit</p>",
+            "<a href=https://example.com/item<param>link</a>",
+            "<img alt=x<y<z>> some benign text",
+            "<img alt=x<y<z>> benign text <p>legit</p>",
+            "<img alt=x<y>z<w> benign text",
+            "<img alt=x<y>z<w> benign text <p>legit</p>",
+            "<img alt=x<y benign text",
+            "<img alt=x<y<z> benign text",
+            "<img alt=x<y>> benign text",
+            "<img alt=x<y>> benign text <p>legit</p>",
+            "<img alt=x<y> related to #123",
+            "<img alt=x<y<z>> issue #456",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(_check(body=text).is_valid, text)
+
+        # For cases with subsequent legitimate tags, verify that tag
+        # stripping still functions correctly once suppression terminates.
+        for text in (
+            "<img alt=x<y> trailing text <p>legit</p>",
+            "<img alt=x<y<z>> trailing text <p>legit</p>",
+            "<img alt=x<y>z<w> trailing text <p>legit</p>",
+            "<img alt=x<y>> trailing text <p>legit</p>",
+        ):
+            with self.subTest(trailing=text):
+                stripped = check_non_closing._strip_tags(text)
+                self.assertNotIn("<p>", stripped, text)
+                self.assertNotIn("</p>", stripped, text)
+                self.assertIn("legit", stripped, text)
+
     def test_entity_hidden_adjacency_rejected(self) -> None:
         for text in (
             "fixes&nbsp;#12",
