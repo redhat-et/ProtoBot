@@ -1571,6 +1571,33 @@ class GateOnlyCheckParityConflictTests(unittest.TestCase):
         self.assertIn("cannot be combined with", buf.getvalue())
 
 
+class GateOnlyDiffProfileConflictTests(unittest.TestCase):
+    """``--gate-only`` and ``--diff-profile`` are mutually exclusive.
+
+    ``--diff-profile`` evaluates the split-gate path profile and exits
+    without running hooks, so combining it with ``--gate-only`` makes
+    no sense (issue #1116).
+    """
+
+    def test_combining_the_flags_is_a_parser_error(self) -> None:
+        for flags in (
+            ["--gate-only", "--diff-profile"],
+            ["--gate-only", "--diff-profile", "main"],
+            ["--diff-profile", "--gate-only"],
+        ):
+            with self.subTest(flags=flags):
+                buf = io.StringIO()
+                with (
+                    contextlib.redirect_stderr(buf),
+                    patch("subprocess.run") as mock_run,
+                    self.assertRaises(SystemExit) as raised,
+                ):
+                    checker.main(flags)
+                self.assertEqual(2, raised.exception.code)
+                mock_run.assert_not_called()
+                self.assertIn("cannot be combined with", buf.getvalue())
+
+
 _SAMPLE_PRE_COMMIT_OUTPUT = (
     "trim trailing whitespace.................................................Passed\n"
     "fix end of files.........................................................Passed\n"

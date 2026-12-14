@@ -763,9 +763,18 @@ def _reject_combined_mode_flags(
     is rejected rather than silently ignored. ``--gate-only`` and
     ``--check-parity`` conflict for a different reason:
     ``--check-parity`` always compares both configurations, so
-    narrowing the scope to one makes no sense.
+    narrowing the scope to one makes no sense. ``--diff-profile``
+    evaluates the split-gate path profile and exits without running
+    hooks, so combining it with ``--gate-only`` is also rejected.
     """
-    scope_or_mode = args.check_parity or args.all_files or args.files or args.gate_only
+    scope_or_mode = any(
+        (
+            args.check_parity,
+            args.all_files,
+            bool(args.files),
+            args.gate_only,
+        )
+    )
     if args.print_pre_commit_version and scope_or_mode:
         parser.error(
             "--print-pre-commit-version cannot be combined with "
@@ -778,6 +787,8 @@ def _reject_combined_mode_flags(
         )
     if args.gate_only and args.check_parity:
         parser.error("--gate-only cannot be combined with --check-parity")
+    if args.gate_only and args.diff_profile is not None:
+        parser.error("--gate-only cannot be combined with --diff-profile")
 
 
 def _maybe_print_pinned_version(args: argparse.Namespace) -> int | None:
