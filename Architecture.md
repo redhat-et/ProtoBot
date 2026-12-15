@@ -1745,11 +1745,12 @@ scripts/verify_harness_digest.py --update --config .fullsend/config.yaml
 .fullsend/scripts/post-protobot-coordinator.sh` and include the resulting
 [.fullsend/config.yaml](.fullsend/config.yaml) change in the same commit.
 `--update` rewrites a stale or missing pin in place (printing
-`UPDATED:<old>:<new>`), prints `MATCH` and writes nothing when the pin is
-already current, and fails closed exactly as verify mode does for an
-unregistered agent or an unparseable pin. The digest is recomputed only
-deliberately via `--update`; the pre-commit gate and the preflight stay
-verify-only.
+`UPDATED:<old>:<new>`) and prints `MATCH` and writes nothing when the pin is
+already current. It makes no write and exits 0 with `NO_AGENT` when the agent is
+unregistered (the same documented no-op as verify mode), and exits 1 with an
+`ERROR:` message, same as verify mode, when the existing pin is unparseable.
+The digest is recomputed only deliberately via `--update`; the pre-commit gate
+and the preflight stay verify-only.
 
 #### Trusted state and credential boundary
 
