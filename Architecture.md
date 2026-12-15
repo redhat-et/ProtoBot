@@ -1736,6 +1736,22 @@ the repository root. Hashing an explicit index of per-file digests
 prevents truncation or insertion across file boundaries and reproduces
 identically across checkouts.
 
+To re-pin after a deliberate change to the harness file set, run `python3
+scripts/verify_harness_digest.py --update --config .fullsend/config.yaml
+--repo-root . --agent-name protobot-coordinator
+.fullsend/harness/protobot-coordinator.yaml
+.fullsend/agents/protobot-coordinator.md
+.fullsend/scripts/pre-protobot-coordinator.sh
+.fullsend/scripts/post-protobot-coordinator.sh` and include the resulting
+[.fullsend/config.yaml](.fullsend/config.yaml) change in the same commit.
+`--update` rewrites a stale or missing pin in place (printing
+`UPDATED:<old>:<new>`) and prints `MATCH` and writes nothing when the pin is
+already current. It makes no write and exits 0 with `NO_AGENT` when the agent is
+unregistered (the same documented no-op as verify mode), and exits 1 with an
+`ERROR:` message, same as verify mode, when the existing pin is unparseable.
+The digest is recomputed only deliberately via `--update`; the pre-commit gate
+and the preflight stay verify-only.
+
 #### Trusted state and credential boundary
 
 The generic job loads configuration and scripts at caller `github.sha`, while
