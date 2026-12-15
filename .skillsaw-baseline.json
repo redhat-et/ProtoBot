@@ -231,9 +231,9 @@
       "fingerprint": "9ac2052ca695ae1d",
       "rule_id": "context-budget",
       "file_path": "AGENTS.md",
-      "message": "Estimated 2,128 tokens exceeds agents-md warn limit of 2,127",
+      "message": "Estimated 2,127 tokens exceeds agents-md warn limit of 2,126",
       "severity": "warning",
-      "value": 2128,
+      "value": 2127,
       "baseline_mode": "ceiling"
     }
   ]
