@@ -6,11 +6,13 @@
 package steps
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 
 	"github.com/cucumber/godog"
@@ -32,6 +34,7 @@ var (
 	validatorBinary   string
 	validatorBuildErr error
 	validatorTempDir  string
+	checkoutTempDirs  []string
 )
 
 // InitializeTestSuite registers suite-level hooks with godog.
@@ -39,20 +42,38 @@ func InitializeTestSuite(ctx *godog.TestSuiteContext) {
 	ctx.AfterSuite(Cleanup)
 }
 
-// Cleanup removes any temporary build artifacts created by validatorPath.
+// Cleanup removes any temporary build artifacts created by validatorPath or
+// aCheckoutDirectoryWithNoGitHistory.
 func Cleanup() {
 	if validatorTempDir != "" {
 		_ = os.RemoveAll(validatorTempDir)
 		validatorTempDir = ""
 	}
+	for _, dir := range checkoutTempDirs {
+		_ = os.RemoveAll(dir)
+	}
+	checkoutTempDirs = nil
+}
+
+// resetWorld starts each scenario with an empty world.
+func resetWorld(ctx context.Context, _ *godog.Scenario) (context.Context, error) {
+	current = world{}
+	return ctx, nil
 }
 
 // InitializeScenario registers every step definition used by the feature
 // files in this module with godog.
 func InitializeScenario(ctx *godog.ScenarioContext) {
+	ctx.Before(resetWorld)
+
 	ctx.Given(`^a specification checkout with no base-relative drift$`, aSpecificationCheckoutWithNoBaseRelativeDrift)
+	ctx.Given(`^a checkout directory with no git history$`, aCheckoutDirectoryWithNoGitHistory)
+	ctx.Given(`^the validator binary is available$`, theValidatorBinaryIsAvailable)
 	ctx.When(`^a contributor invokes the validator command line$`, aContributorInvokesTheValidatorCommandLine)
+	ctx.When(`^a contributor invokes the validator command line with no arguments$`, aContributorInvokesTheValidatorCommandLineWithNoArguments)
+	ctx.When(`^a contributor invokes the validator command line with an unrecognized argument$`, aContributorInvokesTheValidatorCommandLineWithAnUnrecognizedArgument)
 	ctx.Then(`^the validator exits successfully$`, theValidatorExitsSuccessfully)
+	ctx.Then(`^the validator exits with status (\d+)$`, theValidatorExitsWithStatus)
 
 	registerCoordinatorSteps(ctx)
 }
@@ -66,13 +87,51 @@ func aSpecificationCheckoutWithNoBaseRelativeDrift() error {
 	return nil
 }
 
+// theValidatorBinaryIsAvailable confirms that the validator binary builds
+// successfully, providing a clean precondition for CLI argument-parsing
+// scenarios that do not depend on a staged checkout.
+func theValidatorBinaryIsAvailable() error {
+	_, err := validatorPath()
+	return err
+}
+
+// aCheckoutDirectoryWithNoGitHistory stages a plain directory that is not a
+// Git checkout, so the validator's comparison-base read fails and reports a
+// diagnostic (demonstrating REQ-VALIDATOR-00026's exit-status-1 contract)
+// without needing a crafted specification record.
+func aCheckoutDirectoryWithNoGitHistory() error {
+	dir, err := os.MkdirTemp("", "protobot-gherkin-checkout-")
+	if err != nil {
+		return fmt.Errorf("steps: cannot create checkout dir: %w", err)
+	}
+	checkoutTempDirs = append(checkoutTempDirs, dir)
+	current = world{repoRoot: dir}
+	return nil
+}
+
 func aContributorInvokesTheValidatorCommandLine() error {
+	return runValidator("--target="+current.repoRoot, "--base=HEAD", "--allow-self-comparison")
+}
+
+func aContributorInvokesTheValidatorCommandLineWithNoArguments() error {
+	return runValidator()
+}
+
+func aContributorInvokesTheValidatorCommandLineWithAnUnrecognizedArgument() error {
+	return runValidator("--unrecognized-argument")
+}
+
+// runValidator runs the built validator binary with args, recording the
+// exit code and combined output in current for later Then steps.
+func runValidator(args ...string) error {
 	binary, err := validatorPath()
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(binary, "--target="+current.repoRoot, "--base=HEAD", "--allow-self-comparison")
-	cmd.Dir = current.repoRoot
+	cmd := exec.Command(binary, args...)
+	if current.repoRoot != "" {
+		cmd.Dir = current.repoRoot
+	}
 	out, runErr := cmd.CombinedOutput()
 	current.output = string(out)
 	if runErr != nil {
@@ -89,6 +148,17 @@ func aContributorInvokesTheValidatorCommandLine() error {
 func theValidatorExitsSuccessfully() error {
 	if current.exitCode != 0 {
 		return fmt.Errorf("validator exited %d:\n%s", current.exitCode, current.output)
+	}
+	return nil
+}
+
+func theValidatorExitsWithStatus(status string) error {
+	want, err := strconv.Atoi(status)
+	if err != nil {
+		return fmt.Errorf("steps: cannot parse expected status %q: %w", status, err)
+	}
+	if current.exitCode != want {
+		return fmt.Errorf("validator exited %d, want %d:\n%s", current.exitCode, want, current.output)
 	}
 	return nil
 }
