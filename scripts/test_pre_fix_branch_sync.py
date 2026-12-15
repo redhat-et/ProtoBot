@@ -440,6 +440,60 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(self._handoff_comments(), [])
         self.assertEqual(self._handoff_labels(), [])
 
+    def test_phantom_governed_conflict_with_empty_net_diff_rebases_cleanly(
+        self,
+    ) -> None:
+        """An intermediate governed edit that a later commit reverts rebases."""
+        self._commit(self.other, "AGENTS.md", "base rule 1\nbase rule 2\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        self._commit(
+            self.target, "AGENTS.md", "base rule 1\nintermediate rule\nbase rule 2\n"
+        )
+        self._commit(self.target, "AGENTS.md", "base rule 1\nbase rule 2\n")
+        self._commit(self.target, "code.py", "print('hello')\n")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        self._commit(
+            self.other, "AGENTS.md", "base rule 1\nmain updated rule\nbase rule 2\n"
+        )
+        _git(self.other, "push", "-q", "origin", "main")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("conflicts in governed paths", result.stderr)
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+        self.assertEqual(
+            (self.target / "AGENTS.md").read_text(),
+            (self.other / "AGENTS.md").read_text(),
+        )
+        _git(self.target, "fetch", "-q", "origin")
+        self.assertEqual(
+            _git(self.target, "rev-parse", "HEAD"),
+            _git(self.target, "rev-parse", "origin/feature"),
+        )
+        self.assertEqual(
+            _git(self.target, "diff", "--name-only", "origin/main", "origin/feature"),
+            "code.py\nfeature.txt",
+        )
+        self.assertEqual(self._handoff_comments(), [])
+
+    def test_governed_conflict_with_nonempty_net_diff_still_aborts(self) -> None:
+        """A branch that nets a governed change keeps the fail-closed abort."""
+        self._commit(self.other, "AGENTS.md", "base rule 1\nbase rule 2\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        self._commit(self.target, "AGENTS.md", "base rule 1\nfeature rule\n")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        self._commit(self.other, "AGENTS.md", "base rule 1\nmain rule\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("conflicts in governed paths: AGENTS.md", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+
     def test_governed_exact_conflict_stops_the_run_without_pushing(self) -> None:
         """A conflict in an exactly governed path aborts before upstream runs."""
         self._make_conflict("AGENTS.md")

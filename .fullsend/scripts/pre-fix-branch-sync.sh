@@ -453,6 +453,70 @@ restore_original_head() {
   fi
 }
 
+# A governed path that the pull request branch leaves untouched, net of its
+# fork point, is not a pull request change: sequential replay can still stop on
+# an intermediate edit that a later commit reverted. These helpers keep that
+# phantom conflict from aborting the run. Any failure to read the net diff
+# counts as touched, so the check fails closed.
+net_fork_point=""
+net_original_tip=""
+
+# Return 0 when the branch's net diff changes the path, or cannot be read.
+pr_net_touches() {
+  local status=0
+  git_repo diff --quiet "${net_fork_point}" "${net_original_tip}" -- ":(literal)$1" || status=$?
+  [ "${status}" -ne 0 ]
+}
+
+# Return 0 when the path is governed and the pull request changes it.
+governed_net_hit() {
+  is_governed "$1" && pr_net_touches "$1"
+}
+
+# While the rebase is stopped only on governed files that the pull request
+# leaves untouched, keep the base version of each and continue. Return 0 when
+# the rebase finished, 1 when it is still stopped (or never could be resolved)
+# for the caller to classify, and 2 after logging a fatal error.
+reconcile_phantom_governed_conflicts() {
+  local list="${work_dir}/phantom-conflicts" file attempt
+  local -a files=() resolved=()
+  net_original_tip="$(git_repo rev-parse --verify "${pr_branch}" 2>/dev/null || true)"
+  net_fork_point="$(git_repo merge-base "${base_ref}" "${net_original_tip}" 2>/dev/null || true)"
+  [ -n "${net_original_tip}" ] && [ -n "${net_fork_point}" ] || return 1
+  load_governed_paths || return 1
+  for ((attempt = 0; attempt < 1000; attempt++)); do
+    files=()
+    git_repo diff -z --no-renames --name-only --diff-filter=U > "${list}" || return 1
+    while IFS= read -r -d '' file; do
+      files+=("${file}")
+    done < "${list}"
+    [ "${#files[@]}" -gt 0 ] || return 1
+    for file in "${files[@]}"; do
+      is_governed "${file}" && ! pr_net_touches "${file}" || return 1
+    done
+    for file in "${files[@]}"; do
+      git_repo checkout "${base_ref}" -- "${file}" || return 1
+      git_repo add -- "${file}" || return 1
+      resolved+=("${file}")
+    done
+    if GIT_EDITOR=true git_repo -c "user.name=${identity_name:-fullsend-fix}" \
+      -c "user.email=${identity_email:-fullsend-fix@users.noreply.github.com}" \
+      rebase --continue >/dev/null 2>&1; then
+      rebased=true
+      for file in "${resolved[@]}"; do
+        if ! git_repo diff --quiet "${base_ref}" HEAD -- ":(literal)${file}"; then
+          log_error "After reconciling ${file}, which ${pr_branch} leaves untouched, it still differs from origin/${base_branch}. Nothing was pushed."
+          restore_original_head || true
+          return 2
+        fi
+      done
+      echo "Rebasing ${pr_branch} onto origin/${base_branch} stopped only on governed paths that the pull request leaves untouched (${resolved[*]}); kept the base version and continued."
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Rebase the checkout onto the current origin/<base> unless one already
 # contains the other. Returns non-zero after logging when it must stop the run.
 rebase_onto_base() {
@@ -500,6 +564,13 @@ rebase_onto_base() {
       # non-ASCII, quote, tab, and newline characters in the default format,
       # which would hide a governed path from the prefix match. Keep the
       # list in a file so the git exit status is known.
+      local phantom_status=0
+      reconcile_phantom_governed_conflicts || phantom_status=$?
+      if [ "${phantom_status}" -eq 0 ]; then
+        return 0
+      elif [ "${phantom_status}" -eq 2 ]; then
+        return 1
+      fi
       local conflict_list="${work_dir}/conflicts" diff_failed=false abort_failed=false abort_output=""
       local -a conflict_files=()
       local conflict_file joined="" governed_hits=""
@@ -568,7 +639,7 @@ rebase_onto_base() {
       fi
       for conflict_file in "${conflict_files[@]}"; do
         joined="${joined}${joined:+, }${conflict_file}"
-        if is_governed "${conflict_file}"; then
+        if governed_net_hit "${conflict_file}"; then
           governed_hits="${governed_hits}${governed_hits:+, }${conflict_file}"
         fi
       done
@@ -580,7 +651,7 @@ rebase_onto_base() {
         local stopped_hits="" stopped_path
         while IFS= read -r -d '' stopped_path; do
           [ -z "${stopped_path}" ] && continue
-          if is_governed "${stopped_path}"; then
+          if governed_net_hit "${stopped_path}"; then
             stopped_hits="${stopped_hits}${stopped_hits:+, }${stopped_path}"
           fi
         done < "${stopped_list}"
@@ -593,7 +664,7 @@ rebase_onto_base() {
         local remaining_hits="" remaining_path
         while IFS= read -r -d '' remaining_path; do
           [ -z "${remaining_path}" ] && continue
-          if is_governed "${remaining_path}"; then
+          if governed_net_hit "${remaining_path}"; then
             remaining_hits="${remaining_hits}${remaining_hits:+, }${remaining_path}"
           fi
         done < "${remaining_list}"
