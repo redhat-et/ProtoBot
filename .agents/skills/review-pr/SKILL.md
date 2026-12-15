@@ -70,6 +70,13 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
   If headroom cannot absorb a prose-adding finding without breaching the
   ceiling, post it non-blocking or with an offsetting consolidation, never
   `issue (blocking)`.
+- For diffs modifying CLI flag descriptions, module READMEs, docstrings, or
+  governed-scope entries, verify they reuse established sibling terminology
+  rather than introducing undeclared aliases (AGENTS.md Rule 2 and Rule 3).
+  Check drift between neighboring paragraphs, between a CLI flag and its
+  description, and against established terms in sibling modules or configs
+  (e.g. "the CI configuration (.github/pre-commit-ci.yaml)" vs "CI-only
+  configurations"). Report terminology drift as an actionable finding.
 
 ## Review document
 
