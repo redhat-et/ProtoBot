@@ -14,9 +14,9 @@
   `pre-commit run --files` on configuration files does not exercise
   newly gated hooks; report, never hide, a failed rehearsal.
 - Pull requests target the `redhat-et/protobot` upstream repository.
-- Agent skills live in `.agents/skills/`; `.claude/skills` symlinks
-  there; never add them under `.claude/` directly. Rules for creating
-  or modifying a skill file live in the
+- Agent skills live in `.agents/skills/` (`.claude/skills` symlinks
+  there; never add directly under `.claude/`). Skill-file creation
+  and modification rules:
   [skill-authoring skill](.agents/skills/skill-authoring/SKILL.md).
 - Do not claim merge-time-only checks passed after a gate pass;
   gate- and CI-configuration runs cover only hooks that ran: report
@@ -37,11 +37,10 @@
    `REVIEW_PROTECTED_PATHS` governs them.
 
 2. **Shared checks for Go modules and Python scripts.** When
-   introducing a new Go module, implement code, local tests, and
-   module configs (`go.mod`, `.golangci.yml`); discovery adds it
-   to shared checks. Keep cyclomatic complexity at or below 10
-   (`gocyclo`; `python-complexity` for `scripts/`). Do not create
-   or modify
+   introducing a new Go module, implement code, tests, and configs
+   (`go.mod`, `.golangci.yml`); discovery adds shared checks. Keep
+   cyclomatic complexity at or below 10 (`gocyclo`; `python-complexity`
+   for `scripts/`). Do not create or modify
    [`.github/workflows/ci-workflow.yaml`](.github/workflows/ci-workflow.yaml) —
    reserved for manual human pull requests.
 
@@ -128,10 +127,13 @@ Every path is Specification-class (`Vision.md`, `Architecture.md`,
 Implementation-class (everything else, including `src/**` and
 `tests/**`). The split gate fails a diff mixing Specification-class and
 Implementation-class paths; Process-class paths may accompany either.
-A diff with a Specification-class path runs the specification check
-profile (schema, EARS shape, immutability, relationships; the product
-suite is optional); every other diff runs the implementation profile
-(full suite plus evidence report). Authoritative: [Appendix
+Before committing or opening a PR touching a Specification-class path,
+run `python3 scripts/lint.py --diff-profile [BASE]`; do not proceed
+if it exits non-zero (mixed). A diff with a Specification-class path runs
+the specification check profile (schema, EARS shape, immutability,
+relationships; the product suite is optional); every other diff runs
+the implementation profile (full suite plus evidence report).
+Authoritative: [Appendix
 A](docs/architecture/ProtoBotV2.md#appendix-a-path-taxonomy) and
 [ci/README.md's Profiles section](ci/README.md#profiles).
 
@@ -159,9 +161,9 @@ issue reference in a pull request title, body, or commit message; the
 `non-closing` CI check rejects it
 ([ci/README.md](ci/README.md#non-closing-references)). Use `Related
 to #<N>` instead. An isolated checkout for rebasing or review
-validation ([rebase-pr](.agents/skills/rebase-pr/SKILL.md) and
-[review-pr](.agents/skills/review-pr/SKILL.md) skills) uses a local Git
-worktree under `.worktrees/<name>` (or Claude Code's own
-`.claude/worktrees/`); both paths are gitignored and excluded from
+validation ([rebase-pr](.agents/skills/rebase-pr/SKILL.md),
+[review-pr](.agents/skills/review-pr/SKILL.md)) uses a local Git
+worktree under `.worktrees/<name>` or Claude Code's
+`.claude/worktrees/`; both are gitignored and excluded from
 `skillsaw` and [`scripts/rehearse_gate.py`](scripts/rehearse_gate.py)
-copies — remove the worktree when the task finishes.
+copies — remove it when done.

@@ -1,7 +1,7 @@
 {
   "version": "1",
   "generated_by": "skillsaw 0.23.0",
-  "generated_at": "2026-12-14T14:08:24.020067+00:00",
+  "generated_at": "2026-12-14T22:09:43.277278+00:00",
   "violations": [
     {
       "fingerprint": "d0aa041aff2100fd",
@@ -55,7 +55,7 @@
       "fingerprint": "c94d040d47b8380a",
       "rule_id": "content-negative-only",
       "file_path": "Architecture.md",
-      "line": 1343,
+      "line": 1357,
       "message": "Negative-only instruction without alternative: 'requirement text. Do not use historical issues, coordination metadata, old'",
       "severity": "info"
     },
@@ -96,22 +96,22 @@
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
       "line": 555,
-      "message": "Section 'Source provenance' is ~514 tokens (max recommended: 500)",
+      "message": "Section 'Source provenance' is ~577 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
       "fingerprint": "3a0a8081d29f1dc3",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 662,
-      "message": "Section 'Step by step' is ~855 tokens (max recommended: 500)",
+      "line": 666,
+      "message": "Section 'Step by step' is ~903 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
       "fingerprint": "2a5de9fae918fdd0",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 781,
+      "line": 787,
       "message": "Section 'Validator' is ~905 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -119,7 +119,7 @@
       "fingerprint": "e323f0297ec8b2a7",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 847,
+      "line": 853,
       "message": "Section 'Specification pull request check' is ~616 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -127,7 +127,7 @@
       "fingerprint": "d6a0d2ba5071bbde",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 892,
+      "line": 898,
       "message": "Section 'Repository-owned coordinator and Fullsend integration' is ~2161 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -135,7 +135,7 @@
       "fingerprint": "ad6fb814323e073e",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 1047,
+      "line": 1053,
       "message": "Section 'Scoped parallel admission and assignment lifetime' is ~852 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -143,15 +143,15 @@
       "fingerprint": "f1a2b74fe0b10933",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 1099,
-      "message": "Section 'Completion and closure' is ~912 tokens (max recommended: 500)",
+      "line": 1105,
+      "message": "Section 'Completion and closure' is ~1027 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
       "fingerprint": "ae0b2d6c91bb2bae",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 1221,
+      "line": 1235,
       "message": "Section 'Evidence report' is ~516 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -159,7 +159,7 @@
       "fingerprint": "6762ecd99d50b458",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 1269,
+      "line": 1283,
       "message": "Section 'Check profiles' is ~772 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -167,15 +167,15 @@
       "fingerprint": "6aaddeac33251ae3",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 1313,
-      "message": "Section 'Invariants and enforcement' is ~800 tokens (max recommended: 500)",
+      "line": 1327,
+      "message": "Section 'Invariants and enforcement' is ~839 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
       "fingerprint": "9d766c62b7026338",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 1365,
+      "line": 1379,
       "message": "Section 'Template and instantiation' is ~575 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -183,15 +183,15 @@
       "fingerprint": "bc1cdd7fe9a47f14",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 1407,
-      "message": "Section 'Operating model' is ~555 tokens (max recommended: 500)",
+      "line": 1421,
+      "message": "Section 'Operating model' is ~600 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
       "fingerprint": "ab3e054d0e6a8263",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 1504,
+      "line": 1522,
       "message": "Section 'Open questions' is ~978 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -199,7 +199,7 @@
       "fingerprint": "209c4e31d8103ebd",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 1658,
+      "line": 1676,
       "message": "Section 'Shared agent and standalone harness' is ~756 tokens (max recommended: 500)",
       "severity": "info"
     },
@@ -207,15 +207,15 @@
       "fingerprint": "f5e8934bb66a613f",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
-      "line": 1721,
-      "message": "Section 'Trusted state and credential boundary' is ~1681 tokens (max recommended: 500)",
+      "line": 1739,
+      "message": "Section 'Trusted state and credential boundary' is ~1680 tokens (max recommended: 500)",
       "severity": "info"
     },
     {
       "fingerprint": "108372d32cb70fa1",
       "rule_id": "content-unlinked-internal-reference",
       "file_path": "Architecture.md",
-      "line": 1660,
+      "line": 1678,
       "message": "Unlinked path reference: '.fullsend/config.yaml' \u2014 consider wrapping in link syntax [.fullsend/config.yaml](.fullsend/config.yaml)",
       "severity": "info"
     },
@@ -223,7 +223,7 @@
       "fingerprint": "4d0df0f9a2b625b7",
       "rule_id": "content-weak-language",
       "file_path": "Architecture.md",
-      "line": 1358,
+      "line": 1372,
       "message": "Weak language (hedging): 'as needed' \u2014 Replace 'as needed' with specific triggers",
       "severity": "info"
     },
@@ -231,9 +231,9 @@
       "fingerprint": "9ac2052ca695ae1d",
       "rule_id": "context-budget",
       "file_path": "AGENTS.md",
-      "message": "Estimated 2,334 tokens exceeds agents-md warn limit of 2,300",
+      "message": "Estimated 2,128 tokens exceeds agents-md warn limit of 2,127",
       "severity": "warning",
-      "value": 2334,
+      "value": 2128,
       "baseline_mode": "ceiling"
     }
   ]
