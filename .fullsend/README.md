@@ -87,6 +87,17 @@ keeps criterion 4. The wrapper aborts the rebase, restores `HEAD`, pushes
 nothing, and fails the run. The error names the conflicting governed files. A
 human resolves a governed-path conflict with the `rebase-pr` procedure.
 
+One case is reconciled instead (issue #1154). When every unmerged file of a
+stop is a governed path that the pull request branch leaves untouched, net of
+its fork point from the base branch (an intermediate edit that a later commit
+reverts), the wrapper keeps the base version of each file, commits the stop
+with `--allow-empty`, and continues. After the rebase it verifies that the
+branch kept every commit and that each reconciled path matches the base. On a
+mismatch it restores `HEAD`, pushes nothing, and fails the run. A stop that
+mixes such a path with a non-governed conflict still aborts, because the
+stopped commit touches a governed path. An unreadable net diff counts as a
+net change and fails closed.
+
 A conflict that touches only non-governed paths hands off to the sandbox fix
 agent. On a first-rebase conflict, the wrapper aborts the local rebase,
 restores `HEAD`, and checks the forge state and handoff cap before running
@@ -335,10 +346,12 @@ That script builds a fresh clone of the pull request head branch with full
 history, moves it into place at `${GITHUB_WORKSPACE}/target-repo`, and hands
 off to `pre-fix-branch-sync.sh`. The branch-sync gate still applies: a
 conflict in a governed path stops the run before the agent starts, and
-nothing is pushed. The agent rebases onto the base branch and resolves the
-conflict outside governed paths. The upstream `post-fix.sh` then pushes the
-branch. The agent's rebase rewrote history, so the plain push is rejected
-and the retry pushes with `--force-with-lease`.
+nothing is pushed, unless the gate reconciles a governed path that the pull
+request leaves untouched (see above). The agent rebases onto the base
+branch and resolves the conflict outside governed paths. The upstream
+`post-fix.sh` then pushes the branch. The agent's rebase rewrote history,
+so the plain push is rejected and the retry pushes with
+`--force-with-lease`.
 
 Failure behavior: if the App secrets are absent, the dispatch is skipped with
 a notice (labels and comments are still applied). If the dispatch token mint

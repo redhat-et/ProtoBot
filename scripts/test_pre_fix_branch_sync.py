@@ -475,7 +475,147 @@ class BranchSyncTests(unittest.TestCase):
             _git(self.target, "diff", "--name-only", "origin/main", "origin/feature"),
             "code.py\nfeature.txt",
         )
+        self.assertEqual(
+            _git(self.target, "rev-list", "--count", "origin/main..origin/feature"),
+            "4",
+        )
         self.assertEqual(self._handoff_comments(), [])
+
+    def _stage_phantom_branch(self, name: str = "AGENTS.md") -> None:
+        """Land a base file, then a branch edit, a revert, and a moving main."""
+        self._commit(self.other, name, "base rule 1\nbase rule 2\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        self._commit(self.target, name, "base rule 1\nintermediate\nbase rule 2\n")
+        self._commit(self.target, name, "base rule 1\nbase rule 2\n")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        self._commit(self.other, name, "base rule 1\nmain updated\nbase rule 2\n")
+        _git(self.other, "push", "-q", "origin", "main")
+
+    def _shim_git(self) -> None:
+        """Wrap git so a call that matches FAIL_PATTERN exits 1."""
+        real = host_tool.require_host_binary("git")
+        shim = self.bin_dir / "git"
+        shim.unlink()
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'case "$*" in *"$FAIL_PATTERN"*) exit 1 ;; esac\n'
+            f'exec "{real}" "$@"\n'
+        )
+        shim.chmod(0o755)
+
+    def test_phantom_stop_with_a_bundled_non_governed_change_rebases(self) -> None:
+        """A stopped commit that also carries a non-governed change continues."""
+        self._commit(self.other, "AGENTS.md", "base rule 1\nbase rule 2\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        (self.target / "AGENTS.md").write_text("base rule 1\nbundled\nbase rule 2\n")
+        (self.target / "helper.txt").write_text("helper\n")
+        _git(self.target, "add", "AGENTS.md", "helper.txt")
+        _git(self.target, "commit", "-q", "-m", "bundle")
+        self._commit(self.target, "AGENTS.md", "base rule 1\nbase rule 2\n")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        self._commit(
+            self.other, "AGENTS.md", "base rule 1\nmain updated\nbase rule 2\n"
+        )
+        _git(self.other, "push", "-q", "origin", "main")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _git(self.target, "fetch", "-q", "origin")
+        self.assertEqual(
+            _git(self.target, "show", "origin/feature:helper.txt"), "helper"
+        )
+        self.assertEqual(
+            _git(self.target, "rev-list", "--count", "origin/main..origin/feature"),
+            "3",
+        )
+
+    def test_phantom_reconcile_resolves_several_stops(self) -> None:
+        """Two governed files that conflict at separate commits both resolve."""
+        for name in ("AGENTS.md", "Architecture.md"):
+            self._commit(self.other, name, "one\ntwo\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        self._commit(self.target, "AGENTS.md", "one\nA\ntwo\n")
+        self._commit(self.target, "Architecture.md", "one\nB\ntwo\n")
+        self._commit(self.target, "AGENTS.md", "one\ntwo\n")
+        self._commit(self.target, "Architecture.md", "one\ntwo\n")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        for name in ("AGENTS.md", "Architecture.md"):
+            self._commit(self.other, name, "one\nmain\ntwo\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _git(self.target, "fetch", "-q", "origin")
+        self.assertEqual(
+            _git(self.target, "rev-list", "--count", "origin/main..origin/feature"),
+            "5",
+        )
+        self.assertEqual(
+            _git(self.target, "diff", "--name-only", "origin/main", "origin/feature"),
+            "feature.txt",
+        )
+
+    def test_phantom_reconcile_log_folds_line_breaks_in_file_names(self) -> None:
+        """A governed file name with a newline cannot forge a workflow command."""
+        self._stage_phantom_branch("docs/evil\n::error::spoof.md")
+        result = self._run(GITHUB_ACTIONS="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for line in result.stdout.splitlines():
+            self.assertFalse(line.startswith("::error::"), line)
+
+    def test_phantom_reconcile_failed_verification_restores_head(self) -> None:
+        """A reconciled path that differs from the base stops the run."""
+        self._stage_phantom_branch()
+        self._shim_git()
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(FAIL_PATTERN="diff --quiet refs/remotes/origin/main HEAD")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("still differs from origin/main", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+
+    def test_unreadable_fork_point_aborts_fail_closed(self) -> None:
+        """An unreadable net diff keeps the governed abort."""
+        self._stage_phantom_branch()
+        self._shim_git()
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run(FAIL_PATTERN="merge-base refs/remotes/origin/main")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(self._handoff_comments(), [])
+
+    def test_phantom_stop_mixed_with_a_non_governed_conflict_aborts(self) -> None:
+        """A stop that also conflicts outside governed paths still aborts."""
+        self._commit(self.other, "AGENTS.md", "one\ntwo\n")
+        self._commit(self.other, "code.py", "one\ntwo\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        (self.target / "AGENTS.md").write_text("one\nA\ntwo\n")
+        (self.target / "code.py").write_text("one\nfeature\ntwo\n")
+        _git(self.target, "add", "AGENTS.md", "code.py")
+        _git(self.target, "commit", "-q", "-m", "mixed")
+        self._commit(self.target, "AGENTS.md", "one\ntwo\n")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        for name in ("AGENTS.md", "code.py"):
+            self._commit(self.other, name, "one\nmain\ntwo\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("governed", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
 
     def test_governed_conflict_with_nonempty_net_diff_still_aborts(self) -> None:
         """A branch that nets a governed change keeps the fail-closed abort."""
