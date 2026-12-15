@@ -47,15 +47,45 @@ func aScratchSpecificationCheckout() error {
 	if err != nil {
 		return fmt.Errorf("schema: creating scratch checkout: %w", err)
 	}
-	if _, stderr, exitCode, runErr := runCommand(dir, "git", "init", "-q", "."); runErr != nil || exitCode != 0 {
+	if err := initScratchRepo(dir); err != nil {
 		_ = os.RemoveAll(dir)
-		if runErr != nil {
-			return fmt.Errorf("schema: git init: %w", runErr)
-		}
-		return fmt.Errorf("schema: git init failed with exit code %d: %s", exitCode, strings.TrimSpace(stderr))
+		return err
 	}
 	schema = schemaWorld{root: dir}
 	return nil
+}
+
+func initScratchRepo(dir string) error {
+	commands := [][]string{
+		{"init", "-q", "."},
+		{"config", "user.email", "test@example.invalid"},
+		{"config", "user.name", "Test User"},
+		{"config", "commit.gpgsign", "false"},
+	}
+	for _, cmd := range commands {
+		if err := runGitInDir(dir, cmd...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func runGitInDir(dir string, args ...string) error {
+	_, stderr, exitCode, err := runCommand(dir, "git", args...)
+	if err != nil {
+		return fmt.Errorf("schema: git %s: %w", args[0], err)
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("schema: git %s failed with exit code %d: %s", args[0], exitCode, strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
+func commitScratchFixture(root string) error {
+	if err := runGitInDir(root, "add", "-A"); err != nil {
+		return err
+	}
+	return runGitInDir(root, "commit", "-q", "-m", "fixture")
 }
 
 // requirementRecordContains writes content to spec/requirements/name in
@@ -103,17 +133,8 @@ func aContributorInvokesTheValidatorCommandLineAgainstTheScratchCheckout() error
 		_ = os.RemoveAll(root)
 		schema.root = ""
 	}()
-	if _, stderr, exitCode, err := runCommand(root, "git", "add", "-A"); err != nil || exitCode != 0 {
-		if err != nil {
-			return fmt.Errorf("schema: git add: %w", err)
-		}
-		return fmt.Errorf("schema: git add failed with exit code %d: %s", exitCode, strings.TrimSpace(stderr))
-	}
-	if _, stderr, exitCode, err := runCommand(root, "git", "commit", "-q", "-m", "fixture"); err != nil || exitCode != 0 {
-		if err != nil {
-			return fmt.Errorf("schema: git commit: %w", err)
-		}
-		return fmt.Errorf("schema: git commit failed with exit code %d: %s", exitCode, strings.TrimSpace(stderr))
+	if err := commitScratchFixture(root); err != nil {
+		return err
 	}
 
 	binary, err := validatorPath()
