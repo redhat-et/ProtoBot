@@ -6,6 +6,7 @@
 package steps
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -54,9 +55,17 @@ func Cleanup() {
 	checkoutTempDirs = nil
 }
 
+// resetWorld starts each scenario with an empty world.
+func resetWorld(ctx context.Context, _ *godog.Scenario) (context.Context, error) {
+	current = world{}
+	return ctx, nil
+}
+
 // InitializeScenario registers every step definition used by the feature
 // files in this module with godog.
 func InitializeScenario(ctx *godog.ScenarioContext) {
+	ctx.Before(resetWorld)
+
 	ctx.Given(`^a specification checkout with no base-relative drift$`, aSpecificationCheckoutWithNoBaseRelativeDrift)
 	ctx.Given(`^a checkout directory with no git history$`, aCheckoutDirectoryWithNoGitHistory)
 	ctx.When(`^a contributor invokes the validator command line$`, aContributorInvokesTheValidatorCommandLine)
