@@ -248,6 +248,14 @@ class FailureInjectionTests(FakeGhStateTestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "ok")
 
+    def test_missing_state_dir_exits_with_error(self) -> None:
+        table = fake_gh_state.EndpointTable()
+        table.add("a", response="ok")
+        table.write(self.endpoints)
+        result = self._run("a", FAKE_GH_STATE_DIR=None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("fake gh: FAKE_GH_STATE_DIR must be set", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

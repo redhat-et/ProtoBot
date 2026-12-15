@@ -24,7 +24,10 @@ a JSON table the caller writes; consumers keep using plain keyword
 arguments at the call site and never touch the table format directly.
 ``FAKE_GH_STATE_DIR`` must not be shared across concurrently-running
 fake gh invocations; each independent invocation chain requires its
-own dedicated state directory.
+own dedicated state directory. Matching treats ``*`` as the only
+wildcard; literal ``*`` cannot be matched as literal text because no
+``gh`` CLI invocation line requires matching a literal asterisk in
+arguments.
 """
 
 from __future__ import annotations
@@ -55,7 +58,9 @@ def _match(pattern: str, line: str) -> bool:
     # character (including jq-expression punctuation like "[", "]",
     # "?", and "|") is matched literally. fnmatch.fnmatch treats "?"
     # and "[seq]" as wildcards too, which misfires on the jq filter
-    # expressions these invocation lines embed verbatim.
+    # expressions these invocation lines embed verbatim. Literal "*"
+    # cannot be matched as literal text because "*" is always treated
+    # as a wildcard.
     regex = "^" + "(?:.*)".join(re.escape(part) for part in pattern.split("*")) + "$"
     return re.match(regex, line, re.DOTALL) is not None
 
@@ -88,7 +93,12 @@ def main() -> int:
         print("fake gh: forced failure", file=sys.stderr)
         return 1
 
-    state_dir = Path(os.environ["FAKE_GH_STATE_DIR"])
+    state_dir_env = os.environ.get("FAKE_GH_STATE_DIR")
+    if not state_dir_env:
+        print("fake gh: FAKE_GH_STATE_DIR must be set", file=sys.stderr)
+        return 1
+
+    state_dir = Path(state_dir_env)
     state_dir.mkdir(parents=True, exist_ok=True)
 
     if os.environ.get("FAKE_GH_FAIL_ONCE"):
