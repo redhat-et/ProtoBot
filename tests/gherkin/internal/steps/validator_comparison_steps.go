@@ -77,6 +77,8 @@ func registerComparisonSteps(ctx *godog.ScenarioContext) {
 	ctx.When(`^a contributor invokes the validator command line against the comparison base$`, aContributorInvokesTheValidatorCommandLineAgainstTheComparisonBase)
 	ctx.Then(`^the validator exits with a failure against the comparison base$`, theValidatorExitsWithAFailure)
 	ctx.Then(`^the validator reports "([^"]+)" for "([^"]+)"$`, theValidatorReportsCodeForID)
+	ctx.Then(`^the validator does not report "([^"]+)"$`, theValidatorDoesNotReport)
+	ctx.Then(`^the validator does not report "([^"]+)" for "([^"]+)"$`, theValidatorDoesNotReportCodeForID)
 }
 
 // aComparisonBaseDeclaresRequirement creates a scratch Git checkout, writes
@@ -196,6 +198,32 @@ func theValidatorReportsCodeForID(code, id string) error {
 		}
 	}
 	return fmt.Errorf("validator output omitted diagnostic line for code %q and requirement %q:\n%s", code, id, comparisonScenario.output)
+}
+
+// theValidatorDoesNotReport confirms that no diagnostic line in the
+// validator output starts with "validator: <code>:".
+func theValidatorDoesNotReport(code string) error {
+	diagPrefix := "validator: " + code + ":"
+	for _, line := range strings.Split(comparisonScenario.output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, diagPrefix) {
+			return fmt.Errorf("validator output unexpectedly reported diagnostic line for code %q:\n%s", code, comparisonScenario.output)
+		}
+	}
+	return nil
+}
+
+// theValidatorDoesNotReportCodeForID confirms that no diagnostic line
+// starting with "validator: <code>:" contains id.
+func theValidatorDoesNotReportCodeForID(code, id string) error {
+	diagPrefix := "validator: " + code + ":"
+	for _, line := range strings.Split(comparisonScenario.output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, diagPrefix) && strings.Contains(trimmed[len(diagPrefix):], id) {
+			return fmt.Errorf("validator output unexpectedly reported diagnostic line for code %q and requirement %q:\n%s", code, id, comparisonScenario.output)
+		}
+	}
+	return nil
 }
 
 // canonicalRequirementPath returns the checkout-relative path a
