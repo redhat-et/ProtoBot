@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import inspect
 import io
 import itertools
 import os
@@ -1558,19 +1559,26 @@ class GateOnlyCheckParityConflictTests(unittest.TestCase):
 
     ``--check-parity`` always compares both configurations, so
     narrowing the scope to the gate alone makes no sense (issue #1116).
+
+    If rejection regresses, ``_check_parity`` runs for real and prints
+    its "PARITY CHECK PASSED" line to stdout (issue #1189), so this
+    redirects stdout alongside stderr to keep a regression's test
+    failure output clean.
     """
 
     def test_combining_the_flags_is_a_parser_error(self) -> None:
-        buf = io.StringIO()
+        buf_stderr = io.StringIO()
+        buf_stdout = io.StringIO()
         with (
-            contextlib.redirect_stderr(buf),
+            contextlib.redirect_stderr(buf_stderr),
+            contextlib.redirect_stdout(buf_stdout),
             patch("subprocess.run") as mock_run,
             self.assertRaises(SystemExit) as raised,
         ):
             checker.main(["--gate-only", "--check-parity"])
         self.assertEqual(2, raised.exception.code)
         mock_run.assert_not_called()
-        self.assertIn("cannot be combined with", buf.getvalue())
+        self.assertIn("cannot be combined with", buf_stderr.getvalue())
 
 
 class GateOnlyDiffProfileConflictTests(unittest.TestCase):
@@ -1640,7 +1648,11 @@ class ModeExclusivityMatrixTests(unittest.TestCase):
     This table-driven matrix instead enumerates every pair across the
     full run-mode inventory, so a future flag added to ``EXCLUSIVE_MODES``
     is automatically checked against all the others without a new
-    hand-written test class.
+    hand-written test class. ``EXCLUSIVE_MODES`` itself is asserted
+    against ``_exclusive_mode_count`` (``test_mode_inventory_parity``);
+    it is not automatically extended when a new mode flag is added to
+    ``_exclusive_mode_count`` in ``scripts/lint.py``, so that assertion
+    is what catches a forgotten update here.
     """
 
     EXCLUSIVE_MODES: ClassVar[list[list[str]]] = [
@@ -1662,16 +1674,18 @@ class ModeExclusivityMatrixTests(unittest.TestCase):
     ]
 
     def _assert_rejected(self, flags: list[str]) -> None:
-        buf = io.StringIO()
+        buf_stderr = io.StringIO()
+        buf_stdout = io.StringIO()
         with (
-            contextlib.redirect_stderr(buf),
+            contextlib.redirect_stderr(buf_stderr),
+            contextlib.redirect_stdout(buf_stdout),
             patch("subprocess.run") as mock_run,
             self.assertRaises(SystemExit) as raised,
         ):
             checker.main(flags)
         self.assertEqual(2, raised.exception.code)
         mock_run.assert_not_called()
-        stderr = buf.getvalue()
+        stderr = buf_stderr.getvalue()
         self.assertTrue(
             "cannot be combined with" in stderr
             or "not allowed with argument" in stderr,
@@ -1689,6 +1703,33 @@ class ModeExclusivityMatrixTests(unittest.TestCase):
             for ordering in (flags_a + flags_b, flags_b + flags_a):
                 with self.subTest(flags=ordering):
                     self._assert_rejected(ordering)
+
+    def test_mode_inventory_parity(self) -> None:
+        """Every ``args`` attribute ``_exclusive_mode_count`` counts is in ``EXCLUSIVE_MODES``.
+
+        Parses ``_exclusive_mode_count``'s own source for ``args.<attr>``
+        accesses, rather than duplicating a hand-maintained flag list in
+        this test, so a flag added to ``_exclusive_mode_count`` without a
+        matching ``EXCLUSIVE_MODES`` entry is caught mechanically instead
+        of depending on this test also being updated (issue #1189).
+        """
+        source = textwrap.dedent(inspect.getsource(checker._exclusive_mode_count))
+        tree = ast.parse(source)
+        counted_attrs = {
+            node.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "args"
+        }
+        counted_flags = {f"--{attr.replace('_', '-')}" for attr in counted_attrs}
+        matrix_flags = {flags[0] for flags in self.EXCLUSIVE_MODES}
+        missing = counted_flags - matrix_flags
+        self.assertFalse(
+            missing,
+            "flags counted by _exclusive_mode_count but missing from "
+            f"EXCLUSIVE_MODES: {sorted(missing)}",
+        )
 
 
 _SAMPLE_PRE_COMMIT_OUTPUT = (
