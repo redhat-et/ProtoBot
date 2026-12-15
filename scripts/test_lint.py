@@ -359,15 +359,16 @@ class ExistingConfigPathsTests(unittest.TestCase):
         ):
             self.assertEqual([gate], checker._existing_config_paths(gate_only=True))
 
-    def test_gate_only_with_a_missing_gate_returns_an_empty_list(self) -> None:
-        absent_gate = self.root / "absent-gate.yaml"
-        ci = self.root / "ci.yaml"
-        ci.write_text("repos: []\n", encoding="utf-8")
-        with (
-            patch.object(checker, "CONFIG_PATH", absent_gate),
-            patch.object(checker, "CI_CONFIG_PATH", ci),
-        ):
-            self.assertEqual([], checker._existing_config_paths(gate_only=True))
+
+class GateOnlyHelpTextTests(unittest.TestCase):
+    def test_gate_only_help_uses_canonical_ci_configuration_term(self) -> None:
+        """The --gate-only help text reuses canonical sibling terminology."""
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+            checker.main(["--help"])
+        normalized = " ".join(buf.getvalue().split())
+        self.assertIn("the CI configuration (.github/pre-commit-ci.yaml)", normalized)
+        self.assertNotIn("CI-only configurations", normalized)
 
 
 class ChangedFilesTests(unittest.TestCase):

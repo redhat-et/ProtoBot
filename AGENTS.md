@@ -18,15 +18,13 @@
   there; never add directly under `.claude/`). Skill-file creation
   and modification rules:
   [skill-authoring skill](.agents/skills/skill-authoring/SKILL.md).
-- Do not claim merge-time-only checks passed after a gate pass;
-  gate- and CI-configuration runs cover only hooks that ran: report
-  counts from `python3 scripts/lint.py --gate-only --files FILE
-  [FILE ...]`, not "all hooks passed". If a gate check fails, do not
-  hand-format files.
-  If `pre-commit run --files` or [scripts/lint.py](scripts/lint.py)
-  cannot run, do not claim gate or CI configuration checks passed,
-  even if the other did; list the failing command, why, and each
-  skipped check in the PR body.
+- Do not claim merge-time-only checks passed after a gate pass; gate- and
+  CI-configuration runs cover only hooks that ran: report counts from `python3
+  scripts/lint.py --gate-only --files FILE [FILE ...]`, not "all hooks passed";
+  `--gate-only` makes no CI-configuration claim; mark it skipped. On gate
+  failure, skip hand-formatting. If `pre-commit run --files` or
+  [scripts/lint.py](scripts/lint.py) cannot run, do not claim either passed;
+  list failing command, why, and each skipped check in the PR body.
 
 ## Workflow files and CI boundaries
 
