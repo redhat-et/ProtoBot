@@ -24,8 +24,8 @@ TOOL_DIR = REPO_ROOT / "scripts" / "nulldevice"
 def check(files: list[str]) -> int:
     """Run the Go checker on the ``.go`` entries of *files*.
 
-    Non-Go arguments are ignored; this includes ``_test.go`` files, which
-    are passed to the Go checker like any other ``.go`` file. Paths are
+    Non-Go arguments are ignored. ``_test.go`` files are Go files, so this
+    check passes them to the Go checker like any other ``.go`` file. Paths are
     made absolute because the Go tool runs from its own module directory.
     Returns the checker's exit code, or 1 when ``go`` is not on ``PATH``.
     """

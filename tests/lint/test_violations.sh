@@ -419,6 +419,13 @@ assert_wiring \
     "use os.DevNull instead"
 
 assert_wiring \
+    "check-portable-null-device fails on a hardcoded null-device path in a test file (CI configuration)" \
+    "tests/lint/fixtures/linttest_wiring_null_device_test.go" \
+    $'package linttest\n\nfunc NullForTest() string {\n\treturn "/dev/null"\n}\n' \
+    nonzero \
+    "use os.DevNull instead"
+
+assert_wiring \
     "harness-integrity fails on an unpinned base URL (gate)" \
     ".fullsend/harness/linttest_wiring_unpinned.yaml" \
     $'base: https://raw.githubusercontent.com/fullsend-ai/agents/main/x.yaml\n' \
