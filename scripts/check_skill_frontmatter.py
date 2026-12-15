@@ -168,10 +168,13 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
     "review-pr": (
         "structured process",
         "comment format",
+        "gh pr checks",
         "check_spec_validator.py",
+        "unresolved base",
         "check_adr_amendments.py",
         "requirement evidence adequacy standards",
         "check_baseline_ratchet.py",
+        "review-<PR number>.md",
     ),
     "single-pr-repairability": (
         "diff/content-scoped",
