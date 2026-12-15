@@ -426,7 +426,7 @@ agents:
         self.assertIn("ERROR:", output)
         self.assertEqual(self.config_path.read_text(encoding="utf-8"), malformed_config)
 
-    def test_update_does_not_converge_on_block_scalar_pin(self) -> None:
+    def test_update_flag_refuses_block_scalar_pin(self) -> None:
         """``--update`` refuses a block scalar pin instead of writing invalid YAML."""
         malformed_config = (
             CONFIG_NO_COORDINATOR
@@ -442,7 +442,7 @@ agents:
         self.assertIn("ERROR:", output)
         self.assertEqual(self.config_path.read_text(encoding="utf-8"), malformed_config)
 
-    def test_update_does_not_converge_on_multi_token_pin(self) -> None:
+    def test_update_flag_refuses_multi_token_pin(self) -> None:
         """``--update`` refuses a multi-token pin instead of leaving a stray suffix.
 
         Before the fix, ``--update`` replaced only the first token of a
