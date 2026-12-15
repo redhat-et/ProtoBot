@@ -578,11 +578,56 @@ class BranchSyncTests(unittest.TestCase):
         for line in before.splitlines():
             self.assertIn(line, log)
 
+    def test_phantom_reconcile_removes_a_path_the_base_deleted(self) -> None:
+        """A governed path the base deleted is removed, not restored."""
+        self._commit(self.other, "AGENTS.md", "base rule 1\nbase rule 2\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        self._commit(self.target, "AGENTS.md", "base rule 1\nintermediate\n")
+        self._commit(self.target, "AGENTS.md", "base rule 1\nbase rule 2\n")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        _git(self.other, "rm", "-q", "AGENTS.md")
+        _git(self.other, "commit", "-q", "-m", "drop AGENTS.md")
+        _git(self.other, "push", "-q", "origin", "main")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _git(self.target, "fetch", "-q", "origin")
+        self.assertEqual(
+            _git(self.target, "diff", "--name-only", "origin/main", "origin/feature"),
+            "feature.txt",
+        )
+        self.assertEqual(
+            _git(self.target, "rev-list", "--count", "origin/main..origin/feature"),
+            "3",
+        )
+
+    def test_phantom_reconcile_wrong_commit_count_restores_head(self) -> None:
+        """A rebase whose commit count cannot be proven is not published."""
+        self._stage_phantom_branch()
+        self._shim_git()
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        result = self._run(
+            FAIL_PATTERN="rev-list --count refs/remotes/origin/main..HEAD"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("commits instead of", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+
     def test_phantom_reconcile_log_folds_line_breaks_in_file_names(self) -> None:
         """A governed file name with a newline cannot forge a workflow command."""
         self._stage_phantom_branch("docs/evil\n::error::spoof.md")
         result = self._run(GITHUB_ACTIONS="true")
         self.assertEqual(result.returncode, 0, result.stderr)
+        notices = [
+            line
+            for line in result.stdout.splitlines()
+            if "kept the base version" in line
+        ]
+        self.assertEqual(len(notices), 1, result.stdout)
+        self.assertIn("spoof.md", notices[0])
         for line in result.stdout.splitlines():
             self.assertFalse(line.startswith("::error::"), line)
 

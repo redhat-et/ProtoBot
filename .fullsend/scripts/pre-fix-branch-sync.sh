@@ -492,6 +492,13 @@ init_identity_args() {
     -c "user.email=${email:-fullsend-fix@users.noreply.github.com}")
 }
 
+# Return 0 while a rebase is stopped or running in the checkout. --git-path is
+# relative to the checkout, so ask for an absolute path.
+rebase_in_progress() {
+  [ -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-merge)" ] \
+    || [ -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-apply)" ]
+}
+
 # Return 0 when the branch's net diff changes the path, or cannot be read.
 pr_net_touches() {
   local status=0
@@ -573,9 +580,15 @@ resolve_phantom_stop() {
     log_error "Cannot commit the reconciled stop: ${output}"
     return 1
   }
-  # A new stop is expected and is classified by the caller's loop; a failure
-  # with no unmerged files ends the loop there.
-  GIT_EDITOR=: git_repo "${identity_args[@]}" rebase --continue >/dev/null 2>&1 || :
+  # A new stop is expected and is classified by the caller's loop. A failure
+  # that leaves no stop to classify is logged here, so the run has a reason.
+  output="$(GIT_EDITOR=: git_repo "${identity_args[@]}" rebase --continue 2>&1)" || {
+    if rebase_in_progress && read_unmerged_paths \
+      && [ "${#unmerged_files[@]}" -eq 0 ]; then
+      log_error "Cannot continue the rebase of ${pr_branch}: ${output}"
+    fi
+    return 0
+  }
 }
 
 # After the rebase finished, prove that it kept every commit and that each
@@ -615,8 +628,7 @@ reconcile_phantom_governed_conflicts() {
   for ((attempt = 0; attempt < max_stops; attempt++)); do
     stop_is_phantom || return 1
     resolve_phantom_stop || return 1
-    if [ ! -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-merge)" ] \
-      && [ ! -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-apply)" ]; then
+    if ! rebase_in_progress; then
       rebased=true
       verify_phantom_rebase || return 2
       log_notice "Rebasing ${pr_branch} onto origin/${base_branch} stopped only on governed paths that the pull request leaves untouched (${phantom_resolved[*]}); kept the base version and continued."
@@ -664,9 +676,7 @@ rebase_onto_base() {
   rebase_output="$(git_repo "${identity_args[@]}" \
     rebase --empty=keep --reapply-cherry-picks "${base_ref}" 2>&1)" || rebase_status=$?
   if [ "${rebase_status}" -ne 0 ]; then
-    # --git-path is relative to the checkout, so ask for an absolute path.
-    if [ -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-merge)" ] \
-      || [ -d "$(git_repo rev-parse --path-format=absolute --git-path rebase-apply)" ]; then
+    if rebase_in_progress; then
       # Read the unmerged paths as NUL-delimited raw bytes. git quotes
       # non-ASCII, quote, tab, and newline characters in the default format,
       # which would hide a governed path from the prefix match. Keep the
