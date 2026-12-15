@@ -5,9 +5,11 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 if __package__:
     from scripts import verify_harness_digest as checker
@@ -494,6 +496,18 @@ class DefaultArgumentsTests(unittest.TestCase):
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous_cwd)
 
+        # ``_DEFAULT_CONFIG_PATH`` and ``_DEFAULT_REPO_ROOT`` now anchor to
+        # this script's own on-disk location (issue #1177), not the
+        # caller's working directory, so the ``os.chdir`` above no longer
+        # redirects a bare invocation into this fixture's tree. Patch the
+        # module-level defaults directly so "bare invocation" tests below
+        # still exercise this isolated fixture instead of the real
+        # repository's ``.fullsend/config.yaml`` and harness files.
+        self.enterContext(
+            mock.patch.object(checker, "_DEFAULT_CONFIG_PATH", self.config_path)
+        )
+        self.enterContext(mock.patch.object(checker, "_DEFAULT_REPO_ROOT", self.root))
+
     def _run(self, *args: str) -> tuple[int, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -524,15 +538,27 @@ class DefaultArgumentsTests(unittest.TestCase):
         self.assertIn("MATCH", verify_output)
 
     def test_explicit_arguments_override_defaults(self) -> None:
-        """Explicit flags and positional paths still take precedence over defaults."""
+        """Explicit flags and positional paths still take precedence over defaults.
+
+        Gives ``custom-agent`` a real ``harness_digest`` pin computed over
+        ``other_root``/``custom/harness.yaml`` and asserts ``MATCH``. A
+        pinless fixture here would let ``main`` short-circuit on
+        ``NO_PIN`` before ever evaluating ``--repo-root`` or the
+        positional path, so the assertion would pass even if those
+        arguments were silently discarded in favor of the defaults
+        (issue #1177).
+        """
         other_root = self.root / "other"
         other_harness = other_root / "custom" / "harness.yaml"
         other_harness.parent.mkdir(parents=True)
         other_harness.write_text("custom harness\n", encoding="utf-8")
+
+        computed = checker.compute_harness_digest(other_root, ["custom/harness.yaml"])
         other_config = other_root / "config.yaml"
         other_config.write_text(
             'version: "1"\nagents:\n    - name: custom-agent\n'
-            "      source: harness/custom.yaml\n",
+            "      source: harness/custom.yaml\n"
+            f'      harness_digest: "{computed}"\n',
             encoding="utf-8",
         )
 
@@ -547,7 +573,29 @@ class DefaultArgumentsTests(unittest.TestCase):
         )
 
         self.assertEqual(status, 0)
-        self.assertIn("NO_PIN", output)
+        self.assertIn("MATCH", output)
+
+    def test_non_default_agent_requires_explicit_paths(self) -> None:
+        """Omitting positional paths with a non-coordinator agent is an error.
+
+        ``--agent-name`` and ``relative_paths`` must not couple to each
+        other's defaults (issue #1177): naming a different agent without
+        positional paths must not silently fall back to
+        ``DEFAULT_COORDINATOR_PATHS`` and compute the coordinator's
+        digest under that agent's name.
+        """
+        out = io.StringIO()
+        with (
+            self.assertRaises(SystemExit) as raised,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(out),
+        ):
+            checker.main(["--agent-name", "custom-agent"])
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn(
+            "relative_paths required when --agent-name is not", out.getvalue()
+        )
 
 
 class UpdateAgentHarnessDigestTests(unittest.TestCase):
@@ -870,6 +918,38 @@ class RealCoordinatorHarnessDigestTests(unittest.TestCase):
                 )
             self.assertEqual(status_verify, 0)
             self.assertIn("MATCH", out_verify.getvalue())
+
+    def test_default_coordinator_paths_match_pre_script(self) -> None:
+        """``DEFAULT_COORDINATOR_PATHS`` stays in parity with the pre-script.
+
+        ``DEFAULT_COORDINATOR_PATHS`` in this module is an unlinked copy of
+        the ``harness_files`` bash array in
+        ``.fullsend/scripts/pre-protobot-coordinator.sh`` (issue #1177):
+        nothing enforces that an addition or removal in one is mirrored in
+        the other, so a future edit to just one silently desyncs the
+        default paths this script verifies from the paths the coordinator
+        preflight actually checks at runtime.
+        """
+        pre_script = (
+            self.REPO_ROOT / ".fullsend" / "scripts" / "pre-protobot-coordinator.sh"
+        )
+        pre_script_text = pre_script.read_text(encoding="utf-8")
+
+        array_match = re.search(r"harness_files=\((.*?)\)", pre_script_text, re.DOTALL)
+        self.assertIsNotNone(
+            array_match,
+            f"could not find a harness_files=(...) array in {pre_script}",
+        )
+        assert array_match is not None  # narrowed by assertIsNotNone above
+        pre_script_paths = tuple(re.findall(r'"([^"]+)"', array_match.group(1)))
+
+        self.assertEqual(
+            pre_script_paths,
+            checker.DEFAULT_COORDINATOR_PATHS,
+            f"{pre_script}'s harness_files array and "
+            "checker.DEFAULT_COORDINATOR_PATHS have diverged; update both "
+            "together.",
+        )
 
 
 if __name__ == "__main__":
