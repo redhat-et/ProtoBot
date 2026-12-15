@@ -1173,6 +1173,89 @@ The protection boundary is immutable requirement text, not human-frozen test
 assertions. This is a deliberate tradeoff: tests may change, but they must
 still be adequate interpretations of the current EARS statement.
 
+### Unattended merge for eligible Fullsend implementation pull requests
+
+An eligible Fullsend implementation pull request enqueues and merges through
+the repository's existing merge queue without a human or a separate
+human-authenticated session enqueuing it. This narrows the normal
+implementation auto-approval and auto-merge path from [Protected
+paths](#protected-paths): a pull request still needs independent reviewer
+approval and passing checks to be eligible for that path, and it additionally
+needs every condition below, checked against its current head commit, to
+start unattended enqueue.
+
+**Actor and triggering event.** Immediately after the Fullsend review agent
+submits an `APPROVED` review on a pull request's current head commit and
+applies `ready-for-merge` to that same pull request, a repository-owned
+enqueue automation acts. It runs with the review harness's existing
+non-interactive write credentials — the same credential boundary
+[Trusted state and credential boundary](#trusted-state-and-credential-boundary)
+already uses for Fullsend execution — never a human-authenticated session. It
+enqueues the pull request directly into the repository's existing merge queue
+(for example, through the GitHub API's merge-queue entry point), rather than
+relying on GitHub's generic auto-merge toggle, whose compatibility with a
+required merge queue is unverified. [Implement unattended enqueue for
+eligible Fullsend implementation pull requests (#1181)][issue-1181] builds
+and validates the exact mechanism; this contract fixes the actor, the event,
+and the eligibility conditions it must enforce.
+
+**Eligibility.** All of the following hold for the pull request's current
+head commit, re-read from the GitHub API at enqueue time rather than trusted
+from earlier state:
+
+- The pull request was created by the Fullsend code agent, not by a human or
+  another automation.
+- The changed paths, classified by [Appendix A: Path
+  taxonomy](#appendix-a-path-taxonomy), are Implementation-class only; any
+  Specification-class or Process-class path makes the pull request
+  ineligible for this path.
+- The Fullsend review agent's `APPROVED` review names the pull request's
+  current head commit, and `ready-for-merge` is applied to that same head
+  commit. A later push changes the head commit, so an approval or label
+  carried over from an earlier head commit does not satisfy this condition;
+  the automation re-validates the review's commit SHA and the label against
+  the current head commit rather than trusting either as a standing grant.
+- Required status checks for the merge candidate, including `CI Workflow -
+  Success`, report success for the current head commit.
+- The repository's existing merge queue, or an automation-driven equivalent
+  approved for this path, performs the merge itself; this contract adds no
+  separate queue orchestration ([Operating
+  model](#operating-model)).
+
+A Specification-class, Process-class, or mixed-class pull request, and any
+pull request not created by the Fullsend code agent, never qualifies for
+unattended enqueue; it keeps the human-approval path in [Protected
+paths](#protected-paths) regardless of any label or review state.
+
+**Review sufficiency.** For a pull request meeting every eligibility
+condition above, the Fullsend review agent's approval satisfies the branch
+protection review requirement by itself; no additional maintainer approval is
+required before enqueue. Branch protection's required-review and CODEOWNERS
+settings on the default branch ([Branch protection
+settings](git-integration.md#branch-protection-settings)) are scoped so the
+Fullsend review agent's approval counts toward that requirement for this
+eligibility class only, tracked in [Scope required reviews for eligible
+Fullsend implementation pull requests (#1182)][issue-1182]; the scoping must
+not weaken the human-approval requirement for any Specification-class,
+Process-class, or mixed-class pull request.
+
+**Fail-closed.** A missing permission, a failing or absent required check, a
+missing or stale approval, a missing or stale `ready-for-merge` label, or an
+ambiguous or Specification-class or Process-class path classification each
+independently prevents unattended enqueue; none of these defaults to
+proceeding. The pull request then falls back to the human-approval path in
+[Protected paths](#protected-paths); nothing here permits a human from merging
+it through the ordinary path instead.
+
+**Closure stays separate.** Unattended enqueue and merge change only the Git
+history on the default branch. They do not close the managed or source issue;
+the coordinator continues to own verified closure from merged-main evidence
+([Completion and closure](#completion-and-closure)), and the non-closing
+controls there apply to this merge path exactly as they do to any other.
+
+[issue-1181]: https://github.com/redhat-et/ProtoBot/issues/1181
+[issue-1182]: https://github.com/redhat-et/ProtoBot/issues/1182
+
 ### Check profiles
 
 The split rule is an always-running classify/aggregate gate evaluated before any
@@ -1352,7 +1435,11 @@ drafting precede coordinator admission. Coordinator-triggered Fullsend coding
 remains enabled.
 
 **Auto-merge.** Ordinary implementation and test PRs passing checks and
-touching no protected paths; never Specification-class or process changes.
+touching no protected paths; never Specification-class or process changes. An
+eligible Fullsend implementation pull request also enqueues without a human or
+a separate human-authenticated session pressing the button ([Unattended merge
+for eligible Fullsend implementation pull
+requests](#unattended-merge-for-eligible-fullsend-implementation-pull-requests)).
 
 **Merge path.** One ordinary safe path; per-PR and merge-group runs validate the
 current candidate. Initial squash-message sources and non-closing checks are

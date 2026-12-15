@@ -249,7 +249,11 @@ changes remains the control.
 The `ci-success` aggregate gate uses the display name `CI Workflow - Success`.
 Configure `CI Workflow - Success` as the single required status check on the
 default branch. Do not configure any individual job as a required status check.
-See [Branch protection settings][branch-protection] for the full settings.
+See [Branch protection settings][branch-protection] for the full settings. An
+eligible Fullsend implementation pull request's unattended enqueue also
+requires `CI Workflow - Success` to report success for the current head
+commit; see [Unattended merge for eligible Fullsend implementation pull
+requests][unattended-merge].
 
 ## Credential isolation
 
@@ -271,3 +275,4 @@ secret. Only the `pre-commit` job receives `GH_TOKEN` (`github.token`) so
 Any change to `.github/workflows/` requires human review.
 
 [branch-protection]: ../docs/architecture/git-integration.md#branch-protection-settings
+[unattended-merge]: ../docs/architecture/ProtoBotV2.md#unattended-merge-for-eligible-fullsend-implementation-pull-requests

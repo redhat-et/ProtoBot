@@ -736,7 +736,12 @@ report is a view of the Finding Ledger.
 
 No ProtoBot-specific labels are created or required. Approval is
 the merge, governed by branch protection, CODEOWNERS, and required
-reviews ([Multi-player mode](overview.md#multi-player-mode)).
+reviews ([Multi-player mode](overview.md#multi-player-mode)). The
+`ready-for-merge` label and the Fullsend review agent's approval that an
+eligible implementation pull request also carries are Fullsend platform
+labels and reviews, not an additional ProtoBot-specific requirement; see
+[Unattended merge for eligible Fullsend implementation pull
+requests](ProtoBotV2.md#unattended-merge-for-eligible-fullsend-implementation-pull-requests).
 
 ### Branch protection settings
 
