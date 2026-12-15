@@ -177,7 +177,7 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
         source=AGENTS_MD_RELATIVE,
     ),
     GovernancePhrase(
-        phrase="uses a local Git worktree",
+        phrase="An isolated checkout for rebasing or review validation",
         rationale=(
             "Worktree checkout subject (AGENTS.md, 'Non-closing "
             "issue references and worktree conventions')"

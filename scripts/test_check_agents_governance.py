@@ -166,12 +166,16 @@ class MissingInAgentsMdTests(unittest.TestCase):
         self.assertEqual(["Related to #<N> instead"], [p.phrase for p in missing])
 
     def test_dropped_worktree_subject_is_detected(self) -> None:
-        """Dropping 'local' from 'uses a local Git worktree' is a lossy consolidation."""
+        """Dropping the subject from the worktree sentence is the PR #1165 regression."""
         corrupted = _VALID_AGENTS_MD.replace(
-            "uses a local\nGit worktree", "uses a\nGit worktree"
+            "An isolated checkout for rebasing or review validation",
+            "Rebasing or review validation",
         )
         missing = checker.missing_in_agents_md(corrupted)
-        self.assertEqual(["uses a local Git worktree"], [p.phrase for p in missing])
+        self.assertEqual(
+            ["An isolated checkout for rebasing or review validation"],
+            [p.phrase for p in missing],
+        )
 
     def test_dropped_worktree_referent_is_detected(self) -> None:
         """Dropping 'it' from 'remove it when done' is the PR #1165 B1 regression."""
@@ -683,6 +687,55 @@ class CheckTests(unittest.TestCase):
                 result = checker.check(repo_root=repo_root)
         self.assertEqual(1, result)
         self.assertIn("rewritten or replaced in place", stderr.getvalue())
+
+    def test_missing_agents_md_phrase_fails_with_actionable_diagnostic(self) -> None:
+        """Omission of an AGENTS.md governance phrase causes check() to exit 1."""
+        cases = [
+            (
+                "An isolated checkout for rebasing or review validation",
+                "Rebasing or review validation",
+                "An isolated checkout for rebasing or review validation",
+            ),
+            (
+                "remove it when done",
+                "remove when done",
+                "remove it when done",
+            ),
+            (
+                "GitHub closing keyword",
+                "closing keyword",
+                "GitHub closing keyword",
+            ),
+            (
+                "Related to #<N> instead",
+                "Related to #<N>",
+                "Related to #<N> instead",
+            ),
+            (
+                "coverage unnoticed",
+                "coverage",
+                "coverage unnoticed",
+            ),
+            (
+                "independent Fullsend reviewer",
+                "Fullsend reviewer",
+                "independent Fullsend reviewer",
+            ),
+        ]
+        for original, replacement, phrase in cases:
+            with self.subTest(phrase=phrase):
+                corrupted = _VALID_AGENTS_MD.replace(original, replacement)
+                self.assertNotEqual(corrupted, _VALID_AGENTS_MD)
+                with tempfile.TemporaryDirectory() as tmp:
+                    repo_root = _write_fixture_repo(Path(tmp), agents_md=corrupted)
+                    stderr = io.StringIO()
+                    with contextlib.redirect_stderr(stderr):
+                        result = checker.check(repo_root=repo_root)
+                self.assertEqual(1, result)
+                self.assertIn(
+                    f'governance invariant phrase missing: "{phrase}"',
+                    stderr.getvalue(),
+                )
 
     def test_missing_agents_md_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
