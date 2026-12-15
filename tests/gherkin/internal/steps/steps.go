@@ -55,6 +55,7 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Then(`^the validator exits successfully$`, theValidatorExitsSuccessfully)
 
 	registerCoordinatorSteps(ctx)
+	registerValidatorTagSteps(ctx)
 }
 
 func aSpecificationCheckoutWithNoBaseRelativeDrift() error {
