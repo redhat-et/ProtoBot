@@ -538,7 +538,9 @@ leaves an implementation detail open, are documented here rather than in
   that omits `base:` in offline mode. Every harness file (the harness YAML,
   the agent definition, and the pre/post scripts) must exist and match the
   pin, or the run fails closed. See `scripts/verify_harness_digest.py` for
-  the digest format.
+  the digest format. Run `scripts/verify_harness_digest.py --update` to
+  re-pin `harness_digest` in `.fullsend/config.yaml` after a deliberate
+  harness file change.
 - **Triggering-event authorization** is not done by this script: the fixed
   `workflow_dispatch` matrix entry carries only the status issue, not the
   original GitHub event. The native caller's `prepare` job authorizes the
