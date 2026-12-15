@@ -1196,8 +1196,9 @@ enqueues the pull request directly into the repository's existing merge queue
 relying on GitHub's generic auto-merge toggle, whose compatibility with a
 required merge queue is unverified. [Implement unattended enqueue for
 eligible Fullsend implementation pull requests (#1181)][issue-1181] builds
-and validates the exact mechanism; this contract fixes the actor, the event,
-and the eligibility conditions it must enforce.
+and validates the exact mechanism, ensuring credentials are scoped strictly to
+merge-queue entry; this contract fixes the actor, the event, and the
+eligibility conditions it must enforce.
 
 **Eligibility.** All of the following hold for the pull request's current
 head commit, re-read from the GitHub API at enqueue time rather than trusted
@@ -1215,8 +1216,8 @@ from earlier state:
   carried over from an earlier head commit does not satisfy this condition;
   the automation re-validates the review's commit SHA and the label against
   the current head commit rather than trusting either as a standing grant.
-- Required status checks for the merge candidate, including `CI Workflow -
-  Success`, report success for the current head commit.
+- The required status check, `CI Workflow - Success`, reports success for the
+  current head commit.
 - The repository's existing merge queue, or an automation-driven equivalent
   approved for this path, performs the merge itself; this contract adds no
   separate queue orchestration ([Operating
@@ -1236,16 +1237,18 @@ settings](git-integration.md#branch-protection-settings)) are scoped so the
 Fullsend review agent's approval counts toward that requirement for this
 eligibility class only, tracked in [Scope required reviews for eligible
 Fullsend implementation pull requests (#1182)][issue-1182]; the scoping must
-not weaken the human-approval requirement for any Specification-class,
-Process-class, or mixed-class pull request.
+ensure it is restricted strictly to the eligible class with continuous audit
+and monitoring, and must not weaken the human-approval requirement for any
+Specification-class, Process-class, or mixed-class pull request.
 
-**Fail-closed.** A missing permission, a failing or absent required check, a
-missing or stale approval, a missing or stale `ready-for-merge` label, or an
-ambiguous or Specification-class or Process-class path classification each
-independently prevents unattended enqueue; none of these defaults to
-proceeding. The pull request then falls back to the human-approval path in
-[Protected paths](#protected-paths); nothing here prevents a human from merging
-it through the ordinary path instead.
+**Fail-closed.** A pull request not created by the Fullsend code agent, a
+Specification-class, Process-class, or mixed-class pull request, a missing
+permission, a failing or absent required status check, a missing or stale
+approval, or a missing or stale `ready-for-merge` label each independently
+prevents unattended enqueue; none of these defaults to proceeding. The pull
+request then falls back to the human-approval path in [Protected
+paths](#protected-paths); nothing here prevents a human from merging it through
+the ordinary path instead.
 
 **Closure stays separate.** Unattended enqueue and merge change only the Git
 history on the default branch. They do not close the managed or source issue;
@@ -1437,8 +1440,8 @@ remains enabled.
 **Auto-merge.** Ordinary implementation and test PRs passing checks and
 touching no protected paths; never Specification-class or process changes. An
 eligible Fullsend implementation pull request also enqueues without a human or
-a separate human-authenticated session pressing the button ([Unattended merge
-for eligible Fullsend implementation pull
+a separate human-authenticated session enqueuing it ([Unattended merge for
+eligible Fullsend implementation pull
 requests](#unattended-merge-for-eligible-fullsend-implementation-pull-requests)).
 
 **Merge path.** One ordinary safe path; per-PR and merge-group runs validate the
