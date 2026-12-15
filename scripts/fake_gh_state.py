@@ -158,6 +158,19 @@ class EndpointTable:
     def __init__(self) -> None:
         self._rules: list[dict[str, Any]] = []
 
+    @staticmethod
+    def _validate(
+        responses: list[str] | None,
+        counter_group: str | None,
+        overrides: dict[str, str] | None,
+    ) -> None:
+        if responses is not None and counter_group is not None:
+            raise ValueError("responses and counter_group are mutually exclusive")
+        if overrides and counter_group is None:
+            raise ValueError("overrides requires counter_group")
+        if responses is not None and len(responses) == 0:
+            raise ValueError("responses must not be empty")
+
     def add(
         self,
         match: str,
@@ -169,10 +182,7 @@ class EndpointTable:
         fail_env: str | None = None,
         fail_message: str | None = None,
     ) -> None:
-        if responses is not None and counter_group is not None:
-            raise ValueError("responses and counter_group are mutually exclusive")
-        if overrides and counter_group is None:
-            raise ValueError("overrides requires counter_group")
+        self._validate(responses, counter_group, overrides)
         rule: dict[str, Any] = {"match": match}
         if responses is not None:
             rule["responses"] = list(responses)

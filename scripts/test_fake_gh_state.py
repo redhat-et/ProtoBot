@@ -90,6 +90,11 @@ class EndpointTableTests(FakeGhStateTestCase):
         with self.assertRaises(ValueError):
             table.add("*", overrides={"1": "val"})
 
+    def test_responses_cannot_be_empty(self) -> None:
+        table = fake_gh_state.EndpointTable()
+        with self.assertRaises(ValueError):
+            table.add("*", responses=[])
+
 
 class MatchingTests(FakeGhStateTestCase):
     def test_static_response_is_served(self) -> None:
