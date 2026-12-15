@@ -41,13 +41,21 @@ type comparisonWorld struct {
 
 var comparisonScenario comparisonWorld
 
+// cleanupComparisonWorld removes any scratch directory created by comparison
+// scenarios and resets scenario state. Called by resetComparisonWorld and
+// steps.go's Cleanup.
+func cleanupComparisonWorld() {
+	if comparisonScenario.repoDir != "" {
+		_ = os.RemoveAll(comparisonScenario.repoDir)
+		comparisonScenario.repoDir = ""
+	}
+	comparisonScenario = comparisonWorld{}
+}
+
 // resetComparisonWorld starts each scenario with no checkout and removes
 // the previous scenario's scratch directory, if any.
 func resetComparisonWorld(ctx context.Context, _ *godog.Scenario) (context.Context, error) {
-	if comparisonScenario.repoDir != "" {
-		_ = os.RemoveAll(comparisonScenario.repoDir)
-	}
-	comparisonScenario = comparisonWorld{}
+	cleanupComparisonWorld()
 	return ctx, nil
 }
 
@@ -158,13 +166,14 @@ func theValidatorExitsWithAFailure() error {
 }
 
 func theValidatorReportsCodeForID(code, id string) error {
-	if !strings.Contains(comparisonScenario.output, code) {
-		return fmt.Errorf("validator output omitted diagnostic code %q:\n%s", code, comparisonScenario.output)
+	diagPrefix := "validator: " + code + ":"
+	for _, line := range strings.Split(comparisonScenario.output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, diagPrefix) && strings.Contains(trimmed[len(diagPrefix):], id) {
+			return nil
+		}
 	}
-	if !strings.Contains(comparisonScenario.output, id) {
-		return fmt.Errorf("validator output omitted requirement id %q:\n%s", id, comparisonScenario.output)
-	}
-	return nil
+	return fmt.Errorf("validator output omitted diagnostic line for code %q and requirement %q:\n%s", code, id, comparisonScenario.output)
 }
 
 // canonicalRequirementPath returns the checkout-relative path a

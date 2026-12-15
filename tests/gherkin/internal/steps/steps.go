@@ -42,8 +42,9 @@ func InitializeTestSuite(ctx *godog.TestSuiteContext) {
 	ctx.AfterSuite(Cleanup)
 }
 
-// Cleanup removes any temporary build artifacts created by validatorPath or
-// aCheckoutDirectoryWithNoGitHistory.
+// Cleanup removes any temporary build artifacts created by validatorPath,
+// aCheckoutDirectoryWithNoGitHistory, and any scratch checkout left by
+// comparison scenarios.
 func Cleanup() {
 	if validatorTempDir != "" {
 		_ = os.RemoveAll(validatorTempDir)
@@ -53,6 +54,7 @@ func Cleanup() {
 		_ = os.RemoveAll(dir)
 	}
 	checkoutTempDirs = nil
+	cleanupComparisonWorld()
 }
 
 // resetWorld starts each scenario with an empty world.
