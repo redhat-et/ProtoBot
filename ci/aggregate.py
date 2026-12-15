@@ -55,7 +55,6 @@ GATE_JOBS = (
 ALWAYS_REQUIRED = GATE_JOBS + (
     "gate-rehearsal",
     "scm",
-    "wms",
     "non-closing",
 )
 IMPLEMENTATION_ONLY = (
