@@ -3,10 +3,10 @@ id: REQ-COORD-00043
 type: event-driven
 text: >-
   When a human posts a manual /fs-code comment on a managed issue, a human
-  adds or removes a label on it (excluding the coordinator's own label
-  mutations), or a pull request linked to it opens or closes, the
-  coordinator shall reset that issue's preflight retry count and no-PR
-  retry count to zero.
+  adds or removes a coordination or assignment label on it (excluding the
+  coordinator's own label mutations), or a pull request linked to it opens
+  or closes, the coordinator shall reset that issue's preflight retry count
+  and no-PR retry count to zero.
 applies_to:
   interfaces:
     - github-issue-labels

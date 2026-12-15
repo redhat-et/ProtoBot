@@ -1063,7 +1063,7 @@ no-PR success while a still-active scoped requirement is untested in a
 complete main evidence report, including an agent-determined "no changes
 needed" result. When that report is missing, incomplete, or records an
 infrastructure or collection error, the coordinator takes no re-dispatch or
-escalation action.
+escalation action for a no-PR success.
 
 The coordinator persists each bucket's per-issue retry count and the last
 dispatched run identifier in one machine-readable marker comment per issue,
@@ -1076,11 +1076,12 @@ re-dispatch comment names each untested requirement ID and the
 protect manual `/fs-code` ([Scoped parallel admission and assignment
 lifetime](#scoped-parallel-admission-and-assignment-lifetime)).
 
-Each retry count resets on human activity (`/fs-code`, a human label change,
-excluding the coordinator's own label mutations) or when a linked pull
-request opens or closes; only consecutive automatic re-dispatches count toward
-the cap. Once a count reaches its cap, the coordinator halts re-dispatch,
-applies `needs-human`, and posts a comment summarizing the runs and remaining
+Each retry count resets on human activity (`/fs-code`, a human coordination
+or assignment label change, excluding the coordinator's own label mutations)
+or when a linked pull request opens or closes; only consecutive automatic
+re-dispatches count toward the cap. Once a count reaches its cap, the
+coordinator halts re-dispatch, removes the prior coordination label, applies
+`needs-human`, and posts a comment summarizing the runs and remaining
 untested requirement IDs. Re-dispatch never weakens [Completion and
 closure](#completion-and-closure): closure still requires every still-active
 scoped requirement passing in a complete main evidence report, regardless of
