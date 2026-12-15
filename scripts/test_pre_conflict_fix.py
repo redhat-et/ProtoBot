@@ -9,8 +9,9 @@ import unittest
 from pathlib import Path
 
 if __package__:
-    from scripts import host_tool
+    from scripts import fake_gh, host_tool
 else:
+    import fake_gh
     import host_tool
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -29,17 +30,9 @@ esac
 exec "${REAL_GIT}" "$@"
 """
 
-# Stands in for gh: `pr view` serves the fixture; everything else fails.
-FAKE_GH = """#!/usr/bin/env bash
-set -eu
-if [ -n "${FAKE_GH_LOG:-}" ]; then echo "$*" >> "${FAKE_GH_LOG}"; fi
-if [ "${1:-}" = "pr" ] && [ "${2:-}" = "view" ]; then
-  cat "${FAKE_GH_DIR}/view.json"
-  exit 0
-fi
-echo "fake gh: unsupported call: $*" >&2
-exit 1
-"""
+# gh is stubbed by the shared fake_gh helper (issue #1022): this wrapper
+# only needs `gh pr view`, served from the generic `view.json` fixture
+# fake_gh.py already supports.
 
 # The branch-sync pre-script is stubbed by this fixture. It records the
 # environment it receives and where the workspace points.
@@ -120,8 +113,7 @@ class PreConflictFixTests(unittest.TestCase):
             (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
         (bin_dir / "git").write_text(FAKE_GIT)
         (bin_dir / "git").chmod(0o755)
-        (bin_dir / "gh").write_text(FAKE_GH)
-        (bin_dir / "gh").chmod(0o755)
+        fake_gh.write(bin_dir)
         (bin_dir / "jq").symlink_to(host_tool.require_host_binary("jq"))
         self.gh_dir = tmp / "gh-fixtures"
         self.gh_dir.mkdir()

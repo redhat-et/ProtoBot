@@ -457,7 +457,7 @@ repos:
         entry: python3 scripts/test_pre_conflict_fix.py
         language: system
         pass_filenames: false
-        files: ^(\.fullsend/(scripts/pre-conflict-fix\.sh|harness/conflict-fix\.yaml)|scripts/(host_tool|test_pre_conflict_fix)\.py)$
+        files: ^(\.fullsend/(scripts/pre-conflict-fix\.sh|harness/conflict-fix\.yaml)|scripts/(host_tool|test_pre_conflict_fix|fake_gh)\.py)$
       - id: test-conflict-router
         name: test-conflict-router
         entry: python3 scripts/test_conflict_router.py
