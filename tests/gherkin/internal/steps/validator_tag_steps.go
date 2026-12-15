@@ -74,7 +74,7 @@ func buildTaggedFixtureCheckout(requirementID, status, tagID string) error {
 	}
 	fixtureCheckoutDir = root
 
-	if err := initFixtureGitRepo(root); err != nil {
+	if err := initGitFixtureRepo(root); err != nil {
 		return err
 	}
 	if requirementID != "" {
@@ -85,7 +85,7 @@ func buildTaggedFixtureCheckout(requirementID, status, tagID string) error {
 	if err := writeFixtureFile(root, "tests/fixture.feature", fixtureFeatureFile(tagID)); err != nil {
 		return err
 	}
-	if err := commitFixtureCheckout(root, "fixture: tagged checkout"); err != nil {
+	if err := commitGitFixture(root, "fixture: tagged checkout"); err != nil {
 		return err
 	}
 
@@ -115,41 +115,6 @@ Feature: Fixture feature for validator tag resolution checks
     Given a fixture precondition
     Then a fixture outcome
 `, tagID)
-}
-
-func initFixtureGitRepo(root string) error {
-	for _, args := range [][]string{
-		{"init", "-q", "-b", "main"},
-		{"config", "user.email", "fixture@example.invalid"},
-		{"config", "user.name", "Fixture User"},
-		{"config", "commit.gpgsign", "false"},
-	} {
-		if err := runFixtureGitCommand(root, args...); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func commitFixtureCheckout(root, message string) error {
-	if err := runFixtureGitCommand(root, "add", "-A"); err != nil {
-		return err
-	}
-	return runFixtureGitCommand(root, "commit", "-q", "-m", message)
-}
-
-func runFixtureGitCommand(root string, args ...string) error {
-	cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
-	cmd.Env = append(os.Environ(),
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL="+os.DevNull,
-		"GIT_CONFIG_SYSTEM="+os.DevNull,
-		"GIT_TERMINAL_PROMPT=0",
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("steps: git %v failed: %w\n%s", args, err, out)
-	}
-	return nil
 }
 
 func writeFixtureFile(root, rel, content string) error {
