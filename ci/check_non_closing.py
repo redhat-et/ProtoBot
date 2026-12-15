@@ -152,14 +152,25 @@ def _strip_tags(text: str) -> str:
     discarded, so the text that follows an unmatched tag start stays
     visible to the matcher and an unrelated later ``>`` cannot
     retroactively discard text preceding a subsequent tag. A ``<``
-    encountered while already buffering a span never opens a nested tag
-    span of its own: it, and every character that follows up to the
-    next unmatched ``>`` or the end of input, is emitted as text
-    instead. This keeps an embedded ``<`` inside an unquoted attribute
-    value (for example ``<img alt=x<fixes&#35;123>``) from being
-    mistaken for a fresh, attribute-free tag and silently discarded
-    whole; it also keeps the pass linear on adversarial input, since
-    each character is still buffered or emitted at most once.
+    encountered while already buffering a span ends that span: its
+    buffered text (including the opening ``<``) is flushed verbatim,
+    followed by an explicit separator so trailing word characters in
+    the flushed span cannot merge with subsequent text (for example
+    ``<img alt=x<b>fixes&#35;123>``), and the triggering ``<`` is then
+    re-evaluated as a possible new tag start in its own right, exactly
+    as it would be outside any span.
+    This keeps an embedded ``<`` inside an unquoted attribute value (for
+    example ``<img alt=x<fixes&#35;123>``) from being mistaken for a
+    fresh, attribute-free tag and silently discarded whole -- the
+    flushed text keeps the directive visible, and a pseudo-tag with no
+    attributes to preserve still keeps any entity reference it
+    contains, below. It also keeps a genuine separator tag that follows
+    the flushed text (for example the ``<b>`` in
+    ``<img alt=fixes<b>#123>``) recognized and stripped as its own tag,
+    rather than leaked into the rendered text as literal markup that
+    would separate an adjacent keyword and reference. The pass stays
+    linear on adversarial input: each character is still buffered or
+    emitted at most once.
 
     When a tag is closed, quoted and unquoted attribute values inside it
     (excluding unquoted values containing ``<``) are preserved so
@@ -173,28 +184,29 @@ def _strip_tags(text: str) -> str:
     buffer: list[str] = []
     preserved_attrs: list[str] = []
     in_tag = False
-    suppress_depth = 0
     length = len(text)
     for i, char in enumerate(text):
         if char == "<":
             if in_tag:
-                # A nested "<" never opens a tag span of its own: doing
-                # so would let an embedded "<" inside an unquoted
-                # attribute value (e.g. "<img alt=x<fixes&#35;123>")
-                # split off a trailing, attribute-free pseudo-tag that
-                # gets silently discarded whole. Flush the buffered span
-                # and suppress further tag reopening until the next
-                # unmatched ">" or end of input.
+                # A "<" seen while already buffering a span ends that
+                # span: flush its buffered text verbatim (an embedded
+                # "<" inside an unquoted attribute value, e.g.
+                # "<img alt=x<fixes&#35;123>", would otherwise let this
+                # "<" open a fresh, attribute-free pseudo-tag that
+                # silently discards the directive). Append a separator
+                # so a trailing word character in the flushed span
+                # cannot merge with a word character that follows (e.g.
+                # "<img alt=x<b>fixes&#35;123>"). Fall through so
+                # this "<" is re-evaluated as a possible new tag start:
+                # a genuine separator tag immediately following the
+                # flushed text (e.g. the "<b>" in
+                # "<img alt=fixes<b>#123>") is still recognized and
+                # stripped, keeping a keyword and reference that
+                # straddle it adjacent in the rendered text.
                 out.extend(buffer)
+                out.append(" ")
                 buffer = []
                 in_tag = False
-                suppress_depth = 1
-                out.append(char)
-                continue
-            if suppress_depth > 0:
-                suppress_depth += 1
-                out.append(char)
-                continue
             next_char = text[i + 1] if i + 1 < length else ""
             if next_char.isascii() and (next_char.isalpha() or next_char in "/!"):
                 in_tag = True
@@ -240,9 +252,6 @@ def _strip_tags(text: str) -> str:
                         tag_preserved.append(tag_str[1:])
                     preserved_attrs.extend(tag_preserved)
                 buffer = []
-            elif suppress_depth > 0:
-                suppress_depth -= 1
-                out.append(char)
             else:
                 out.append(char)
         elif in_tag:
