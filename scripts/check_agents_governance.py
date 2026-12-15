@@ -15,16 +15,23 @@ instead of in ``AGENTS.md``. Issue #389 moved the Agent skills
 authoring rules out of ``AGENTS.md`` into
 ``.agents/skills/skill-authoring/SKILL.md`` for the same reason, and
 the grammatical-referent phrase below now declares that file as its
-``source``. Issue #761 is a regression of issue #545: a
+``source``, leaving ``AGENTS.md`` with zero declared phrases until
+issue #1167 (below). Issue #761 is a regression of issue #545: a
 context-budget prose consolidation under ``AGENTS.md``'s token ceiling
 dropped four governance clauses (an ADR-immutability word, an
 exhaustive-search qualifier, a deployment-topology word, and a
 grammatical referent) while satisfying every existing check, because
 ``scripts/check_baseline_ratchet.py`` and ``skillsaw`` enforce only a
-token count, not the wording inside it. This script adds the missing
-deterministic layer: a declared tuple of short invariant phrases that
-must stay verbatim (after Markdown rewrap and inline-code-backtick
-normalization) in their declared ``source`` file.
+token count, not the wording inside it. Issue #1167 is the same
+regression recurring in ``AGENTS.md`` itself: with zero phrases left
+guarding it, a context-budget consolidation in PR #1165 dropped the
+``GitHub`` closing-keyword qualifier and the worktree sentence's
+grammatical subject and referent undetected, so this check now
+declares four phrases sourced from ``AGENTS.md`` again. This script
+adds the missing deterministic layer: a declared tuple of short
+invariant phrases that must stay verbatim (after Markdown rewrap and
+inline-code-backtick normalization) in their declared ``source``
+file.
 
 ``GOVERNANCE_PHRASES`` is declared data, not a frozen specification. A
 PR that deliberately changes the wording of a rule updates the
@@ -151,6 +158,40 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
             "verification tables state executed methods only')"
         ),
         source=SPEC_HIERARCHY_SKILL_RELATIVE,
+    ),
+    GovernancePhrase(
+        phrase="GitHub closing keyword",
+        rationale=(
+            "Non-closing reference rule (AGENTS.md, 'Non-closing "
+            "issue references and worktree conventions'); prevents "
+            "lossy consolidation dropping the platform qualifier"
+        ),
+        source=AGENTS_MD_RELATIVE,
+    ),
+    GovernancePhrase(
+        phrase="Related to #<N> instead",
+        rationale=(
+            "Non-closing reference directive (AGENTS.md, 'Non-closing "
+            "issue references and worktree conventions')"
+        ),
+        source=AGENTS_MD_RELATIVE,
+    ),
+    GovernancePhrase(
+        phrase="uses a local Git worktree",
+        rationale=(
+            "Worktree checkout subject (AGENTS.md, 'Non-closing "
+            "issue references and worktree conventions')"
+        ),
+        source=AGENTS_MD_RELATIVE,
+    ),
+    GovernancePhrase(
+        phrase="remove it when done",
+        rationale=(
+            "Worktree cleanup referent (AGENTS.md, 'Non-closing "
+            "issue references and worktree conventions'); prevents "
+            "dangling 'remove when done' referent loss"
+        ),
+        source=AGENTS_MD_RELATIVE,
     ),
 )
 

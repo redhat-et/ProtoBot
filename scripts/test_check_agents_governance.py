@@ -16,14 +16,25 @@ if __package__:
 else:
     import check_agents_governance as checker
 
-# No declared GOVERNANCE_PHRASES entry sources from AGENTS.md: the five
-# moved to the specification-hierarchy skill (four by issue #840, a
-# fifth, 'Accepted risks require authorization', added there directly
-# by issue #843) and the sixth, the Rule 4 grammatical referent, moved
-# to the skill-authoring skill by issue #389.
+# Issue #1167 restored four declared phrases sourced from AGENTS.md
+# itself, guarding the non-closing reference rule and worktree
+# convention against the lossy consolidation in PR #1165. The other
+# six declared phrases source from skill files: five moved to the
+# specification-hierarchy skill (four by issue #840, a fifth,
+# 'Accepted risks require authorization', added there directly by
+# issue #843) and the sixth, the Rule 4 grammatical referent, moved to
+# the skill-authoring skill by issue #389.
 _VALID_AGENTS_MD = """# AGENTS
 
 See the skill-authoring skill for skill-file rules.
+
+## Non-closing issue references and worktree conventions
+
+Never follow a GitHub closing keyword with an issue reference; use
+Related to #<N> instead.
+
+An isolated checkout for rebasing or review validation uses a local
+Git worktree under `.worktrees/<name>`; remove it when done.
 """
 
 # The one declared phrase whose ``source`` is the skill-authoring skill
@@ -120,12 +131,45 @@ class NormalizeTests(unittest.TestCase):
 
 
 class MissingInAgentsMdTests(unittest.TestCase):
+    """Phrases whose ``source`` is AGENTS.md itself (issue #1167)."""
+
     def test_valid_file_has_no_missing_phrases(self) -> None:
         self.assertEqual([], checker.missing_in_agents_md(_VALID_AGENTS_MD))
 
-    def test_no_declared_phrases_source_from_agents_md(self) -> None:
-        """Issue #389 moved the last AGENTS.md-sourced phrase to skill-authoring."""
-        self.assertEqual((), checker.phrases_for_source(checker.AGENTS_MD_RELATIVE))
+    def test_four_declared_phrases_source_from_agents_md(self) -> None:
+        """Issue #1167 restored four AGENTS.md-sourced phrases after issue #389
+        left zero: the PR #1165 consolidation dropped 'GitHub' and the
+        worktree sentence's subject and referent undetected."""
+        self.assertEqual(4, len(checker.phrases_for_source(checker.AGENTS_MD_RELATIVE)))
+
+    def test_dropped_github_qualifier_is_detected(self) -> None:
+        """Dropping 'GitHub' from the closing-keyword rule is the PR #1165 regression."""
+        corrupted = _VALID_AGENTS_MD.replace(
+            "GitHub closing keyword", "closing keyword"
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(["GitHub closing keyword"], [p.phrase for p in missing])
+
+    def test_dropped_related_to_instead_is_detected(self) -> None:
+        corrupted = _VALID_AGENTS_MD.replace(
+            "Related to #<N> instead", "Related to #<N>"
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(["Related to #<N> instead"], [p.phrase for p in missing])
+
+    def test_dropped_worktree_subject_is_detected(self) -> None:
+        """Dropping 'local' from 'uses a local Git worktree' is a lossy consolidation."""
+        corrupted = _VALID_AGENTS_MD.replace(
+            "uses a local\nGit worktree", "uses a\nGit worktree"
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(["uses a local Git worktree"], [p.phrase for p in missing])
+
+    def test_dropped_worktree_referent_is_detected(self) -> None:
+        """Dropping 'it' from 'remove it when done' is the PR #1165 B1 regression."""
+        corrupted = _VALID_AGENTS_MD.replace("remove it when done", "remove when done")
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(["remove it when done"], [p.phrase for p in missing])
 
 
 class MissingInSkillAuthoringSkillTests(unittest.TestCase):
@@ -604,7 +648,7 @@ class CheckTests(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 result = checker.check(repo_root=repo_root)
         self.assertEqual(0, result)
-        self.assertIn("Validated 6", stdout.getvalue())
+        self.assertIn("Validated 10", stdout.getvalue())
 
     def test_missing_phrase_fails_with_actionable_diagnostic(self) -> None:
         corrupted = _VALID_SPEC_HIERARCHY_SKILL.replace(
