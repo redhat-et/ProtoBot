@@ -22,6 +22,9 @@ unrelated endpoints can see a common call count). The fake itself is a
 small Python script (no ``bash``/``jq`` dependency) driven entirely by
 a JSON table the caller writes; consumers keep using plain keyword
 arguments at the call site and never touch the table format directly.
+``FAKE_GH_STATE_DIR`` must not be shared across concurrently-running
+fake gh invocations; each independent invocation chain requires its
+own dedicated state directory.
 """
 
 from __future__ import annotations
@@ -37,7 +40,8 @@ from typing import Any
 # being migrated used before extraction. FAKE_GH_STATE_DIR holds the
 # per-invocation-chain counters and the fail-once marker; callers must
 # give each independent fake-gh invocation chain (one per subprocess
-# run under test) its own, fresh state directory.
+# run under test) its own, fresh state directory. FAKE_GH_STATE_DIR must
+# not be shared across concurrently-running fake gh invocations.
 SCRIPT = r"""#!/usr/bin/env python3
 import json
 import os
@@ -89,8 +93,11 @@ def main() -> int:
 
     if os.environ.get("FAKE_GH_FAIL_ONCE"):
         marker = state_dir / "fail-once.consumed"
-        if not marker.exists():
-            marker.write_text("1", encoding="utf-8")
+        try:
+            marker.touch(exist_ok=False)
+        except FileExistsError:
+            pass
+        else:
             print("fake gh: forced failure (once)", file=sys.stderr)
             return 1
 

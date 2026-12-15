@@ -237,6 +237,17 @@ class FailureInjectionTests(FakeGhStateTestCase):
         self._run("a", FAKE_GH_FAIL_ONCE="1")
         self.assertEqual(self._log().splitlines(), ["a", "a"])
 
+    def test_fake_gh_fail_once_preexisting_marker_does_not_fail(self) -> None:
+        table = fake_gh_state.EndpointTable()
+        table.add("a", response="ok")
+        table.write(self.endpoints)
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        marker = self.state_dir / "fail-once.consumed"
+        marker.touch()
+        result = self._run("a", FAKE_GH_FAIL_ONCE="1")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "ok")
+
 
 if __name__ == "__main__":
     unittest.main()
