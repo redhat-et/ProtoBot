@@ -50,7 +50,32 @@ actually reads. The scenario in `features/cli_validate.feature`
 exercises the `validator` binary against those records on a clean
 checkout, covering `REQ-VALIDATOR-00028`'s full scope.
 
-## Requirement Evidence Adequacy Standards
+## Step definition conventions
+
+Godog registers every step pattern from every file in
+`internal/steps/` into one global `ScenarioContext` (`steps.go`'s
+`InitializeScenario`) and does not reject or warn on a duplicate regex at
+registration time; a collision is only detected at run time, as
+`godog.ErrAmbiguous`, when a scenario executes a step matching more than
+one registered pattern (issue #1197). Before adding a new step:
+
+- Search `internal/steps/` for an existing step with the same or a
+  similar phrase before registering a new one. A near-duplicate ask
+  (for example, another file already asserting "the validator exits
+  with a failure") is a signal to reuse or narrow the existing step
+  rather than add a second regex that matches the same scenario text.
+- Use domain-qualified step phrases that name the action or subsystem
+  under test (for example, "the validator exits with a failure against
+  the comparison base") rather than overly broad, generic phrasing (for
+  example, "the validator exits with a failure") that two unrelated
+  features can both plausibly match.
+
+`internal/steps/steps_test.go` enforces this mechanically: it parses
+every non-test `.go` file in `internal/steps/`, extracts the pattern
+registered by each `ctx.Given`/`ctx.When`/`ctx.Then`/`ctx.Step` call, and
+fails `go test ./...` with the offending pattern and file:line
+location(s) if any pattern does not compile as a regular expression, is
+not anchored with `^` and `$`, or is registered more than once.
 
 `ProtoBotV2.md` notes that the per-ID evidence report
 ("Per-ID evidence report" below) gives only mechanical coverage —
