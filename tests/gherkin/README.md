@@ -39,14 +39,16 @@ runner through the `ci/` evidence task and
   extraction concern.
 
 See [`features/cli_validate.feature`](features/cli_validate.feature) for a
-worked example tagged `@req:REQ-CLI-00001`.
+worked example tagged `@req:REQ-VALIDATOR-00028`.
 
-Note on REQ-CLI-00001 scope: `REQ-CLI-00001` specifies validating both
-registered artifacts and structured records. The scenario in
-`features/cli_validate.feature` exercises the `validator` binary against
-structured records on a clean checkout; the current V2 validator does
-not cover the registered-artifact clause (retiring the legacy V1 CLI
-requirement records is tracked in issue #417).
+Note on REQ-VALIDATOR-00028 scope: `REQ-VALIDATOR-00028` supersedes the
+retired `REQ-CLI-00001`, which specified validating both registered
+artifacts and structured records (issue #417 tracks the remaining
+legacy V1 CLI retirement work). `REQ-VALIDATOR-00028` narrows that
+obligation to the requirement and interface records the V2 validator
+actually reads. The scenario in `features/cli_validate.feature`
+exercises the `validator` binary against those records on a clean
+checkout, covering `REQ-VALIDATOR-00028`'s full scope.
 
 ## Requirement Evidence Adequacy Standards
 
@@ -110,7 +112,7 @@ GOWORK=off go run ./cmd/run-features --report /tmp/gherkin-report.json
 
 `--features <dir-or-file>` selects which feature file(s) to run (default
 `features`) and `--tags <expression>` filters scenarios by godog's Cucumber
-tag-expression syntax (for example `--tags "@req:REQ-CLI-00001"`).
+tag-expression syntax (for example `--tags "@req:REQ-VALIDATOR-00028"`).
 `GOWORK=off go test ./...` also runs the unit tests for the tag extraction
 and association package (`internal/reqtags/reqtags_test.go`), but does not
 execute the `.feature` files themselves — that is `cmd/run-features`'s job.
@@ -145,8 +147,8 @@ collected scenario)` pair:
 ```json
 [
   {
-    "requirement_id": "REQ-CLI-00001",
-    "feature": "Specification check validates registered artifacts",
+    "requirement_id": "REQ-VALIDATOR-00028",
+    "feature": "Validator command line validates requirement and interface records",
     "uri": "features/cli_validate.feature",
     "scenario": "Validator accepts a conforming checkout",
     "status": "passed"

@@ -27,7 +27,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	set.SetOutput(stderr)
 	featuresPath := set.String("features", "features", "directory or .feature file to run (relative paths resolve from tests/gherkin)")
 	reportPath := set.String("report", "", "optional path to write a Cucumber JSON execution report")
-	tags := set.String("tags", "", `godog tag filter expression, e.g. "@req:REQ-CLI-00001"`)
+	tags := set.String("tags", "", `godog tag filter expression, e.g. "@req:REQ-VALIDATOR-00028"`)
 	if err := set.Parse(args); err != nil {
 		return 2
 	}

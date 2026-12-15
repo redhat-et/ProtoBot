@@ -51,7 +51,7 @@ func Cleanup() {
 // files in this module with godog.
 func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Given(`^a specification checkout with no base-relative drift$`, aSpecificationCheckoutWithNoBaseRelativeDrift)
-	ctx.When(`^a contributor requests a specification check$`, aContributorRequestsASpecificationCheck)
+	ctx.When(`^a contributor invokes the validator command line$`, aContributorInvokesTheValidatorCommandLine)
 	ctx.Then(`^the validator exits successfully$`, theValidatorExitsSuccessfully)
 
 	registerCoordinatorSteps(ctx)
@@ -66,7 +66,7 @@ func aSpecificationCheckoutWithNoBaseRelativeDrift() error {
 	return nil
 }
 
-func aContributorRequestsASpecificationCheck() error {
+func aContributorInvokesTheValidatorCommandLine() error {
 	binary, err := validatorPath()
 	if err != nil {
 		return err
