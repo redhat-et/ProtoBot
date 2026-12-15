@@ -7,9 +7,11 @@ description: >
   finding), run `check_adr_amendments.py` on `docs/decisions/` changes,
   check `.feature` diffs against the requirement evidence adequacy
   standards, check `baseline_mode: "ceiling"` files with
-  `check_baseline_ratchet.py` before prose-adding findings, and write the
-  local review document to `review-<PR number>.md`. Use when asked to
-  "review a PR", "review PR #N", or "give me a review".
+  `check_baseline_ratchet.py` before prose-adding findings, check
+  sibling-entry terminology on CLI flag descriptions, module READMEs,
+  docstrings, and governed-scope diffs, and write the local review
+  document to `review-<PR number>.md`. Use when asked to "review a PR",
+  "review PR #N", or "give me a review".
 
 ---
 

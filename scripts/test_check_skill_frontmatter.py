@@ -412,9 +412,15 @@ class RepositorySkillFilesTests(unittest.TestCase):
         # frontmatter coverage from silently regressing now that the skill
         # body also mandates checking CI with `gh pr checks`, treating an
         # unresolved base or merge base as a blocking freshness finding,
+        # checking sibling-entry terminology (issue #1162),
         # and writing the local review document to `review-<PR number>.md`
         # (issue #1124, review finding N1 on PR #1107).
-        for term in ("gh pr checks", "unresolved base", "review-<PR number>.md"):
+        for term in (
+            "gh pr checks",
+            "unresolved base",
+            "sibling-entry terminology",
+            "review-<PR number>.md",
+        ):
             with self.subTest(term=term):
                 self.assertIn(
                     term,
