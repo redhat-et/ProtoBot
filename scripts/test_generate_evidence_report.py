@@ -732,9 +732,9 @@ class CollectionTests(unittest.TestCase):
                 with ``PermissionError`` even though per-pid ``os.kill`` is
                 permitted. Record the call, verify the caller supplied
                 SIGKILL targeting the descendant's process group, and terminate
-                both the wrapper and descendant processes so the test verifies
-                descendant termination end-to-end even in environments where the
-                kernel denies process-group signaling.
+                every process in that process group via per-pid kills so the
+                test verifies descendant termination end-to-end even in
+                environments where the kernel denies process-group signaling.
                 """
                 killpg_calls.append((pgid, sig))
                 self.assertEqual(generator.signal.SIGKILL, sig)
@@ -750,14 +750,21 @@ class CollectionTests(unittest.TestCase):
                         f"descendant process {child_pid} exited before killpg was invoked"
                     )
                 self.assertEqual(pgid, child_pgid)
-                try:
-                    os.kill(pgid, sig)
-                except ProcessLookupError:
-                    pass
-                try:
-                    os.kill(child_pid, sig)
-                except ProcessLookupError:
-                    pass
+                targets = {pgid, child_pid}
+                if os.path.isdir("/proc"):
+                    for entry in os.listdir("/proc"):
+                        if entry.isdigit():
+                            try:
+                                pid_val = int(entry)
+                                if os.getpgid(pid_val) == pgid:
+                                    targets.add(pid_val)
+                            except (ProcessLookupError, PermissionError):
+                                pass
+                for target_pid in targets:
+                    try:
+                        os.kill(target_pid, sig)
+                    except ProcessLookupError:
+                        pass
 
             killpg_patch = (
                 patch.object(generator.os, "killpg", side_effect=_fake_killpg)
