@@ -1,6 +1,6 @@
 @req:REQ-COORD-00020
 Feature: A retired or replaced scoped requirement halts and replans its assignment
-  docs/architecture.md, "Scoped parallel admission and assignment lifetime"
+  Architecture.md, "Scoped parallel admission and assignment lifetime"
   (point 5): "If a scoped requirement retires or is replaced, stop new
   dispatch, mark `needs-replan`, and notify coder and reviewer. Keep the
   assignment active until existing activity is settled; then replan or
@@ -25,7 +25,7 @@ Feature: A retired or replaced scoped requirement halts and replans its assignme
   precondition and deferral path (demonstrated in REQ-COORD-00019's feature),
   not repeated here. Treating a replacement ID as uncovered until tests
   demonstrate it, and never transferring old evidence or test tags, follow
-  from this codebase's immutable-requirement-ID model (docs/architecture.md,
+  from this codebase's immutable-requirement-ID model (Architecture.md,
   "Requirement text is immutable; replacement gets a new ID") and the
   `@req:<ID>` tagging convention (tests/gherkin/README.md): no code path
   here copies an old ID's association onto a new one, so there is no

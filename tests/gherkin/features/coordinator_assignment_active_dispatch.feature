@@ -1,6 +1,6 @@
 @req:REQ-COORD-00012
 Feature: Assignment-active persists across dispatch and is never reapplied blindly
-  docs/architecture.md, "Scoped parallel admission and assignment lifetime"
+  Architecture.md, "Scoped parallel admission and assignment lifetime"
   (point 2): dispatch marks `assignment-active` and applies `ready-to-code`
   together; `assignment-active` is the persistent scope reservation and
   survives failed runs, unmerged closes, and ambiguous dispatch until the

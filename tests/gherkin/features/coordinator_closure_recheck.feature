@@ -1,6 +1,6 @@
 @req:REQ-COORD-00023
 Feature: Closure rechecks main HEAD and records the evaluated SHA
-  docs/architecture.md, "Completion and closure": "Recheck HEAD before
+  Architecture.md, "Completion and closure": "Recheck HEAD before
   each issue closure, not just once per batch." When the coordinator
   closes an issue, it rechecks the latest main HEAD for that closure and
   records the evaluated SHA and supporting evidence and reviewer links in

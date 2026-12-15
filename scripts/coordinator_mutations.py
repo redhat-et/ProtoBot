@@ -959,7 +959,7 @@ def _validate_target_issues_exist(
     able to close an unmanaged source issue -- that closure carries no
     ask-verification gate, unlike the admission-side `completion`/
     `source-completion` paths (`scripts/coordinator_admission.py`), and
-    docs/architecture.md's "Completion and closure" holds that
+    Architecture.md's "Completion and closure" holds that
     "coordinator agent assertions alone do not authorize closure."
     Restricting `supersede` to managed issues keeps that guarantee by
     construction rather than by consulting the staged source-ask

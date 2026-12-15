@@ -1,6 +1,6 @@
 @req:REQ-COORD-00033
 Feature: An issue with live activity is never settled for closure
-  docs/architecture.md, "Completion and closure": closure and removal of
+  Architecture.md, "Completion and closure": closure and removal of
   `assignment-active` must not orphan a live run or open pull request.
   `.fullsend/scripts/post-protobot-coordinator.sh` calls
   `coordinator_mutations.py check-settled` before closing any issue or

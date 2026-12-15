@@ -1,6 +1,6 @@
 @req:REQ-COORD-00019
 Feature: Superseding a managed issue is recorded, not treated as delivery
-  docs/architecture.md, "Planning, issue scope, and queue reconciliation": "A superseded issue is
+  Architecture.md, "Planning, issue scope, and queue reconciliation": "A superseded issue is
   marked `superseded`, not completed, and only after its replacements
   exist. The coordinator then closes it; that closure records
   supersession, not delivery."
