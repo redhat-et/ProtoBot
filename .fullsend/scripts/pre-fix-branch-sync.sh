@@ -459,7 +459,8 @@ restore_original_head() {
 # A governed path that the pull request branch leaves untouched, net of its
 # fork point, is not a pull request change: sequential replay can still stop on
 # an intermediate edit that a later commit reverted. The helpers below resolve
-# a stop whose unmerged files are all such paths. Any failure to read the net
+# a stop whose unmerged files are all such paths; such a stop is a phantom
+# stop. Any failure to read the net
 # diff counts as touched, so the check fails closed. Only the unmerged files
 # get this relaxation; the stopped-commit and later-commit checks still treat
 # any governed path as governed.
@@ -689,23 +690,20 @@ rebase_onto_base() {
         return 1
       fi
       local diff_failed=false abort_failed=false abort_output=""
-      local -a conflict_files=()
       local conflict_file joined="" governed_hits=""
       if ! read_unmerged_paths; then
         diff_failed=true
       fi
-      conflict_files=("${unmerged_files[@]}")
       # Git stops at the first conflicting commit. A later commit in the
       # same rebase could still touch a governed path. Prove that no
       # remaining commit does, while the rebase is still stopped.
       local remaining_list="${work_dir}/remaining-paths" remaining_failed=false
-      local rebase_head="" original_tip="" found=false commit revlist=""
+      local rebase_head="" found=false commit revlist=""
       : > "${remaining_list}"
       rebase_head="$(git_repo rev-parse --verify REBASE_HEAD 2>/dev/null || true)"
-      original_tip="$(git_repo rev-parse --verify "${pr_branch}" 2>/dev/null || true)"
-      if [ -z "${rebase_head}" ] || [ -z "${original_tip}" ]; then
+      if [ -z "${rebase_head}" ] || [ -z "${net_original_tip}" ]; then
         remaining_failed=true
-      elif ! revlist="$(git_repo rev-list --reverse "${base_ref}..${original_tip}")"; then
+      elif ! revlist="$(git_repo rev-list --reverse "${base_ref}..${net_original_tip}")"; then
         remaining_failed=true
       else
         while IFS= read -r commit; do
@@ -737,7 +735,7 @@ rebase_onto_base() {
         log_error "Could not abort the rebase: ${abort_output}. The checkout may still hold a rebase state. Nothing was pushed."
         return 1
       fi
-      if [ "${diff_failed}" = "true" ] || [ "${#conflict_files[@]}" -eq 0 ]; then
+      if [ "${diff_failed}" = "true" ] || [ "${#unmerged_files[@]}" -eq 0 ]; then
         log_error "Cannot determine the conflicting files; the conflict is treated as governed. Nothing was pushed."
         return 1
       fi
@@ -752,7 +750,7 @@ rebase_onto_base() {
       if ! ensure_governed_paths; then
         return 1
       fi
-      for conflict_file in "${conflict_files[@]}"; do
+      for conflict_file in "${unmerged_files[@]}"; do
         joined="${joined}${joined:+, }${conflict_file}"
         if governed_net_hit "${conflict_file}"; then
           governed_hits="${governed_hits}${governed_hits:+, }${conflict_file}"
