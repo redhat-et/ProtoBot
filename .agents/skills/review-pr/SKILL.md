@@ -60,9 +60,9 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
 - For a diff adding or modifying a `.feature` file under `tests/gherkin/`,
   check it against the Requirement Evidence Adequacy Standards in
   [`tests/gherkin/README.md`](../../../tests/gherkin/README.md): negative
-  assertions on exclusion and filtering clauses, fixture non-vacuity, and
-  layer boundary fidelity. A violation is a blocking finding, never
-  advisory.
+  assertions on exclusion and filtering clauses, fixture non-vacuity,
+  layer boundary fidelity, and single-invariant fixture isolation. A
+  violation is a blocking finding, never advisory.
 - For a diff modifying a file carrying a `baseline_mode: "ceiling"`
   entry in `.skillsaw-baseline.json` (currently only `AGENTS.md`), run
   `python3 scripts/check_baseline_ratchet.py` against the base branch,

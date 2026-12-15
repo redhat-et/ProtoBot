@@ -6,8 +6,14 @@
 // of shelling out to the relevant module instead of importing its internal
 // packages. Each scenario builds a throwaway Git checkout distinct from
 // the repository this test suite runs in, commits a comparison-base
-// requirement record, mutates the working tree to break one invariant,
-// and asserts the validator's exit status and diagnostic output.
+// requirement record, and mutates the working tree to break the
+// scenario's target invariant while leaving every independently
+// avoidable field (for example, parsed text) unchanged, before asserting
+// the validator's exit status and diagnostic output. Where breaking the
+// target invariant structurally forces a companion diagnostic -- see
+// theTargetReusesRequirementIdentifierForADifferentRecordAt below --
+// that companion is unavoidable and is not treated as an isolation
+// defect.
 package steps
 
 import (
@@ -71,6 +77,8 @@ func registerComparisonSteps(ctx *godog.ScenarioContext) {
 	ctx.When(`^a contributor invokes the validator command line against the comparison base$`, aContributorInvokesTheValidatorCommandLineAgainstTheComparisonBase)
 	ctx.Then(`^the validator exits with a failure against the comparison base$`, theValidatorExitsWithAFailure)
 	ctx.Then(`^the validator reports "([^"]+)" for "([^"]+)"$`, theValidatorReportsCodeForID)
+	ctx.Then(`^the validator does not report "([^"]+)"$`, theValidatorDoesNotReport)
+	ctx.Then(`^the validator does not report "([^"]+)" for "([^"]+)"$`, theValidatorDoesNotReportCodeForID)
 }
 
 // aComparisonBaseDeclaresRequirement creates a scratch Git checkout, writes
@@ -106,13 +114,29 @@ func theTargetDeletesTheRequirementRecordFor(id string) error {
 
 // theTargetReusesRequirementIdentifierForADifferentRecordAt removes id's
 // canonical record and writes a new, unrelated record carrying the same
-// identifier at relPath, without committing either change.
+// identifier at relPath, without committing either change. The new
+// record preserves the removed record's parsed text, so the mutation
+// isolates requirement.reused_id from the incidental
+// requirement.text_immutable diagnostic a changed text value would also
+// trigger. A requirement.id_basename_mismatch diagnostic still
+// accompanies requirement.reused_id: relPath's basename can equal id
+// only at the canonical path this step just vacated, and reusing that
+// exact path would not demonstrate reuse for a different record --
+// validateReuse in validator/internal/specvalidation/identifiers.go
+// treats an id reappearing only at its own canonical path as a
+// basename correction, not a reuse. relPath must therefore use a
+// validly formatted (so requirement.invalid_basename does not also
+// fire) but different basename, which necessarily mismatches id.
 func theTargetReusesRequirementIdentifierForADifferentRecordAt(id, relPath string) error {
 	original := filepath.Join(comparisonScenario.repoDir, filepath.FromSlash(canonicalRequirementPath(id)))
+	text, err := readRequirementText(original)
+	if err != nil {
+		return err
+	}
 	if err := os.Remove(original); err != nil {
 		return fmt.Errorf("steps: removing original record for %s: %w", id, err)
 	}
-	return writeRequirementRecord(comparisonScenario.repoDir, relPath, id, "The reused demonstration fixture shall describe a different obligation.")
+	return writeRequirementRecord(comparisonScenario.repoDir, relPath, id, text)
 }
 
 // theTargetChangesTheParsedTextOfRequirement rewrites id's canonical
@@ -166,11 +190,57 @@ func theValidatorReportsCodeForID(code, id string) error {
 	return fmt.Errorf("validator output omitted diagnostic line for code %q and requirement %q:\n%s", code, id, comparisonScenario.output)
 }
 
+// theValidatorDoesNotReport confirms that no diagnostic line in the
+// validator output starts with "validator: <code>:".
+func theValidatorDoesNotReport(code string) error {
+	diagPrefix := "validator: " + code + ":"
+	for _, line := range strings.Split(comparisonScenario.output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, diagPrefix) {
+			return fmt.Errorf("validator output unexpectedly reported diagnostic line for code %q:\n%s", code, comparisonScenario.output)
+		}
+	}
+	return nil
+}
+
+// theValidatorDoesNotReportCodeForID confirms that no diagnostic line
+// starting with "validator: <code>:" contains id.
+func theValidatorDoesNotReportCodeForID(code, id string) error {
+	diagPrefix := "validator: " + code + ":"
+	for _, line := range strings.Split(comparisonScenario.output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, diagPrefix) && strings.Contains(trimmed[len(diagPrefix):], id) {
+			return fmt.Errorf("validator output unexpectedly reported diagnostic line for code %q and requirement %q:\n%s", code, id, comparisonScenario.output)
+		}
+	}
+	return nil
+}
+
 // canonicalRequirementPath returns the checkout-relative path a
 // requirement record with the given id would occupy under the V2 layout
 // convention: spec/requirements/<id>.yaml.
 func canonicalRequirementPath(id string) string {
 	return requirementsDir + "/" + id + ".yaml"
+}
+
+// readRequirementText extracts the value of the single-line "text: "
+// field from the requirement record at path, matching the format
+// writeRequirementRecord produces. Used to preserve the comparison
+// base's parsed text when a step writes a record that intentionally
+// reuses a requirement identifier elsewhere, so that reuse is isolated
+// from an incidental parsed-text change.
+func readRequirementText(path string) (string, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("steps: reading %s: %w", path, err)
+	}
+	const prefix = "text: "
+	for _, line := range strings.Split(string(content), "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimPrefix(line, prefix), nil
+		}
+	}
+	return "", fmt.Errorf("steps: %s: no %q field found", path, strings.TrimSuffix(prefix, " "))
 }
 
 // writeRequirementRecord writes a minimal, schema-valid V2 requirement

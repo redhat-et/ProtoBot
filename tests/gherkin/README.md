@@ -114,10 +114,25 @@ one.
    not bystander admission) and must not claim broader behavior than that
    boundary demonstrates. Claiming a broader guarantee requires staging the
    bystander or boundary scenario that actually exercises it.
+4. **Single-Invariant Fixture Isolation.** A scenario demonstrating that
+   the validator rejects an invalid condition (e.g., identifier reuse, a
+   deleted record, text immutability drift, or a schema violation) must
+   stage records that are otherwise valid and convention-compliant.
+   Mutating orthogonal fields (such as using non-canonical file basenames
+   or altering parsed text when demonstrating identifier reuse)
+   introduces extraneous validation failures that obscure whether the
+   specific invariant under test is isolated and properly asserted. When
+   the invariant under test structurally forces a companion diagnostic
+   (for example, an identifier-reuse fixture necessarily mismatches the
+   new record's file basename against the reused identifier, because the
+   only basename that would match is the canonical path the fixture just
+   vacated), the fixture and its documentation must say so and must still
+   eliminate every independently avoidable diagnostic.
 
 A feature file or review comment that cites these standards should name the
-standard it applies ("negative assertion", "fixture non-vacuity", or
-"layer boundary fidelity") so authors and reviewers use the same terms.
+standard it applies ("negative assertion", "fixture non-vacuity", "layer
+boundary fidelity", or "single-invariant fixture isolation") so authors and
+reviewers use the same terms.
 
 ## Runner commands
 
