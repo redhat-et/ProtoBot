@@ -10,6 +10,7 @@
 package steps
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -30,6 +31,8 @@ type schemaWorld struct {
 var schema schemaWorld
 
 func registerSchemaSteps(ctx *godog.ScenarioContext) {
+	ctx.After(cleanupSchemaCheckout)
+
 	ctx.Given(`^a scratch specification checkout$`, aScratchSpecificationCheckout)
 	ctx.Given(`^requirement record "([^"]+)" contains:$`, requirementRecordContains)
 	ctx.Given(`^interface record "([^"]+)" contains:$`, interfaceRecordContains)
@@ -47,7 +50,7 @@ func aScratchSpecificationCheckout() error {
 	if err != nil {
 		return fmt.Errorf("schema: creating scratch checkout: %w", err)
 	}
-	if err := initScratchRepo(dir); err != nil {
+	if err := initGitFixtureRepo(dir); err != nil {
 		_ = os.RemoveAll(dir)
 		return err
 	}
@@ -55,37 +58,17 @@ func aScratchSpecificationCheckout() error {
 	return nil
 }
 
-func initScratchRepo(dir string) error {
-	commands := [][]string{
-		{"init", "-q", "."},
-		{"config", "user.email", "test@example.invalid"},
-		{"config", "user.name", "Test User"},
-		{"config", "commit.gpgsign", "false"},
+// cleanupSchemaCheckout removes the active scratch checkout, if any, and
+// resets schema state. Registered as an After hook so the checkout is
+// removed even when a scenario fails in a Given step (such as
+// requirementRecordContains or interfaceRecordContains) before the When
+// step's validator invocation runs.
+func cleanupSchemaCheckout(ctx context.Context, _ *godog.Scenario, err error) (context.Context, error) {
+	if schema.root != "" {
+		_ = os.RemoveAll(schema.root)
+		schema = schemaWorld{}
 	}
-	for _, cmd := range commands {
-		if err := runGitInDir(dir, cmd...); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func runGitInDir(dir string, args ...string) error {
-	_, stderr, exitCode, err := runCommand(dir, "git", args...)
-	if err != nil {
-		return fmt.Errorf("schema: git %s: %w", args[0], err)
-	}
-	if exitCode != 0 {
-		return fmt.Errorf("schema: git %s failed with exit code %d: %s", args[0], exitCode, strings.TrimSpace(stderr))
-	}
-	return nil
-}
-
-func commitScratchFixture(root string) error {
-	if err := runGitInDir(root, "add", "-A"); err != nil {
-		return err
-	}
-	return runGitInDir(root, "commit", "-q", "-m", "fixture")
+	return ctx, err
 }
 
 // requirementRecordContains writes content to spec/requirements/name in
@@ -129,11 +112,7 @@ func aContributorInvokesTheValidatorCommandLineAgainstTheScratchCheckout() error
 		return fmt.Errorf("schema: no scratch checkout is active; call \"a scratch specification checkout\" first")
 	}
 	root := schema.root
-	defer func() {
-		_ = os.RemoveAll(root)
-		schema.root = ""
-	}()
-	if err := commitScratchFixture(root); err != nil {
+	if err := commitGitFixture(root, "fixture"); err != nil {
 		return err
 	}
 

@@ -84,23 +84,13 @@ func aComparisonBaseDeclaresRequirement(id string) error {
 	}
 	comparisonScenario = comparisonWorld{repoDir: dir}
 
-	for _, args := range [][]string{
-		{"init", "-q", "-b", "main"},
-		{"config", "user.email", "protobot-gherkin@example.invalid"},
-		{"config", "user.name", "ProtoBot Gherkin"},
-		{"config", "commit.gpgsign", "false"},
-	} {
-		if err := runGitStep(dir, args...); err != nil {
-			return err
-		}
+	if err := initGitFixtureRepo(dir); err != nil {
+		return err
 	}
 	if err := writeRequirementRecord(dir, canonicalRequirementPath(id), id, "The validator demonstration fixture shall remain unchanged."); err != nil {
 		return err
 	}
-	if err := runGitStep(dir, "add", "."); err != nil {
-		return err
-	}
-	return runGitStep(dir, "commit", "-q", "-m", "comparison base")
+	return commitGitFixture(dir, "comparison base")
 }
 
 // theTargetDeletesTheRequirementRecordFor removes id's canonical record
@@ -203,21 +193,6 @@ status: active
 	}
 	if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("steps: writing %s: %w", relPath, err)
-	}
-	return nil
-}
-
-// runGitStep runs git with args in dir and fails if the command does not
-// exit successfully. It reuses runCommand (defined alongside the
-// coordinator steps in this package) rather than duplicating process
-// setup.
-func runGitStep(dir string, args ...string) error {
-	_, stderr, exitCode, err := runCommand(dir, "git", args...)
-	if err != nil {
-		return fmt.Errorf("steps: git %v: %w", args, err)
-	}
-	if exitCode != 0 {
-		return fmt.Errorf("steps: git %v failed (exit %d): %s", args, exitCode, strings.TrimSpace(stderr))
 	}
 	return nil
 }
