@@ -102,7 +102,7 @@ def main() -> int:
             continue
         fail_env = rule.get("fail_env")
         if fail_env and os.environ.get(fail_env):
-            sys.stderr.write(rule.get("fail_message", "fake gh: forced failure") + "\n")
+            print(rule.get("fail_message", "fake gh: forced failure"), file=sys.stderr)
             return 1
         responses = rule.get("responses")
         group = rule.get("counter_group")
@@ -171,6 +171,8 @@ class EndpointTable:
     ) -> None:
         if responses is not None and counter_group is not None:
             raise ValueError("responses and counter_group are mutually exclusive")
+        if overrides and counter_group is None:
+            raise ValueError("overrides requires counter_group")
         rule: dict[str, Any] = {"match": match}
         if responses is not None:
             rule["responses"] = list(responses)

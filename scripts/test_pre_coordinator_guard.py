@@ -127,6 +127,19 @@ FAKE_CURL = (
 
 
 class GuardTest(unittest.TestCase):
+    # GH_* keyword arguments accepted by _run(), translated into the
+    # fake_gh_state endpoint table below rather than passed through as
+    # literal environment variables (issue #1022 migration). Each maps
+    # to the matching *_call() fixture below; GH_AUTHORITATIVE_LABELS
+    # falls back to GH_LABELS, matching the pre-migration stub.
+    _GH_FAIL_FLAGS = (
+        "GH_FAIL_LABELS",
+        "GH_FAIL_AUTHORITATIVE_LABELS",
+        "GH_FAIL_BODY",
+        "GH_FAIL_PULLS",
+        "GH_FAIL_RUNS",
+    )
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -177,19 +190,6 @@ class GuardTest(unittest.TestCase):
         self._gh_state_root = root / "gh-state"
         self._gh_state_root.mkdir()
         self._gh_call_count = 0
-
-    # GH_* keyword arguments accepted by _run(), translated into the
-    # fake_gh_state endpoint table below rather than passed through as
-    # literal environment variables (issue #1022 migration). Each maps
-    # to the matching *_call() fixture below; GH_AUTHORITATIVE_LABELS
-    # falls back to GH_LABELS, matching the pre-migration stub.
-    _GH_FAIL_FLAGS = (
-        "GH_FAIL_LABELS",
-        "GH_FAIL_AUTHORITATIVE_LABELS",
-        "GH_FAIL_BODY",
-        "GH_FAIL_PULLS",
-        "GH_FAIL_RUNS",
-    )
 
     def _gh_endpoint_table(self, extra: dict[str, str]) -> fake_gh_state.EndpointTable:
         labels = extra.pop("GH_LABELS", "")
@@ -256,6 +256,19 @@ class GuardTest(unittest.TestCase):
         shell: str | None = None,
         **extra: str,
     ) -> subprocess.CompletedProcess[str]:
+        """Run the pre-coordinator guard script under test.
+
+        Accepted GH_* keyword arguments in extra:
+          GH_LABELS: issue labels JSON response
+          GH_AUTHORITATIVE_LABELS: authoritative labels response (defaults to GH_LABELS)
+          GH_ISSUE_BODY: issue body JSON response
+          GH_PULLS: open PRs JSON response
+          GH_RUNS_IN_PROGRESS: in_progress runs JSON response
+          GH_RUNS_QUEUED: queued runs JSON response
+          GH_RUN_TRANSITION: transition response for runs query counter
+          GH_FAIL_*: per-endpoint failure flags in _GH_FAIL_FLAGS
+          GH_FAIL / GH_FAIL_ONCE: global failure flags
+        """
         digest = sha or hashlib.sha256(self.upstream.read_bytes()).hexdigest()
         script = GUARD.read_text()
         key = "CODE_SHA256" if kind == "code" else "TRIAGE_SHA256"

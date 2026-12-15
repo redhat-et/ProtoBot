@@ -85,6 +85,11 @@ class EndpointTableTests(FakeGhStateTestCase):
         with self.assertRaises(ValueError):
             table.add("*", responses=["a"], counter_group="g")
 
+    def test_overrides_requires_counter_group(self) -> None:
+        table = fake_gh_state.EndpointTable()
+        with self.assertRaises(ValueError):
+            table.add("*", overrides={"1": "val"})
+
 
 class MatchingTests(FakeGhStateTestCase):
     def test_static_response_is_served(self) -> None:
