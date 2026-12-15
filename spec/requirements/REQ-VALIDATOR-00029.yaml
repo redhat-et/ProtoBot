@@ -1,0 +1,12 @@
+---
+id: REQ-VALIDATOR-00029
+type: unwanted-behavior
+text: >-
+  If an interface record declares a non-empty name that is not a
+  well-formed single path segment, then the validator shall fail
+  validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active
