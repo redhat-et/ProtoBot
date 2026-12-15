@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -402,6 +403,91 @@ agents:
         self.assertEqual(status, 1)
         self.assertIn("ERROR:", output)
         self.assertEqual(self.config_path.read_text(encoding="utf-8"), malformed_config)
+
+
+class DefaultArgumentsTests(unittest.TestCase):
+    """``main`` defaults to verifying ProtoBot's own coordinator harness.
+
+    Issue #1155: ``--config``, ``--repo-root``, ``--agent-name``, and
+    ``relative_paths`` all have defaults matching
+    ``.fullsend/config.yaml``'s registered ``protobot-coordinator`` agent
+    and its four standard harness files, so a bare invocation (or
+    ``--update`` alone) works from the repository root with no flags.
+    """
+
+    def setUp(self) -> None:
+        """Build a repo-root-shaped tree and chdir into it for a bare invocation."""
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name)
+        (self.root / ".fullsend" / "harness").mkdir(parents=True)
+        (self.root / ".fullsend" / "agents").mkdir(parents=True)
+        (self.root / ".fullsend" / "scripts").mkdir(parents=True)
+        for relative_path in checker.DEFAULT_COORDINATOR_PATHS:
+            (self.root / relative_path).write_text(
+                f"content of {relative_path}\n", encoding="utf-8"
+            )
+        self.config_path = self.root / ".fullsend" / "config.yaml"
+        self.config_path.write_text(CONFIG_WITH_COORDINATOR_NO_PIN, encoding="utf-8")
+
+        previous_cwd = Path.cwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, previous_cwd)
+
+    def _run(self, *args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            status = checker.main(list(args))
+        return status, out.getvalue()
+
+    def test_bare_invocation_verifies_coordinator_harness(self) -> None:
+        """``main([])`` defaults to the registered coordinator harness."""
+        computed = checker.compute_harness_digest(
+            self.root, checker.DEFAULT_COORDINATOR_PATHS
+        )
+        self.config_path.write_text(_config_with_pin(computed), encoding="utf-8")
+
+        status, output = self._run()
+
+        self.assertEqual(status, 0)
+        self.assertIn("MATCH", output)
+
+    def test_bare_invocation_with_update_repins_coordinator_harness(self) -> None:
+        """``main(["--update"])`` re-pins the coordinator harness by default."""
+        status, output = self._run("--update")
+
+        self.assertEqual(status, 0)
+        self.assertIn(f"UPDATED:{checker._NO_PIN_PLACEHOLDER}:", output)
+
+        verify_status, verify_output = self._run()
+        self.assertEqual(verify_status, 0)
+        self.assertIn("MATCH", verify_output)
+
+    def test_explicit_arguments_override_defaults(self) -> None:
+        """Explicit flags and positional paths still take precedence over defaults."""
+        other_root = self.root / "other"
+        other_harness = other_root / "custom" / "harness.yaml"
+        other_harness.parent.mkdir(parents=True)
+        other_harness.write_text("custom harness\n", encoding="utf-8")
+        other_config = other_root / "config.yaml"
+        other_config.write_text(
+            'version: "1"\nagents:\n    - name: custom-agent\n'
+            "      source: harness/custom.yaml\n",
+            encoding="utf-8",
+        )
+
+        status, output = self._run(
+            "--config",
+            str(other_config),
+            "--repo-root",
+            str(other_root),
+            "--agent-name",
+            "custom-agent",
+            "custom/harness.yaml",
+        )
+
+        self.assertEqual(status, 0)
+        self.assertIn("NO_PIN", output)
 
 
 class UpdateAgentHarnessDigestTests(unittest.TestCase):

@@ -61,6 +61,23 @@ _LIST_ITEM_NAME_RE = re.compile(r"^ {4}- name:\s*(\S+)\s*$")
 _ITEM_FIELD_RE = re.compile(r"^ {6}(\w[\w-]*):\s*(.*?)\s*$")
 _TOP_LEVEL_RE = re.compile(r"^\S")
 
+# ProtoBot's own coordinator harness: this script's single operational
+# target (see module docstring). Defaulting --config, --repo-root,
+# --agent-name, and relative_paths to these values lets a bare
+# ``verify_harness_digest.py`` or ``verify_harness_digest.py --update``
+# invocation verify or re-pin the coordinator harness without requiring
+# every argument to be spelled out (issue #1155); explicit arguments
+# still override these defaults for any other target.
+_DEFAULT_CONFIG_PATH = Path(".fullsend/config.yaml")
+_DEFAULT_REPO_ROOT = Path(".")
+_DEFAULT_AGENT_NAME = "protobot-coordinator"
+DEFAULT_COORDINATOR_PATHS = (
+    ".fullsend/harness/protobot-coordinator.yaml",
+    ".fullsend/agents/protobot-coordinator.md",
+    ".fullsend/scripts/pre-protobot-coordinator.sh",
+    ".fullsend/scripts/post-protobot-coordinator.sh",
+)
+
 
 class HarnessDigestError(ValueError):
     """The config file or a harness file is malformed in a way that blocks verification."""
@@ -332,6 +349,67 @@ def update_agent_harness_digest(
     return previous_digest
 
 
+def _build_parser() -> argparse.ArgumentParser:
+    """Return the argument parser for `main`.
+
+    ``--config``, ``--repo-root``, ``--agent-name``, and ``relative_paths``
+    all default to ProtoBot's own ``protobot-coordinator`` harness -- this
+    script's single operational target -- so a bare invocation (or
+    ``--update`` alone) verifies or re-pins that harness without
+    requiring every argument spelled out. Passing any of these
+    explicitly overrides its default for a different target.
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=_DEFAULT_CONFIG_PATH,
+        help=f".fullsend/config.yaml path (default: {_DEFAULT_CONFIG_PATH})",
+    )
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=_DEFAULT_REPO_ROOT,
+        help=f"default: {_DEFAULT_REPO_ROOT}",
+    )
+    parser.add_argument(
+        "--agent-name",
+        default=_DEFAULT_AGENT_NAME,
+        help=f"default: {_DEFAULT_AGENT_NAME}",
+    )
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help=(
+            "Rewrite the agent's harness_digest in --config to match the "
+            "computed digest, instead of only verifying it"
+        ),
+    )
+    parser.add_argument(
+        "relative_paths",
+        nargs="*",
+        default=None,
+        help=(
+            "Harness files, repo-root-relative, POSIX style "
+            "(default: the standard coordinator harness file set)"
+        ),
+    )
+    return parser
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    """Parse *argv* with `_build_parser`, filling in the default harness paths.
+
+    An empty or absent ``relative_paths`` positional falls back to
+    ``DEFAULT_COORDINATOR_PATHS`` so a bare invocation targets ProtoBot's
+    own coordinator harness.
+    """
+    args = _build_parser().parse_args(argv)
+    if not args.relative_paths:
+        args.relative_paths = list(DEFAULT_COORDINATOR_PATHS)
+    return args
+
+
 def main(argv: list[str] | None = None) -> int:
     """Verify, or with ``--update`` re-pin, the coordinator harness digest.
 
@@ -352,27 +430,15 @@ def main(argv: list[str] | None = None) -> int:
 
     If the config file cannot be read, reports the error on stderr and
     exits ``1``.
+
+    ``--config``, ``--repo-root``, ``--agent-name``, and ``relative_paths``
+    all default to ProtoBot's own ``protobot-coordinator`` harness --
+    this script's single operational target -- so a bare invocation (or
+    ``--update`` alone) verifies or re-pins that harness without
+    requiring every argument spelled out. Passing any of these
+    explicitly overrides its default for a different target.
     """
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--config", type=Path, required=True, help=".fullsend/config.yaml path"
-    )
-    parser.add_argument("--repo-root", type=Path, required=True)
-    parser.add_argument("--agent-name", required=True)
-    parser.add_argument(
-        "--update",
-        action="store_true",
-        help=(
-            "Rewrite the agent's harness_digest in --config to match the "
-            "computed digest, instead of only verifying it"
-        ),
-    )
-    parser.add_argument(
-        "relative_paths",
-        nargs="+",
-        help="Harness files, repo-root-relative, POSIX style",
-    )
-    args = parser.parse_args(argv)
+    args = _parse_args(argv)
 
     try:
         config_text = args.config.read_text(encoding="utf-8")
