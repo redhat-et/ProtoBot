@@ -1,0 +1,15 @@
+---
+id: REQ-VALIDATOR-00028
+type: event-driven
+text: >-
+  When a contributor invokes the validator command line, the validator shall
+  validate the requirement and interface records in the target checkout.
+applies_to:
+  interfaces:
+    - validator-cli
+  scopes:
+    - validator
+relationships:
+  - type: supersedes
+    target: REQ-CLI-00001
+status: active
