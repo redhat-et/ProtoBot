@@ -1,7 +1,7 @@
-// Package steps's scratch-checkout scenario families (schema_steps.go,
-// validator_tag_steps.go, and validator_comparison_steps.go) each build a
-// throwaway git checkout isolated from this repository's own git history
-// and configuration. gitFixtureEnv, initGitFixtureRepo,
+// Git fixture helpers in this file support scratch-checkout scenario families
+// (schema_steps.go, validator_tag_steps.go, and validator_comparison_steps.go)
+// that each build a throwaway git checkout isolated from this repository's own
+// git history and configuration. gitFixtureEnv, initGitFixtureRepo,
 // runGitFixtureCommand, and commitGitFixture implement that shared pattern
 // once, with explicit environment isolation, so no scenario silently
 // depends on ambient git configuration (GIT_AUTHOR_*/GIT_COMMITTER_*
