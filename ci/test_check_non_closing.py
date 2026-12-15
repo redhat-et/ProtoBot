@@ -711,6 +711,26 @@ class RenderedTextPassTests(unittest.TestCase):
                 self.assertNotIn("</p>", stripped, text)
                 self.assertIn("legit", stripped, text)
 
+    def test_attribute_separator_markup_rejected(self) -> None:
+        # A genuine separator tag that follows an embedded "<" inside an
+        # unquoted attribute value (e.g. the "<b>" in
+        # "<img alt=fixes<b>#123>") must still be recognized and
+        # stripped as its own tag, rather than leaked into the rendered
+        # text as literal markup that breaks adjacency between the
+        # keyword and the reference (regression reported in #1184,
+        # reintroduced by the embedded-"<" fix for #1077/PR #1091).
+        for text in (
+            "<img alt=fixes<b>&#35;123>",
+            "<img alt=fixes<b>#123>",
+            "<img alt=fixes<i>&#35;123>",
+            "<img alt=closes<b>&#35;7>",
+            "<img alt=fixes<span>#123>",
+            "<img alt=fixes<br>#123>",
+            '<img alt="fixes<b>#123">',
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+
     def test_entity_hidden_adjacency_rejected(self) -> None:
         for text in (
             "fixes&nbsp;#12",
