@@ -5,6 +5,8 @@ text: >-
   When validation completes without a diagnostic, the validator shall exit with
   status 0.
 applies_to:
+  interfaces:
+    - validator-cli
   scopes:
     - validator
 relationships: []

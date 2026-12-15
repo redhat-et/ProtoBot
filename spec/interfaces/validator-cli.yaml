@@ -1,0 +1,10 @@
+---
+name: validator-cli
+kind: cli
+description: >-
+  Command-line interface for the ProtoBot V2 specification validator:
+  invocation form validator --target PATH --base REF
+  [--allow-self-comparison], the --target checkout argument, the --base
+  comparison-base argument, standard output and standard error
+  diagnostic streams, and exit codes 0 (clean), 1 (validation
+  diagnostic), and 2 (usage error).
