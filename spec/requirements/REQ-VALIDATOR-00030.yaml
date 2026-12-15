@@ -1,0 +1,12 @@
+---
+id: REQ-VALIDATOR-00030
+type: unwanted-behavior
+text: >-
+  If a requirement record's file basename does not equal its declared
+  id, or an interface record's file basename does not equal its
+  declared name, then the validator shall fail validation.
+applies_to:
+  scopes:
+    - validator
+relationships: []
+status: active
