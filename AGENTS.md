@@ -115,7 +115,8 @@ placement defines membership. See
 for document listing, cross-document coverage,
 deployment/security/persistent-state verification, ADR
 immutability and its accepted-to-superseded status transition,
-accepted-risk and verification-table governance, and
+accepted-risk and verification-table governance, rollback and
+reversion, and
 [adr-supersession skill](.agents/skills/adr-supersession/SKILL.md)'s
 pre-PR `check_adr_amendments.py` check.
 

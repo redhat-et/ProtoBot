@@ -10,11 +10,11 @@ description: >
   verification rules; the ADR immutability rule, its authorized
   accepted-to-superseded status transition, its formatting-only
   whitespace rewrap exemption, and the required
-  `check_adr_amendments.py` review-agent verification; and the
-  accepted-risk and verification-table governance rule. A dropped
-  invariant phrase from
-  this file trips the `agents-governance` pre-commit hook the same way
-  a drop from `AGENTS.md` does.
+  `check_adr_amendments.py` review-agent verification; the
+  accepted-risk and verification-table governance rule; and the
+  rollback and reversion protocol. A dropped invariant phrase here
+  trips the `agents-governance` hook, like a drop from `AGENTS.md`
+  does.
 ---
 
 # Specification Document Hierarchy
@@ -133,3 +133,26 @@ For `docs/` documents:
    executed methods only.** Flag an unauthorized risk or unverified
    live-validation claim as a blocking governance violation; see
    [adr-risk-governance skill](../adr-risk-governance/SKILL.md).
+
+7. **Roll back a merged requirement supersession without deleting an
+   ID.** A plain `git revert` of a merged specification PR cannot
+   pass the validator: it deletes the successor's record file
+   (`requirement.deleted`) and restores the predecessor to `active`
+   while the successor's `supersedes` edge still targets it
+   (`relationship.superseded_requirement_active`). A rollback PR
+   instead keeps the successor's file, sets the successor's
+   `status` to `retired` and clears its `supersedes` relationship,
+   sets the predecessor's `status` back to `active`, and retags any
+   test that moved to the successor's ID back to the predecessor's
+   ID. The validator accepts a `retired`-to-`active` transition; no
+   compensatory new successor ID is required. See
+   [Rollback and reversion](../../../docs/architecture/ProtoBotV2.md#rollback-and-reversion)
+   for the full protocol.
+
+8. **Review agents must check rollback PRs against the
+   protocol.** When reviewing a PR that rolls back a merged
+   supersession, verify it follows Rule 7 in full — the successor
+   record is retained and retired with its `supersedes` edge cleared,
+   the predecessor is reactivated, and tests are retagged — rather
+   than deleting the successor's file or leaving a dangling
+   `supersedes` edge.
