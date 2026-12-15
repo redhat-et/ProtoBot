@@ -360,17 +360,6 @@ class ExistingConfigPathsTests(unittest.TestCase):
             self.assertEqual([gate], checker._existing_config_paths(gate_only=True))
 
 
-class GateOnlyHelpTextTests(unittest.TestCase):
-    def test_gate_only_help_uses_canonical_ci_configuration_term(self) -> None:
-        """The --gate-only help text reuses canonical sibling terminology."""
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
-            checker.main(["--help"])
-        normalized = " ".join(buf.getvalue().split())
-        self.assertIn("the CI configuration (.github/pre-commit-ci.yaml)", normalized)
-        self.assertNotIn("CI-only configurations", normalized)
-
-
 class ChangedFilesTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary_directory = tempfile.TemporaryDirectory()
@@ -407,6 +396,17 @@ class ChangedFilesTests(unittest.TestCase):
     def test_no_changes_returns_empty_list(self) -> None:
         with patch.object(checker, "REPO_ROOT", self.root):
             self.assertEqual([], checker._changed_files())
+
+
+class GateOnlyHelpTextTests(unittest.TestCase):
+    def test_gate_only_help_uses_canonical_ci_configuration_term(self) -> None:
+        """The --gate-only help text reuses canonical sibling terminology."""
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+            checker.main(["--help"])
+        normalized = " ".join(buf.getvalue().split())
+        self.assertIn("the CI configuration (.github/pre-commit-ci.yaml)", normalized)
+        self.assertNotIn("CI-only configurations", normalized)
 
 
 class MainCliMappingTests(unittest.TestCase):
