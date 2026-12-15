@@ -175,6 +175,57 @@ case "${1:-}" in
       printf '%s\\n' "${body}" >> "${comments_file}"
       exit 0
     fi
+    if [ "${1:-}" = "graphql" ]; then
+      shift
+      if [ "${FAKE_GH_FAIL_GRAPHQL:-0}" = "1" ] || [ "${FAKE_GH_FAIL_STATE:-0}" = "1" ]; then
+        echo "fake gh: graphql call failed" >&2
+        exit 1
+      fi
+      if [ -n "${GH_FAKE_RAW_STATE:-}" ]; then
+        printf '%s\\n' "${GH_FAKE_RAW_STATE}"
+        exit 0
+      fi
+      jq_expr=""
+      while [ "$#" -gt 0 ]; do
+        case "${1}" in
+          -F|-f) shift; shift ;;
+          --jq) shift; jq_expr="${1:-}"; shift ;;
+          *) echo "fake gh: unexpected graphql argument ${1}" >&2; exit 2 ;;
+        esac
+      done
+      in_queue="${GH_PR_IS_IN_MERGE_QUEUE:-false}"
+      if [ -n "${GH_IS_IN_MERGE_QUEUE_SEQUENCE:-}" ]; then
+        idx_file="${state_dir}/graphql-index"
+        idx=0
+        if [ -f "${idx_file}" ]; then idx="$(< "${idx_file}")"; fi
+        case "${idx}" in
+          ''|*[!0-9]*) idx=0 ;;
+        esac
+        pos=$((idx + 1))
+        i=0
+        answer=""
+        last=""
+        for item in ${GH_IS_IN_MERGE_QUEUE_SEQUENCE}; do
+          i=$((i + 1))
+          last="${item}"
+          if [ "${i}" -eq "${pos}" ]; then
+            answer="${item}"
+            break
+          fi
+        done
+        [ -z "${answer}" ] && answer="${last:-false}"
+        printf '%s\\n' "${pos}" > "${idx_file}"
+        in_queue="${answer}"
+      fi
+      pr_state="${GH_PR_STATE:-OPEN}"
+      json_payload='{"data":{"repository":{"pullRequest":{"state":"'"${pr_state}"'","isInMergeQueue":'"${in_queue}"'}}}}'
+      if [ -n "${jq_expr}" ]; then
+        printf '%s\\n' "${json_payload}" | jq -r "${jq_expr}"
+      else
+        printf '%s\\n' "${json_payload}"
+      fi
+      exit 0
+    fi
     echo "fake gh: unsupported api call: $*" >&2
     exit 2
     ;;
@@ -326,6 +377,7 @@ HOST_TOOLS = (
     "cp",
     "dirname",
     "git",
+    "jq",
     "mkdir",
     "mktemp",
     "rm",
@@ -1342,6 +1394,182 @@ class BranchSyncTests(unittest.TestCase):
         lines = [line for line in result.stderr.splitlines() if line]
         self.assertEqual(len(lines), 1, lines)
         self.assertTrue(lines[0].startswith("::error::"), lines[0])
+
+    def test_merge_queue_push_rejection_restores_head_and_exits_cleanly(self) -> None:
+        """A push rejected with GH006 because the PR is queued is skipped cleanly."""
+        _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
+        hook = self.target / ".git" / "hooks" / "pre-push"
+        hook.write_text(
+            "#!/usr/bin/env bash\n"
+            "echo 'remote: error: GH006: Protected branch update failed for"
+            " refs/heads/feature.' >&2\n"
+            "echo 'remote: - A pull request for this branch has been added to"
+            " a merge queue. Branches that are queued for merging cannot be"
+            " updated.' >&2\n"
+            "exit 1\n"
+        )
+        hook.chmod(0o755)
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        prescript_output = Path(self._tmp.name) / "prescript_output.txt"
+        result = self._run(
+            GITHUB_ACTIONS="true",
+            FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
+            GH_IS_IN_MERGE_QUEUE_SEQUENCE="false true",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("locked in GitHub Merge Queue", result.stdout + result.stderr)
+        self.assertNotIn("::error::", result.stderr)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        content = prescript_output.read_text()
+        self.assertIn("skipped=true", content)
+
+    def test_merge_queue_push_rejection_not_confirmed_by_forge_fails_closed(
+        self,
+    ) -> None:
+        """A push rejection with merge-queue text fails closed if forge does not confirm merge queue."""
+        _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
+        hook = self.target / ".git" / "hooks" / "pre-push"
+        hook.write_text(
+            "#!/usr/bin/env bash\n"
+            "echo 'remote: error: GH006: Protected branch update failed for"
+            " refs/heads/feature.' >&2\n"
+            "echo 'remote: - A pull request for this branch has been added to"
+            " a merge queue. Branches that are queued for merging cannot be"
+            " updated.' >&2\n"
+            "exit 1\n"
+        )
+        hook.chmod(0o755)
+        prescript_output = Path(self._tmp.name) / "prescript_output.txt"
+        result = self._run(
+            GITHUB_ACTIONS="true",
+            FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Pushing the rebased feature failed", result.stderr)
+        self.assertNotIn("locked in GitHub Merge Queue", result.stdout + result.stderr)
+        self.assertFalse(prescript_output.exists())
+
+    def test_unrelated_gh006_push_rejection_fails_closed(self) -> None:
+        """An unrelated GH006 protected branch rejection is not treated as merge-queue skip."""
+        _git(self.other, "checkout", "-q", "-b", "feature", "origin/feature")
+        hook = self.target / ".git" / "hooks" / "pre-push"
+        hook.write_text(
+            "#!/usr/bin/env bash\n"
+            "echo 'remote: error: GH006: Protected branch update failed for"
+            " refs/heads/feature.' >&2\n"
+            "echo 'remote: - Changes must be made through a pull request.' >&2\n"
+            "exit 1\n"
+        )
+        hook.chmod(0o755)
+        prescript_output = Path(self._tmp.name) / "prescript_output.txt"
+        result = self._run(
+            GITHUB_ACTIONS="true",
+            FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Pushing the rebased feature failed", result.stderr)
+        self.assertNotIn("locked in GitHub Merge Queue", result.stdout + result.stderr)
+        self.assertFalse(prescript_output.exists())
+
+    def test_merge_queue_preflight_unexpected_token_count_logs_error_and_does_not_skip(
+        self,
+    ) -> None:
+        """An unexpected token count in forge merge-queue state logs an error and does not skip."""
+        result = self._run(
+            GITHUB_ACTIONS="true",
+            GH_FAKE_RAW_STATE="OPEN",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "::error::Unexpected forge merge-queue state format", result.stderr
+        )
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+
+    def test_merge_queue_preflight_skips_before_rebasing(self) -> None:
+        """A PR already queued for merge is skipped before any rebase or push."""
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        before_head = _git(self.target, "rev-parse", "HEAD")
+        prescript_output = Path(self._tmp.name) / "prescript_output.txt"
+        result = self._run(
+            GH_PR_IS_IN_MERGE_QUEUE="true",
+            FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("locked in GitHub Merge Queue", result.stdout)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        content = prescript_output.read_text()
+        self.assertIn("skipped=true", content)
+
+    def test_merge_queue_preflight_skips_when_pr_not_open(self) -> None:
+        """A merged or closed pull request is skipped before any rebase."""
+        before_remote = _git(self.origin, "rev-parse", "feature")
+        result = self._run(GH_PR_STATE="MERGED")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
+
+    def test_merge_queue_preflight_failure_does_not_block_sync(self) -> None:
+        """A failed merge-queue read logs a notice and does not stop sync."""
+        result = self._run(GITHUB_ACTIONS="true", FAKE_GH_FAIL_GRAPHQL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "::notice::Merge-queue preflight check could not be read from forge",
+            result.stdout + result.stderr,
+        )
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+
+    def test_merge_queue_preflight_missing_pr_number_does_not_block_sync(self) -> None:
+        """A missing PR_NUMBER logs a notice and syncs normally."""
+        self.env.pop("PR_NUMBER")
+        result = self._run(GITHUB_ACTIONS="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "::notice::Merge-queue preflight check bypassed",
+            result.stdout + result.stderr,
+        )
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+        _git(self.target, "fetch", "-q", "origin")
+        self.assertEqual(
+            _git(self.target, "rev-parse", "HEAD"),
+            _git(self.target, "rev-parse", "origin/feature"),
+        )
+
+    def test_merge_queue_preflight_missing_repo_full_name_does_not_block_sync(
+        self,
+    ) -> None:
+        """A missing REPO_FULL_NAME logs a notice and syncs normally."""
+        self.env.pop("REPO_FULL_NAME")
+        result = self._run(GITHUB_ACTIONS="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "::notice::Merge-queue preflight check bypassed",
+            result.stdout + result.stderr,
+        )
+        self.assertTrue(self.marker.exists(), "upstream script did not run")
+        _git(self.target, "fetch", "-q", "origin")
+        self.assertEqual(
+            _git(self.target, "rev-parse", "HEAD"),
+            _git(self.target, "rev-parse", "origin/feature"),
+        )
+
+    def test_merge_queue_real_github_graphql_response_shape(self) -> None:
+        """Preflight handles the real GitHub GraphQL JSON response shape with isInMergeQueue."""
+        prescript_output = Path(self._tmp.name) / "prescript_output.txt"
+        result = self._run(
+            GH_PR_STATE="OPEN",
+            GH_PR_IS_IN_MERGE_QUEUE="true",
+            FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "PR 123 is OPEN (isInMergeQueue: true); skipping pre-fix branch synchronization",
+            result.stdout,
+        )
+        self.assertIn("skipped=true", prescript_output.read_text())
 
     def test_lease_failure_stays_one_workflow_command(self) -> None:
         """Multi-line git output cannot start a second ::command:: line."""
