@@ -77,6 +77,8 @@ fails `go test ./...` with the offending pattern and file:line
 location(s) if any pattern does not compile as a regular expression, is
 not anchored with `^` and `$`, or is registered more than once.
 
+## Requirement Evidence Adequacy Standards
+
 `ProtoBotV2.md` notes that the per-ID evidence report
 ("Per-ID evidence report" below) gives only mechanical coverage —
 `scripts/generate_evidence_report.py` marks a requirement `passing` when
