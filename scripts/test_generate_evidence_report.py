@@ -752,7 +752,12 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(pgid, child_pgid)
                 targets = {pgid, child_pid}
                 if os.path.isdir("/proc"):
-                    for entry in os.listdir("/proc"):
+                    try:
+                        proc_entries = os.listdir("/proc")
+                    except OSError:
+                        # Fall back to known targets if the sandbox denies /proc listing.
+                        proc_entries = []
+                    for entry in proc_entries:
                         if entry.isdigit():
                             try:
                                 pid_val = int(entry)
