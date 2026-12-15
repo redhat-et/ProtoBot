@@ -54,6 +54,7 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.When(`^a contributor invokes the validator command line$`, aContributorInvokesTheValidatorCommandLine)
 	ctx.Then(`^the validator exits successfully$`, theValidatorExitsSuccessfully)
 
+	registerSchemaSteps(ctx)
 	registerCoordinatorSteps(ctx)
 }
 
