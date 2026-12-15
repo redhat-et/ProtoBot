@@ -1,0 +1,13 @@
+---
+id: REQ-COORD-00038
+type: unwanted-behavior
+text: >-
+  If the main evidence report is missing, incomplete, or records an
+  infrastructure or collection error when the coordinator would classify a
+  dispatched coder run's outcome, then the coordinator shall take no
+  re-dispatch or escalation action for that run.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

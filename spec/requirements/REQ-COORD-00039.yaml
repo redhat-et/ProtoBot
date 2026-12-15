@@ -1,0 +1,16 @@
+---
+id: REQ-COORD-00039
+type: event-driven
+text: >-
+  When the coordinator classifies a dispatched coder run's outcome as a
+  retryable pre-flight or infrastructure failure, the issue's pre-flight
+  retry count is below 3, and at least 60 minutes have elapsed since the
+  issue's previous dispatch, the coordinator shall re-dispatch the coder by
+  reapplying ready-to-code and increment the pre-flight retry count.
+applies_to:
+  interfaces:
+    - github-issue-labels
+  scopes:
+    - coordinator
+relationships: []
+status: active

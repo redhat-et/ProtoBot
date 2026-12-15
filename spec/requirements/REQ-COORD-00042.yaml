@@ -1,0 +1,13 @@
+---
+id: REQ-COORD-00042
+type: ubiquitous
+text: >-
+  The coordinator shall persist each managed issue's pre-flight retry
+  count, no-PR retry count, and last dispatched run identifier in one
+  machine-readable marker comment on that issue, upserted in place rather
+  than appended.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

@@ -934,7 +934,10 @@ closes, and live-assignment state changes trigger the caller directly. Each
 run reads existing latest-main evidence and live activity; ambiguous dispatch
 remains active ([Scoped parallel admission and assignment
 lifetime](#scoped-parallel-admission-and-assignment-lifetime)). No report
-polling or exactly-once protocol is required.
+polling or exactly-once protocol is required. Bounded automatic re-dispatch
+and escalation for a failed or no-PR dispatched coder run on an
+assignment-active managed issue are described in [Re-dispatch and
+escalation](#re-dispatch-and-escalation).
 
 Coder dispatch uses an App-token `ready-to-code` label, not `GITHUB_TOKEN`.
 Preserve upstream coder preflight guards when adding assignment checks. Disable
@@ -1047,7 +1050,41 @@ coordinator run establishes run and PR state and safely retries, blocks, or
 releases work. Failed runs and unmerged closes trigger that run automatically.
 Manual `workflow_dispatch` on main remains the fallback for ambiguous dispatch
 and anything the event set does not cover. No TTL, unbounded retry loop, or
-exactly-once claim is needed.
+exactly-once claim is needed; [Re-dispatch and
+escalation](#re-dispatch-and-escalation) describes the bounded automatic
+recovery a failed or no-PR dispatched coder run receives instead.
+
+### Re-dispatch and escalation
+
+When a dispatched coder run ends for an assignment-active managed issue, the
+coordinator classifies the outcome: a retryable pre-flight or infrastructure
+failure; a success with a linked pull request, needing no action; or a
+no-PR success while a still-active scoped requirement is untested in a
+complete main evidence report, including an agent-determined "no changes
+needed" result. When that report is missing, incomplete, or records an
+infrastructure or collection error, the coordinator takes no re-dispatch or
+escalation action.
+
+The coordinator persists each bucket's per-issue retry count and the last
+dispatched run identifier in one machine-readable marker comment per issue,
+upserted in place. Pre-flight or infrastructure failures retry up to 3
+times; no-PR-with-untested-scope outcomes retry up to 2 times, and the
+re-dispatch comment names each untested requirement ID and the
+`@req:`-tagged Gherkin evidence convention. Either bucket requires at least
+60 minutes since the issue's previous dispatch, and re-dispatch reapplies
+`ready-to-code` under the same same-issue-retrigger guards that already
+protect manual `/fs-code` ([Scoped parallel admission and assignment
+lifetime](#scoped-parallel-admission-and-assignment-lifetime)).
+
+Each retry count resets on human activity (`/fs-code`, a label change) or
+when a linked pull request opens or closes; only consecutive automatic
+re-dispatches count toward the cap. Once a count reaches its cap, the
+coordinator halts re-dispatch, applies `needs-human`, and posts a comment
+summarizing the runs and remaining untested requirement IDs. Re-dispatch
+never weakens [Completion and closure](#completion-and-closure): closure
+still requires every still-active scoped requirement passing in a complete
+main evidence report, regardless of retry state (REQ-COORD-00022/00023
+mechanics).
 
 ### Completion and closure
 
@@ -1413,6 +1450,7 @@ CI mechanics:
 | A managed issue closes only on adequate reviewed latest-main evidence, and issue text never overrides current specification | Coordinator, evidence report, independent review, current-candidate CI | Closure from stale scope or stale runs |
 | Source issues auto-close only after every approved ask is verified on current main as adequately implemented or explicitly human-excluded | Evidence-report mechanical check, verified exclusions, source-ask mapping; independent-reviewer adequacy links recorded as supporting context, not re-verified at closure ([Completion and closure](#completion-and-closure), [ADR-0007](../decisions/0007-source-closure-evidence-based-reading.md)) | Retirement, stale mappings, or partial implementation mistaken for delivery |
 | PR merge does not automatically close source or managed issues; the coordinator owns verified closure | Linked-PR auto-close disabled; checked squash-message inputs and procedural non-closing rule for human edits ([Completion and closure](#completion-and-closure)) | Merge bypasses evidence-based closure |
+| A failed or no-PR dispatched coder run on an assignment-active managed issue is bounded automatically retried, then escalated to a human, without weakening closure | Per-bucket retry counts, caps, and backoff persisted in a marker comment; `needs-human` escalation ([Re-dispatch and escalation](#re-dispatch-and-escalation)) | Permanently stalled admitted issue with no automatic recovery path |
 
 ## Regeneration and delta experiment
 
