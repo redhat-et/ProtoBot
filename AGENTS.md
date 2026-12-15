@@ -2,12 +2,12 @@
 
 - All gate checks must pass before committing. Run
   `pre-commit run --files FILE [FILE ...]` against the gate
-  configuration (`.pre-commit-config.yaml`, default); it needs no
+  configuration (`.pre-commit-config.yaml`, default); needs no
   VCS access. CI runs [scripts/lint.py](scripts/lint.py) over both
   configurations with
   `--all-files`, `--files`, or `--check-parity`; `--online-if-ci`
   allows network when CI=true. Go checks, cloned hooks,
-  `adr-amendments`, `baseline-ratchet`, and the validator run at merge
+  `adr-amendments`, `baseline-ratchet`, and validator run at merge
   time in CI.
 - When creating, modifying, or moving a `.pre-commit-config.yaml`
   hook, run `python3 scripts/rehearse_gate.py` before pushing;
@@ -24,7 +24,7 @@
   [FILE ...]`, not "all hooks passed". If a gate check fails, do not
   hand-format files.
   If `pre-commit run --files` or [scripts/lint.py](scripts/lint.py)
-  cannot run, do not claim gate or CI configuration checks passed,
+  cannot run, do not claim gate or CI checks passed,
   even if the other did; list the failing command, why, and each
   skipped check in the pull request body.
 
@@ -108,15 +108,15 @@ agents enforce them.
 
 ## Specification document hierarchy
 
-Every `docs/` Markdown file, plus the root `Vision.md` and
+Every `docs/` Markdown file, plus root `Vision.md` and
 `Architecture.md`, is a governed hierarchy member; prefix or root
 placement defines membership. See the
 [specification-hierarchy skill](.agents/skills/specification-hierarchy/SKILL.md)
-for the document listing, cross-document coverage,
+for document listing, cross-document coverage,
 deployment/security/persistent-state verification, ADR
 immutability and its accepted-to-superseded status transition,
-accepted-risk and verification-table governance, and
-the [adr-supersession skill](.agents/skills/adr-supersession/SKILL.md)'s
+accepted-risk and verification-table governance, and the
+[adr-supersession skill](.agents/skills/adr-supersession/SKILL.md)'s
 pre-PR `check_adr_amendments.py` check.
 
 ## V2 path taxonomy, split gate, and check profiles
@@ -136,7 +136,7 @@ relationships; the product suite is optional); every other diff runs
 the implementation profile (full suite plus evidence report).
 Authoritative: [Appendix
 A](docs/architecture/ProtoBotV2.md#appendix-a-path-taxonomy) and
-[ci/README.md's Profiles section](ci/README.md#profiles).
+[ci/README.md Profiles](ci/README.md#profiles).
 
 ## EARS and specification integrity
 
@@ -151,21 +151,22 @@ its tests in the same specification PR
 ([Core principles](docs/architecture/ProtoBotV2.md#core-principles)).
 The validator checks structure only; a replacement's semantic
 correctness — retagged or removed tests, no active requirement losing
-coverage unnoticed — is a human and independent Fullsend reviewer
+coverage — is a human and Fullsend reviewer
 duty, not a mechanical one.
 
 ## Non-closing issue references and worktree conventions
 
-Never follow a closing keyword (`close`, `closes`, `closed`,
+Never follow a GitHub closing keyword (`close`, `closes`, `closed`,
 `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) with an
 issue reference in a pull request title, body, or commit message; the
 `non-closing` CI check rejects it
 ([ci/README.md](ci/README.md#non-closing-references)). Use `Related
-to #<N>` instead; run `python3 scripts/lint.py --check-non-closing`.
-Rebasing or review validation
+to #<N>` instead; run `python3 scripts/lint.py --check-non-closing`
+on commit messages before pushing.
+An isolated checkout for rebasing or review validation
 ([rebase-pr](.agents/skills/rebase-pr/SKILL.md),
 [review-pr](.agents/skills/review-pr/SKILL.md)) uses a Git
-worktree (`.worktrees/<name>` or Claude Code's
-`.claude/worktrees/`), gitignored and excluded from `skillsaw` and
+worktree (`.worktrees/<name>` or `.claude/worktrees/`), gitignored and
+excluded from `skillsaw` and
 [`scripts/rehearse_gate.py`](scripts/rehearse_gate.py) copies;
-remove when done.
+remove it when done.

@@ -2110,6 +2110,32 @@ class CheckNonClosingTests(unittest.TestCase):
             self.assertFalse(kwargs["check"])
             self.assertNotIn("PROTOBOT_SPLIT_GATE_BASE", kwargs["env"])
 
+    def test_cleanses_ambient_ci_variables(self) -> None:
+        ambient = {
+            "PROTOBOT_SPLIT_GATE_BASE": "inherited",
+            "COMMIT_MESSAGES": '["fixes #1"]',
+            "PR_TITLE": "fixes #1",
+            "PR_BODY": "fixes #1",
+            "GITHUB_EVENT_NAME": "pull_request",
+        }
+        with patch.dict(os.environ, ambient):
+            with patch("subprocess.run") as mock_run:
+                mock_run.return_value = subprocess.CompletedProcess(
+                    args=[], returncode=0
+                )
+                rc = checker.main(["--check-non-closing"])
+            self.assertEqual(0, rc)
+            mock_run.assert_called_once()
+            _, kwargs = mock_run.call_args
+            for var in (
+                "COMMIT_MESSAGES",
+                "PR_TITLE",
+                "PR_BODY",
+                "GITHUB_EVENT_NAME",
+                "PROTOBOT_SPLIT_GATE_BASE",
+            ):
+                self.assertNotIn(var, kwargs["env"])
+
     def test_sets_the_explicit_base_override(self) -> None:
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)

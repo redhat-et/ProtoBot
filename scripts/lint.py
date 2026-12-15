@@ -197,28 +197,29 @@ def _check_non_closing(base: str) -> int:
     Shelling out sidesteps that collision entirely.
 
     ``ci/run.py non-closing`` scans the commit messages between *base*
-    and ``HEAD`` (outside a pull-request or merge-group event it skips
-    the pull-request title and body, which do not exist locally) for
-    GitHub's closing keywords followed by an issue reference, printing
+    and ``HEAD`` for GitHub's closing keywords followed by an issue
+    reference (see ``ci/README.md#non-closing-references``), printing
     one ``::error::`` line per violation and exiting 1, or printing
     "non-closing: no closing references found" and exiting 0. When
     *base* is non-empty it is forwarded as ``PROTOBOT_SPLIT_GATE_BASE``,
     which ``ci/run.py``'s comparison-base resolution treats as an
-    explicit override; an empty *base* leaves that resolution to check
-    ``GITHUB_BASE_SHA`` unconditionally, then -- only when both are
-    unset and outside CI -- fall through to the shared resolver's
-    ``PRE_COMMIT_FROM_REF``, ``GITHUB_BASE_SHA`` (again),
-    ``GITHUB_BASE_REF``, CI event fields, and finally the
-    default-branch candidates (``upstream/main``, ``origin/main``,
-    ``main``; see ``scripts/git_base.py``). ``ci/run.py`` reports its
-    own diagnostics on stderr and stdout, which this process inherits
-    unchanged.
+    explicit override; an empty *base* lets ``ci/run.py`` resolve the
+    comparison base itself. Ambient pull-request and event variables
+    are stripped so the flag always scans the local git range.
+    ``ci/run.py`` reports its own diagnostics on stderr and stdout,
+    which this process inherits unchanged.
     """
     env = os.environ.copy()
+    for key in (
+        "COMMIT_MESSAGES",
+        "PR_TITLE",
+        "PR_BODY",
+        "GITHUB_EVENT_NAME",
+        "PROTOBOT_SPLIT_GATE_BASE",
+    ):
+        env.pop(key, None)
     if base:
         env["PROTOBOT_SPLIT_GATE_BASE"] = base
-    else:
-        env.pop("PROTOBOT_SPLIT_GATE_BASE", None)
     try:
         return subprocess.run(
             [sys.executable, str(REPO_ROOT / "ci" / "run.py"), "non-closing"],
