@@ -719,6 +719,10 @@ class RenderedTextPassTests(unittest.TestCase):
         # text as literal markup that breaks adjacency between the
         # keyword and the reference (regression reported in #1184,
         # reintroduced by the embedded-"<" fix for #1077/PR #1091).
+        # Similarly, a genuine separator tag that follows a word character
+        # in an attribute value must not let the word character merge with
+        # a subsequent keyword across the stripped tag (e.g.
+        # "<img alt=x<b>fixes&#35;123>").
         for text in (
             "<img alt=fixes<b>&#35;123>",
             "<img alt=fixes<b>#123>",
@@ -727,6 +731,13 @@ class RenderedTextPassTests(unittest.TestCase):
             "<img alt=fixes<span>#123>",
             "<img alt=fixes<br>#123>",
             '<img alt="fixes<b>#123">',
+            "<img alt=x<b>fixes&#35;123>",
+            "<img alt=x<b>fixes#123>",
+            "<img alt=x<b>fixes&#35;123</b>>",
+            "<img alt=x<b>fixes#123</b>>",
+            "<img alt=x<i>fixes&#35;123>",
+            "<img alt=x<br>fixes#123>",
+            "<img alt=x<span>fixes&#35;123>",
         ):
             with self.subTest(text=text):
                 self.assertFalse(_check(body=text).is_valid, text)

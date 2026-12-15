@@ -154,8 +154,11 @@ def _strip_tags(text: str) -> str:
     retroactively discard text preceding a subsequent tag. A ``<``
     encountered while already buffering a span ends that span: its
     buffered text (including the opening ``<``) is flushed verbatim,
-    and the triggering ``<`` is then re-evaluated as a possible new tag
-    start in its own right, exactly as it would be outside any span.
+    followed by an explicit separator so trailing word characters in
+    the flushed span cannot merge with subsequent text (for example
+    ``<img alt=x<b>fixes&#35;123>``), and the triggering ``<`` is then
+    re-evaluated as a possible new tag start in its own right, exactly
+    as it would be outside any span.
     This keeps an embedded ``<`` inside an unquoted attribute value (for
     example ``<img alt=x<fixes&#35;123>``) from being mistaken for a
     fresh, attribute-free tag and silently discarded whole -- the
@@ -190,7 +193,10 @@ def _strip_tags(text: str) -> str:
                 # "<" inside an unquoted attribute value, e.g.
                 # "<img alt=x<fixes&#35;123>", would otherwise let this
                 # "<" open a fresh, attribute-free pseudo-tag that
-                # silently discards the directive). Fall through so
+                # silently discards the directive). Append a separator
+                # so a trailing word character in the flushed span
+                # cannot merge with a word character that follows (e.g.
+                # "<img alt=x<b>fixes&#35;123>"). Fall through so
                 # this "<" is re-evaluated as a possible new tag start:
                 # a genuine separator tag immediately following the
                 # flushed text (e.g. the "<b>" in
@@ -198,6 +204,7 @@ def _strip_tags(text: str) -> str:
                 # stripped, keeping a keyword and reference that
                 # straddle it adjacent in the rendered text.
                 out.extend(buffer)
+                out.append(" ")
                 buffer = []
                 in_tag = False
             next_char = text[i + 1] if i + 1 < length else ""
