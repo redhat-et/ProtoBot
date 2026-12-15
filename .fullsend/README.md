@@ -20,10 +20,12 @@ pinned Python hook dependencies from PyPI.
 
 The wrapper script `scripts/lint.py` runs every existing configuration. The CI
 configuration, `.github/pre-commit-ci.yaml`, holds hooks that need a VCS clone.
-Therefore a `scripts/lint.py` run needs VCS access or a warm hook cache. The
-`--online` flag allows zizmor's online audits only. When the cache is cold and
-VCS access is unavailable while PyPI stays reachable, run the direct gate
-command instead of `scripts/lint.py`.
+Therefore a default `scripts/lint.py` run needs VCS access or a warm hook cache.
+The `--gate-only` flag restricts the wrapper to the gate configuration alone, so
+it needs no VCS clone. The `--online` flag allows zizmor's online audits only.
+When the cache is cold and VCS access is unavailable while PyPI stays
+reachable, run `scripts/lint.py --gate-only` or the direct gate command instead
+of a default `scripts/lint.py` run.
 
 A developer who wants a warm cache runs `pre-commit install-hooks` for the
 gate configuration and
