@@ -169,3 +169,13 @@ func TestNullDeviceConstant(t *testing.T) {
 		t.Fatalf("nullDevice constant drift: got %q", nullDevice)
 	}
 }
+
+func TestCheckSelf(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if got := check(&stdout, &stderr, []string{"main.go", "main_test.go"}); got != 0 {
+		t.Fatalf("check(self) = %d, want 0\nstdout: %s\nstderr: %s", got, stdout.String(), stderr.String())
+	}
+	if stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("unexpected output: stdout=%q, stderr=%q", stdout.String(), stderr.String())
+	}
+}
