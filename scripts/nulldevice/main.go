@@ -1,12 +1,13 @@
-// Command nulldevice fails if a non-test Go source file hardcodes the Unix
-// null device.
+// Command nulldevice fails if a Go source file hardcodes the Unix null
+// device.
 //
 // Used as the check-portable-null-device CI-only pre-commit hook. The literal
 // path "/dev/null" is not portable: Windows exposes the null device as NUL.
 // Go provides os.DevNull for platform-independent null-device redirection, so
-// a non-test Go file that uses the literal as an actual OS path (an
-// environment variable value, a git config flag, or a command argument) must
-// use os.DevNull instead.
+// a Go file that uses the literal as an actual OS path (an environment
+// variable value, a git config flag, or a command argument) must use
+// os.DevNull instead. This applies to test files (*_test.go) as well as
+// non-test files.
 //
 // Exempt, because they match /dev/null as a cross-platform text convention
 // rather than use it as an OS path: ==/!= comparisons against the literal and
@@ -14,9 +15,9 @@
 // exempt; suppress them with a "portability:allow-null-device" comment on the
 // violating line or the line immediately preceding it.
 //
-// Comments and *_test.go files are never checked. The check inspects the Go
-// AST, so raw strings, multi-line expressions, and select sends need no
-// special handling.
+// Comments are never checked. The check inspects the Go AST, so raw
+// strings, multi-line expressions, and select sends need no special
+// handling.
 package main
 
 import (
@@ -224,7 +225,7 @@ func findViolations(filename string, src []byte) ([]violation, error) {
 func check(stdout, stderr io.Writer, files []string) int {
 	failed := false
 	for _, path := range files {
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if !strings.HasSuffix(path, ".go") {
 			continue
 		}
 		src, err := os.ReadFile(path)

@@ -60,7 +60,11 @@ repos:
         entry: python3 scripts/check_portable_null_device.py
         language: system
         files: \.go$
-        exclude: ^validator/vendor/
+        # scripts/nulldevice/main_test.go is the checker's own test
+        # corpus: its table-driven fixtures assign the literal
+        # "/dev/null" as string data exercising the detector, not as
+        # an unportable OS path, so the checker does not scan itself.
+        exclude: ^(validator/vendor/|scripts/nulldevice/main_test\.go$)
       - id: test-check-portable-null-device
         name: test-check-portable-null-device
         entry: env GOWORK=off go test -C scripts/nulldevice ./...

@@ -103,7 +103,10 @@ func TestCheck(t *testing.T) {
 	}{
 		{"no files", nil, 0, nil, nil},
 		{"non-go ignored", []string{write("n.txt", bad)}, 0, nil, nil},
-		{"test file exempt", []string{write("a_test.go", bad)}, 0, nil, nil},
+		{
+			"test file not exempt", []string{write("a_test.go", bad)}, 1,
+			[]string{"a_test.go:2:", "os.DevNull", `"NUL"`}, nil,
+		},
 		{
 			"violation fails with diagnostic", []string{badPath}, 1,
 			[]string{badPath + ":2:", "os.DevNull", `"NUL"`}, nil,

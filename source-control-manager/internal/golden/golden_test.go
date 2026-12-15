@@ -500,6 +500,7 @@ var negativeChecks = []check{
 	}},
 	{"scm-7 repository programs", "after-6", func(d *driver) {
 		for _, hook := range []string{"pre-commit", "commit-msg", "reference-transaction", "post-index-change", "pre-push"} {
+			// portability:allow-null-device -- POSIX sh script body, not a Go OS path.
 			script := "#!/bin/sh\ntouch " + filepath.Join(d.markers(), hook) + "\ncat >/dev/null 2>&1 || true\nexit 0\n"
 			if err := os.WriteFile(filepath.Join(d.clone(), ".git", "hooks", hook), []byte(script), 0o755); err != nil {
 				d.t.Fatal(err)
