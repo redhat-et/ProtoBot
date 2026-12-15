@@ -616,6 +616,15 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
         self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
 
+    def test_phantom_reconcile_runs_no_commit_hooks(self) -> None:
+        """A failing pre-commit hook does not block the reconciled commits."""
+        self._stage_phantom_branch()
+        hook = self.target / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_phantom_reconcile_log_folds_line_breaks_in_file_names(self) -> None:
         """A governed file name with a newline cannot forge a workflow command."""
         self._stage_phantom_branch("docs/evil\n::error::spoof.md")

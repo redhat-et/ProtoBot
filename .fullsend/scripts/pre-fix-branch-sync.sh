@@ -571,13 +571,13 @@ keep_base_version() {
 # drops a commit that resolution left empty, and the published branch must
 # keep every commit of the pull request. -C REBASE_HEAD keeps the original
 # author, date and message, without the "# Conflicts:" trailer git adds to
-# the default message.
+# the default message. --no-verify matches rebase, which runs no commit hooks.
 resolve_phantom_stop() {
   local file output
   for file in "${unmerged_files[@]}"; do
     keep_base_version "${file}" || return 1
   done
-  output="$(git_repo "${identity_args[@]}" commit --allow-empty -C REBASE_HEAD 2>&1)" || {
+  output="$(git_repo "${identity_args[@]}" commit --no-verify --allow-empty -C REBASE_HEAD 2>&1)" || {
     log_error "Cannot commit the reconciled stop: ${output}"
     return 1
   }
