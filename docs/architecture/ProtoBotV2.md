@@ -1244,7 +1244,7 @@ missing or stale approval, a missing or stale `ready-for-merge` label, or an
 ambiguous or Specification-class or Process-class path classification each
 independently prevents unattended enqueue; none of these defaults to
 proceeding. The pull request then falls back to the human-approval path in
-[Protected paths](#protected-paths); nothing here permits a human from merging
+[Protected paths](#protected-paths); nothing here prevents a human from merging
 it through the ordinary path instead.
 
 **Closure stays separate.** Unattended enqueue and merge change only the Git
