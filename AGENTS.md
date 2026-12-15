@@ -26,7 +26,7 @@
   If `pre-commit run --files` or [scripts/lint.py](scripts/lint.py)
   cannot run, do not claim gate or CI configuration checks passed,
   even if the other did; list the failing command, why, and each
-  skipped check in the pull request body.
+  skipped check in the PR body.
 
 ## Workflow files and CI boundaries
 
@@ -110,12 +110,12 @@ agents enforce them.
 
 Every `docs/` Markdown file, plus root `Vision.md` and
 `Architecture.md`, is a governed hierarchy member; prefix or root
-placement defines membership. See the
+placement defines membership. See
 [specification-hierarchy skill](.agents/skills/specification-hierarchy/SKILL.md)
 for document listing, cross-document coverage,
 deployment/security/persistent-state verification, ADR
 immutability and its accepted-to-superseded status transition,
-accepted-risk and verification-table governance, and the
+accepted-risk and verification-table governance, and
 [adr-supersession skill](.agents/skills/adr-supersession/SKILL.md)'s
 pre-PR `check_adr_amendments.py` check.
 
@@ -123,7 +123,7 @@ pre-PR `check_adr_amendments.py` check.
 
 Every path is Specification-class (`Vision.md`, `Architecture.md`,
 `spec/**`), Process-class (`ci/**`, `.github/**`, `AGENTS.md`,
-`.agents/**`, `.fullsend/**`, and siblings — see the
+`.agents/**`, `.fullsend/**`, and siblings — see
 [protected-paths skill](.agents/skills/protected-paths/SKILL.md)), or
 Implementation-class (everything else, including `src/**` and
 `tests/**`). The split gate fails a diff mixing Specification-class and
@@ -151,7 +151,7 @@ its tests in the same specification PR
 ([Core principles](docs/architecture/ProtoBotV2.md#core-principles)).
 The validator checks structure only; a replacement's semantic
 correctness — retagged or removed tests, no active requirement losing
-coverage — is a human and Fullsend reviewer
+coverage unnoticed — is a human and independent Fullsend reviewer
 duty, not a mechanical one.
 
 ## Non-closing issue references and worktree conventions

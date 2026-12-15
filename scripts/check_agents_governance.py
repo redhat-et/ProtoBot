@@ -27,7 +27,7 @@ regression recurring in ``AGENTS.md`` itself: with zero phrases left
 guarding it, a context-budget consolidation in PR #1165 dropped the
 ``GitHub`` closing-keyword qualifier and the worktree sentence's
 grammatical subject and referent undetected, so this check now
-declares four phrases sourced from ``AGENTS.md`` again. This script
+declares six phrases sourced from ``AGENTS.md`` again. This script
 adds the missing deterministic layer: a declared tuple of short
 invariant phrases that must stay verbatim (after Markdown rewrap and
 inline-code-backtick normalization) in their declared ``source``
@@ -190,6 +190,24 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
             "Worktree cleanup referent (AGENTS.md, 'Non-closing "
             "issue references and worktree conventions'); prevents "
             "dangling 'remove when done' referent loss"
+        ),
+        source=AGENTS_MD_RELATIVE,
+    ),
+    GovernancePhrase(
+        phrase="coverage unnoticed",
+        rationale=(
+            "EARS and specification integrity (AGENTS.md, 'EARS and "
+            "specification integrity'); prevents lossy consolidation "
+            "dropping the coverage-loss failure-mode qualifier"
+        ),
+        source=AGENTS_MD_RELATIVE,
+    ),
+    GovernancePhrase(
+        phrase="independent Fullsend reviewer",
+        rationale=(
+            "Reviewer role independence (AGENTS.md, 'EARS and "
+            "specification integrity'); prevents lossy consolidation "
+            "dropping the reviewer independence qualifier"
         ),
         source=AGENTS_MD_RELATIVE,
     ),

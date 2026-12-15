@@ -16,17 +16,23 @@ if __package__:
 else:
     import check_agents_governance as checker
 
-# Issue #1167 restored four declared phrases sourced from AGENTS.md
-# itself, guarding the non-closing reference rule and worktree
-# convention against the lossy consolidation in PR #1165. The other
-# six declared phrases source from skill files: five moved to the
-# specification-hierarchy skill (four by issue #840, a fifth,
-# 'Accepted risks require authorization', added there directly by
-# issue #843) and the sixth, the Rule 4 grammatical referent, moved to
-# the skill-authoring skill by issue #389.
+# Issue #1167 restored six declared phrases sourced from AGENTS.md
+# itself, guarding the EARS/specification-integrity clause, the
+# non-closing reference rule, and the worktree convention against
+# lossy consolidation. The other six declared phrases source from
+# skill files: five moved to the specification-hierarchy skill (four
+# by issue #840, a fifth, 'Accepted risks require authorization', added
+# there directly by issue #843) and the sixth, the Rule 4 grammatical
+# referent, moved to the skill-authoring skill by issue #389.
 _VALID_AGENTS_MD = """# AGENTS
 
 See the skill-authoring skill for skill-file rules.
+
+## EARS and specification integrity
+
+A replacement's semantic correctness — retagged or removed tests,
+no active requirement losing coverage unnoticed — is a human and
+independent Fullsend reviewer duty, not a mechanical one.
 
 ## Non-closing issue references and worktree conventions
 
@@ -136,11 +142,13 @@ class MissingInAgentsMdTests(unittest.TestCase):
     def test_valid_file_has_no_missing_phrases(self) -> None:
         self.assertEqual([], checker.missing_in_agents_md(_VALID_AGENTS_MD))
 
-    def test_four_declared_phrases_source_from_agents_md(self) -> None:
-        """Issue #1167 restored four AGENTS.md-sourced phrases after issue #389
+    def test_six_declared_phrases_source_from_agents_md(self) -> None:
+        """Issue #1167 restored six AGENTS.md-sourced phrases after issue #389
         left zero: the PR #1165 consolidation dropped 'GitHub' and the
-        worktree sentence's subject and referent undetected."""
-        self.assertEqual(4, len(checker.phrases_for_source(checker.AGENTS_MD_RELATIVE)))
+        worktree sentence's subject and referent undetected, and review
+        findings on PR #1208 added guards for the EARS/specification-integrity
+        clause."""
+        self.assertEqual(6, len(checker.phrases_for_source(checker.AGENTS_MD_RELATIVE)))
 
     def test_dropped_github_qualifier_is_detected(self) -> None:
         """Dropping 'GitHub' from the closing-keyword rule is the PR #1165 regression."""
@@ -170,6 +178,20 @@ class MissingInAgentsMdTests(unittest.TestCase):
         corrupted = _VALID_AGENTS_MD.replace("remove it when done", "remove when done")
         missing = checker.missing_in_agents_md(corrupted)
         self.assertEqual(["remove it when done"], [p.phrase for p in missing])
+
+    def test_dropped_coverage_unnoticed_is_detected(self) -> None:
+        """Dropping 'unnoticed' from 'coverage unnoticed' is a lossy consolidation."""
+        corrupted = _VALID_AGENTS_MD.replace("coverage unnoticed", "coverage")
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(["coverage unnoticed"], [p.phrase for p in missing])
+
+    def test_dropped_independent_reviewer_is_detected(self) -> None:
+        """Dropping 'independent' from 'independent Fullsend reviewer' is a lossy consolidation."""
+        corrupted = _VALID_AGENTS_MD.replace(
+            "independent Fullsend reviewer", "Fullsend reviewer"
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(["independent Fullsend reviewer"], [p.phrase for p in missing])
 
 
 class MissingInSkillAuthoringSkillTests(unittest.TestCase):
@@ -648,7 +670,7 @@ class CheckTests(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 result = checker.check(repo_root=repo_root)
         self.assertEqual(0, result)
-        self.assertIn("Validated 10", stdout.getvalue())
+        self.assertIn("Validated 12", stdout.getvalue())
 
     def test_missing_phrase_fails_with_actionable_diagnostic(self) -> None:
         corrupted = _VALID_SPEC_HIERARCHY_SKILL.replace(
