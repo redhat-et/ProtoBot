@@ -156,15 +156,16 @@ duty, not a mechanical one.
 
 ## Non-closing issue references and worktree conventions
 
-Never follow a GitHub closing keyword (`close`, `closes`, `closed`,
+Never follow a closing keyword (`close`, `closes`, `closed`,
 `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) with an
 issue reference in a pull request title, body, or commit message; the
 `non-closing` CI check rejects it
 ([ci/README.md](ci/README.md#non-closing-references)). Use `Related
-to #<N>` instead. An isolated checkout for rebasing or review
-validation ([rebase-pr](.agents/skills/rebase-pr/SKILL.md),
-[review-pr](.agents/skills/review-pr/SKILL.md)) uses a local Git
-worktree under `.worktrees/<name>` or Claude Code's
-`.claude/worktrees/`; both are gitignored and excluded from
-`skillsaw` and [`scripts/rehearse_gate.py`](scripts/rehearse_gate.py)
-copies — remove it when done.
+to #<N>` instead; run `python3 scripts/lint.py --check-non-closing`.
+Rebasing or review validation
+([rebase-pr](.agents/skills/rebase-pr/SKILL.md),
+[review-pr](.agents/skills/review-pr/SKILL.md)) uses a Git
+worktree (`.worktrees/<name>` or Claude Code's
+`.claude/worktrees/`), gitignored and excluded from `skillsaw` and
+[`scripts/rehearse_gate.py`](scripts/rehearse_gate.py) copies;
+remove when done.

@@ -1598,6 +1598,33 @@ class GateOnlyDiffProfileConflictTests(unittest.TestCase):
                 self.assertIn("cannot be combined with", buf.getvalue())
 
 
+class GateOnlyCheckNonClosingConflictTests(unittest.TestCase):
+    """``--gate-only`` and ``--check-non-closing`` are mutually exclusive.
+
+    ``--check-non-closing`` evaluates commit messages for closing
+    references and exits without running hooks, so combining it with
+    ``--gate-only`` makes no sense (issue #1153).
+    """
+
+    def test_combining_the_flags_is_a_parser_error(self) -> None:
+        for flags in (
+            ["--gate-only", "--check-non-closing"],
+            ["--gate-only", "--check-non-closing", "main"],
+            ["--check-non-closing", "--gate-only"],
+        ):
+            with self.subTest(flags=flags):
+                buf = io.StringIO()
+                with (
+                    contextlib.redirect_stderr(buf),
+                    patch("subprocess.run") as mock_run,
+                    self.assertRaises(SystemExit) as raised,
+                ):
+                    checker.main(flags)
+                self.assertEqual(2, raised.exception.code)
+                mock_run.assert_not_called()
+                self.assertIn("cannot be combined with", buf.getvalue())
+
+
 _SAMPLE_PRE_COMMIT_OUTPUT = (
     "trim trailing whitespace.................................................Passed\n"
     "fix end of files.........................................................Passed\n"
@@ -2039,6 +2066,85 @@ class DiffProfileTests(unittest.TestCase):
             ["--print-fullsend-pre-commit-version", "--diff-profile"],
             ["--print-pre-commit-version", "--print-fullsend-pre-commit-version"],
             ["--print-fullsend-pre-commit-version", "--print-pre-commit-version"],
+        ):
+            with self.subTest(flags=flags):
+                buf = io.StringIO()
+                with (
+                    contextlib.redirect_stderr(buf),
+                    patch("subprocess.run") as mock_run,
+                    self.assertRaises(SystemExit) as raised,
+                ):
+                    checker.main(flags)
+                self.assertEqual(2, raised.exception.code)
+                mock_run.assert_not_called()
+                self.assertIn("cannot be combined with", buf.getvalue())
+
+
+class CheckNonClosingTests(unittest.TestCase):
+    """``--check-non-closing`` delegates to ``ci/run.py non-closing``.
+
+    ``ci/run.py non-closing`` itself is exercised in ``ci/test_run.py``;
+    these tests only cover the argument wiring and subprocess invocation
+    this module adds (issue #1153).
+    """
+
+    def _expected_command(self) -> list[str]:
+        return [
+            sys.executable,
+            str(checker.REPO_ROOT / "ci" / "run.py"),
+            "non-closing",
+        ]
+
+    def test_invokes_ci_run_non_closing_without_a_base_override(self) -> None:
+        with patch.dict(os.environ, {"PROTOBOT_SPLIT_GATE_BASE": "inherited"}):
+            with patch("subprocess.run") as mock_run:
+                mock_run.return_value = subprocess.CompletedProcess(
+                    args=[], returncode=0
+                )
+                rc = checker.main(["--check-non-closing"])
+            self.assertEqual(0, rc)
+            mock_run.assert_called_once()
+            args, kwargs = mock_run.call_args
+            self.assertEqual((self._expected_command(),), args)
+            self.assertEqual(str(checker.REPO_ROOT), kwargs["cwd"])
+            self.assertFalse(kwargs["check"])
+            self.assertNotIn("PROTOBOT_SPLIT_GATE_BASE", kwargs["env"])
+
+    def test_sets_the_explicit_base_override(self) -> None:
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            rc = checker.main(["--check-non-closing", "origin/main"])
+        self.assertEqual(0, rc)
+        _, kwargs = mock_run.call_args
+        self.assertEqual("origin/main", kwargs["env"]["PROTOBOT_SPLIT_GATE_BASE"])
+
+    def test_propagates_the_violation_exit_status(self) -> None:
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=1)
+            rc = checker.main(["--check-non-closing", "main"])
+        self.assertEqual(1, rc)
+
+    def test_reports_a_launch_failure(self) -> None:
+        buf = io.StringIO()
+        with (
+            patch("subprocess.run", side_effect=OSError("no such file")),
+            contextlib.redirect_stderr(buf),
+        ):
+            rc = checker.main(["--check-non-closing"])
+        self.assertEqual(1, rc)
+        self.assertIn("cannot run ci/run.py non-closing", buf.getvalue())
+
+    def test_rejects_mode_and_scope_flags(self) -> None:
+        for flags in (
+            ["--check-non-closing", "--check-parity"],
+            ["--check-non-closing", "--all-files"],
+            ["--check-non-closing", "--files", "a.py"],
+            ["--check-non-closing", "--print-pre-commit-version"],
+            ["--check-non-closing", "--print-fullsend-pre-commit-version"],
+            ["--check-non-closing", "--diff-profile"],
+            ["--diff-profile", "--check-non-closing"],
+            ["--print-pre-commit-version", "--check-non-closing"],
+            ["--print-fullsend-pre-commit-version", "--check-non-closing"],
         ):
             with self.subTest(flags=flags):
                 buf = io.StringIO()

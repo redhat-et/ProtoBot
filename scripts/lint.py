@@ -37,6 +37,14 @@ are unset and outside CI — the shared resolver's ``PRE_COMMIT_FROM_REF``,
 and finally the default-branch candidates (``upstream/main``,
 ``origin/main``, ``main``; see ``scripts/git_base.py``).
 
+``--check-non-closing [BASE]`` is likewise unrelated to the hook set:
+it evaluates this branch's commit messages between BASE and ``HEAD``
+for closing issue references, the same check CI's ``non-closing`` job
+makes with ``ci/run.py non-closing``, which this flag invokes
+directly and which resolves BASE the same way ``--diff-profile``
+does. It prints ``non-closing: no closing references found`` and
+exits 0, or prints one ``::error::`` line per violation and exits 1.
+
 A missing ``.github/pre-commit-ci.yaml`` is merge skew — a branch that
 predates the cutover — and counts as an empty configuration, so such a
 branch still passes with the gate configuration alone. A missing gate
@@ -57,6 +65,7 @@ Usage::
     python scripts/lint.py --print-pre-commit-version  # pinned version
     python scripts/lint.py --print-fullsend-pre-commit-version  # Fullsend pin
     python scripts/lint.py --diff-profile [BASE]       # split-gate profile for this diff
+    python scripts/lint.py --check-non-closing [BASE]  # closing references in commit messages
 
 CI runs ``python3 scripts/lint.py --all-files --online-if-ci`` and
 installs the pre-commit version that ``--print-pre-commit-version``
@@ -171,6 +180,54 @@ def _diff_profile(base: str) -> int:
         ).returncode
     except OSError as error:
         print(f"ERROR: cannot run ci/run.py profile: {error}", file=sys.stderr)
+        return 1
+
+
+# ── Non-closing references ──────────────────────────────────────
+
+
+def _check_non_closing(base: str) -> int:
+    """Run the local non-closing references check against *base*.
+
+    Delegates to ``ci/run.py non-closing`` as a subprocess, mirroring
+    ``_diff_profile`` above, for the same reason: a plain ``import ci``
+    in this module resolves to ``scripts/ci.py`` when this script runs
+    directly, not the top-level ``ci`` package ``ci/run.py`` imports
+    from the repository root it inserts onto ``sys.path`` itself.
+    Shelling out sidesteps that collision entirely.
+
+    ``ci/run.py non-closing`` scans the commit messages between *base*
+    and ``HEAD`` (outside a pull-request or merge-group event it skips
+    the pull-request title and body, which do not exist locally) for
+    GitHub's closing keywords followed by an issue reference, printing
+    one ``::error::`` line per violation and exiting 1, or printing
+    "non-closing: no closing references found" and exiting 0. When
+    *base* is non-empty it is forwarded as ``PROTOBOT_SPLIT_GATE_BASE``,
+    which ``ci/run.py``'s comparison-base resolution treats as an
+    explicit override; an empty *base* leaves that resolution to check
+    ``GITHUB_BASE_SHA`` unconditionally, then -- only when both are
+    unset and outside CI -- fall through to the shared resolver's
+    ``PRE_COMMIT_FROM_REF``, ``GITHUB_BASE_SHA`` (again),
+    ``GITHUB_BASE_REF``, CI event fields, and finally the
+    default-branch candidates (``upstream/main``, ``origin/main``,
+    ``main``; see ``scripts/git_base.py``). ``ci/run.py`` reports its
+    own diagnostics on stderr and stdout, which this process inherits
+    unchanged.
+    """
+    env = os.environ.copy()
+    if base:
+        env["PROTOBOT_SPLIT_GATE_BASE"] = base
+    else:
+        env.pop("PROTOBOT_SPLIT_GATE_BASE", None)
+    try:
+        return subprocess.run(
+            [sys.executable, str(REPO_ROOT / "ci" / "run.py"), "non-closing"],
+            cwd=str(REPO_ROOT),
+            env=env,
+            check=False,
+        ).returncode
+    except OSError as error:
+        print(f"ERROR: cannot run ci/run.py non-closing: {error}", file=sys.stderr)
         return 1
 
 
@@ -763,9 +820,10 @@ def _reject_combined_mode_flags(
     is rejected rather than silently ignored. ``--gate-only`` and
     ``--check-parity`` conflict for a different reason:
     ``--check-parity`` always compares both configurations, so
-    narrowing the scope to one makes no sense. ``--diff-profile``
-    evaluates the split-gate path profile and exits without running
-    hooks, so combining it with ``--gate-only`` is also rejected.
+    narrowing the scope to one makes no sense. ``--diff-profile`` and
+    ``--check-non-closing`` each evaluate one diff property and exit
+    without running hooks, so combining either with ``--gate-only`` is
+    also rejected.
     """
     scope_or_mode = any(
         (
@@ -785,10 +843,32 @@ def _reject_combined_mode_flags(
             "--print-fullsend-pre-commit-version cannot be combined with "
             "--check-parity, --all-files, --files, or --gate-only"
         )
-    if args.gate_only and args.check_parity:
-        parser.error("--gate-only cannot be combined with --check-parity")
-    if args.gate_only and args.diff_profile is not None:
-        parser.error("--gate-only cannot be combined with --diff-profile")
+    _reject_gate_only_combination(args, parser)
+
+
+def _reject_gate_only_combination(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> None:
+    """Error out when ``--gate-only`` combines with a mode it cannot narrow.
+
+    ``--check-parity`` always compares both configurations, so narrowing
+    the scope to one makes no sense. ``--diff-profile`` and
+    ``--check-non-closing`` each evaluate one diff property and exit
+    without running hooks, so combining either with ``--gate-only`` is
+    also rejected. Looping over the flag/name pairs, rather than one
+    ``if`` per flag, keeps this check from adding a branch to
+    ``_reject_combined_mode_flags`` itself for each new evaluator mode
+    (AGENTS.md Rule 2's complexity ceiling).
+    """
+    if not args.gate_only:
+        return
+    for is_set, flag_name in (
+        (args.check_parity, "--check-parity"),
+        (args.diff_profile is not None, "--diff-profile"),
+        (args.check_non_closing is not None, "--check-non-closing"),
+    ):
+        if is_set:
+            parser.error(f"--gate-only cannot be combined with {flag_name}")
 
 
 def _maybe_print_pinned_version(args: argparse.Namespace) -> int | None:
@@ -813,10 +893,11 @@ def _exclusive_mode_count(args: argparse.Namespace) -> int:
 
     ``--check-parity``, ``--all-files``, ``--files``,
     ``--print-pre-commit-version``, ``--print-fullsend-pre-commit-version``,
-    and ``--diff-profile`` each select a distinct run mode; ``main``
-    rejects more than one. Built as a list-and-``sum`` rather than a
-    chained ``or`` of per-pair comparisons so a new mode flag adds no
-    branch to ``main`` itself (AGENTS.md Rule 2's complexity ceiling).
+    ``--diff-profile``, and ``--check-non-closing`` each select a
+    distinct run mode; ``main`` rejects more than one. Built as a
+    list-and-``sum`` rather than a chained ``or`` of per-pair
+    comparisons so a new mode flag adds no branch to ``main`` itself
+    (AGENTS.md Rule 2's complexity ceiling).
     """
     return sum(
         (
@@ -826,8 +907,27 @@ def _exclusive_mode_count(args: argparse.Namespace) -> int:
             args.print_pre_commit_version,
             args.print_fullsend_pre_commit_version,
             args.diff_profile is not None,
+            args.check_non_closing is not None,
         )
     )
+
+
+def _maybe_run_diff_evaluator(args: argparse.Namespace) -> int | None:
+    """Run a requested diff-evaluator mode and return its exit code, or None.
+
+    ``--diff-profile`` and ``--check-non-closing`` each evaluate one
+    diff property and exit without running any hooks;
+    ``_exclusive_mode_count`` already rejects combining them, so at
+    most one of the two checks below ever fires. Handling both here,
+    rather than one ``if`` per flag in ``main``, keeps this dispatch
+    from adding a branch to ``main`` itself for each new evaluator mode
+    (AGENTS.md Rule 2's complexity ceiling).
+    """
+    if args.diff_profile is not None:
+        return _diff_profile(args.diff_profile)
+    if args.check_non_closing is not None:
+        return _check_non_closing(args.check_non_closing)
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -912,6 +1012,20 @@ def main(argv: list[str] | None = None) -> int:
             "Implementation-class paths (ADR-0004)"
         ),
     )
+    parser.add_argument(
+        "--check-non-closing",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="BASE",
+        help=(
+            "reject closing issue references (e.g. 'fixes#123') in commit "
+            "messages between BASE and HEAD (default: ci/run.py's own "
+            "comparison-base resolution, as for --diff-profile) and exit; "
+            "prints 'non-closing: no closing references found' and exits 0, "
+            "or prints one ::error:: line per violation and exits 1"
+        ),
+    )
     args = parser.parse_args(argv)
     _reject_combined_mode_flags(args, parser)
 
@@ -919,15 +1033,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "--check-parity, --all-files, --files, "
             "--print-pre-commit-version, --print-fullsend-pre-commit-version, "
-            "and --diff-profile cannot be combined with each other"
+            "--diff-profile, and --check-non-closing cannot be combined "
+            "with each other"
         )
 
     version_rc = _maybe_print_pinned_version(args)
     if version_rc is not None:
         return version_rc
 
-    if args.diff_profile is not None:
-        return _diff_profile(args.diff_profile)
+    evaluator_rc = _maybe_run_diff_evaluator(args)
+    if evaluator_rc is not None:
+        return evaluator_rc
 
     online = args.online or (args.online_if_ci and _ci_is_enabled())
     if not online:
