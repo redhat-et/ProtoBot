@@ -613,7 +613,7 @@ One specification PR may produce several managed issues.
 | Dependencies | GitHub's native issue dependencies: the issues that must finish first. |
 | Active assignment | An `assignment-active` label holds the issue's requirement scope while work is live or dispatch is ambiguous. |
 | Evidence links | Relevant spec PR or revision, main report SHA, runs, PRs. |
-| Coordination label | `queued`, `ready-to-code`, `needs-replan`, or `superseded`. |
+| Coordination label | `queued`, `ready-to-code`, `needs-replan`, `needs-human`, or `superseded` (mutually exclusive status labels; `needs-human` replaces the prior coordination label when automatic re-dispatch exhausts its retry cap). |
 
 Blocking uses these native dependencies, not text statements or manual labels.
 
@@ -1122,7 +1122,7 @@ recovery a failed or no-PR dispatched coder run receives instead.
 #### Re-dispatch and escalation
 
 When a dispatched coder run ends for an assignment-active managed issue, the
-coordinator classifies the outcome: a retryable pre-flight or infrastructure
+coordinator classifies the outcome: a retryable preflight or infrastructure
 failure; a success with a linked pull request, needing no action; or a
 no-PR success while a still-active scoped requirement is untested in a
 complete main evidence report, including an agent-determined "no changes
@@ -1132,7 +1132,7 @@ escalation action.
 
 The coordinator persists each bucket's per-issue retry count and the last
 dispatched run identifier in one machine-readable marker comment per issue,
-upserted in place. Pre-flight or infrastructure failures retry up to 3
+upserted in place. Preflight or infrastructure failures retry up to 3
 times; no-PR-with-untested-scope outcomes retry up to 2 times, and the
 re-dispatch comment names each untested requirement ID and the
 `@req:`-tagged Gherkin evidence convention. Either bucket requires at least
@@ -1141,15 +1141,15 @@ re-dispatch comment names each untested requirement ID and the
 protect manual `/fs-code` ([Scoped parallel admission and assignment
 lifetime](#scoped-parallel-admission-and-assignment-lifetime)).
 
-Each retry count resets on human activity (`/fs-code`, a label change) or
-when a linked pull request opens or closes; only consecutive automatic
-re-dispatches count toward the cap. Once a count reaches its cap, the
-coordinator halts re-dispatch, applies `needs-human`, and posts a comment
-summarizing the runs and remaining untested requirement IDs. Re-dispatch
-never weakens [Completion and closure](#completion-and-closure): closure
-still requires every still-active scoped requirement passing in a complete
-main evidence report, regardless of retry state (REQ-COORD-00022/00023
-mechanics).
+Each retry count resets on human activity (`/fs-code`, a human label change,
+excluding the coordinator's own label mutations) or when a linked pull
+request opens or closes; only consecutive automatic re-dispatches count toward
+the cap. Once a count reaches its cap, the coordinator halts re-dispatch,
+applies `needs-human`, and posts a comment summarizing the runs and remaining
+untested requirement IDs. Re-dispatch never weakens [Completion and
+closure](#completion-and-closure): closure still requires every still-active
+scoped requirement passing in a complete main evidence report, regardless of
+retry state (REQ-COORD-00022/00023 mechanics).
 
 #### Completion and closure
 

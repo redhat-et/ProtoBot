@@ -4,7 +4,7 @@ type: event-driven
 text: >-
   When a dispatched coder run ends for a managed issue that is
   assignment-active, the coordinator shall classify the outcome as a
-  retryable pre-flight or infrastructure failure, a success with a linked
+  retryable preflight or infrastructure failure, a success with a linked
   pull request, or a success with no linked pull request while a
   still-active scoped requirement is untested in a complete main evidence
   report.
