@@ -78,6 +78,7 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	registerSchemaSteps(ctx)
 	registerCoordinatorSteps(ctx)
 	registerValidatorTagSteps(ctx)
+	registerComparisonSteps(ctx)
 }
 
 func aSpecificationCheckoutWithNoBaseRelativeDrift() error {
