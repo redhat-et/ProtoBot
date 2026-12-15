@@ -69,7 +69,7 @@ func registerComparisonSteps(ctx *godog.ScenarioContext) {
 	ctx.When(`^the target checkout reuses requirement identifier "([^"]+)" for a different record at "([^"]+)"$`, theTargetReusesRequirementIdentifierForADifferentRecordAt)
 	ctx.When(`^the target checkout changes the parsed text of requirement "([^"]+)"$`, theTargetChangesTheParsedTextOfRequirement)
 	ctx.When(`^a contributor invokes the validator command line against the comparison base$`, aContributorInvokesTheValidatorCommandLineAgainstTheComparisonBase)
-	ctx.Then(`^the validator exits with a failure$`, theValidatorExitsWithAFailure)
+	ctx.Then(`^the validator exits with a failure against the comparison base$`, theValidatorExitsWithAFailure)
 	ctx.Then(`^the validator reports "([^"]+)" for "([^"]+)"$`, theValidatorReportsCodeForID)
 }
 

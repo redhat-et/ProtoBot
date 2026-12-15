@@ -8,5 +8,5 @@ Feature: Validator rejects deletion of a comparison-base requirement identifier
     Given a specification checkout whose comparison base declares requirement "REQ-DEMO-00001"
     When the target checkout deletes the requirement record for "REQ-DEMO-00001"
     And a contributor invokes the validator command line against the comparison base
-    Then the validator exits with a failure
+    Then the validator exits with a failure against the comparison base
     And the validator reports "requirement.deleted" for "REQ-DEMO-00001"
