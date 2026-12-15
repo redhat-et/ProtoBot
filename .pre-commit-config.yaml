@@ -446,6 +446,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(fake_gh|test_fake_gh|host_tool)\.py$
+      - id: test-fake-gh-state
+        name: test-fake-gh-state
+        entry: python3 scripts/test_fake_gh_state.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(fake_gh_state|test_fake_gh_state|host_tool)\.py$
       - id: test-pre-fix-branch-sync
         name: test-pre-fix-branch-sync
         entry: python3 scripts/test_pre_fix_branch_sync.py
@@ -529,7 +535,7 @@ repos:
         entry: python3 scripts/test_pre_coordinator_guard.py
         language: system
         pass_filenames: false
-        files: ^(\.fullsend/scripts/pre-coordinator-guard\.sh|\.fullsend/harness/(triage|code)\.yaml|scripts/(host_tool|test_pre_coordinator_guard|parse_managed_issue_scope|validate_coordinator_proposal|coordinator_admission|coordinator_mutations)\.py)$
+        files: ^(\.fullsend/scripts/pre-coordinator-guard\.sh|\.fullsend/harness/(triage|code)\.yaml|scripts/(host_tool|test_pre_coordinator_guard|parse_managed_issue_scope|validate_coordinator_proposal|coordinator_admission|coordinator_mutations|fake_gh_state)\.py)$
       - id: test-coordinator-caller-workflow
         name: test-coordinator-caller-workflow
         entry: python scripts/test_coordinator_caller_workflow.py

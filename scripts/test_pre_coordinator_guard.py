@@ -14,8 +14,9 @@ import unittest
 from pathlib import Path
 
 if __package__:
-    from scripts import host_tool
+    from scripts import fake_gh_state, host_tool
 else:
+    import fake_gh_state
     import host_tool
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -111,53 +112,10 @@ def _linked_branch_pattern_from_source() -> re.Pattern[str]:
 ISSUE_URL = "https://github.com/example/repo/issues/42"
 MANAGED_BODY = "Intent: x\nRequirements: REQ-FOO-00001\nDependencies: none\n"
 STUB_UPSTREAM = '#!/usr/bin/env bash\necho ran > "${MARKER}"\nexit "${STUB_EXIT:-0}"\n'
-FAKE_GH = (
-    "#!/usr/bin/env bash\n"
-    'echo "$*" >> "${GH_LOG}"\n'
-    'if [ -n "${GH_FAIL_ONCE:-}" ] && [ ! -e "${GH_LOG}.failed" ]; then\n'
-    '  touch "${GH_LOG}.failed"; exit 1\n'
-    "fi\n"
-    'if [ -n "${GH_FAIL:-}" ]; then exit 1; fi\n'
-    'api=""\n'
-    'for arg in "$@"; do\n'
-    '  case "${arg}" in repos/*) api="${arg}";; esac\n'
-    "done\n"
-    'case "${api}" in\n'
-    "  repos/*/issues/*/labels)\n"
-    '    if [ -n "${GH_FAIL_LABELS:-}" ]; then exit 1; fi\n'
-    '    printf "%s" "${GH_LABELS:-}" ;;\n'
-    "  repos/*/issues/*)\n"
-    '    if [[ "$*" == *".labels"*"name"* ]]; then\n'
-    '      if [ -n "${GH_FAIL_AUTHORITATIVE_LABELS:-}" ]; then exit 1; fi\n'
-    '      printf "%s" "${GH_AUTHORITATIVE_LABELS:-${GH_LABELS:-}}"\n'
-    "    else\n"
-    '      if [ -n "${GH_FAIL_BODY:-}" ]; then exit 1; fi\n'
-    '      printf "%s" "${GH_ISSUE_BODY:-}"\n'
-    "    fi ;;\n"
-    "  repos/*/pulls*)\n"
-    '    if [ -n "${GH_FAIL_PULLS:-}" ]; then exit 1; fi\n'
-    '    printf "%s" "${GH_PULLS:-}" ;;\n'
-    "  repos/*/actions/runs*in_progress*)\n"
-    '    if [ -n "${GH_FAIL_RUNS:-}" ]; then exit 1; fi\n'
-    '    if [ -n "${GH_RUN_TRANSITION:-}" ]; then\n'
-    '      n=$(cat "${GH_LOG}.state" 2>/dev/null || echo 0); n=$((n + 1))\n'
-    '      printf "%s" "${n}" > "${GH_LOG}.state"\n'
-    '      if [ "${n}" = "2" ]; then printf "%s" "${GH_RUN_TRANSITION}"; fi\n'
-    "      exit 0\n"
-    "    fi\n"
-    '    printf "%s" "${GH_RUNS_IN_PROGRESS:-}" ;;\n'
-    "  repos/*/actions/runs*queued*)\n"
-    '    if [ -n "${GH_FAIL_RUNS:-}" ]; then exit 1; fi\n'
-    '    if [ -n "${GH_RUN_TRANSITION:-}" ]; then\n'
-    '      n=$(cat "${GH_LOG}.state" 2>/dev/null || echo 0); n=$((n + 1))\n'
-    '      printf "%s" "${n}" > "${GH_LOG}.state"\n'
-    '      if [ "${n}" = "1" ]; then printf "%s" "${GH_RUN_TRANSITION}"; fi\n'
-    "      exit 0\n"
-    "    fi\n"
-    '    printf "%s" "${GH_RUNS_QUEUED:-}" ;;\n'
-    '  *) echo "fake gh: unhandled api path ${api}" >&2; exit 1 ;;\n'
-    "esac\n"
-)
+# gh is stubbed by the shared fake_gh_state endpoint-table helper (issue
+# #1022): _run() builds the table per invocation from its GH_* keyword
+# arguments (see the _run docstring) rather than this file embedding its
+# own case-statement stub.
 FAKE_CURL = (
     "#!/usr/bin/env bash\n"
     'echo "$*" >> "${CURL_LOG}"\n'
@@ -205,10 +163,10 @@ class GuardTest(unittest.TestCase):
             )
         guard_dir = root / ".fullsend" / "scripts"
         guard_dir.mkdir(parents=True)
-        for name, body in (("gh", FAKE_GH), ("curl", FAKE_CURL)):
-            path = bin_dir / name
-            path.write_text(body)
-            path.chmod(0o755)
+        fake_gh_state.write(bin_dir)
+        curl_path = bin_dir / "curl"
+        curl_path.write_text(FAKE_CURL)
+        curl_path.chmod(0o755)
         self.upstream = root / "upstream.sh"
         self.upstream.write_text(STUB_UPSTREAM)
         self.marker = root / "marker"
@@ -216,6 +174,78 @@ class GuardTest(unittest.TestCase):
         self.gh_log = root / "gh.log"
         self.curl_log = root / "curl.log"
         self.bin_dir = bin_dir
+        self._gh_state_root = root / "gh-state"
+        self._gh_state_root.mkdir()
+        self._gh_call_count = 0
+
+    # GH_* keyword arguments accepted by _run(), translated into the
+    # fake_gh_state endpoint table below rather than passed through as
+    # literal environment variables (issue #1022 migration). Each maps
+    # to the matching *_call() fixture below; GH_AUTHORITATIVE_LABELS
+    # falls back to GH_LABELS, matching the pre-migration stub.
+    _GH_FAIL_FLAGS = (
+        "GH_FAIL_LABELS",
+        "GH_FAIL_AUTHORITATIVE_LABELS",
+        "GH_FAIL_BODY",
+        "GH_FAIL_PULLS",
+        "GH_FAIL_RUNS",
+    )
+
+    def _gh_endpoint_table(self, extra: dict[str, str]) -> fake_gh_state.EndpointTable:
+        labels = extra.pop("GH_LABELS", "")
+        authoritative = extra.pop("GH_AUTHORITATIVE_LABELS", None)
+        if authoritative is None:
+            authoritative = labels
+        body = extra.pop("GH_ISSUE_BODY", "")
+        pulls = extra.pop("GH_PULLS", "")
+        runs_in_progress = extra.pop("GH_RUNS_IN_PROGRESS", "")
+        runs_queued = extra.pop("GH_RUNS_QUEUED", "")
+        run_transition = extra.pop("GH_RUN_TRANSITION", None)
+        fail_flags = {name: extra.pop(name, None) for name in self._GH_FAIL_FLAGS}
+
+        table = fake_gh_state.EndpointTable()
+        table.add(self._labels_call(), response=labels, fail_env="GH_FAIL_LABELS")
+        table.add(
+            self._authoritative_labels_call(),
+            response=authoritative,
+            fail_env="GH_FAIL_AUTHORITATIVE_LABELS",
+        )
+        table.add(self._body_call(), response=body, fail_env="GH_FAIL_BODY")
+        table.add(self._pulls_call(), response=pulls, fail_env="GH_FAIL_PULLS")
+        if run_transition is not None:
+            # The queued and in_progress queries share one call counter
+            # (issue #710's guard queries queued before in_progress) so a
+            # run that is queued on the first poll and in_progress by the
+            # second is visible regardless of which endpoint is checked.
+            table.add(
+                self._runs_call("queued"),
+                response=runs_queued,
+                fail_env="GH_FAIL_RUNS",
+                counter_group="runs",
+                overrides={"1": run_transition},
+            )
+            table.add(
+                self._runs_call("in_progress"),
+                response=runs_in_progress,
+                fail_env="GH_FAIL_RUNS",
+                counter_group="runs",
+                overrides={"2": run_transition},
+            )
+        else:
+            table.add(
+                self._runs_call("queued"),
+                response=runs_queued,
+                fail_env="GH_FAIL_RUNS",
+            )
+            table.add(
+                self._runs_call("in_progress"),
+                response=runs_in_progress,
+                fail_env="GH_FAIL_RUNS",
+            )
+        for name, value in fail_flags.items():
+            if value is not None:
+                extra[name] = value
+        return table
 
     def _run(
         self,
@@ -239,6 +269,18 @@ class GuardTest(unittest.TestCase):
         )
         patched.parent.mkdir(parents=True, exist_ok=True)
         patched.write_text(script)
+
+        table = self._gh_endpoint_table(extra)
+        self._gh_call_count += 1
+        gh_state_dir = self._gh_state_root / str(self._gh_call_count)
+        gh_state_dir.mkdir()
+        endpoints_path = gh_state_dir / "endpoints.json"
+        table.write(endpoints_path)
+        if "GH_FAIL" in extra:
+            extra["FAKE_GH_FAIL"] = extra.pop("GH_FAIL")
+        if "GH_FAIL_ONCE" in extra:
+            extra["FAKE_GH_FAIL_ONCE"] = extra.pop("GH_FAIL_ONCE")
+
         env = {
             "PATH": str(self.bin_dir),
             "COORDINATOR_GUARD_UPSTREAM": kind,
@@ -246,7 +288,9 @@ class GuardTest(unittest.TestCase):
             "STUB_UPSTREAM": str(self.upstream),
             "MARKER": str(self.marker),
             "FULLSEND_PRESCRIPT_OUTPUT": str(self.output),
-            "GH_LOG": str(self.gh_log),
+            "FAKE_GH_LOG": str(self.gh_log),
+            "FAKE_GH_STATE_DIR": str(gh_state_dir),
+            "FAKE_GH_ENDPOINTS": str(endpoints_path),
             "CURL_LOG": str(self.curl_log),
             "LABEL_LOOKUP_DELAY": "0",
         }
