@@ -155,17 +155,15 @@ and any affected impact review.
 ## Blocked work and failures
 
 Blocked-work review is unavailable in this session: see step 4. Say so
-rather than presenting a blocked-work summary. Deferring is a session-local
-decision and leaves the item blocked. Resolutions are not available to this
-session. Only the repository-owned coordinator performs coordination
+rather than presenting a blocked-work summary. Resolutions are not available to
+this session. Only the repository-owned coordinator performs coordination
 transitions on managed issues.
 
 A refused or failed governed operation is a result, not a successful action.
 Report the operation, its diagnostic, and whether mutation is known, absent,
 or uncertain. Preserve the current checkpoint, offer only the contract's safe
 retry, refresh, revision, or stop path, and never repeat a refused operation in
-another form to bypass the refusal. A preflight result is advisory, not proof
-that an authoritative coordination mutation succeeded.
+another form to bypass the refusal.
 
 At each checkpoint and in the start summary, name uncommitted specification
 changes. On exit, do not commit, publish, register, or clean up; a hard exit

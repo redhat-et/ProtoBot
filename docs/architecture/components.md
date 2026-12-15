@@ -2214,10 +2214,6 @@ confirmation.
 - [Job Site Sandbox Contract](jobsite-sandbox.md) — Backend-neutral
   sandbox conformance suite, local test adapter, and
   Fullsend/OpenShell mapping
-- [WMS Implementations](../../wms/README.md) — Backend-neutral wire types
-  and operation surfaces, the Go lifecycle evaluator, the in-memory fake
-  adapter used by the conformance and fixture tests, and the first backend
-  translator over GitHub Issues
 - [Git and Project-Repository Integration](git-integration.md) —
   Project identification, branches, commits, PR preparation, and
   approved specification state
