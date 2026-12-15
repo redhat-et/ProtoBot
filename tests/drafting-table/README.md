@@ -15,7 +15,7 @@ The driver builds the `ears-manager`, `source-control-manager`, and
 `ears-manager` module, and removal R5
 ([#393](https://github.com/redhat-et/ProtoBot/issues/393)) deleted the
 `source-control-manager` module, so the replay does not run until the
-Drafting Table wiring is reworked and replacements are sourced
+Drafting Table wiring is reworked
 ([#428](https://github.com/redhat-et/ProtoBot/issues/428)); re-enable the
 replay with that change.
 

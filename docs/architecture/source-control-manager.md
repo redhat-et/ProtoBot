@@ -5,6 +5,11 @@
 > Defines the Source Control Manager (SCM): the one deterministic
 > component that turns the user's decision about a governed object into
 > Git and Git host state, for every caller and in every deployment mode.
+>
+> **Status:** Preserved as design history. Removal PR R5 (issue #393)
+> deleted the `source-control-manager/` module and its golden fixture;
+> retiring superseded V1 architecture specification files is tracked
+> separately as removal PR R6 (issue #394).
 
 **Contents:**
 
@@ -1794,9 +1799,9 @@ every negative check, and with no shell in the caller. The transcript
 recorded the steps, the negative checks of #34, and the second table of
 [Negative checks](#negative-checks). The third table's checks had no record
 there: the Go driver in `source-control-manager/internal/golden` asserted
-them. For the workflow it exercised:
-`ears-manager change-set create` recorded
-the initialization branch in step 1 and cut `cs/00002-<slug>` in step 2.
+them. It exercised the combined Git and CLI workflow: `ears-manager
+change-set create` recorded the initialization branch in step 1 and cut
+`cs/00002-<slug>` in step 2.
 
 ### Setup
 

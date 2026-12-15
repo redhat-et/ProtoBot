@@ -128,13 +128,14 @@ class and require human review.
 | Specification | Diff has Specification-class and no Implementation-class paths. | `pre-commit`, `split-gate`, `validator`, `gate-rehearsal`, and `non-closing`; the no-op `scm` stub and `wms` also run; skips `discover-go-modules`, `go-module-checks`, and `evidence`. `wms` is not a required aggregate member; it leaves this row when Removal R4 (#391) lands. |
 | Implementation | Diff has no Specification-class paths (including Process-class-only). | All jobs (including the no-op `scm` stub). |
 
-The `validator` runs in both profiles because it checks test-tag references. The
-no-op `scm` stub runs in both profiles but is not part of the aggregate's
-job set. The
+The `validator` runs in both profiles because it checks test-tag references.
+The no-op `scm` stub also runs in both profiles. `ALL_JOBS` no longer names
+it, but as an unrecognized member it must still report `success`. The
 split gate already prevents Specification-class paths in the implementation
 profile. The specification profile skips the product suite. The implementation
 profile runs the full suite and produces the evidence report. Issue #393
-(Removal R5) deleted the `scm` module; its job remains as a no-op stub so the
+(Removal R5) deleted the `source-control-manager` module; its job remains as
+a no-op stub so the
 trusted base aggregate, which required `scm`, stayed satisfied on the removal
 pull request. Issue #1146 tracks the human-executed pull request that deletes
 the stub and its `ci-success` needs entry. The `wms` job stays always-running;

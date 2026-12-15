@@ -7,6 +7,11 @@
 > is `RunSandboxConformance`. The local test adapter, Fullsend/OpenShell
 > adapter, or future backend must pass the contract before the Job Site
 > may run autonomous work.
+>
+> **Status:** Preserved as design history. Removal PR R5 (issue #393)
+> deleted the `source-control-manager/` module, including the internal
+> adapter and its conformance suite; retiring superseded V1 architecture
+> specification files is tracked separately as removal PR R6 (issue #394).
 
 **Contents:**
 
@@ -47,8 +52,10 @@ The contract covers:
 - tamper-evident private audit evidence tied to the work-item trace.
 
 The local test adapter in
-`source-control-manager/internal/jobsite` passes this suite without a
-cluster, external network access, or real credentials. It builds on
+`source-control-manager/internal/jobsite` passed this suite without a
+cluster, external network access, or real credentials. That package was
+removed in removal PR R5 (issue #393). The contract itself is preserved
+here as design history (see the status note above). It builds on
 the Worker projection isolation fixtures from issue #78.
 
 ### Relationship to sibling contracts
@@ -133,9 +140,10 @@ profile.
 ## Adapter seam
 
 Backends implement one adapter with three operations plus session
-methods. The Go types live in `source-control-manager/internal/jobsite`.
-The v1 sandbox conformance suite is internal to the Source Control
-Manager and runs in that process; #172 must add a separate
+methods. The Go types lived in `source-control-manager/internal/jobsite`,
+which removal PR R5 (issue #393) deleted.
+The v1 sandbox conformance suite was internal to the Source Control
+Manager; #172 must add a separate
 integration-level suite for
 checks that must execute inside the adapter runtime.
 
@@ -380,8 +388,9 @@ behavior. Kernel enforcement is validated by the integration-level
 suite when #172 maps this seam onto Fullsend/OpenShell or the portable
 profile.
 
-`go test ./internal/jobsite` in `source-control-manager` runs the
-suite against this adapter.
+`go test ./internal/jobsite` in `source-control-manager` ran the
+suite against this adapter before removal PR R5 (issue #393) deleted
+the package.
 
 ---
 
