@@ -559,6 +559,25 @@ class BranchSyncTests(unittest.TestCase):
             "feature.txt",
         )
 
+    def test_phantom_reconcile_keeps_author_and_message(self) -> None:
+        """A reconciled commit keeps its author and message, with no trailer."""
+        self._stage_phantom_branch()
+        fmt = "%an <%ae>%n%B"
+        before = _git(self.target, "log", "--format=" + fmt, "origin/main..HEAD")
+        result = self._run(
+            GIT_COMMITTER_NAME="Sync Bot", GIT_COMMITTER_EMAIL="bot@example.com"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _git(self.target, "fetch", "-q", "origin")
+        log = _git(self.target, "log", "--format=" + fmt, "origin/main..origin/feature")
+        self.assertNotIn("Conflicts", log)
+        self.assertNotIn(
+            "Sync Bot",
+            _git(self.target, "log", "--format=%an", "origin/main..origin/feature"),
+        )
+        for line in before.splitlines():
+            self.assertIn(line, log)
+
     def test_phantom_reconcile_log_folds_line_breaks_in_file_names(self) -> None:
         """A governed file name with a newline cannot forge a workflow command."""
         self._stage_phantom_branch("docs/evil\n::error::spoof.md")

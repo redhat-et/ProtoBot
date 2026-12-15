@@ -561,13 +561,15 @@ keep_base_version() {
 # Resolve the current phantom stop and continue the rebase. The stopped
 # commit is committed with --allow-empty first, because rebase --continue
 # drops a commit that resolution left empty, and the published branch must
-# keep every commit of the pull request.
+# keep every commit of the pull request. -C REBASE_HEAD keeps the original
+# author, date and message, without the "# Conflicts:" trailer git adds to
+# the default message.
 resolve_phantom_stop() {
   local file output
   for file in "${unmerged_files[@]}"; do
     keep_base_version "${file}" || return 1
   done
-  output="$(git_repo "${identity_args[@]}" commit --allow-empty --no-edit 2>&1)" || {
+  output="$(git_repo "${identity_args[@]}" commit --allow-empty -C REBASE_HEAD 2>&1)" || {
     log_error "Cannot commit the reconciled stop: ${output}"
     return 1
   }
