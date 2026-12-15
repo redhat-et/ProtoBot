@@ -116,6 +116,28 @@ agents:
                 malformed, "protobot-coordinator", "harness_digest"
             )
 
+    def test_block_scalar_harness_digest_raises_error(self) -> None:
+        """A block scalar indicator (``|``) as the inline value is malformed."""
+        config = (
+            CONFIG_NO_COORDINATOR
+            + "    - name: protobot-coordinator\n"
+            + "      harness_digest: |\n"
+            + "      source: harness/coordinator.yaml\n"
+        )
+        with self.assertRaises(checker.HarnessDigestError):
+            checker.read_agent_field(config, "protobot-coordinator", "harness_digest")
+
+    def test_multi_token_harness_digest_raises_error(self) -> None:
+        """A multi-token value (e.g. a stale pin followed by a stray word) is malformed."""
+        config = (
+            CONFIG_NO_COORDINATOR
+            + "    - name: protobot-coordinator\n"
+            + "      harness_digest: stale pin\n"
+            + "      source: harness/coordinator.yaml\n"
+        )
+        with self.assertRaises(checker.HarnessDigestError):
+            checker.read_agent_field(config, "protobot-coordinator", "harness_digest")
+
     def test_missing_entry_returns_none(self) -> None:
         """A name with no matching entry returns None."""
         self.assertIsNone(
@@ -396,6 +418,44 @@ agents:
       harness_digest:
         invalid: block
 """
+        self.config_path.write_text(malformed_config, encoding="utf-8")
+
+        status, output = self._run("--update")
+
+        self.assertEqual(status, 1)
+        self.assertIn("ERROR:", output)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), malformed_config)
+
+    def test_update_flag_refuses_block_scalar_pin(self) -> None:
+        """``--update`` refuses a block scalar pin instead of writing invalid YAML."""
+        malformed_config = (
+            CONFIG_NO_COORDINATOR
+            + "    - name: protobot-coordinator\n"
+            + "      harness_digest: |\n"
+            + "      source: harness/coordinator.yaml\n"
+        )
+        self.config_path.write_text(malformed_config, encoding="utf-8")
+
+        status, output = self._run("--update")
+
+        self.assertEqual(status, 1)
+        self.assertIn("ERROR:", output)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), malformed_config)
+
+    def test_update_flag_refuses_multi_token_pin(self) -> None:
+        """``--update`` refuses a multi-token pin instead of leaving a stray suffix.
+
+        Before the fix, ``--update`` replaced only the first token of a
+        value like ``stale pin``, leaving the trailing `` pin`` behind so
+        the next verify (and the next ``--update``) kept printing MISMATCH
+        forever.
+        """
+        malformed_config = (
+            CONFIG_NO_COORDINATOR
+            + "    - name: protobot-coordinator\n"
+            + "      harness_digest: stale pin\n"
+            + "      source: harness/coordinator.yaml\n"
+        )
         self.config_path.write_text(malformed_config, encoding="utf-8")
 
         status, output = self._run("--update")

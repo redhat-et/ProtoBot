@@ -56,6 +56,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 _DIGEST_PREFIX = "sha256:"
+# The only shape compute_harness_digest ever produces: a single
+# whitespace-free token starting with _DIGEST_PREFIX. See
+# _require_harness_digest_shape for why other shapes must fail closed.
+_HARNESS_DIGEST_SHAPE_RE = re.compile(rf"^{re.escape(_DIGEST_PREFIX)}\S+$")
 _AGENTS_KEY_RE = re.compile(r"^agents:\s*(?:#.*)?$")
 _LIST_ITEM_NAME_RE = re.compile(r"^ {4}- name:\s*(\S+)\s*$")
 _ITEM_FIELD_RE = re.compile(r"^ {6}(\w[\w-]*):\s*(.*?)\s*$")
@@ -81,6 +85,23 @@ DEFAULT_COORDINATOR_PATHS = (
 
 class HarnessDigestError(ValueError):
     """The config file or a harness file is malformed in a way that blocks verification."""
+
+
+def _require_harness_digest_shape(agent_name: str, field: str, val: str) -> None:
+    """Raise ``HarnessDigestError`` if *field* is ``harness_digest`` and *val* is malformed.
+
+    A valid ``harness_digest`` value is a single whitespace-free token
+    matching ``_HARNESS_DIGEST_SHAPE_RE`` -- the only shape
+    ``compute_harness_digest`` ever produces. A block scalar indicator
+    (``harness_digest: |``) or a multi-token value (``harness_digest: stale
+    pin``) parses as a non-empty scalar but is not a valid digest, so it
+    must fail closed here rather than being compared (and never matching)
+    or partially rewritten by ``--update``.
+    """
+    if field == "harness_digest" and not _HARNESS_DIGEST_SHAPE_RE.match(val):
+        raise HarnessDigestError(
+            f"agent '{agent_name}' has a malformed harness_digest pin: {val!r}"
+        )
 
 
 def _strip_inline_comment(raw_value: str) -> str:
@@ -119,7 +140,13 @@ def read_agent_field(config_text: str, agent_name: str, field: str) -> str | Non
     found. If *field* is ``"harness_digest"`` and a ``harness_digest:`` key is
     present in the entry but cannot be parsed as a scalar, raises
     ``HarnessDigestError`` so callers fail closed rather than treating an
-    unparseable pin as absent.
+    unparseable pin as absent. The same applies when the value parses as a
+    scalar but does not have the shape ``compute_harness_digest`` produces
+    (a single ``sha256:``-prefixed token) -- for example a block scalar
+    indicator (``harness_digest: |``) or a multi-token value
+    (``harness_digest: stale pin``). Treating these as parsed-but-wrong
+    rather than unparseable would let ``--update`` rewrite only part of the
+    line, leaving a merged or trailing fragment behind.
     """
     lines = config_text.splitlines()
     in_agents = False
@@ -157,6 +184,7 @@ def read_agent_field(config_text: str, agent_name: str, field: str) -> str | Non
                 raise HarnessDigestError(
                     f"agent '{agent_name}' has an empty {field} value"
                 )
+            _require_harness_digest_shape(agent_name, field, val)
             return val
 
     if in_matching_item and field == "harness_digest" and saw_harness_digest_key:
