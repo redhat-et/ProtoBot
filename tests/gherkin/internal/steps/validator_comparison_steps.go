@@ -1,0 +1,223 @@
+// Steps in this file demonstrate the validator's base-relative comparison
+// checks -- deletion (REQ-VALIDATOR-00011), identifier reuse
+// (REQ-VALIDATOR-00012), and parsed-text immutability
+// (REQ-VALIDATOR-00013) -- against the real validator binary built by
+// validatorPath in steps.go, following this package's existing convention
+// of shelling out to the relevant module instead of importing its internal
+// packages. Each scenario builds a throwaway Git checkout distinct from
+// the repository this test suite runs in, commits a comparison-base
+// requirement record, mutates the working tree to break one invariant,
+// and asserts the validator's exit status and diagnostic output.
+package steps
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/cucumber/godog"
+)
+
+// requirementsDir is the checkout-relative directory the validator reads
+// requirement records from (spec/requirements, per the V2 layout
+// documented in docs/architecture/ProtoBotV2.md). This module does not
+// import the validator's internal layout package, so the path is
+// duplicated here as a literal, matching this package's documented
+// convention of shelling out instead of importing.
+const requirementsDir = "spec/requirements"
+
+// comparisonWorld holds state threaded between the steps of one
+// base-relative comparison scenario. Scenarios run sequentially, so a
+// package-level instance reset per scenario is sufficient (mirrors world
+// and coordinatorWorld above).
+type comparisonWorld struct {
+	repoDir  string
+	exitCode int
+	output   string
+}
+
+var comparisonScenario comparisonWorld
+
+// cleanupComparisonWorld removes any scratch directory created by comparison
+// scenarios and resets scenario state. Called by resetComparisonWorld and
+// steps.go's Cleanup.
+func cleanupComparisonWorld() {
+	if comparisonScenario.repoDir != "" {
+		_ = os.RemoveAll(comparisonScenario.repoDir)
+		comparisonScenario.repoDir = ""
+	}
+	comparisonScenario = comparisonWorld{}
+}
+
+// resetComparisonWorld starts each scenario with no checkout and removes
+// the previous scenario's scratch directory, if any.
+func resetComparisonWorld(ctx context.Context, _ *godog.Scenario) (context.Context, error) {
+	cleanupComparisonWorld()
+	return ctx, nil
+}
+
+// registerComparisonSteps adds the base-relative comparison step
+// definitions to the shared scenario context. Called from
+// InitializeScenario.
+func registerComparisonSteps(ctx *godog.ScenarioContext) {
+	ctx.Before(resetComparisonWorld)
+	ctx.Given(`^a specification checkout whose comparison base declares requirement "([^"]+)"$`, aComparisonBaseDeclaresRequirement)
+	ctx.When(`^the target checkout deletes the requirement record for "([^"]+)"$`, theTargetDeletesTheRequirementRecordFor)
+	ctx.When(`^the target checkout reuses requirement identifier "([^"]+)" for a different record at "([^"]+)"$`, theTargetReusesRequirementIdentifierForADifferentRecordAt)
+	ctx.When(`^the target checkout changes the parsed text of requirement "([^"]+)"$`, theTargetChangesTheParsedTextOfRequirement)
+	ctx.When(`^a contributor invokes the validator command line against the comparison base$`, aContributorInvokesTheValidatorCommandLineAgainstTheComparisonBase)
+	ctx.Then(`^the validator exits with a failure against the comparison base$`, theValidatorExitsWithAFailure)
+	ctx.Then(`^the validator reports "([^"]+)" for "([^"]+)"$`, theValidatorReportsCodeForID)
+}
+
+// aComparisonBaseDeclaresRequirement creates a scratch Git checkout, writes
+// one requirement record for id, and commits it. The committed commit is
+// the comparison base the later "against the comparison base" step
+// compares the (subsequently mutated) working tree against.
+func aComparisonBaseDeclaresRequirement(id string) error {
+	dir, err := os.MkdirTemp("", "protobot-gherkin-comparison-")
+	if err != nil {
+		return fmt.Errorf("steps: creating scratch checkout: %w", err)
+	}
+	comparisonScenario = comparisonWorld{repoDir: dir}
+
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"config", "user.email", "protobot-gherkin@example.invalid"},
+		{"config", "user.name", "ProtoBot Gherkin"},
+		{"config", "commit.gpgsign", "false"},
+	} {
+		if err := runGitStep(dir, args...); err != nil {
+			return err
+		}
+	}
+	if err := writeRequirementRecord(dir, canonicalRequirementPath(id), id, "The validator demonstration fixture shall remain unchanged."); err != nil {
+		return err
+	}
+	if err := runGitStep(dir, "add", "."); err != nil {
+		return err
+	}
+	return runGitStep(dir, "commit", "-q", "-m", "comparison base")
+}
+
+// theTargetDeletesTheRequirementRecordFor removes id's canonical record
+// from the working tree without committing, leaving the comparison base
+// commit as the only place it still exists.
+func theTargetDeletesTheRequirementRecordFor(id string) error {
+	target := filepath.Join(comparisonScenario.repoDir, filepath.FromSlash(canonicalRequirementPath(id)))
+	if err := os.Remove(target); err != nil {
+		return fmt.Errorf("steps: deleting requirement record for %s: %w", id, err)
+	}
+	return nil
+}
+
+// theTargetReusesRequirementIdentifierForADifferentRecordAt removes id's
+// canonical record and writes a new, unrelated record carrying the same
+// identifier at relPath, without committing either change.
+func theTargetReusesRequirementIdentifierForADifferentRecordAt(id, relPath string) error {
+	original := filepath.Join(comparisonScenario.repoDir, filepath.FromSlash(canonicalRequirementPath(id)))
+	if err := os.Remove(original); err != nil {
+		return fmt.Errorf("steps: removing original record for %s: %w", id, err)
+	}
+	return writeRequirementRecord(comparisonScenario.repoDir, relPath, id, "The reused demonstration fixture shall describe a different obligation.")
+}
+
+// theTargetChangesTheParsedTextOfRequirement rewrites id's canonical
+// record in the working tree with different parsed text, without
+// committing the change.
+func theTargetChangesTheParsedTextOfRequirement(id string) error {
+	return writeRequirementRecord(comparisonScenario.repoDir, canonicalRequirementPath(id), id, "The validator demonstration fixture shall now read differently.")
+}
+
+// aContributorInvokesTheValidatorCommandLineAgainstTheComparisonBase runs
+// the validator binary against the scratch checkout's working tree,
+// compared against its own HEAD commit (the comparison base committed by
+// aComparisonBaseDeclaresRequirement). --allow-self-comparison is required
+// because the scratch checkout's HEAD commit is the comparison base: no
+// second commit is ever made, only uncommitted working-tree mutations.
+func aContributorInvokesTheValidatorCommandLineAgainstTheComparisonBase() error {
+	binary, err := validatorPath()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(binary, "--target="+comparisonScenario.repoDir, "--base=HEAD", "--allow-self-comparison")
+	cmd.Dir = comparisonScenario.repoDir
+	out, runErr := cmd.CombinedOutput()
+	comparisonScenario.output = string(out)
+	if runErr != nil {
+		if exitErr, ok := runErr.(*exec.ExitError); ok {
+			comparisonScenario.exitCode = exitErr.ExitCode()
+			return nil
+		}
+		return fmt.Errorf("steps: running validator: %w", runErr)
+	}
+	comparisonScenario.exitCode = 0
+	return nil
+}
+
+func theValidatorExitsWithAFailure() error {
+	if comparisonScenario.exitCode == 0 {
+		return fmt.Errorf("validator exited 0, want a failure:\n%s", comparisonScenario.output)
+	}
+	return nil
+}
+
+func theValidatorReportsCodeForID(code, id string) error {
+	diagPrefix := "validator: " + code + ":"
+	for _, line := range strings.Split(comparisonScenario.output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, diagPrefix) && strings.Contains(trimmed[len(diagPrefix):], id) {
+			return nil
+		}
+	}
+	return fmt.Errorf("validator output omitted diagnostic line for code %q and requirement %q:\n%s", code, id, comparisonScenario.output)
+}
+
+// canonicalRequirementPath returns the checkout-relative path a
+// requirement record with the given id would occupy under the V2 layout
+// convention: spec/requirements/<id>.yaml.
+func canonicalRequirementPath(id string) string {
+	return requirementsDir + "/" + id + ".yaml"
+}
+
+// writeRequirementRecord writes a minimal, schema-valid V2 requirement
+// record (ubiquitous EARS shape, one applicable scope, no relationships)
+// carrying id and text to relPath under repoDir.
+func writeRequirementRecord(repoDir, relPath, id, text string) error {
+	content := fmt.Sprintf(`id: %s
+type: ubiquitous
+text: %s
+applies_to:
+  interfaces: []
+  scopes:
+    - demo
+relationships: []
+status: active
+`, id, text)
+	target := filepath.Join(repoDir, filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return fmt.Errorf("steps: creating directory for %s: %w", relPath, err)
+	}
+	if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
+		return fmt.Errorf("steps: writing %s: %w", relPath, err)
+	}
+	return nil
+}
+
+// runGitStep runs git with args in dir and fails if the command does not
+// exit successfully. It reuses runCommand (defined alongside the
+// coordinator steps in this package) rather than duplicating process
+// setup.
+func runGitStep(dir string, args ...string) error {
+	_, stderr, exitCode, err := runCommand(dir, "git", args...)
+	if err != nil {
+		return fmt.Errorf("steps: git %v: %w", args, err)
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("steps: git %v failed (exit %d): %s", args, exitCode, strings.TrimSpace(stderr))
+	}
+	return nil
+}
