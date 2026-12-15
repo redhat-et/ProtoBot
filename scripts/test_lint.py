@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import io
+import itertools
 import os
 import re
 import shlex
@@ -15,6 +16,7 @@ import unittest
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import ANY, call, patch
 
 import yaml
@@ -1623,6 +1625,70 @@ class GateOnlyCheckNonClosingConflictTests(unittest.TestCase):
                 self.assertEqual(2, raised.exception.code)
                 mock_run.assert_not_called()
                 self.assertIn("cannot be combined with", buf.getvalue())
+
+
+class ModeExclusivityMatrixTests(unittest.TestCase):
+    """Every mutually exclusive mode and scope flag pair is rejected.
+
+    The ad-hoc classes above (``GateOnlyCheckParityConflictTests``,
+    ``GateOnlyDiffProfileConflictTests``,
+    ``GateOnlyCheckNonClosingConflictTests``) each pin one known
+    conflict pair. PR #1101 and PR #1122 independently added
+    ``--diff-profile`` and ``--gate-only``; because mode-exclusivity
+    validation was fragmented between two helpers, the pair went
+    unchecked and ``--gate-only`` was silently dropped (issue #1163).
+    This table-driven matrix instead enumerates every pair across the
+    full run-mode inventory, so a future flag added to ``EXCLUSIVE_MODES``
+    is automatically checked against all the others without a new
+    hand-written test class.
+    """
+
+    EXCLUSIVE_MODES: ClassVar[list[list[str]]] = [
+        ["--check-parity"],
+        ["--all-files"],
+        ["--files", "scripts/lint.py"],
+        ["--print-pre-commit-version"],
+        ["--print-fullsend-pre-commit-version"],
+        ["--diff-profile"],
+        ["--check-non-closing"],
+    ]
+
+    INCOMPATIBLE_SCOPE_PAIRS: ClassVar[list[tuple[list[str], list[str]]]] = [
+        (["--gate-only"], ["--check-parity"]),
+        (["--gate-only"], ["--diff-profile"]),
+        (["--gate-only"], ["--check-non-closing"]),
+        (["--gate-only"], ["--print-pre-commit-version"]),
+        (["--gate-only"], ["--print-fullsend-pre-commit-version"]),
+    ]
+
+    def _assert_rejected(self, flags: list[str]) -> None:
+        buf = io.StringIO()
+        with (
+            contextlib.redirect_stderr(buf),
+            patch("subprocess.run") as mock_run,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            checker.main(flags)
+        self.assertEqual(2, raised.exception.code)
+        mock_run.assert_not_called()
+        stderr = buf.getvalue()
+        self.assertTrue(
+            "cannot be combined with" in stderr
+            or "not allowed with argument" in stderr,
+            stderr,
+        )
+
+    def test_pairwise_exclusive_modes_rejected(self) -> None:
+        for flags_a, flags_b in itertools.combinations(self.EXCLUSIVE_MODES, 2):
+            for ordering in (flags_a + flags_b, flags_b + flags_a):
+                with self.subTest(flags=ordering):
+                    self._assert_rejected(ordering)
+
+    def test_incompatible_scope_pairs_rejected(self) -> None:
+        for flags_a, flags_b in self.INCOMPATIBLE_SCOPE_PAIRS:
+            for ordering in (flags_a + flags_b, flags_b + flags_a):
+                with self.subTest(flags=ordering):
+                    self._assert_rejected(ordering)
 
 
 _SAMPLE_PRE_COMMIT_OUTPUT = (
