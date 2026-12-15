@@ -164,8 +164,12 @@ jobs:
           if ! [ "${cap}" -le 1000 ]; then
             skip "FIX_HANDOFF_CAP is above the supported range"
           fi
-          handoff_count="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq '.[] | select(.user.type == "Bot") | select(.body | startswith("<!-- protobot:fix-handoff -->")) | .id' | wc -l)" \
+          # One paginated fetch feeds both the handoff count and the
+          # in-flight probe below, so they see the same snapshot of the pull
+          # request. --paginate emits one JSON array per page; jq reads each.
+          comments="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100")" \
+            || skip "cannot fetch the comments on #${PR_NUMBER}"
+          handoff_count="$(jq -r '.[] | select(.user.type == "Bot") | select(.body | startswith("<!-- protobot:fix-handoff -->")) | .id' <<<"${comments}" | wc -l)" \
             || skip "cannot count the handoff comments on #${PR_NUMBER}"
           handoff_count="${handoff_count//[[:space:]]/}"
           if [ "${handoff_count}" -ge "${cap}" ]; then
@@ -179,12 +183,11 @@ jobs:
           # comment terminal at job end. Comment-triggered /fs-fix runs carry
           # head_branch: main, so this comment probe is the trigger-agnostic
           # signal. A human comment quoting the markers is not a Bot and does
-          # not count. Each fetch fails closed in its own || skip. The marker
+          # not count. The fetch and each probe fail closed in their own || skip. The marker
           # literals must match AGENT_STATUS_MARKER_PREFIX and
           # STATUS_TERMINAL_MARKER in scripts/conflict_router.py (they encode
           # the pinned fullsend status-comment contract); change them together.
-          inflight_count="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq '.[] | select(.user.type == "Bot") | select(.body | contains("<!-- fullsend:agent-status:")) | select((.body | contains("<!-- fullsend:status:terminal -->")) | not) | .id' | wc -l)" \
+          inflight_count="$(jq -r '.[] | select(.user.type == "Bot") | select(.body | contains("<!-- fullsend:agent-status:")) | select((.body | contains("<!-- fullsend:status:terminal -->")) | not) | .id' <<<"${comments}" | wc -l)" \
             || skip "cannot check fullsend status comments on #${PR_NUMBER}"
           inflight_count="${inflight_count//[[:space:]]/}"
           if [ "${inflight_count}" != "0" ]; then

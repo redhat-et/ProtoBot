@@ -33,10 +33,7 @@ Supported commands:
     ``--input -``). ``FAKE_GH_FAIL_COMMENT=1`` fails only a comment
     whose body contains ``conflict-dispatch``; ``FAKE_GH_FAIL_DISPATCH=1``
     fails the dispatch POST. On the ``GET`` side of the same path,
-    ``FAKE_GH_FAIL_COMMENTS=1`` fails every comments fetch, while
-    ``FAKE_GH_FAIL_INFLIGHT=1`` fails only a fetch whose ``--jq``
-    expression contains ``agent-status`` (the in-flight status-comment
-    probe, issue #991).
+    ``FAKE_GH_FAIL_COMMENTS=1`` fails every comments fetch.
 ``gh pr view <n>``
     Serves ``view_<n>.json``, falling back to the generic
     ``view.json`` fixture. ``FAKE_GH_FAIL_VIEW=1`` forces failure.
@@ -149,14 +146,6 @@ with open(sys.argv[2], "a", encoding="utf-8") as fh:
         response="$(cat "${FAKE_GH_DIR}/commits_${n}.json")"
         ;;
       repos/*/issues/*/comments\?*)
-        # Fail only the in-flight status-comment probe when asked, so the
-        # handoff-count fetch still succeeds (issue #991).
-        case "${FAKE_GH_FAIL_INFLIGHT:-0}:${jq_expr}" in
-          1:*agent-status*)
-            echo "fake gh: in-flight probe fetch failed" >&2
-            exit 1
-            ;;
-        esac
         if [ "${FAKE_GH_FAIL_COMMENTS:-0}" = "1" ]; then
           echo "fake gh: comments fetch failed" >&2
           exit 1
