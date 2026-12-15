@@ -75,6 +75,7 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Then(`^the validator exits successfully$`, theValidatorExitsSuccessfully)
 	ctx.Then(`^the validator exits with status (\d+)$`, theValidatorExitsWithStatus)
 
+	registerSchemaSteps(ctx)
 	registerCoordinatorSteps(ctx)
 	registerValidatorTagSteps(ctx)
 }
