@@ -605,6 +605,112 @@ class RenderedTextPassTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(_check(body=text).is_valid, text)
 
+    def test_unquoted_attribute_embedded_less_than_closing_references_rejected(
+        self,
+    ) -> None:
+        # An embedded "<" inside an unquoted attribute value must not
+        # split off a trailing, attribute-free pseudo-tag that gets
+        # silently discarded whole (finding N1 from the review of
+        # PR #1062).
+        for text in (
+            "<img alt=x<fixes&#35;123>",
+            "<img alt=x<fixes#123>",
+            "<img alt=x<fixes&num;123>",
+            "<img alt=x<fixes&#x23;123>",
+            "<a href=https://example.com/item<closes&#35;456>link</a>",
+            "<a href=https://example.com/item<resolves#789>link</a>",
+            "<img alt=x<y<fixes&#35;123>>",
+            "<img alt=x<a<fixes&#35;123>>",
+            "<img alt=x<y<fixes#123>>",
+            "<img alt=x<y<fixes&num;123>>",
+            "<img alt=x<y<fixes&#x23;123>>",
+            "<img alt=x<y<z<fixes&#35;123>>>",
+            "<a href=https://example.com/item<sub<closes&#35;456>>link</a>",
+            "<a href=https://example.com/item<sub<resolves#789>>link</a>",
+            "<img alt=x<y>z<fixes&#35;123>>",
+            "<img alt=x<y>z<fixes&#35;123>",
+            "<img alt=x<y>z<fixes&#35;123 href=w>",
+            "<img alt=x<y>z<fixes&num;123 href=w>",
+            "<img alt=x<y>z<fixes&#x23;123 href=w>",
+            "<img alt=x<y>z<fixes&#35;123 href='w'>",
+            '<img alt=x<y>z<fixes&#35;123 href="w">',
+            "<img alt=x<y>z<fixes#123>>",
+            "<img alt=x<y>z<fixes&num;123>>",
+            "<img alt=x<y>z<fixes&#x23;123>>",
+            "<a href=https://example.com/item<tag>sub<closes&#35;456>>link</a>",
+            "<a href=https://example.com/item<tag>sub<closes&#35;456>link</a>",
+            "<a href=https://example.com/item<tag>sub<resolves#789>>link</a>",
+            "<img alt=x<fixes&#35;123",
+            "<img alt=x<fixes#123",
+            "<img alt=x<fixes&num;123",
+            "<img alt=x<fixes&#x23;123",
+            "<img alt=x<y<fixes&#35;123",
+            "<img alt=x<y<fixes#123",
+            "<a href=https://example.com/item<closes&#35;456",
+            "<a href=https://example.com/item<resolves#789",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+
+        # Content following the triggering span (plain text and subsequent
+        # legitimate HTML tags) must resume normal tag stripping immediately
+        # after the unmatched ">": the closing reference is still rejected,
+        # and subsequent tags are correctly tag-stripped rather than leaked
+        # as raw markup.
+        for text in (
+            "<img alt=x<fixes&#35;123> trailing text <p>legit</p>",
+            "<img alt=x<fixes#123> trailing text <p>legit</p>",
+            "<img alt=x<y<fixes&#35;123>> trailing text <p>legit</p>",
+            "<a href=https://example.com/item<closes&#35;456>link <p>legit</p>",
+        ):
+            with self.subTest(trailing=text):
+                self.assertFalse(_check(body=text).is_valid, text)
+                stripped = check_non_closing._strip_tags(text)
+                self.assertNotIn("<p>", stripped, text)
+                self.assertNotIn("</p>", stripped, text)
+                self.assertIn("legit", stripped, text)
+
+    def test_unquoted_attribute_embedded_less_than_without_closing_reference_is_valid(
+        self,
+    ) -> None:
+        # Benign content containing an embedded "<" inside an unquoted
+        # attribute value without a closing reference must remain valid.
+        # This exercises single embedded "<", multiple nested "<",
+        # intervening closed tags, unbalanced bracket counts (locking
+        # in suppression-state reset), and subsequent legitimate tags.
+        for text in (
+            "<img alt=x<y> some benign text",
+            "<img alt=x<y> benign text <p>legit</p>",
+            "<a href=https://example.com/item<param>link</a>",
+            "<img alt=x<y<z>> some benign text",
+            "<img alt=x<y<z>> benign text <p>legit</p>",
+            "<img alt=x<y>z<w> benign text",
+            "<img alt=x<y>z<w> benign text <p>legit</p>",
+            "<img alt=x<y benign text",
+            "<img alt=x<y<z> benign text",
+            "<img alt=x<y>> benign text",
+            "<img alt=x<y>> benign text <p>legit</p>",
+            "<img alt=x<y> related to #123",
+            "<img alt=x<y<z>> issue #456",
+            "<img alt=x<y>z<benign&#35;token href=w>",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(_check(body=text).is_valid, text)
+
+        # For cases with subsequent legitimate tags, verify that tag
+        # stripping still functions correctly once suppression terminates.
+        for text in (
+            "<img alt=x<y> trailing text <p>legit</p>",
+            "<img alt=x<y<z>> trailing text <p>legit</p>",
+            "<img alt=x<y>z<w> trailing text <p>legit</p>",
+            "<img alt=x<y>> trailing text <p>legit</p>",
+        ):
+            with self.subTest(trailing=text):
+                stripped = check_non_closing._strip_tags(text)
+                self.assertNotIn("<p>", stripped, text)
+                self.assertNotIn("</p>", stripped, text)
+                self.assertIn("legit", stripped, text)
+
     def test_entity_hidden_adjacency_rejected(self) -> None:
         for text in (
             "fixes&nbsp;#12",

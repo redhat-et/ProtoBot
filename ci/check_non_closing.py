@@ -151,27 +151,50 @@ def _strip_tags(text: str) -> str:
     characters (including the opening ``<``) are emitted rather than
     discarded, so the text that follows an unmatched tag start stays
     visible to the matcher and an unrelated later ``>`` cannot
-    retroactively discard text preceding a subsequent tag. This keeps
-    the pass linear on adversarial input: each character is buffered or
-    emitted at most once.
+    retroactively discard text preceding a subsequent tag. A ``<``
+    encountered while already buffering a span never opens a nested tag
+    span of its own: it, and every character that follows up to the
+    next unmatched ``>`` or the end of input, is emitted as text
+    instead. This keeps an embedded ``<`` inside an unquoted attribute
+    value (for example ``<img alt=x<fixes&#35;123>``) from being
+    mistaken for a fresh, attribute-free tag and silently discarded
+    whole; it also keeps the pass linear on adversarial input, since
+    each character is still buffered or emitted at most once.
 
     When a tag is closed, quoted and unquoted attribute values inside it
     (excluding unquoted values containing ``<``) are preserved so
     entity-encoded closing directives in attribute values remain visible
-    to the rendered pass. Unmatched ``>`` characters outside of any tag
-    span are emitted as text.
+    to the rendered pass. Tag spans containing entity references (``&``)
+    are also preserved so entity-encoded directives outside attribute
+    assignments remain visible even when sibling attributes are present.
+    Unmatched ``>`` characters outside of any tag span are emitted as text.
     """
     out: list[str] = []
     buffer: list[str] = []
     preserved_attrs: list[str] = []
     in_tag = False
+    suppress_depth = 0
     length = len(text)
     for i, char in enumerate(text):
         if char == "<":
             if in_tag:
+                # A nested "<" never opens a tag span of its own: doing
+                # so would let an embedded "<" inside an unquoted
+                # attribute value (e.g. "<img alt=x<fixes&#35;123>")
+                # split off a trailing, attribute-free pseudo-tag that
+                # gets silently discarded whole. Flush the buffered span
+                # and suppress further tag reopening until the next
+                # unmatched ">" or end of input.
                 out.extend(buffer)
                 buffer = []
                 in_tag = False
+                suppress_depth = 1
+                out.append(char)
+                continue
+            if suppress_depth > 0:
+                suppress_depth += 1
+                out.append(char)
+                continue
             next_char = text[i + 1] if i + 1 < length else ""
             if next_char.isascii() and (next_char.isalpha() or next_char in "/!"):
                 in_tag = True
@@ -207,8 +230,19 @@ def _strip_tags(text: str) -> str:
                         if val and val not in tag_seen:
                             tag_seen.add(val)
                             tag_preserved.append(val)
+                    # A tag span containing an entity reference (e.g.
+                    # "<fixes&#35;123>" or "<fixes&#35;123 href=w>") must
+                    # not be discarded whole: preserve the content so
+                    # entity-encoded directives remain visible even when
+                    # sibling attribute assignments are present.
+                    if "&" in tag_str and tag_str[1:] not in tag_seen:
+                        tag_seen.add(tag_str[1:])
+                        tag_preserved.append(tag_str[1:])
                     preserved_attrs.extend(tag_preserved)
                 buffer = []
+            elif suppress_depth > 0:
+                suppress_depth -= 1
+                out.append(char)
             else:
                 out.append(char)
         elif in_tag:
