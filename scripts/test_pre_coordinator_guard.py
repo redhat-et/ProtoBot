@@ -131,14 +131,8 @@ class GuardTest(unittest.TestCase):
     # fake_gh_state endpoint table below rather than passed through as
     # literal environment variables (issue #1022 migration). Each maps
     # to the matching *_call() fixture below; GH_AUTHORITATIVE_LABELS
-    # falls back to GH_LABELS, matching the pre-migration stub.
-    _GH_FAIL_FLAGS = (
-        "GH_FAIL_LABELS",
-        "GH_FAIL_AUTHORITATIVE_LABELS",
-        "GH_FAIL_BODY",
-        "GH_FAIL_PULLS",
-        "GH_FAIL_RUNS",
-    )
+    # falls back to GH_LABELS, matching the pre-migration stub. Per-endpoint
+    # failure flags (GH_FAIL_*) remain in extra and pass through to env.
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -201,7 +195,6 @@ class GuardTest(unittest.TestCase):
         runs_in_progress = extra.pop("GH_RUNS_IN_PROGRESS", "")
         runs_queued = extra.pop("GH_RUNS_QUEUED", "")
         run_transition = extra.pop("GH_RUN_TRANSITION", None)
-        fail_flags = {name: extra.pop(name, None) for name in self._GH_FAIL_FLAGS}
 
         table = fake_gh_state.EndpointTable()
         table.add(self._labels_call(), response=labels, fail_env="GH_FAIL_LABELS")
@@ -212,7 +205,7 @@ class GuardTest(unittest.TestCase):
         )
         table.add(self._body_call(), response=body, fail_env="GH_FAIL_BODY")
         table.add(self._pulls_call(), response=pulls, fail_env="GH_FAIL_PULLS")
-        if run_transition is not None:
+        if run_transition:
             # The queued and in_progress queries share one call counter
             # (issue #710's guard queries queued before in_progress) so a
             # run that is queued on the first poll and in_progress by the
@@ -242,9 +235,6 @@ class GuardTest(unittest.TestCase):
                 response=runs_in_progress,
                 fail_env="GH_FAIL_RUNS",
             )
-        for name, value in fail_flags.items():
-            if value is not None:
-                extra[name] = value
         return table
 
     def _run(
@@ -258,6 +248,10 @@ class GuardTest(unittest.TestCase):
     ) -> subprocess.CompletedProcess[str]:
         """Run the pre-coordinator guard script under test.
 
+        Each invocation receives a fresh fake_gh_state directory, so
+        fail-once marker and sequence/transition counter state are
+        scoped per _run() call rather than preserved across calls.
+
         Accepted GH_* keyword arguments in extra:
           GH_LABELS: issue labels JSON response
           GH_AUTHORITATIVE_LABELS: authoritative labels response (defaults to GH_LABELS)
@@ -266,7 +260,7 @@ class GuardTest(unittest.TestCase):
           GH_RUNS_IN_PROGRESS: in_progress runs JSON response
           GH_RUNS_QUEUED: queued runs JSON response
           GH_RUN_TRANSITION: transition response for runs query counter
-          GH_FAIL_*: per-endpoint failure flags in _GH_FAIL_FLAGS
+          GH_FAIL_*: per-endpoint failure flags (e.g. GH_FAIL_LABELS, GH_FAIL_RUNS)
           GH_FAIL / GH_FAIL_ONCE: global failure flags
         """
         digest = sha or hashlib.sha256(self.upstream.read_bytes()).hexdigest()

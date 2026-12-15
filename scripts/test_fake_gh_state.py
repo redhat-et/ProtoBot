@@ -108,6 +108,22 @@ class MatchingTests(FakeGhStateTestCase):
         result = self._run("api", "repos/o/r/issues/1/labels")
         self.assertEqual(result.stdout, "generic")
 
+    def test_jq_punctuation_matched_literally(self) -> None:
+        table = fake_gh_state.EndpointTable()
+        table.add(
+            "api repos/o/r/pulls --jq [.[].head.ref] | sort?",
+            response="matched\n",
+        )
+        table.write(self.endpoints)
+        matched = self._run(
+            "api", "repos/o/r/pulls", "--jq", "[.[].head.ref]", "|", "sort?"
+        )
+        self.assertEqual(matched.returncode, 0, matched.stderr)
+        self.assertEqual(matched.stdout, "matched\n")
+        mismatched = self._run("api", "repos/o/r/pulls", "--jq", "x", "|", "sort1")
+        self.assertNotEqual(mismatched.returncode, 0)
+        self.assertIn("unhandled invocation", mismatched.stderr)
+
     def test_unmatched_invocation_fails(self) -> None:
         fake_gh_state.EndpointTable().write(self.endpoints)
         result = self._run("api", "repos/o/r/unknown")
