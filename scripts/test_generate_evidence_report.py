@@ -76,9 +76,9 @@ def _can_signal_process_groups() -> bool:
 
     Some sandboxes deny ``killpg``/negative-pid ``kill`` outright (even a
     signal-0 no-op against the caller's own group), independent of target or
-    permissions. Tests that exercise descendant cleanup gate fallback
-    simulation on this probe so environments with genuine process-group
-    signaling test real OS semantics while sandboxes verify targeting without
+    permissions. Tests that exercise descendant cleanup gate mock simulation
+    on this probe so environments with genuine process-group signaling test
+    real OS semantics while sandboxes verify descendant termination without
     skipping.
     """
     if not generator._SUPPORTS_PROCESS_GROUPS:
@@ -726,15 +726,15 @@ class CollectionTests(unittest.TestCase):
             killpg_calls: list[tuple[int, int]] = []
 
             def _fake_killpg(pgid: int, sig: int) -> None:
-                """Simulate killpg to verify caller targeting in sandboxes.
+                """Simulate a working killpg with permitted single-pid kills in sandboxes.
 
                 This sandbox denies negative-pid (process-group) signals
                 with ``PermissionError`` even though per-pid ``os.kill`` is
-                permitted. Record the call and verify the caller supplied
-                SIGKILL targeting the descendant's process group. Terminate
-                the wrapper process itself so communicate can complete,
-                without falsely simulating descendant reaping that production
-                code cannot provide in this environment.
+                permitted. Record the call, verify the caller supplied
+                SIGKILL targeting the descendant's process group, and terminate
+                both the wrapper and descendant processes so the test verifies
+                descendant termination end-to-end even in environments where the
+                kernel denies process-group signaling.
                 """
                 killpg_calls.append((pgid, sig))
                 self.assertEqual(generator.signal.SIGKILL, sig)
@@ -744,11 +744,18 @@ class CollectionTests(unittest.TestCase):
                 )
                 child_pid = int(pid_path.read_text())
                 try:
-                    self.assertEqual(pgid, os.getpgid(child_pid))
+                    child_pgid = os.getpgid(child_pid)
+                except ProcessLookupError:
+                    self.fail(
+                        f"descendant process {child_pid} exited before killpg was invoked"
+                    )
+                self.assertEqual(pgid, child_pgid)
+                try:
+                    os.kill(pgid, sig)
                 except ProcessLookupError:
                     pass
                 try:
-                    os.kill(pgid, sig)
+                    os.kill(child_pid, sig)
                 except ProcessLookupError:
                     pass
 
@@ -780,21 +787,19 @@ class CollectionTests(unittest.TestCase):
             )
             child_pid = int(pid_path.read_text())
             try:
-                if _can_signal_process_groups():
-                    deadline = time.monotonic() + 2
-                    while time.monotonic() < deadline and _pid_alive(child_pid):
-                        time.sleep(0.05)
-                    self.assertFalse(
-                        _pid_alive(child_pid), "child process survived the timeout"
-                    )
-                else:
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline and _pid_alive(child_pid):
+                    time.sleep(0.05)
+                self.assertFalse(
+                    _pid_alive(child_pid), "child process survived the timeout"
+                )
+                if not _can_signal_process_groups():
                     self.assertEqual(1, len(killpg_calls))
             finally:
-                if not _can_signal_process_groups():
-                    try:
-                        os.kill(child_pid, generator.signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                try:
+                    os.kill(child_pid, generator.signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
     def test_wrapper_timeout_leaves_descendant_running_when_group_signal_denied(
         self,
