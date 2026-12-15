@@ -68,6 +68,7 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 
 	ctx.Given(`^a specification checkout with no base-relative drift$`, aSpecificationCheckoutWithNoBaseRelativeDrift)
 	ctx.Given(`^a checkout directory with no git history$`, aCheckoutDirectoryWithNoGitHistory)
+	ctx.Given(`^the validator binary is available$`, theValidatorBinaryIsAvailable)
 	ctx.When(`^a contributor invokes the validator command line$`, aContributorInvokesTheValidatorCommandLine)
 	ctx.When(`^a contributor invokes the validator command line with no arguments$`, aContributorInvokesTheValidatorCommandLineWithNoArguments)
 	ctx.When(`^a contributor invokes the validator command line with an unrecognized argument$`, aContributorInvokesTheValidatorCommandLineWithAnUnrecognizedArgument)
@@ -84,6 +85,14 @@ func aSpecificationCheckoutWithNoBaseRelativeDrift() error {
 	}
 	current = world{repoRoot: root}
 	return nil
+}
+
+// theValidatorBinaryIsAvailable confirms that the validator binary builds
+// successfully, providing a clean precondition for CLI argument-parsing
+// scenarios that do not depend on a staged checkout.
+func theValidatorBinaryIsAvailable() error {
+	_, err := validatorPath()
+	return err
 }
 
 // aCheckoutDirectoryWithNoGitHistory stages a plain directory that is not a
