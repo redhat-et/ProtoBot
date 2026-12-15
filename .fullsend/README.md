@@ -231,13 +231,15 @@ its writes cannot start a loop.
 For a conflicting pull request, use the `rebase-pr` procedure. Do not
 post `/fs-fix ... rebase and resolve conflicts` as the recovery
 instruction. A governed-path conflict stops the run before the agent
-starts, and a non-governed conflict needs no such instruction, because
-the handoff lets the agent reconcile the branch.
+starts, unless the gate reconciles a governed path that the pull request
+leaves untouched (see above). A non-governed conflict needs no such
+instruction, because the handoff lets the agent reconcile the branch.
 
 Keep `/fs-fix rebase` for a stale but mergeable branch. If a fix run is
 already in flight on a conflicting pull request, the branch-sync handoff lets
 the agent reconcile a non-governed conflict. A governed-path conflict still
-stops the run.
+stops the run, unless the gate reconciles a governed path that the pull
+request leaves untouched.
 
 ## Conflict dispatch
 
