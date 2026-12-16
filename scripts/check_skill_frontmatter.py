@@ -199,6 +199,7 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "adr immutability",
         "accepted-risk",
         "check_adr_amendments.py",
+        "rollback and reversion",
     ),
     "upgrade-fullsend": ("lock.yaml", "dry-run", "--check", "branch-sync"),
 }

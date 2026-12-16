@@ -400,6 +400,59 @@ retagged. When a requirement retires, the implementation PR must not leave a
 retired tag as the only apparent association while an active requirement loses
 coverage unnoticed.
 
+### Rollback and reversion
+
+A plain `git revert` of a merged specification pull request cannot pass the
+validator. Two distinct failed attempts illustrate why:
+
+1. Reverting the commit deletes the successor's newly added record file,
+   which `requirement.deleted` rejects, because IDs are never deleted (see
+   [Requirement text is immutable; replacement gets a new
+   ID](#requirement-text-is-immutable-replacement-gets-a-new-id)). Any
+   test tag referencing the deleted successor ID then fails
+   `testtags.unresolved`.
+2. Keeping the successor's record file while reverting the predecessor's
+   status change back to `active` leaves the successor's `supersedes`
+   relationship pointing at an active requirement, which
+   `relationship.superseded_requirement_active` rejects.
+
+This no-deletion consequence of "IDs are never deleted" is intended; it is an
+operational fact a maintainer or agent hits during rollback, not a defect.
+
+The rollback protocol separates specification changes from derived test
+updates to respect the split gate, which rejects diffs mixing
+Specification-class (`spec/**`) and Implementation-class (`tests/**`) paths
+(see [Appendix A: Path taxonomy](#appendix-a-path-taxonomy) and
+[ci/README.md](../../ci/README.md#profiles)).
+
+A specification rollback pull request carries steps 1–3; a companion
+implementation pull request carries step 4:
+
+1. Keep the successor's record file in `spec/requirements/`. Deleting it
+   reintroduces `requirement.deleted`.
+2. Set the successor's `status` to `retired` and remove its `supersedes`
+   relationship (`relationships: []`). Without the edge, the predecessor can
+   become active again without tripping
+   `relationship.superseded_requirement_active`.
+3. Set the predecessor's `status` back to `active`, leaving its parsed `text`
+   value unchanged. The validator recognizes only `active` and `retired` as
+   requirement status values (`requirement.invalid_status`) and imposes no
+   ordering between them, so a `retired`-to-`active` transition is accepted;
+   no compensatory new successor ID is required to complete a rollback.
+4. In a companion implementation pull request, retag any test file that
+   moved to the successor's ID back to the predecessor's ID, per [Replacement,
+   retirement, and test tags](#replacement-retirement-and-test-tags), and
+   restore the scenario content to demonstrate the reactivated predecessor's
+   obligation (or the independent reviewer judges adequacy per [Tests and
+   requirement evidence report](#tests-and-requirement-evidence-report)). A
+   retired-ID tag remains runnable historical evidence but does not satisfy an
+   active ID.
+
+The rollback leaves the successor's ID retired with an empty `relationships`
+list rather than deleting it or reusing it for a different obligation. If the
+predecessor's obligation needs a different replacement later, create a new
+successor ID rather than reusing the rolled-back one.
+
 ### Tests and requirement evidence report
 
 Tests live under implementation paths such as `tests/` and follow project
