@@ -949,7 +949,8 @@ ADR-0006 amendment records that disposition.
    state. The caller screens on run metadata only and reads no checkout,
    artifact, or log from the triggering run. Its `prepare` job authorizes
    the triggering actor (write permission or higher through the collaborator
-   permission API, or a trusted Fullsend bot) and fails closed; a pull
+   permission API, or a trusted bot (Fullsend bots or
+   `github-merge-queue[bot]`)) and fails closed; a pull
    request author without write access who closes their own pull request
    starts no coordinator work, and the next authorized event or a manual
    dispatch recovers the assignment. Rollout is gated by the repository variable
