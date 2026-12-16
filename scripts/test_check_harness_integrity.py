@@ -3155,17 +3155,34 @@ class HarnessLockCoverageTests(unittest.TestCase):
                 with self.assertRaises(checker.LockFileError):
                     checker.load_lock_file(self.root)
 
+    def _find_precommit_hook(self, config: dict, hook_id: str) -> dict:
+        """Return the first hook named *hook_id* in a loaded pre-commit config.
+
+        Guards against a YAML ``repos: null`` or ``hooks: null`` value:
+        ``yaml.safe_load`` maps either to ``None`` rather than an empty
+        collection, so indexing or ``.get``-ing it directly and
+        iterating the result raises ``TypeError: 'NoneType' object is
+        not iterable`` instead of letting ``next()`` report no match
+        (issue #1185, sibling to the guard applied for issue #998 in
+        ``scripts/lint.py``'s ``_as_list`` and
+        ``scripts/test_check_agents_governance.py``'s
+        ``_get_agents_governance_hook``). A non-mapping ``repos``/``hooks``
+        element is likewise skipped instead of crashing on ``.get``.
+        """
+        return next(
+            hook
+            for repo in config.get("repos") or []
+            if isinstance(repo, dict)
+            for hook in repo.get("hooks") or []
+            if isinstance(hook, dict) and hook.get("id") == hook_id
+        )
+
     def test_lock_file_is_excluded_from_secret_scan(self) -> None:
         """A tool-generated lock without secret pragmas must pass the gate."""
         config = checker.yaml.safe_load(
             (checker.REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
         )
-        detect_secrets = next(
-            hook
-            for repo in config["repos"]
-            for hook in repo.get("hooks", [])
-            if hook.get("id") == "detect-secrets"
-        )
+        detect_secrets = self._find_precommit_hook(config, "detect-secrets")
 
         self.assertIsNotNone(
             re.search(detect_secrets["exclude"], ".fullsend/lock.yaml")
@@ -3176,14 +3193,31 @@ class HarnessLockCoverageTests(unittest.TestCase):
         config = checker.yaml.safe_load(
             (checker.REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
         )
-        yamllint = next(
-            hook
-            for repo in config["repos"]
-            for hook in repo.get("hooks", [])
-            if hook.get("id") == "yamllint"
-        )
+        yamllint = self._find_precommit_hook(config, "yamllint")
 
         self.assertIsNotNone(re.search(yamllint["exclude"], ".fullsend/lock.yaml"))
+
+    def test_find_precommit_hook_handles_null_repos_and_hooks(self) -> None:
+        """A null ``repos``/``hooks`` value must not raise ``TypeError``.
+
+        ``yaml.safe_load`` maps an explicit or implicit null value
+        (``repos: null``, ``hooks: ~``, or a key with no value) to
+        ``None``, so iterating it directly used to raise ``TypeError:
+        'NoneType' object is not iterable``. With the guard in place,
+        a lookup that finds no match raises ``StopIteration`` instead,
+        same as the pre-existing "hook not found" behavior.
+        """
+        malformed_configs = [
+            {"repos": None},
+            {"repos": [{"repo": "local", "hooks": None}]},
+            {"repos": [None]},
+        ]
+        for config in malformed_configs:
+            with (
+                self.subTest(config=config),
+                self.assertRaises(StopIteration),
+            ):
+                self._find_precommit_hook(config, "any-hook")
 
     def test_coverage_requires_lock_when_local_scripts_override_base(self) -> None:
         """Do not skip a base-composing harness when local scripts are set."""
