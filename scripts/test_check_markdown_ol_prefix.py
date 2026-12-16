@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/check_markdown_ol_prefix.py."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+if __package__:
+    from scripts import check_markdown_ol_prefix as checker
+else:
+    import check_markdown_ol_prefix as checker
+
+
+class FindViolationsNegativeTests(unittest.TestCase):
+    """Lines that must be flagged as MD029 violations."""
+
+    def test_isolated_non_one_prefix(self) -> None:
+        text = "2. Should have started with 1\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(1, "2. Should have started with 1")], violations)
+
+    def test_interrupted_ordered_list_by_paragraph(self) -> None:
+        text = (
+            "1. First step\n"
+            "2. Second step\n"
+            "\n"
+            "Intervening explanatory paragraph.\n"
+            "\n"
+            "4. Fourth step\n"
+        )
+        violations = checker.find_violations(text)
+        self.assertEqual([(6, "4. Fourth step")], violations)
+
+    def test_non_consecutive_ordered_list(self) -> None:
+        text = "1. a\n3. b\n5. c\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(2, "3. b"), (3, "5. c")], violations)
+
+    def test_one_style_broken_by_later_increment(self) -> None:
+        # Second item locks "one" style (both 1); a later item using 2
+        # is still expected to be 1.
+        text = "1. a\n1. b\n2. c\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(3, "2. c")], violations)
+
+    def test_ordered_style_broken_by_repeated_one(self) -> None:
+        # Second item locks "ordered" style (1, 2); a later item
+        # repeating 1 is still expected to continue incrementing.
+        text = "1. a\n2. b\n1. c\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(3, "1. c")], violations)
+
+    def test_single_item_list_not_starting_at_one(self) -> None:
+        text = "5. a\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(1, "5. a")], violations)
+
+    def test_sole_item_wrong_both_items_flagged_with_ideal_sequence(self) -> None:
+        text = "5. a\n6. b\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(1, "5. a"), (2, "6. b")], violations)
+
+    def test_blockquote_interrupts_list_even_without_blank_line(self) -> None:
+        text = "1. a\n2. b\n> quote\n3. c\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(4, "3. c")], violations)
+
+    def test_heading_interrupts_list_even_without_blank_line(self) -> None:
+        text = "# Heading\n5. right after heading\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(2, "5. right after heading")], violations)
+
+    def test_thematic_break_interrupts_list_even_without_blank_line(self) -> None:
+        text = "---\n5. right after break\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(2, "5. right after break")], violations)
+
+    def test_bullet_item_interrupts_list_even_without_blank_line(self) -> None:
+        text = "- bullet item\n5. right after bullet\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(2, "5. right after bullet")], violations)
+
+    def test_nested_list_closes_on_dedent_and_restarts_sequencing(self) -> None:
+        text = "1. Parent one\n   1. Child one\n   5. Child two\n2. Parent two\n"
+        violations = checker.find_violations(text)
+        self.assertEqual([(3, "   5. Child two")], violations)
+
+
+class FindViolationsPositiveTests(unittest.TestCase):
+    """Lines and documents that must NOT be flagged."""
+
+    def test_sequential_ordered_list(self) -> None:
+        self.assertEqual([], checker.find_violations("1. a\n2. b\n3. c\n"))
+
+    def test_repeated_one_style(self) -> None:
+        self.assertEqual([], checker.find_violations("1. a\n1. b\n1. c\n"))
+
+    def test_empty_line_is_ignored(self) -> None:
+        self.assertEqual([], checker.find_violations("\n"))
+
+    def test_non_list_line_is_ignored(self) -> None:
+        self.assertEqual([], checker.find_violations("plain text\n"))
+
+    def test_nested_ordered_lists_have_independent_numbering(self) -> None:
+        text = "1. Parent one\n   1. Child one\n   2. Child two\n2. Parent two\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_nested_bullet_inside_ordered_item_does_not_break_numbering(self) -> None:
+        text = "1. a\n   - nested bullet\n2. b\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_bullet_then_ordered_list_are_independent(self) -> None:
+        text = "- a\n- b\n\n1. c\n2. d\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_blank_line_separated_loose_list_continues_sequencing(self) -> None:
+        text = "1. a\n2. b\n\n3. c\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_paragraph_continuation_indented_to_content_column(self) -> None:
+        text = "1. a\n2. b\n\n   continuation text indented\n\n3. c\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_code_fence_and_html_comment_contents_are_ignored(self) -> None:
+        text = "```markdown\n3. Not a real list item\n```\n\n<!--\n5. Also not a list item\n-->\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_single_line_html_comment_between_lists_separates_them(self) -> None:
+        # Each list independently starts at 1; an HTML comment is itself
+        # a block-level construct and closes the preceding list, so the
+        # second list is not merged into the first's "one" style.
+        text = "1. a\n1. b\n\n<!-- separator -->\n\n1. c\n2. d\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_bullet_continuation_text_not_interrupted_by_non_one_number(self) -> None:
+        # Mirrors docs/architecture/agent-harness/adapter-contract.md:
+        # a bullet item's wrapped continuation text, immediately followed
+        # (no blank line) by a number that is not 1, cannot interrupt
+        # the open paragraph -- it is plain prose, not a new list.
+        text = (
+            "- Bullet item with wrapped continuation text immediately\n"
+            "  followed, no blank line, by what looks like an ordered\n"
+            "  item but cannot interrupt:\n"
+            "  120000. Not a list item, just a number in prose.\n"
+        )
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_nested_list_can_start_at_one_without_blank_line(self) -> None:
+        text = (
+            "1. Parent item with inline text that continues onto\n"
+            "   a second line of paragraph content, followed right away by\n"
+            "   1. a nested item starting at one, no blank line before it.\n"
+            "   2. a second nested item.\n"
+            "2. Parent two.\n"
+        )
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_ordered_item_after_bullet_marker_line_can_start_fresh(self) -> None:
+        # A bullet item's own marker line, at the SAME column as a
+        # following ordered item (not nested within it), is replaced by
+        # the new list rather than blocking it -- but the new list must
+        # still start at 1.
+        text = "- bullet item\n1. ok start\n2. next\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_closing_paren_delimiter_is_supported(self) -> None:
+        self.assertEqual([], checker.find_violations("1) a\n2) b\n"))
+
+    def test_empty_item_marker_with_no_trailing_content(self) -> None:
+        self.assertEqual([], checker.find_violations("1.\n2.\n"))
+
+
+class CheckTests(unittest.TestCase):
+    def test_check_reports_violation_and_returns_1(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            md_path = Path(tmp) / "bad.md"
+            md_path.write_text("2. bad start\n", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()) as captured_err:
+                exit_code = checker.check([str(md_path)])
+            self.assertEqual(1, exit_code)
+            self.assertIn("MD029", captured_err.getvalue())
+            self.assertIn("2. bad start", captured_err.getvalue())
+
+    def test_check_passes_clean_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            md_path = Path(tmp) / "good.md"
+            md_path.write_text("1. a\n2. b\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                exit_code = checker.check([str(md_path)])
+            self.assertEqual(0, exit_code)
+
+    def test_check_ignores_non_markdown_files(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            exit_code = checker.check(["dummy_file.txt"])
+        self.assertEqual(0, exit_code)
+
+    def test_check_with_no_files_scans_repo_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "good.md").write_text("1. a\n2. b\n", encoding="utf-8")
+            with (
+                mock.patch.object(checker, "REPO_ROOT", tmp_path),
+                contextlib.redirect_stdout(io.StringIO()) as captured_out,
+            ):
+                exit_code = checker.check(None)
+            self.assertEqual(0, exit_code)
+            self.assertIn("1 Markdown file(s) OK.", captured_out.getvalue())
+
+    def test_check_with_no_files_when_repo_has_no_markdown_reports_ok(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(checker, "REPO_ROOT", Path(tmp)),
+                contextlib.redirect_stdout(io.StringIO()) as captured_out,
+            ):
+                exit_code = checker.check(None)
+            self.assertEqual(0, exit_code)
+            self.assertIn("No Markdown files to check.", captured_out.getvalue())
+
+    def test_check_reports_unreadable_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_path = Path(tmp) / "missing.md"
+            with contextlib.redirect_stderr(io.StringIO()) as captured_err:
+                exit_code = checker.check([str(missing_path)])
+            self.assertEqual(1, exit_code)
+            self.assertIn("cannot read file", captured_err.getvalue())
+
+    def test_check_reports_non_utf8_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_path = Path(tmp) / "invalid_utf8.md"
+            bad_path.write_bytes(b"\xff\xfe\x00\x00")
+            with contextlib.redirect_stderr(io.StringIO()) as captured_err:
+                exit_code = checker.check([str(bad_path)])
+            self.assertEqual(1, exit_code)
+            self.assertIn("cannot read file", captured_err.getvalue())
+
+    def test_check_with_no_files_ignores_excluded_paths(self) -> None:
+        """All four ``_DEFAULT_EXCLUDE`` locations are skipped by check(None)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            excluded_paths = [
+                tmp_path / ".agents" / "skills" / "ignored.md",
+                tmp_path / ".claude" / "ignored.md",
+                tmp_path / ".github" / "pull_request_template.md",
+                tmp_path / "validator" / "vendor" / "ignored.md",
+            ]
+            for excluded_path in excluded_paths:
+                excluded_path.parent.mkdir(parents=True, exist_ok=True)
+                excluded_path.write_text(
+                    "2. bad start in excluded path\n", encoding="utf-8"
+                )
+
+            (tmp_path / "good.md").write_text("1. a\n2. b\n", encoding="utf-8")
+            docs_dir = tmp_path / "docs"
+            docs_dir.mkdir()
+            bad_path = docs_dir / "bad.md"
+            bad_path.write_text("2. bad start\n", encoding="utf-8")
+
+            with (
+                mock.patch.object(checker, "REPO_ROOT", tmp_path),
+                contextlib.redirect_stderr(io.StringIO()) as captured_err,
+            ):
+                exit_code = checker.check(None)
+
+            self.assertEqual(1, exit_code)
+            self.assertIn("docs/bad.md:1:", captured_err.getvalue())
+            for excluded_path in excluded_paths:
+                relative = excluded_path.relative_to(tmp_path).as_posix()
+                self.assertNotIn(relative, captured_err.getvalue())
+
+    def test_default_exclude_matches_pre_commit_config(self) -> None:
+        """``_DEFAULT_EXCLUDE`` must match the hook's ``exclude:`` regex."""
+        config_path = checker.REPO_ROOT / ".pre-commit-config.yaml"
+        self.assertTrue(config_path.is_file(), f"{config_path} does not exist")
+        text = config_path.read_text(encoding="utf-8")
+        match = re.search(
+            r"- id:\s*check-markdown-ol-prefix\s*\n(?:(?!\s*- id:)[ \t]+[^\n]+\n)*?[ \t]+exclude:\s*(.+)$",
+            text,
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(
+            match,
+            "Hook check-markdown-ol-prefix or its exclude pattern not found in pre-commit config",
+        )
+        assert match is not None
+        hook_exclude = match.group(1).strip().strip("'\"")
+        self.assertEqual(checker._DEFAULT_EXCLUDE.pattern, hook_exclude)
+
+    def test_check_with_mixed_violating_and_clean_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_path = Path(tmp) / "bad.md"
+            bad_path.write_text("2. bad start\n", encoding="utf-8")
+            good_path = Path(tmp) / "good.md"
+            good_path.write_text("1. a\n2. b\n", encoding="utf-8")
+
+            with (
+                mock.patch.object(
+                    checker, "find_violations", wraps=checker.find_violations
+                ) as mock_find,
+                contextlib.redirect_stderr(io.StringIO()) as captured_err,
+            ):
+                exit_code = checker.check([str(bad_path), str(good_path)])
+
+            self.assertEqual(1, exit_code)
+            self.assertIn("MD029", captured_err.getvalue())
+            self.assertEqual(2, mock_find.call_count)
+
+    def test_check_with_relative_path_from_subdirectory_reports_repo_root_relative_path(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_repo = Path(tmp)
+            subdir = tmp_repo / "docs" / "sub"
+            subdir.mkdir(parents=True)
+            bad_path = subdir / "bad.md"
+            bad_path.write_text("2. bad start\n", encoding="utf-8")
+            orig_cwd = Path.cwd()
+            try:
+                os.chdir(subdir)
+                with (
+                    mock.patch.object(checker, "REPO_ROOT", tmp_repo),
+                    contextlib.redirect_stderr(io.StringIO()) as captured_err,
+                ):
+                    exit_code = checker.check(["bad.md"])
+            finally:
+                os.chdir(orig_cwd)
+            self.assertEqual(1, exit_code)
+            self.assertIn("docs/sub/bad.md:1:", captured_err.getvalue())
+
+
+class MainTests(unittest.TestCase):
+    def test_help_exits_zero(self) -> None:
+        with (
+            self.assertRaises(SystemExit) as raised,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            checker.main(["--help"])
+        self.assertEqual(0, raised.exception.code)
+
+    def test_positional_file_arguments_are_accepted(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            exit_code = checker.main(["dummy_file.txt"])
+        self.assertEqual(0, exit_code)
+
+    def test_main_with_no_arguments_invokes_check_none(self) -> None:
+        with (
+            mock.patch.object(checker, "check", return_value=0) as mock_check,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            exit_code = checker.main([])
+        self.assertEqual(0, exit_code)
+        mock_check.assert_called_once_with(None)
+
+    def test_unknown_flag_is_rejected(self) -> None:
+        with (
+            self.assertRaises(SystemExit) as raised,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            checker.main(["--bogus-flag"])
+        self.assertEqual(2, raised.exception.code)
+
+
+if __name__ == "__main__":
+    unittest.main()

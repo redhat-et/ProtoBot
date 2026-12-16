@@ -78,10 +78,12 @@ if __package__:
     from scripts import check_markdown_atx_headings as _atx_checker
     from scripts import check_markdown_emphasis_style as _emphasis_checker
     from scripts import check_markdown_line_length as _line_checker
+    from scripts import check_markdown_ol_prefix as _ol_prefix_checker
 else:
     import check_markdown_atx_headings as _atx_checker
     import check_markdown_emphasis_style as _emphasis_checker
     import check_markdown_line_length as _line_checker
+    import check_markdown_ol_prefix as _ol_prefix_checker
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "markdownlint_parity"
@@ -93,6 +95,7 @@ _CASES = [
     ("MD013", "md013", _line_checker),
     ("MD018", "md018", _atx_checker),
     ("MD049", "md049", _emphasis_checker),
+    ("MD029", "md029", _ol_prefix_checker),
 ]
 
 # A markdownlint-cli2 default-reporter line, for example:

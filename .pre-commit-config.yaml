@@ -623,6 +623,32 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(check_markdown_emphasis_style|test_check_markdown_emphasis_style|markdown_fence|frontmatter|markdown_scan)\.py$
+      # Offline MD029 (ol-prefix) check (issue #1237): markdownlint-cli2
+      # lives in .github/pre-commit-ci.yaml under ADR-0005 (Node.js +
+      # remote clone), leaving this gate with no ordered-list-numbering
+      # validation. PR #1210's Fix Round 2 (commit c47c774) split a
+      # rollback protocol's ordered list across an intervening
+      # paragraph without restarting the second half's numbering at
+      # 1.; pre-commit run --files passed cleanly (23/23 hooks), and
+      # the mistake surfaced only at merge-time CI, costing an extra
+      # fix/review round.
+      - id: check-markdown-ol-prefix
+        name: check-markdown-ol-prefix
+        description: Flag an invalid ordered list item prefix (MD029)
+        entry: python3 scripts/check_markdown_ol_prefix.py
+        language: system
+        files: \.md$
+        # Match the markdownlint-cli2 ignores in .github/pre-commit-ci.yaml
+        # and .github/markdownlint-cli2.yaml, plus the intentionally
+        # non-compliant parity fixture corpus, so the offline gate does
+        # not fail on files CI never lints.
+        exclude: ^(\.agents/|\.claude/|\.github/pull_request_template\.md|validator/vendor/|tests/fixtures/markdownlint_parity/)
+      - id: test-markdown-ol-prefix
+        name: test-markdown-ol-prefix
+        entry: python3 scripts/test_check_markdown_ol_prefix.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(check_markdown_ol_prefix|test_check_markdown_ol_prefix|markdown_fence|markdown_scan)\.py$
       # Offline relative Markdown link check (issue #1074): PR #996
       # (ADR-0004 Removal R2) renamed docs/vision.md and
       # docs/architecture.md and broke relative links in over ten
@@ -669,7 +695,7 @@ repos:
         entry: python3 scripts/test_markdown_gate_parity.py
         language: system
         pass_filenames: false
-        files: ^(scripts/(check_markdown_line_length|check_markdown_atx_headings|check_markdown_emphasis_style|test_markdown_gate_parity|markdown_fence|markdown_scan|frontmatter)\.py|\.github/markdownlint-cli2\.yaml|tests/fixtures/markdownlint_parity/.+)$
+        files: ^(scripts/(check_markdown_line_length|check_markdown_atx_headings|check_markdown_emphasis_style|check_markdown_ol_prefix|test_markdown_gate_parity|markdown_fence|markdown_scan|frontmatter)\.py|\.github/markdownlint-cli2\.yaml|tests/fixtures/markdownlint_parity/.+)$
       # Offline Python cyclomatic complexity gate (issue #1023):
       # .golangci.yml enforces gocyclo's complexity ceiling of 10 for
       # every Go module, grandfathering pre-existing violations with
