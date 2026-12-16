@@ -1134,47 +1134,40 @@ recovery a failed or no-PR dispatched coder run receives instead.
 
 #### Re-dispatch and escalation
 
-When the coordinator evaluates an assignment-active managed issue whose
-last dispatched coder run has ended, the coordinator classifies the
-outcome: failed or cancelled conclusion
-(including preflight or infrastructure failures); success with a linked pull
-request (no action); or no-PR success while a still-active scoped requirement
-is untested in a complete main report (including "no changes needed"). A
-no-PR success with no untested still-active scoped requirement needs no
-action; ordinary closure rules apply. For a no-PR outcome, a missing,
-incomplete, or erroring report fails closed: the coordinator takes no
-re-dispatch or escalation action for that run (REQ-COORD-00038).
+The coordinator classifies the last ended run into four outcomes:
+failed or cancelled conclusion (including preflight/infrastructure
+failures); success with a linked pull request (no
+action); no-PR success with an untested still-active scoped requirement in a
+complete main report; or no-PR success with no untested still-active scoped
+requirement (no action). A report that is missing, incomplete, or
+erroring fails closed: no re-dispatch or escalation (REQ-COORD-00038).
 
-Per-bucket retry counts and the last run ID persist in an upserted marker
-comment. Admission initializes it with zero retries; later updates modify it
-in place. The coordinator trusts the marker only when authored by its trusted
-identity; an unreadable marker (absent, malformed, or not authored by
-that identity) escalates to `needs-human` with a comment stating the retry
-marker is unreadable (REQ-COORD-00046), never a silent stall and never a
-silent reset. Admitted issues without a marker at rollout are treated as
-unreadable at the first evaluation after merge and escalate per
-REQ-COORD-00046. Failed or cancelled runs retry up to 3 times; no-PR
-untested outcomes retry up to 2 times, naming untested IDs and @req: tags.
-Both require the issue does not carry `needs-human`, `needs-replan`,
-`queued`, or `superseded` and at least 60 minutes since the issue's
-previous dispatch (a shared per-issue timer). Re-dispatch reapplies
-`ready-to-code` under retrigger guards
+Retry counts and the last run ID persist in an upserted marker comment,
+initialized at admission, updated in place. An unreadable
+marker (absent, malformed, untrusted) escalates to `needs-human`
+(REQ-COORD-00046). At rollout, markerless
+admitted issues are unreadable at first evaluation. Failed/cancelled runs
+retry up to 3 times; no-PR untested outcomes up to 2 times, naming
+untested IDs and @req: tags. Both require no `needs-human`,
+`needs-replan`, `queued`, or `superseded` label and at least 60 minutes
+since the issue's previous
+dispatch. Re-dispatch reapplies `ready-to-code` under
+retrigger guards
 [Scoped parallel admission](#scoped-parallel-admission-and-assignment-lifetime);
 the count increments only on re-dispatch, never on guard-blocked no-ops.
-The caller invokes the coordinator on a fixed 15-minute schedule
-(REQ-COORD-00045); periodic runs re-evaluate pending eligibility, and events
-re-check at run start.
+A fixed 15-minute schedule invokes the coordinator
+(REQ-COORD-00045); every run re-evaluates pending eligibility.
 
 Retry counts reset on human `/fs-code`, a coordinator-recorded linked PR
 open/close, or human coordination/assignment label edits (`queued`,
 `ready-to-code`, `needs-replan`, `needs-human`, `superseded`,
-`assignment-active`); other label churn and
-coordinator mutations are ignored so triage cannot extend caps. Only
-consecutive automatic retries count toward the cap. At cap, the coordinator
-halts re-dispatch, removes the prior coordination label, applies `needs-human`,
-and posts a summary comment. Closure requires every still-active scoped
-requirement to have adequate tests that all execute and pass in the
-ordinary latest-main report (REQ-COORD-00022/00023).
+`assignment-active`). Other label churn is ignored; triage cannot extend
+caps. Only consecutive automatic retries count toward the cap. At cap the
+coordinator halts re-dispatch, removes the prior coordination label,
+applies `needs-human`, and posts a summary comment. Closure requires
+every still-active scoped requirement to have adequate tests that all
+execute and pass in the ordinary latest-main report
+(REQ-COORD-00022/00023).
 
 #### Completion and closure
 
