@@ -1,0 +1,13 @@
+---
+id: REQ-COORD-00045
+type: ubiquitous
+text: >-
+  The coordinator caller shall invoke the coordinator on a fixed 15-minute
+  schedule.
+applies_to:
+  interfaces:
+    - fullsend-dispatch
+  scopes:
+    - coordinator
+relationships: []
+status: active

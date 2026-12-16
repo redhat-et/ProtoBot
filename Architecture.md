@@ -1135,13 +1135,13 @@ trusted identity, failing closed (no automatic re-dispatch) if absent,
 malformed, or untrusted. Failed or cancelled runs retry up to 3 times; no-PR
 untested-scope outcomes retry up to 2 times, naming untested IDs and the `@req:`
 convention. Both require the issue does not carry `needs-human` and at least 60
-minutes since previous dispatch, reapplying `ready-to-code` under retrigger
-guards ([Scoped parallel admission
-](#scoped-parallel-admission-and-assignment-lifetime)).
-The coordinator is also invoked on a 15-minute schedule; the
-periodic invocation re-evaluates pending re-dispatch eligibility for
-managed issues. Every run lazily re-evaluates; events between runs
-re-check it at run start.
+minutes since previous dispatch, reapplying `ready-to-code` under
+retrigger guards
+[Scoped parallel admission](#scoped-parallel-admission-and-assignment-lifetime).
+The caller invokes the coordinator on a fixed 15-minute schedule
+(REQ-COORD-00045); periodic invocation re-evaluates pending
+re-dispatch eligibility. Runs re-evaluate; events between runs
+re-check at run start.
 
 Retry counts reset on human `/fs-code`, linked PR open/close, or human changes
 to coordination labels (`queued`, `ready-to-code`, `needs-replan`,
