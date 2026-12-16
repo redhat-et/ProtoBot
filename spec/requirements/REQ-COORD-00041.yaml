@@ -3,7 +3,7 @@ id: REQ-COORD-00041
 type: event-driven
 text: >-
   When the coordinator classifies a dispatched coder run's outcome as a
-  failure or cancelled conclusion or as a success with no linked pull
+  failed or cancelled conclusion or as a success with no linked pull
   request while a still-active scoped requirement is untested, and the
   applicable retry count for that issue has already reached its cap, the
   coordinator shall halt automatic re-dispatch, remove the prior

@@ -1003,19 +1003,26 @@ until tests demonstrate it.
 ### Scoped parallel admission and assignment lifetime
 
 1. The sole serialized coordinator checks dependencies, requirement scope,
-   active assignment labels, live runs, and open PRs. At most one active
-   assignment may hold a requirement ID; overlapping work cannot dispatch.
-   If the dependency graph of scoped work contains a cycle, admission does
-   not dispatch. The coordinator marks involved managed issues `needs-replan`
+   active assignment labels, live runs, and open PRs. For re-dispatch of a
+   failed or no-PR run, admission additionally evaluates the issue's trusted
+   retry marker, per-bucket caps, and backoff timer ([Re-dispatch and
+   escalation](#re-dispatch-and-escalation)). At most one active assignment
+   may hold a requirement ID; overlapping work cannot dispatch. If the
+   dependency graph of scoped work contains a cycle, admission does not
+   dispatch. The coordinator marks involved managed issues `needs-replan`
    and reports the cycle for human replanning.
 2. Before dispatch, it marks the managed issue `assignment-active`, holding
    that issue's requirement scope, then applies `ready-to-code` with an App
-   token. No separate reservation record or lease protocol is needed.
-   `ready-to-code` alone does not suffice. It is only the dispatch signal.
-   Retaining it after a failed or cancelled run would retrigger dispatch, and a
-   same-issue retrigger cancels the existing run. `assignment-active` is the
-   persistent scope reservation. It survives failed runs, unmerged closes,
-   and ambiguous dispatch until the coordinator settles the state.
+   token. Re-dispatch of an existing assignment reapplies `ready-to-code` only
+   after verifying the marker comment's trusted author identity, remaining
+   under the applicable retry cap, and satisfying the 60-minute backoff
+   window ([Re-dispatch and escalation](#re-dispatch-and-escalation)). No
+   separate reservation record or lease protocol is needed. `ready-to-code`
+   alone does not suffice. It is only the dispatch signal. Retaining it
+   after a failed or cancelled run would retrigger dispatch, and a same-issue
+   retrigger cancels the existing run. `assignment-active` is the persistent
+   scope reservation. It survives failed runs, unmerged closes, and
+   ambiguous dispatch until the coordinator settles the state.
 3. The Fullsend runner preflights the current assignment and scope, preserving
    upstream input, existing-PR, and subissue guards. Manual `/fs-code` uses the
    same preflight and cannot bypass admission. Scope stays frozen while a live
@@ -1057,37 +1064,35 @@ recovery a failed or no-PR dispatched coder run receives instead.
 ### Re-dispatch and escalation
 
 When a dispatched coder run ends for an assignment-active managed issue, the
-coordinator classifies the outcome: failure or cancelled conclusion
+coordinator classifies the outcome: failed or cancelled conclusion
 (including preflight or infrastructure failures); success with a linked pull
 request (no action); or no-PR success while a still-active scoped requirement
 is untested in a complete main report (including "no changes needed"). A
 missing, incomplete, or erroring report fails closed with no action.
 
 Per-bucket retry counts and the last run ID persist in an upserted marker
-comment. Admission initializes the marker with zero retries; later updates
-modify it in place. The coordinator trusts the marker only when authored by its
-trusted identity, failing closed (no automatic re-dispatch) if absent,
-malformed, or untrusted. Failed or cancelled runs retry up to 3 times; no-PR
-untested-scope outcomes retry up to 2 times, naming untested IDs and the `@req:`
-convention. Both require the issue does not carry `needs-human`,
-`needs-replan`, or `superseded` and at least 60 minutes since previous
-dispatch, reapplying `ready-to-code` under
-retrigger guards
-[Scoped parallel admission](#scoped-parallel-admission-and-assignment-lifetime).
+comment. Admission initializes it with zero retries; later updates modify it
+in place. The coordinator trusts the marker only when authored by its trusted
+identity, failing closed if absent, malformed, or untrusted. Failed or
+cancelled runs retry up to 3 times; no-PR untested outcomes retry up to 2
+times, naming untested IDs and @req: tags. Both require the issue does not carry
+`needs-human`, `needs-replan`, or `superseded` and at least 60 minutes since the
+issue's previous dispatch (a shared per-issue timer). Re-dispatch reapplies
+`ready-to-code` under retrigger guards
+[Scoped parallel admission](#scoped-parallel-admission-and-assignment-lifetime);
+the count increments only on re-dispatch, never on guard-blocked no-ops.
 The caller invokes the coordinator on a fixed 15-minute schedule
-(REQ-COORD-00045); periodic invocation re-evaluates pending
-re-dispatch eligibility, and events between runs re-check at run
-start.
+(REQ-COORD-00045); periodic runs re-evaluate pending eligibility, and events
+re-check at run start.
 
-Retry counts reset on human `/fs-code`, linked PR open/close, or human changes
-to coordination labels (`queued`, `ready-to-code`, `needs-replan`,
-`needs-human`, `superseded`) or the assignment label (`assignment-active`);
-other label churn and coordinator mutations are ignored so triage cannot extend
-caps. Only consecutive automatic retries count toward the cap. At cap, the
-coordinator halts re-dispatch, removes the prior coordination label, applies
-`needs-human`, and posts a summary comment. Closure rules are unweakened:
-closure requires all scoped requirements passing in a complete report
-(REQ-COORD-00022/00023).
+Retry counts reset on human `/fs-code`, linked PR open/close, or human
+coordination/assignment label edits (`queued`, `ready-to-code`, `needs-replan`,
+`needs-human`, `superseded`, `assignment-active`); other label churn and
+coordinator mutations are ignored so triage cannot extend caps. Only
+consecutive automatic retries count toward the cap. At cap, the coordinator
+halts re-dispatch, removes the prior coordination label, applies `needs-human`,
+and posts a summary comment. Closure requires all scoped requirements passing
+in a complete report (REQ-COORD-00022/00023).
 
 ### Completion and closure
 

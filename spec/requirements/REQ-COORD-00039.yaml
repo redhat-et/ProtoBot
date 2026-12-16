@@ -4,7 +4,7 @@ type: event-driven
 text: >-
   When the coordinator evaluates an assignment-active managed issue that
   does not carry needs-human, needs-replan, or superseded, whose last
-  dispatched coder run was classified as a failure or cancelled
+  dispatched coder run was classified as a failed or cancelled
   conclusion, the issue's preflight retry count is below 3, and at least
   60 minutes have elapsed since the issue's previous dispatch, whether
   in response to an event or when the coordinator is invoked on its
