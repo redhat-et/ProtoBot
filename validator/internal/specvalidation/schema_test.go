@@ -378,16 +378,44 @@ func TestValidateRecordSchema(t *testing.T) {
 		},
 		{
 			name:       "legacy interface fields",
-			snapshot:   schemaSnapshot(validRequirementDocument(), interfaceWithExtra("id", "type", "created", "status")),
+			snapshot:   schemaSnapshot(validRequirementDocument(), interfaceWithExtra("id", "type", "created", "owner")),
 			wantCodes:  []string{CodeInterfaceUnexpectedField, CodeInterfaceUnexpectedField, CodeInterfaceUnexpectedField, CodeInterfaceUnexpectedField},
-			wantFields: []string{"created", "id", "status", "type"},
+			wantFields: []string{"created", "id", "owner", "type"},
 			wantMessages: []string{
 				`Unparsed field "created" is not part of the V2 interface schema.`,
 				`Unparsed field "id" is not part of the V2 interface schema.`,
-				`Unparsed field "status" is not part of the V2 interface schema.`,
+				`Unparsed field "owner" is not part of the V2 interface schema.`,
 				`Unparsed field "type" is not part of the V2 interface schema.`,
 			},
 			wantPath: ifacePath,
+		},
+		{
+			name:     "interface retired status is allowed",
+			snapshot: schemaSnapshot(validRequirementDocument(), interfaceWithStatus(records.StatusRetired)),
+		},
+		{
+			name:     "interface active status is allowed",
+			snapshot: schemaSnapshot(validRequirementDocument(), interfaceWithStatus(records.StatusActive)),
+		},
+		{
+			name:     "interface missing status defaults to active",
+			snapshot: schemaSnapshot(validRequirementDocument(), validInterfaceDocument()),
+		},
+		{
+			name:         "interface invalid status",
+			snapshot:     schemaSnapshot(validRequirementDocument(), interfaceWithStatus("deprecated")),
+			wantCodes:    []string{CodeInterfaceInvalidStatus},
+			wantFields:   []string{"status"},
+			wantMessages: []string{`Unsupported status "deprecated". Use active or retired.`},
+			wantPath:     ifacePath,
+		},
+		{
+			name:         "interface status case mismatch",
+			snapshot:     schemaSnapshot(validRequirementDocument(), interfaceWithStatus("Retired")),
+			wantCodes:    []string{CodeInterfaceInvalidStatus},
+			wantFields:   []string{"status"},
+			wantMessages: []string{`Unsupported status "Retired". Use active or retired.`},
+			wantPath:     ifacePath,
 		},
 	}
 
@@ -881,6 +909,14 @@ func interfaceBlankString(field string) layout.Document[records.InterfaceRecord]
 	return document
 }
 
+func interfaceWithStatus(status string) layout.Document[records.InterfaceRecord] {
+	document := validInterfaceDocument()
+	document.Record.Status = status
+	document.Fields = copyFields(document.Fields)
+	document.Fields["status"] = true
+	return document
+}
+
 func interfaceWithExtra(fields ...string) layout.Document[records.InterfaceRecord] {
 	document := validInterfaceDocument()
 	document.Fields = copyFields(document.Fields)
@@ -915,7 +951,7 @@ func schemaDiagnostics(diagnostics []Diagnostic) []Diagnostic {
 	var filtered []Diagnostic
 	for _, diagnostic := range diagnostics {
 		switch diagnostic.Code {
-		case CodeRequirementMissingField, CodeRequirementInvalidStatus, CodeRequirementUnexpectedField, CodeInterfaceMissingField, CodeInterfaceUnexpectedField, CodeInterfaceInvalidName:
+		case CodeRequirementMissingField, CodeRequirementInvalidStatus, CodeRequirementUnexpectedField, CodeInterfaceMissingField, CodeInterfaceUnexpectedField, CodeInterfaceInvalidName, CodeInterfaceInvalidStatus:
 			filtered = append(filtered, diagnostic)
 		}
 	}

@@ -702,6 +702,122 @@ func TestValidateRelationshipAcyclicityAfterLayoutRead(t *testing.T) {
 	}
 }
 
+func TestValidateActiveRequirementRetiredInterfaces(t *testing.T) {
+	const reqPath = "spec/requirements/REQ-API-00002.yaml"
+	const ifacePath = "spec/interfaces/health-api.yaml"
+
+	cases := []struct {
+		name      string
+		snapshot  layout.Snapshot
+		wantCount int
+		wantField string
+	}{
+		{
+			name: "active requirement references active interface",
+			snapshot: layout.Snapshot{
+				Requirements: []layout.Document[records.Requirement]{
+					requirementWithInterfaceAppliesTo(reqPath, records.StatusActive, "health-api"),
+				},
+				Interfaces: []layout.Document[records.InterfaceRecord]{
+					interfaceDocument(ifacePath),
+				},
+			},
+		},
+		{
+			name: "retired requirement references retired interface",
+			snapshot: layout.Snapshot{
+				Requirements: []layout.Document[records.Requirement]{
+					requirementWithInterfaceAppliesTo(reqPath, records.StatusRetired, "health-api"),
+				},
+				Interfaces: []layout.Document[records.InterfaceRecord]{
+					withInterfaceStatus(interfaceDocument(ifacePath), records.StatusRetired),
+				},
+			},
+		},
+		{
+			name: "active requirement references retired interface",
+			snapshot: layout.Snapshot{
+				Requirements: []layout.Document[records.Requirement]{
+					requirementWithInterfaceAppliesTo(reqPath, records.StatusActive, "health-api"),
+				},
+				Interfaces: []layout.Document[records.InterfaceRecord]{
+					withInterfaceStatus(interfaceDocument(ifacePath), records.StatusRetired),
+				},
+			},
+			wantCount: 1,
+			wantField: "applies_to.interfaces[0]",
+		},
+		{
+			name: "active requirement references dangling interface name",
+			snapshot: layout.Snapshot{
+				Requirements: []layout.Document[records.Requirement]{
+					requirementWithInterfaceAppliesTo(reqPath, records.StatusActive, "missing-api"),
+				},
+				Interfaces: []layout.Document[records.InterfaceRecord]{
+					withInterfaceStatus(interfaceDocument(ifacePath), records.StatusRetired),
+				},
+			},
+		},
+		{
+			name: "active requirement references ambiguous retired interface name",
+			snapshot: layout.Snapshot{
+				Requirements: []layout.Document[records.Requirement]{
+					requirementWithInterfaceAppliesTo(reqPath, records.StatusActive, "health-api"),
+				},
+				Interfaces: []layout.Document[records.InterfaceRecord]{
+					withInterfaceStatus(interfaceDocument(ifacePath), records.StatusRetired),
+					withInterfaceStatus(interfaceDocument("spec/interfaces/copy.yaml"), records.StatusRetired),
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			diagnostics := activeRequirementRetiredInterfaceDiagnostics(Validate(tc.snapshot))
+			if len(diagnostics) != tc.wantCount {
+				t.Fatalf("diagnostics=%v, want %d", diagnostics, tc.wantCount)
+			}
+			if tc.wantCount == 0 {
+				return
+			}
+			got := diagnostics[0]
+			if got.Path != reqPath {
+				t.Errorf("path=%q, want %q", got.Path, reqPath)
+			}
+			if got.Field != tc.wantField {
+				t.Errorf("field=%q, want %q", got.Field, tc.wantField)
+			}
+			if !strings.Contains(got.Message, "health-api") {
+				t.Errorf("message %q does not identify interface", got.Message)
+			}
+		})
+	}
+}
+
+func activeRequirementRetiredInterfaceDiagnostics(diagnostics []Diagnostic) []Diagnostic {
+	var filtered []Diagnostic
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Code == CodeActiveRequirementRetiredInterface {
+			filtered = append(filtered, diagnostic)
+		}
+	}
+	return filtered
+}
+
+func requirementWithInterfaceAppliesTo(path, status, interfaceName string) layout.Document[records.Requirement] {
+	return testutil.ValidRequirementDocument(
+		testutil.WithPath(path),
+		testutil.WithStatus(status),
+		testutil.WithAppliesTo(records.Applicability{Interfaces: []string{interfaceName}}),
+	)
+}
+
+func withInterfaceStatus(document layout.Document[records.InterfaceRecord], status string) layout.Document[records.InterfaceRecord] {
+	document.Record.Status = status
+	return document
+}
+
 func firstDuplicate(values []string) string {
 	seen := make(map[string]bool, len(values))
 	for _, value := range values {

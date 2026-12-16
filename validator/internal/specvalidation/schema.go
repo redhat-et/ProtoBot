@@ -17,6 +17,7 @@ const (
 	CodeInterfaceMissingField      = "interface.missing_field"
 	CodeInterfaceUnexpectedField   = "interface.unexpected_field"
 	CodeInterfaceInvalidName       = "interface.invalid_name"
+	CodeInterfaceInvalidStatus     = "interface.invalid_status"
 )
 
 var (
@@ -157,6 +158,17 @@ func validateInterfaceSchema(document layout.Document[records.InterfaceRecord]) 
 			})
 		}
 	}
+	if fieldPresent(document.Fields, "status") && strings.TrimSpace(record.Status) != "" && !allowedStatuses[record.Status] {
+		diagnostics = append(diagnostics, Diagnostic{
+			Code:  CodeInterfaceInvalidStatus,
+			Path:  document.Path,
+			Field: "status",
+			Message: fmt.Sprintf(
+				"Unsupported status %q. Use active or retired.",
+				record.Status,
+			),
+		})
+	}
 	for _, field := range unexpectedFields(document.Fields, allowedInterfaceField) {
 		diagnostics = append(diagnostics, Diagnostic{
 			Code:  CodeInterfaceUnexpectedField,
@@ -270,7 +282,7 @@ func allowedRequirementField(field string) bool {
 
 func allowedInterfaceField(field string) bool {
 	switch field {
-	case "name", "kind", "description":
+	case "name", "kind", "description", "status":
 		return true
 	}
 	return false

@@ -62,6 +62,7 @@ type InterfaceRecord struct {
 	Name        string `yaml:"name"`
 	Kind        string `yaml:"kind"`
 	Description string `yaml:"description"`
+	Status      string `yaml:"status,omitempty"`
 }
 
 // requirementIDPattern is REQ-<SCOPE>-<NNNNN>: a scope tag whose

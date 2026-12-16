@@ -8,8 +8,8 @@
 // Requirement options (such as WithID, WithType, WithText, WithStatus,
 // WithAppliesTo, and WithRelationships) must not be passed to
 // ValidInterfaceDocument or ValidInterfaceYAML. Interface options (such as
-// WithName, WithKind, and WithDescription) must not be passed to
-// ValidRequirementDocument or ValidRequirementYAML.
+// WithName, WithKind, WithDescription, and WithInterfaceStatus) must not be
+// passed to ValidRequirementDocument or ValidRequirementYAML.
 package testutil
 
 import (
@@ -74,7 +74,7 @@ func ValidInterfaceDocument(opts ...Option) layout.Document[records.InterfaceRec
 		Record: f.iface,
 	}
 	if !f.nilFields {
-		document.Fields = interfaceFields()
+		document.Fields = interfaceFields(f.iface)
 	}
 	return document
 }
@@ -219,6 +219,18 @@ func WithDescription(description string) Option {
 	}
 }
 
+// WithInterfaceStatus sets the interface lifecycle status. Omitting this
+// option leaves the baseline fixture's status blank, matching a real
+// document that omits the optional, defaults-to-active `status` field.
+func WithInterfaceStatus(status string) Option {
+	return func(f *fixture) {
+		if !f.isInterface {
+			panic("testutil: WithInterfaceStatus is an interface option; do not pass it to ValidRequirementDocument")
+		}
+		f.iface.Status = status
+	}
+}
+
 func newRequirementFixture() *fixture {
 	return &fixture{
 		path: path.Join(layout.RequirementsDir, defaultRequirementID+".yaml"),
@@ -275,12 +287,18 @@ func requirementFields(req records.Requirement) map[string]bool {
 	return fields
 }
 
-func interfaceFields() map[string]bool {
-	return map[string]bool{
+func interfaceFields(iface records.InterfaceRecord) map[string]bool {
+	fields := map[string]bool{
 		"name":        true,
 		"kind":        true,
 		"description": true,
 	}
+	// status uses yaml:",omitempty"; a blank status would not appear in a
+	// real parsed document, so only mark it present when set.
+	if iface.Status != "" {
+		fields["status"] = true
+	}
+	return fields
 }
 
 func mustYAML(value any) string {

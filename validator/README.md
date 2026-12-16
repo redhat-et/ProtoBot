@@ -140,10 +140,17 @@ name at least one interface or scope. A blank or whitespace-only
 selector in `applies_to.interfaces` or `applies_to.scopes` is
 `requirement.missing_field` on the indexed field and does not count as a
 named selector. A blank or whitespace-only `relationships[].target` is
-`requirement.missing_field` on the indexed field. Interface records must
-include `name`, `kind`, and `description`. Status values are `active` or
-`retired`. Legacy metadata (`verification`, `provenance`, `created`) and
-other unparsed fields are rejected.
+`requirement.missing_field` on the indexed field. Requirement status
+values are `active` or `retired`. Interface records must
+include `name`, `kind`, and `description`, plus an optional `status` that
+defaults to `active` when omitted. An interface `status` other than
+`active` or `retired` fails with `interface.invalid_status`. A retired
+requirement may still name a retired interface in
+`applies_to.interfaces`, preserving history, but an active requirement
+that names a retired interface fails with
+`relationship.active_requirement_retired_interface`. Legacy metadata
+(`verification`, `provenance`, `created`) and other unparsed fields are
+rejected.
 Requirement text is checked for exactly one `shall` and for a match
 against the declared EARS `type` (`ubiquitous`, `event-driven`,
 `state-driven`, `unwanted-behavior`, `optional-feature`, or `complex`).
@@ -280,11 +287,13 @@ include layout codes (`layout.read_failed`, `layout.unexpected_file`,
 `requirement.invalid_basename`, `requirement.id_basename_mismatch`),
 interface check codes (`interface.missing_field`,
 `interface.unexpected_field`, `interface.invalid_name`,
-`interface.invalid_basename`, `interface.name_basename_mismatch`), reference
+`interface.invalid_basename`, `interface.name_basename_mismatch`,
+`interface.invalid_status`), reference
 check codes (`reference.not_found`, `reference.ambiguous`),
 specification check codes (`relationship.invalid_type`,
 `relationship.cycle`, `relationship.superseded_requirement_active`,
-`relationship.superseded_requirement_not_retired_in_change`), EARS check codes
+`relationship.superseded_requirement_not_retired_in_change`,
+`relationship.active_requirement_retired_interface`), EARS check codes
 (`ears.shall_count`,
 `ears.pattern_mismatch`, `ears.invalid_type`), and test-tag codes
 (`testtags.read_failed`, `testtags.unexpected_file`,
