@@ -937,31 +937,27 @@ ADR-0006 amendment records that disposition.
 1. The caller triggers when the configured main evidence workflow completes,
    including failing tests (`workflow_run: completed`). It also triggers
    when a dispatched coder run completes or fails. It also triggers when a
-   pull request linked to a live assignment closes unmerged, when an issue
-   or pull request relevant to live assignments changes state, and on a
-   periodic schedule invocation on main (e.g. hourly `schedule:`). Manual
+   pull request linked to a live assignment closes unmerged, and when an
+   issue or pull request relevant to live assignments changes state. Manual
    `workflow_dispatch` on main remains the fallback for ambiguous dispatch
-   and anything the event set does not cover. Both caller eligibility
-   expressions (the concurrency group and the `prepare` job condition) and
-   the trusted preflight allow-list (REQ-COORD-00036) include this periodic
-   trigger on main, which acts as the recovery anchor for issues waiting out
-   the backoff window or recovering from missing evidence reports. The caller
-   has no pull request event trigger: an unmerged pull request close arrives
-   as the completion of the `fullsend` shim run that handles it (directly
-   for a same-repository pull request, through the `fullsend-fork-pr`
-   hand-off for a fork pull request), so the caller cannot tell whether that
-   pull request is linked to a live assignment, and the coordinator decides
-   that from trusted state. The caller screens on run metadata only and
-   reads no checkout, artifact, or log from the triggering run. Its `prepare`
-   job authorizes the triggering actor (write permission or higher through
-   the collaborator permission API, or a trusted bot (Fullsend bots or
-   `github-merge-queue[bot]`)) and fails closed; a pull request author
-   without write access who closes their own pull request starts no
-   coordinator work, and the next authorized event or a manual dispatch
-   recovers the assignment. Rollout is gated by the repository variable
-   `PROTOBOT_COORDINATOR_ENABLED`: nothing runs unless
-   it is `true`. Install the caller on main through a human-authenticated PR:
-   existing minted credentials cannot write workflows.
+   and anything the event set does not cover. The caller has no pull request
+   event trigger: an unmerged pull request close arrives as the completion
+   of the `fullsend` shim run that handles it (directly for a same-repository
+   pull request, through the `fullsend-fork-pr` hand-off for a fork pull
+   request), so the caller cannot tell whether that pull request is linked
+   to a live assignment, and the coordinator decides that from trusted
+   state. The caller screens on run metadata only and reads no checkout,
+   artifact, or log from the triggering run. Its `prepare` job authorizes
+   the triggering actor (write permission or higher through the collaborator
+   permission API, or a trusted bot (Fullsend bots or
+   `github-merge-queue[bot]`)) and fails closed; a pull
+   request author without write access who closes their own pull request
+   starts no coordinator work, and the next authorized event or a manual
+   dispatch recovers the assignment. Rollout is gated by the repository variable
+   `PROTOBOT_COORDINATOR_ENABLED`: nothing runs unless it is `true`.
+   Install the caller on main
+   through a human-authenticated PR: existing minted credentials cannot
+   write workflows.
 2. Workflow-level fixed repository concurrency with `cancel-in-progress: false`
    covers the whole called reusable workflow, through preflight, agent, and
    post. Newer pending runs replace older pending runs; every run rereads
@@ -1134,27 +1130,26 @@ agent-determined "no changes needed"). An incomplete, missing, or erroring
 report fails closed: no re-dispatch or escalation occurs.
 
 The coordinator persists per-bucket retry counts and the last run ID in an
-upserted marker comment. Failed or cancelled runs retry up to 3 times;
+upserted marker comment. It trusts recorded retry counts only when authored
+by its own trusted identity, failing closed with no re-dispatch if absent,
+malformed, or untrusted. Failed or cancelled runs retry up to 3 times;
 no-PR-with-untested-scope outcomes retry up to 2 times, naming untested IDs
 and the `@req:`-tagged Gherkin evidence convention. Both require at least 60
 minutes since the issue's previous dispatch, reapplying `ready-to-code` under
 retrigger guards ([Scoped parallel admission and assignment
-lifetime](#scoped-parallel-admission-and-assignment-lifetime)). For runs
-ending in under 60 minutes (such as fast preflight failures), the periodic
-schedule invocation on main acts as the recovery anchor re-evaluating the
-issue once backoff elapses, and similarly recovers issues deferred on
-evidence-report outages.
+lifetime](#scoped-parallel-admission-and-assignment-lifetime)). When backoff
+has not elapsed or evidence is incomplete, the assignment stays untouched;
+subsequent runs or manual dispatch recover it.
 
 Retry counts reset on human activity (`/fs-code`, coordination or assignment
 label changes, excluding coordinator mutations) or linked PR open/close;
 only consecutive automatic re-dispatches count toward the cap. Resets
-intentionally ignore other label churn (`queued`, `ready-to-code`,
-`needs-replan`, `needs-human`, `superseded`, and `assignment-active` alone
-reset) to prevent triage churn extending retry caps. At cap, the coordinator
-halts re-dispatch, removes the prior coordination label, applies
-`needs-human`, and posts a summary comment. Closure rules are unweakened:
-closure requires all scoped requirements passing in a complete report
-(REQ-COORD-00022/00023).
+ignore other label churn (`queued`, `ready-to-code`, `needs-replan`,
+`needs-human`, `superseded`, and `assignment-active` alone reset) to prevent
+triage churn extending caps. At cap, the coordinator halts re-dispatch,
+removes the prior coordination label, applies `needs-human`, and posts a
+summary comment. Closure rules are unweakened: closure requires all scoped
+requirements passing in a complete report (REQ-COORD-00022/00023).
 
 #### Completion and closure
 

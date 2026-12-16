@@ -2,11 +2,12 @@
 id: REQ-COORD-00039
 type: event-driven
 text: >-
-  When the coordinator classifies a dispatched coder run's outcome as a
-  failure or cancelled conclusion, the issue's preflight retry count is
-  below 3, and at least 60 minutes have elapsed since the issue's previous
-  dispatch, the coordinator shall re-dispatch the coder by reapplying
-  ready-to-code and increment the preflight retry count.
+  When the coordinator evaluates an assignment-active managed issue whose
+  last dispatched coder run was classified as a failure or cancelled
+  conclusion, the issue's preflight retry count is below 3, and at least 60
+  minutes have elapsed since the issue's previous dispatch, the coordinator
+  shall re-dispatch the coder by reapplying ready-to-code and increment the
+  preflight retry count.
 applies_to:
   interfaces:
     - github-issue-labels

@@ -4,8 +4,12 @@ type: ubiquitous
 text: >-
   The coordinator shall persist each managed issue's preflight retry
   count, no-PR retry count, and last dispatched run identifier in one
-  machine-readable marker comment on that issue, upserted in place rather
-  than appended.
+  machine-readable marker comment on that issue upserted in place rather
+  than appended, read back and trust the recorded retry counts only when
+  the marker comment's author matches the coordinator's own trusted
+  identity, and fail closed by taking no automatic re-dispatch action if
+  the marker comment is absent, malformed, or not authored by that
+  identity.
 applies_to:
   scopes:
     - coordinator
