@@ -17,6 +17,7 @@ const (
 	CodeInterfaceMissingField      = "interface.missing_field"
 	CodeInterfaceUnexpectedField   = "interface.unexpected_field"
 	CodeInterfaceInvalidName       = "interface.invalid_name"
+	CodeInterfaceInvalidStatus     = "interface.invalid_status"
 )
 
 var (
@@ -131,32 +132,9 @@ func validateInterfaceSchema(document layout.Document[records.InterfaceRecord]) 
 		return nil
 	}
 	var diagnostics []Diagnostic
-	record := document.Record
-	values := map[string]string{
-		"name":        record.Name,
-		"kind":        record.Kind,
-		"description": record.Description,
-	}
-	for _, field := range requiredInterfaceStrings {
-		if fieldPresent(document.Fields, field) && strings.TrimSpace(values[field]) != "" {
-			continue
-		}
-		diagnostics = append(diagnostics, missingFieldDiagnostic(CodeInterfaceMissingField, document.Path, field))
-	}
-	if fieldPresent(document.Fields, "name") && strings.TrimSpace(record.Name) != "" {
-		if err := records.ValidateInterfaceName(record.Name); err != nil {
-			diagnostics = append(diagnostics, Diagnostic{
-				Code:  CodeInterfaceInvalidName,
-				Path:  document.Path,
-				Field: "name",
-				Message: fmt.Sprintf(
-					"Interface name %q is invalid. %s",
-					record.Name,
-					interfaceNameRemediation,
-				),
-			})
-		}
-	}
+	diagnostics = append(diagnostics, validateInterfaceRequiredFields(document)...)
+	diagnostics = append(diagnostics, validateInterfaceName(document)...)
+	diagnostics = append(diagnostics, validateInterfaceStatus(document)...)
 	for _, field := range unexpectedFields(document.Fields, allowedInterfaceField) {
 		diagnostics = append(diagnostics, Diagnostic{
 			Code:  CodeInterfaceUnexpectedField,
@@ -169,6 +147,58 @@ func validateInterfaceSchema(document layout.Document[records.InterfaceRecord]) 
 		})
 	}
 	return diagnostics
+}
+
+func validateInterfaceRequiredFields(document layout.Document[records.InterfaceRecord]) []Diagnostic {
+	record := document.Record
+	values := map[string]string{
+		"name":        record.Name,
+		"kind":        record.Kind,
+		"description": record.Description,
+	}
+	var diagnostics []Diagnostic
+	for _, field := range requiredInterfaceStrings {
+		if fieldPresent(document.Fields, field) && strings.TrimSpace(values[field]) != "" {
+			continue
+		}
+		diagnostics = append(diagnostics, missingFieldDiagnostic(CodeInterfaceMissingField, document.Path, field))
+	}
+	return diagnostics
+}
+
+func validateInterfaceName(document layout.Document[records.InterfaceRecord]) []Diagnostic {
+	record := document.Record
+	if fieldPresent(document.Fields, "name") && strings.TrimSpace(record.Name) != "" {
+		if err := records.ValidateInterfaceName(record.Name); err != nil {
+			return []Diagnostic{{
+				Code:  CodeInterfaceInvalidName,
+				Path:  document.Path,
+				Field: "name",
+				Message: fmt.Sprintf(
+					"Interface name %q is invalid. %s",
+					record.Name,
+					interfaceNameRemediation,
+				),
+			}}
+		}
+	}
+	return nil
+}
+
+func validateInterfaceStatus(document layout.Document[records.InterfaceRecord]) []Diagnostic {
+	record := document.Record
+	if fieldPresent(document.Fields, "status") && strings.TrimSpace(record.Status) != "" && !allowedStatuses[record.Status] {
+		return []Diagnostic{{
+			Code:  CodeInterfaceInvalidStatus,
+			Path:  document.Path,
+			Field: "status",
+			Message: fmt.Sprintf(
+				"Unsupported status %q. Use active or retired.",
+				record.Status,
+			),
+		}}
+	}
+	return nil
 }
 
 func missingFieldDiagnostic(code, path, field string) Diagnostic {
@@ -270,7 +300,7 @@ func allowedRequirementField(field string) bool {
 
 func allowedInterfaceField(field string) bool {
 	switch field {
-	case "name", "kind", "description":
+	case "name", "kind", "description", "status":
 		return true
 	}
 	return false

@@ -127,12 +127,25 @@ func TestValidInterfaceDocumentDefaultsAndOptions(t *testing.T) {
 	if document.Fields == nil || !document.Fields["name"] || !document.Fields["kind"] || !document.Fields["description"] {
 		t.Errorf("Fields=%v", document.Fields)
 	}
+	if document.Record.Status != "" {
+		t.Errorf("status=%q, want blank default", document.Record.Status)
+	}
+	if document.Fields["status"] {
+		t.Errorf("Fields[status]=true, want absent for omitted status")
+	}
 
 	custom := ValidInterfaceDocument(
 		WithName("cli"),
 		WithKind("cli"),
 		WithDescription("Validator command line."),
+		WithInterfaceStatus(records.StatusRetired),
 	)
+	if custom.Record.Status != records.StatusRetired {
+		t.Errorf("status=%q, want %q", custom.Record.Status, records.StatusRetired)
+	}
+	if !custom.Fields["status"] {
+		t.Errorf("Fields[status] missing after WithInterfaceStatus")
+	}
 	if custom.Path != "spec/interfaces/cli.yaml" {
 		t.Errorf("path=%q, want canonical path for new name", custom.Path)
 	}
@@ -219,4 +232,14 @@ func TestInterfaceOptionOnRequirementDocumentPanics(t *testing.T) {
 		}
 	}()
 	ValidRequirementDocument(WithName("cli"))
+}
+
+func TestInterfaceStatusOptionOnRequirementDocumentPanics(t *testing.T) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("expected panic when passing WithInterfaceStatus to ValidRequirementDocument")
+		}
+	}()
+	ValidRequirementDocument(WithInterfaceStatus(records.StatusRetired))
 }

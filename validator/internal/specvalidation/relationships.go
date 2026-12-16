@@ -11,8 +11,9 @@ import (
 
 // Diagnostic codes for requirement relationship checks.
 const (
-	CodeInvalidType = "relationship.invalid_type"
-	CodeCycle       = "relationship.cycle"
+	CodeInvalidType                       = "relationship.invalid_type"
+	CodeCycle                             = "relationship.cycle"
+	CodeActiveRequirementRetiredInterface = "relationship.active_requirement_retired_interface"
 )
 
 var allowedRelationshipTypes = map[string]bool{
@@ -42,6 +43,77 @@ func validateRelationshipTypes(requirements []layout.Document[records.Requiremen
 		}
 	}
 	return diagnostics
+}
+
+// validateActiveRequirementRetiredInterfaces reports an active requirement
+// that names a retired interface in applies_to.interfaces. A retired
+// requirement may still name a retired interface, preserving history. An
+// interface name that resolves to zero or more than one declared record is
+// left to reference.not_found and reference.ambiguous.
+func validateActiveRequirementRetiredInterfaces(snapshot layout.Snapshot) []Diagnostic {
+	statuses := uniqueInterfaceStatuses(snapshot.Interfaces)
+	var diagnostics []Diagnostic
+	for _, document := range orderedRequirements(snapshot.Requirements) {
+		if document.Record.Status != records.StatusActive {
+			continue
+		}
+		for index, name := range document.Record.AppliesTo.Interfaces {
+			if strings.TrimSpace(name) == "" {
+				continue
+			}
+			status, ok := statuses[name]
+			if !ok || status != records.StatusRetired {
+				continue
+			}
+			field := fmt.Sprintf("applies_to.interfaces[%d]", index)
+			diagnostics = append(diagnostics, Diagnostic{
+				Code:  CodeActiveRequirementRetiredInterface,
+				Path:  document.Path,
+				Field: field,
+				Message: fmt.Sprintf(
+					"Active requirement must not reference retired interface %q at %s.",
+					name,
+					field,
+				),
+			})
+		}
+	}
+	return diagnostics
+}
+
+// uniqueInterfaceStatuses maps each unambiguously declared interface name to
+// its effective status. A name declared by more than one interface record is
+// omitted; reference.ambiguous already reports that condition, and this
+// check must not guess which declaration governs.
+func uniqueInterfaceStatuses(interfaces []layout.Document[records.InterfaceRecord]) map[string]string {
+	counts := make(map[string]int, len(interfaces))
+	firstStatus := make(map[string]string, len(interfaces))
+	for _, document := range interfaces {
+		name := document.Record.Name
+		if name == "" {
+			continue
+		}
+		counts[name]++
+		if counts[name] == 1 {
+			firstStatus[name] = effectiveInterfaceStatus(document.Record.Status)
+		}
+	}
+	unique := make(map[string]string, len(firstStatus))
+	for name, status := range firstStatus {
+		if counts[name] == 1 {
+			unique[name] = status
+		}
+	}
+	return unique
+}
+
+// effectiveInterfaceStatus returns status, defaulting a blank status to
+// active so interface records predating the status field remain active.
+func effectiveInterfaceStatus(status string) string {
+	if strings.TrimSpace(status) == "" {
+		return records.StatusActive
+	}
+	return status
 }
 
 func validateRelationshipAcyclicity(requirements []layout.Document[records.Requirement]) []Diagnostic {
