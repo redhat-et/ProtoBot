@@ -1,0 +1,16 @@
+---
+id: REQ-COORD-00037
+type: event-driven
+text: >-
+  When the coordinator evaluates a managed issue that is assignment-active
+  and whose last dispatched coder run has ended, the coordinator shall
+  classify that run's outcome as a failed or cancelled conclusion, a
+  success with a linked pull request, a success with no linked pull
+  request while a still-active scoped requirement is untested in a
+  complete main evidence report, or a success with no linked pull request
+  and no untested still-active scoped requirement.
+applies_to:
+  scopes:
+    - coordinator
+relationships: []
+status: active

@@ -613,7 +613,7 @@ One specification PR may produce several managed issues.
 | Dependencies | GitHub's native issue dependencies: the issues that must finish first. |
 | Active assignment | An `assignment-active` label holds the issue's requirement scope while work is live or dispatch is ambiguous. |
 | Evidence links | Relevant spec PR or revision, main report SHA, runs, PRs. |
-| Coordination label | `queued`, `ready-to-code`, `needs-replan`, or `superseded`. |
+| Coordination label | `queued`, `ready-to-code`, `needs-replan`, `needs-human`, or `superseded` (mutually exclusive status labels; `needs-human` replaces the prior coordination label when automatic re-dispatch exhausts its retry cap (REQ-COORD-00041) or the issue's retry marker is unreadable (REQ-COORD-00046)). |
 
 Blocking uses these native dependencies, not text statements or manual labels.
 
@@ -691,15 +691,16 @@ Implementation completion is not demonstration readiness; see
    approval. Main runs the full ordinary suite for the exact SHA.
 4. **Reconciliation.** Completion of the trusted main evidence workflow
    triggers the repository-owned caller, even if tests failed. Coder-run
-   completion or failure, unmerged close of a linked pull request, and state
-   changes on issues or pull requests relevant to live assignments also
-   trigger it. The shared coordinator harness runs inside existing trusted
-   Fullsend execution, validates the latest-main report, groups or splits
-   requirement-ID work, records dependencies and evidence links, preserves
-   active assignments, and reports unassigned gaps. Missing or incomplete
-   evidence cannot support closure or evidence-driven admission. Manual
-   `workflow_dispatch` on main remains the fallback for ambiguous dispatch
-   and anything the event set does not cover.
+   completion or failure, unmerged close of a linked pull request, state
+   changes on issues or pull requests relevant to live assignments, and a
+   fixed 15-minute schedule also trigger it. The shared coordinator harness
+   runs inside existing trusted Fullsend execution, validates the
+   latest-main report, groups or splits requirement-ID work, records
+   dependencies and evidence links, preserves active assignments, and
+   reports unassigned gaps. Missing or incomplete evidence cannot support
+   closure or evidence-driven admission. Manual `workflow_dispatch` on main
+   remains the fallback for ambiguous dispatch and anything the event set
+   does not cover.
 5. **Admission and dispatch.** Serialized admission checks dependencies and
    live work, marks the issue's scope `assignment-active`, then dispatches
    through an App-token `ready-to-code` label. Fullsend coders run in parallel
@@ -938,9 +939,11 @@ ADR-0006 amendment records that disposition.
    including failing tests (`workflow_run: completed`). It also triggers
    when a dispatched coder run completes or fails. It also triggers when a
    pull request linked to a live assignment closes unmerged, and when an
-   issue or pull request relevant to live assignments changes state. Manual
-   `workflow_dispatch` on main remains the fallback for ambiguous dispatch
-   and anything the event set does not cover. The caller has no pull request
+   issue or pull request relevant to live assignments changes state. It
+   also triggers on a fixed 15-minute schedule ([Re-dispatch and
+   escalation](#re-dispatch-and-escalation)). Manual `workflow_dispatch` on
+   main remains the fallback for ambiguous dispatch and anything the event
+   set does not cover. The caller has no pull request
    event trigger: an unmerged pull request close arrives as the completion
    of the `fullsend` shim run that handles it (directly for a same-repository
    pull request, through the `fullsend-fork-pr` hand-off for a fork pull
@@ -978,7 +981,10 @@ ADR-0006 amendment records that disposition.
    checking report SHA and completeness. Preflight defers
    without inference when nothing material changed since the last processed
    run. It detects this by comparing a digest of the staged state against the
-   digest recorded by the last run that mutated coordination state. Artifacts
+   digest recorded by the last run that mutated coordination state. An
+   elapsed 60-minute backoff on a pending re-dispatch of an
+   assignment-active managed issue is a material change for the digest
+   comparison (REQ-COORD-00039/00040). Artifacts
    and model output are data, never executable instructions.
 5. After successful inference and sandbox teardown, trusted post validates
    result schema and proposed actions before any coordination mutation.
@@ -999,7 +1005,10 @@ closes, and live-assignment state changes trigger the caller directly. Each
 run reads existing latest-main evidence and live activity; ambiguous dispatch
 remains active ([Scoped parallel admission and assignment
 lifetime](#scoped-parallel-admission-and-assignment-lifetime)). No report
-polling or exactly-once protocol is required.
+polling or exactly-once protocol is required. Bounded automatic re-dispatch
+and escalation for a failed or no-PR dispatched coder run on an
+assignment-active managed issue are described in [Re-dispatch and
+escalation](#re-dispatch-and-escalation).
 
 Coder dispatch uses an App-token `ready-to-code` label, not `GITHUB_TOKEN`.
 Preserve upstream coder preflight guards when adding assignment checks. Disable
@@ -1065,19 +1074,26 @@ until tests demonstrate it.
 #### Scoped parallel admission and assignment lifetime
 
 1. The sole serialized coordinator checks dependencies, requirement scope,
-   active assignment labels, live runs, and open PRs. At most one active
-   assignment may hold a requirement ID; overlapping work cannot dispatch.
-   If the dependency graph of scoped work contains a cycle, admission does
-   not dispatch. The coordinator marks involved managed issues `needs-replan`
+   active assignment labels, live runs, and open PRs. For re-dispatch of a
+   failed or no-PR run, admission additionally evaluates the issue's trusted
+   retry marker, per-bucket caps, and backoff timer ([Re-dispatch and
+   escalation](#re-dispatch-and-escalation)). At most one active assignment
+   may hold a requirement ID; overlapping work cannot dispatch. If the
+   dependency graph of scoped work contains a cycle, admission does not
+   dispatch. The coordinator marks involved managed issues `needs-replan`
    and reports the cycle for human replanning.
 2. Before dispatch, it marks the managed issue `assignment-active`, holding
    that issue's requirement scope, then applies `ready-to-code` with an App
-   token. No separate reservation record or lease protocol is needed.
-   `ready-to-code` alone does not suffice. It is only the dispatch signal.
-   Retaining it after a failed or cancelled run would retrigger dispatch, and a
-   same-issue retrigger cancels the existing run. `assignment-active` is the
-   persistent scope reservation. It survives failed runs, unmerged closes,
-   and ambiguous dispatch until the coordinator settles the state.
+   token. Re-dispatch of an existing assignment reapplies `ready-to-code` only
+   after verifying the marker comment's trusted author identity, remaining
+   under the applicable retry cap, and satisfying the 60-minute backoff
+   window ([Re-dispatch and escalation](#re-dispatch-and-escalation)). No
+   separate reservation record or lease protocol is needed. `ready-to-code`
+   alone does not suffice. It is only the dispatch signal. Retaining it
+   after a failed or cancelled run would retrigger dispatch, and a same-issue
+   retrigger cancels the existing run. `assignment-active` is the persistent
+   scope reservation. It survives failed runs, unmerged closes, and
+   ambiguous dispatch until the coordinator settles the state.
 3. The Fullsend runner preflights the current assignment and scope, preserving
    upstream input, existing-PR, and subissue guards. Manual `/fs-code` uses the
    same preflight and cannot bypass admission. Scope stays frozen while a live
@@ -1112,7 +1128,46 @@ coordinator run establishes run and PR state and safely retries, blocks, or
 releases work. Failed runs and unmerged closes trigger that run automatically.
 Manual `workflow_dispatch` on main remains the fallback for ambiguous dispatch
 and anything the event set does not cover. No TTL, unbounded retry loop, or
-exactly-once claim is needed.
+exactly-once claim is needed; [Re-dispatch and
+escalation](#re-dispatch-and-escalation) describes the bounded automatic
+recovery a failed or no-PR dispatched coder run receives instead.
+
+#### Re-dispatch and escalation
+
+The coordinator classifies the last ended run:
+failed or cancelled conclusion; success with a linked pull
+request (no action); no-PR success with an untested
+still-active scoped requirement in a complete main report; or no-PR success
+with no untested still-active scoped requirement (no action). For a no-PR
+outcome, a report missing, incomplete, or erroring fails closed: no
+re-dispatch or escalation (REQ-COORD-00038).
+
+Retry counts and last run ID persist in upserted marker comments,
+initialized at admission, updated in place. An unreadable marker (absent,
+malformed, untrusted) escalates to `needs-human` (REQ-COORD-00046). At rollout,
+markerless admitted issues are migrated (not escalated) per the follow-up
+issue. Failed/cancelled runs
+retry up to 3 times; no-PR untested outcomes up to 2 times, naming
+untested IDs and `@req:` tags. Both require no `needs-human`,
+`needs-replan`, `queued`, or `superseded` label and at least 60 minutes
+since the issue's previous
+dispatch. Re-dispatch reapplies `ready-to-code` under retrigger guards
+([Scoped parallel admission and assignment
+lifetime](#scoped-parallel-admission-and-assignment-lifetime));
+the count increments only on re-dispatch, never on
+guard-blocked no-ops. A fixed 15-minute schedule invokes the coordinator
+(REQ-COORD-00045); every run re-evaluates pending eligibility.
+
+Retry counts reset on human `/fs-code`, a coordinator-recorded linked PR
+open/close, or human coordination/assignment label edits (`queued`,
+`ready-to-code`, `needs-replan`, `needs-human`, `superseded`,
+`assignment-active`). Other label churn is ignored; triage cannot extend
+caps. Only consecutive automatic retries count toward the cap. At cap the
+coordinator halts re-dispatch, removes the prior coordination label,
+applies `needs-human`, and posts a summary comment. Closure requires
+every still-active scoped requirement to have adequate tests that all
+execute and pass in the ordinary latest-main report
+(REQ-COORD-00022/00023).
 
 #### Completion and closure
 
@@ -1478,6 +1533,7 @@ CI mechanics:
 | A managed issue closes only on adequate reviewed latest-main evidence, and issue text never overrides current specification | Coordinator, evidence report, independent review, current-candidate CI | Closure from stale scope or stale runs |
 | Source issues auto-close only after every approved ask is verified on current main as adequately implemented or explicitly human-excluded | Evidence-report mechanical check, verified exclusions, source-ask mapping; independent-reviewer adequacy links recorded as supporting context, not re-verified at closure ([Completion and closure](#completion-and-closure), [ADR-0007](docs/decisions/0007-source-closure-evidence-based-reading.md)) | Retirement, stale mappings, or partial implementation mistaken for delivery |
 | PR merge does not automatically close source or managed issues; the coordinator owns verified closure | Linked-PR auto-close disabled; checked squash-message inputs and procedural non-closing rule for human edits ([Completion and closure](#completion-and-closure)) | Merge bypasses evidence-based closure |
+| A failed or no-PR dispatched coder run on an assignment-active managed issue is bounded automatically retried, then escalated to a human, without weakening closure | Per-bucket retry counts, caps, and backoff persisted in a marker comment; `needs-human` escalation ([Re-dispatch and escalation](#re-dispatch-and-escalation)) | Permanently stalled admitted issue with no automatic recovery path |
 
 ### Regeneration and delta experiment
 
@@ -1570,10 +1626,11 @@ coordinator is serialized; coders have no global execution lock.
 **Coordination.** Managed issues, active assignment labels and requirement
 scopes, and one natively serialized Actions caller running the shared
 coordinator's pre/agent/post inside existing trusted Fullsend execution.
-Evidence completion, coder-run completion or failure, unmerged closes, and
-live-assignment state changes trigger it. Manual `workflow_dispatch` on main
-remains the fallback for ambiguous dispatch and anything the event set does
-not cover. Issue comments and links are ordinary GitHub notifications, not a
+Evidence completion, coder-run completion or failure, unmerged closes,
+live-assignment state changes, and a fixed 15-minute schedule trigger it.
+Manual `workflow_dispatch` on main remains the fallback for ambiguous
+dispatch and anything the event set does not cover. Issue comments and
+links are ordinary GitHub notifications, not a
 lifecycle service. Built-in automatic triage and its
 automatic promotion to coding (`TRIAGE_AUTO_CODE`) are off; human intake and
 drafting precede coordinator admission. Coordinator-triggered Fullsend coding
@@ -1713,13 +1770,13 @@ from the V2 MVP. Issue #346 records them for post-MVP consideration.
    churns issues that are merely waiting. Also unresolved: when a replan may
    re-cut existing queued issues, and how coder pickup is gated against a
    list that is about to be re-cut.
-7. **Scheduler shape.** Should the coordinator remain one Fullsend agent
-   invoked by the trigger events, or become a plain scheduled job whose
-   deterministic logic decides when to invoke the agent? A plain job cannot
-   perform semantic grouping; the agent requires inference for it. Whether a
-   time-based poll earns its inference cost is unresolved. The event-driven
-   caller with a manual `workflow_dispatch` fallback is implemented
-   (issue #371); a time-based poll is not.
+7. **Scheduler shape.** The coordinator remains one Fullsend agent invoked
+   by the trigger events and the fixed 15-minute caller schedule
+   (REQ-COORD-00045, [Re-dispatch and
+   escalation](#re-dispatch-and-escalation)); it is not a plain scheduled
+   job, because semantic grouping needs inference. The event-driven caller
+   with a manual `workflow_dispatch` fallback is implemented (issue #371);
+   the 15-minute schedule is specified but not yet implemented.
 
 ### Appendix A: Path taxonomy
 

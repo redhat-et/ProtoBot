@@ -1,0 +1,22 @@
+---
+id: REQ-COORD-00039
+type: event-driven
+text: >-
+  When the coordinator evaluates an assignment-active managed issue that
+  does not carry needs-human, needs-replan, queued, or superseded, whose
+  last dispatched coder run was classified as a failed or cancelled
+  conclusion, whose latest main evidence report is complete and records no
+  failures, no run is live for the issue, no pull request linked to the
+  issue is open, and the issue's dependencies are satisfied, the issue's
+  preflight retry count is below 3, and at least 60 minutes have elapsed
+  since the issue's previous dispatch, whether in response to an event or
+  when the coordinator is invoked on its periodic schedule, the coordinator
+  shall re-dispatch the coder by reapplying ready-to-code and increment
+  the preflight retry count.
+applies_to:
+  interfaces:
+    - github-issue-labels
+  scopes:
+    - coordinator
+relationships: []
+status: active

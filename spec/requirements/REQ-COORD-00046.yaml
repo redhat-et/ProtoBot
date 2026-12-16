@@ -1,0 +1,16 @@
+---
+id: REQ-COORD-00046
+type: unwanted-behavior
+text: >-
+  If the coordinator evaluates an assignment-active managed issue whose
+  marker comment is absent, malformed, or not authored by the
+  coordinator's own trusted identity, then the coordinator shall apply
+  needs-human to the issue and post a comment stating that the issue's
+  retry marker is unreadable.
+applies_to:
+  interfaces:
+    - github-issue-labels
+  scopes:
+    - coordinator
+relationships: []
+status: active
