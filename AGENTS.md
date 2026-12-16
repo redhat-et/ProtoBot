@@ -114,7 +114,7 @@ placement defines membership. See
 [specification-hierarchy skill](.agents/skills/specification-hierarchy/SKILL.md)
 for document listing, cross-document coverage,
 deployment/security/persistent-state verification, ADR
-immutability and its accepted-to-superseded transition,
+immutability and its accepted-to-superseded status transition,
 accepted-risk and verification-table governance, rollback and
 reversion, and
 [adr-supersession skill](.agents/skills/adr-supersession/SKILL.md)'s
@@ -131,7 +131,7 @@ Implementation-class (everything else, including `src/**` and
 Implementation-class paths; Process-class paths may accompany either.
 Before committing or opening a PR touching a Specification-class path,
 run `python3 scripts/lint.py --diff-profile [BASE]`; do not proceed
-if it exits nonzero (mixed). A diff with a Specification-class path runs
+if it exits non-zero (mixed). A diff with a Specification-class path runs
 the specification check profile (schema, EARS shape, immutability,
 relationships; the product suite is optional); every other diff runs
 the implementation profile (full suite plus evidence report).

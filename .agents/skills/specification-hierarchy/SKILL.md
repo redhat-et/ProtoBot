@@ -137,22 +137,30 @@ For `docs/` documents:
 7. **Roll back a merged requirement supersession without deleting an
    ID.** A plain `git revert` of a merged specification PR cannot
    pass the validator: it deletes the successor's record file
-   (`requirement.deleted`) and restores the predecessor to `active`
-   while the successor's `supersedes` edge still targets it
-   (`relationship.superseded_requirement_active`). A rollback PR
-   instead keeps the successor's file, sets the successor's
-   `status` to `retired` and clears its `supersedes` relationship,
-   sets the predecessor's `status` back to `active`, and retags any
-   test that moved to the successor's ID back to the predecessor's
-   ID. The validator accepts a `retired`-to-`active` transition; no
-   compensatory new successor ID is required. See
+   (`requirement.deleted`) and leaves any test tag referencing the
+   successor ID unresolved (`testtags.unresolved`), while keeping the
+   successor record with its edge and reactivating the predecessor
+   trips `relationship.superseded_requirement_active`. A specification
+   rollback PR carries steps 1–3: keep the successor's file, set the
+   successor's `status` to `retired` and clear its `supersedes`
+   relationship (`relationships: []`), and set the predecessor's
+   `status` back to `active` leaving its parsed `text` value
+   unchanged. The validator accepts a `retired`-to-`active`
+   transition; no compensatory new successor ID is required. Because
+   the split gate separates specification and implementation diffs,
+   step 4 (retagging tests back to the predecessor's ID and restoring
+   scenario content) lands in a companion implementation PR. See
    [Rollback and reversion](../../../docs/architecture/ProtoBotV2.md#rollback-and-reversion)
    for the full protocol.
 
 8. **Review agents must check rollback PRs against the
-   protocol.** When reviewing a PR that rolls back a merged
-   supersession, verify it follows Rule 7 in full — the successor
+   protocol.** When reviewing a specification PR that rolls back a
+   merged supersession, verify it carries steps 1–3 — the successor
    record is retained and retired with its `supersedes` edge cleared,
-   the predecessor is reactivated, and tests are retagged — rather
-   than deleting the successor's file or leaving a dangling
-   `supersedes` edge.
+   and the predecessor is reactivated with its parsed `text` value
+   unchanged — rather than deleting the successor's file or leaving a
+   `supersedes` edge pointing at a non-retired target
+   (`relationship.superseded_requirement_active`). Do not reject the
+   specification rollback PR for omitting test retags; verify test
+   retags and restored scenario obligations in the companion
+   implementation PR.
