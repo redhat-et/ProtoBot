@@ -10,6 +10,7 @@ with ``python3 ci/test_check_non_closing.py``.
 from __future__ import annotations
 
 import io
+import itertools
 import sys
 import unittest
 from collections.abc import Sequence
@@ -764,6 +765,78 @@ class RenderedTextPassTests(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertTrue(_check(body=text).is_valid, text)
+
+
+class CombinatorialAttributeSeparatorMarkupTests(unittest.TestCase):
+    """Generated matrix covering #1217's attribute/separator failure class.
+
+    ``test_attribute_separator_markup_rejected`` above hand-picks a
+    handful of strings that reproduce the #1184 regression (a genuine
+    separator tag following a word character inside an attribute value
+    must not let that word character merge with a keyword on the far
+    side of the stripped tag, e.g. ``<img alt=x<b>fixes&#35;123>``).
+    Each prior fix round patched one reported string while leaving
+    neighboring container/separator/encoding combinations unverified,
+    so a new failure mode could reappear on an untested combination.
+    This class generates the Cartesian product of the same dimensions
+    instead of hand-picking strings, so a future change to
+    ``_strip_tags`` that reopens the merge on any one combination fails
+    a generated case immediately.
+
+    Every case embeds a ``<`` inside the ``alt`` attribute value to
+    trigger ``_strip_tags``'s flush-and-reevaluate path (see its
+    docstring): the attribute opens a tag span, a second ``<`` (the
+    separator) arrives before that span closes, the buffered prefix is
+    flushed, and the separator is then re-parsed as its own tag. Only
+    genuine tag/comment separators are used here -- unlike
+    ``PermittedReferencesTests`` and
+    ``WideReferenceGrammarTests.test_non_matching_prefixes_still_valid``,
+    an empty or whitespace-only separator never reaches that flush
+    path: a word-character prefix glued directly to the keyword with no
+    intervening ``<`` forms a different, longer word (e.g. ``xfixes``)
+    and is correctly valid, not a bypass, so it is intentionally
+    excluded from this matrix rather than asserted as a violation.
+    """
+
+    _CONTAINERS = (
+        "<img alt={value}>",
+        '<img alt="{value}">',
+        "<img alt='{value}'>",
+    )
+    _PREFIXES = ("", "x", "x ")
+    _KEYWORDS = ("fixes", "closes", "resolves")
+    _SEPARATORS = (
+        "<b>",
+        "</b>",
+        "<b></b>",
+        "<i>",
+        "<br>",
+        "<span>",
+        "<strong>",
+        "<em>",
+        "<!-- comment -->",
+        "<img src=x>",
+    )
+    _REFERENCES = ("#123", "&#35;123", "&num;123", "&#x23;123")
+
+    def test_combinatorial_attribute_separator_markup(self) -> None:
+        count = 0
+        for container, prefix, keyword, sep, ref in itertools.product(
+            self._CONTAINERS,
+            self._PREFIXES,
+            self._KEYWORDS,
+            self._SEPARATORS,
+            self._REFERENCES,
+        ):
+            payload = container.format(value=f"{prefix}{sep}{keyword}{ref}")
+            count += 1
+            with self.subTest(payload=payload):
+                self.assertFalse(
+                    _check(body=payload).is_valid,
+                    f"Expected non-closing check to reject adversarial "
+                    f"payload: {payload!r}",
+                )
+        self.assertGreater(count, 1000)
 
 
 class WideReferenceGrammarTests(unittest.TestCase):
