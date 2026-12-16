@@ -2,9 +2,8 @@
 
 - All gate checks must pass before committing. Run
   `pre-commit run --files FILE [FILE ...]` against the gate
-  configuration (`.pre-commit-config.yaml`, default); needs no
-  VCS access. CI runs [scripts/lint.py](scripts/lint.py) over both
-  configurations with
+  (`.pre-commit-config.yaml`, default); needs no VCS access. CI runs
+  [scripts/lint.py](scripts/lint.py) over both configurations with
   `--all-files`, `--files`, or `--check-parity`; `--online-if-ci`
   allows network when CI=true. Go checks, cloned hooks,
   `adr-amendments`, `baseline-ratchet`, and validator run at merge
@@ -15,7 +14,7 @@
   hooks; report, never hide, a failed rehearsal.
 - Pull requests target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/` (`.claude/skills` symlinks
-  there; never add directly under `.claude/`). Skill-file creation
+  there; never add under `.claude/`). Skill-file creation
   and modification rules:
   [skill-authoring skill](.agents/skills/skill-authoring/SKILL.md).
 - Do not claim merge-time-only checks passed after a gate pass;
@@ -38,7 +37,7 @@
    `REVIEW_PROTECTED_PATHS` governs them.
 
 2. **Shared checks for Go modules and Python scripts.** When
-   introducing a new Go module, implement code, tests, and configs
+   introducing a Go module, implement code, tests, and configs
    (`go.mod`, `.golangci.yml`); discovery adds shared checks. Keep
    cyclomatic complexity at or below 10 (`gocyclo`; `python-complexity`
    for `scripts/`). Do not create or modify
