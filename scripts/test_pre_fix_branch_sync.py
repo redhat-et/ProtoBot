@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -13,14 +14,21 @@ from collections.abc import Mapping
 from pathlib import Path
 
 if __package__:
-    from scripts import host_tool, rehearse_gate
+    from scripts import fake_gh, host_tool, rehearse_gate
 else:
+    import fake_gh
     import host_tool
     import rehearse_gate
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WRAPPER = REPO_ROOT / ".fullsend" / "scripts" / "pre-fix-branch-sync.sh"
 FIX_HARNESS = REPO_ROOT / ".fullsend" / "harness" / "fix.yaml"
+
+# The fixed PR number this suite's harness environment uses (see
+# _build_env). FAKE_GH_DIR fixtures that are keyed per pull request
+# (scripts/fake_gh.py) use this suffix.
+PR_NUMBER = "123"
+HANDOFF_MARKER = "<!-- protobot:fix-handoff -->"
 
 FAKE_CURL = """#!/usr/bin/env bash
 if [ -n "${CURL_LOG:-}" ]; then echo "$*" >> "${CURL_LOG}"; fi
@@ -106,267 +114,6 @@ esac
 exec "${REAL_GIT}" "$@"
 """
 
-# Stands in for gh on the handoff path. State lives in $GH_STATE. Comments and
-# labels are stored one per line. The api --paginate read prints one line per
-# comment that carries the handoff marker.
-FAKE_GH = """#!/usr/bin/env bash
-set -euo pipefail
-state_dir="${GH_STATE:?GH_STATE must point at a state directory}"
-mkdir -p "${state_dir}"
-comments_file="${state_dir}/comments"
-labels_file="${state_dir}/labels"
-touch "${comments_file}" "${labels_file}"
-marker='<!-- protobot:fix-handoff -->'
-# Failure toggles for the fail-closed paths under test.
-if [ "${1:-}" = "api" ] && [ "${2:-}" = "--paginate" ] && [ "${FAKE_GH_FAIL_COUNT:-0}" = "1" ]; then
-  echo "fake gh: comments count call failed" >&2
-  exit 1
-fi
-if [ "${1:-}" = "pr" ] && [ "${2:-}" = "edit" ] && [ "${FAKE_GH_FAIL_LABEL:-0}" = "1" ]; then
-  echo "fake gh: pr edit failed" >&2
-  exit 1
-fi
-if [ "${1:-}" = "api" ] && [ "${2:-}" = "-X" ] && [ "${3:-}" = "POST" ] && [ "${FAKE_GH_FAIL_COMMENT:-0}" = "1" ]; then
-  echo "fake gh: comment POST failed" >&2
-  exit 1
-fi
-case "${1:-}" in
-  api)
-    shift
-    if [ "${1:-}" = "--paginate" ]; then
-      shift
-      endpoint="${1:?endpoint}"
-      shift
-      if [ "${1:-}" != "--jq" ]; then
-        echo "fake gh: expected --jq, got $*" >&2
-        exit 2
-      fi
-      shift
-      shift
-      n=0
-      while IFS= read -r line || [ -n "${line}" ]; do
-        case "${line}" in
-          "${marker}"*)
-            n=$((n + 1))
-            printf '%s\\n' "${n}"
-            ;;
-        esac
-      done < "${comments_file}"
-      exit 0
-    fi
-    if [ "${1:-}" = "-X" ] && [ "${2:-}" = "POST" ]; then
-      shift 2
-      endpoint="${1:?endpoint}"
-      shift
-      body=""
-      while [ "$#" -gt 0 ]; do
-        case "${1}" in
-          -f)
-            shift
-            case "${1:-}" in
-              body=*) body="${1#body=}" ;;
-              *) echo "fake gh: bad -f argument ${1:-}" >&2; exit 2 ;;
-            esac
-            ;;
-          *) echo "fake gh: unexpected argument ${1}" >&2; exit 2 ;;
-        esac
-        shift
-      done
-      printf '%s\\n' "${body}" >> "${comments_file}"
-      exit 0
-    fi
-    if [ "${1:-}" = "graphql" ]; then
-      shift
-      if [ "${FAKE_GH_FAIL_GRAPHQL:-0}" = "1" ] || [ "${FAKE_GH_FAIL_STATE:-0}" = "1" ]; then
-        echo "fake gh: graphql call failed" >&2
-        exit 1
-      fi
-      if [ -n "${GH_FAKE_RAW_STATE:-}" ]; then
-        printf '%s\\n' "${GH_FAKE_RAW_STATE}"
-        exit 0
-      fi
-      jq_expr=""
-      while [ "$#" -gt 0 ]; do
-        case "${1}" in
-          -F|-f) shift; shift ;;
-          --jq) shift; jq_expr="${1:-}"; shift ;;
-          *) echo "fake gh: unexpected graphql argument ${1}" >&2; exit 2 ;;
-        esac
-      done
-      in_queue="${GH_PR_IS_IN_MERGE_QUEUE:-false}"
-      if [ -n "${GH_IS_IN_MERGE_QUEUE_SEQUENCE:-}" ]; then
-        idx_file="${state_dir}/graphql-index"
-        idx=0
-        if [ -f "${idx_file}" ]; then idx="$(< "${idx_file}")"; fi
-        case "${idx}" in
-          ''|*[!0-9]*) idx=0 ;;
-        esac
-        pos=$((idx + 1))
-        i=0
-        answer=""
-        last=""
-        for item in ${GH_IS_IN_MERGE_QUEUE_SEQUENCE}; do
-          i=$((i + 1))
-          last="${item}"
-          if [ "${i}" -eq "${pos}" ]; then
-            answer="${item}"
-            break
-          fi
-        done
-        [ -z "${answer}" ] && answer="${last:-false}"
-        printf '%s\\n' "${pos}" > "${idx_file}"
-        in_queue="${answer}"
-      fi
-      pr_state="${GH_PR_STATE:-OPEN}"
-      json_payload='{"data":{"repository":{"pullRequest":{"state":"'"${pr_state}"'","isInMergeQueue":'"${in_queue}"'}}}}'
-      if [ -n "${jq_expr}" ]; then
-        printf '%s\\n' "${json_payload}" | jq -r "${jq_expr}"
-      else
-        printf '%s\\n' "${json_payload}"
-      fi
-      exit 0
-    fi
-    echo "fake gh: unsupported api call: $*" >&2
-    exit 2
-    ;;
-  pr)
-    shift
-    if [ "${1:-}" = "view" ]; then
-      shift
-      number="${1:?pull request number}"
-      shift
-      json=""
-      while [ "$#" -gt 0 ]; do
-        case "${1}" in
-          --repo) shift ;;
-          --json)
-            shift
-            json="${1:-}"
-            ;;
-          --jq) shift ;;
-          *) echo "fake gh: unexpected argument ${1}" >&2; exit 2 ;;
-        esac
-        shift
-      done
-      # GH_LABELS seeds the live label set on first use. The state file is
-      # the source of truth afterwards, so --add-label and --remove-label
-      # are visible to later view calls.
-      if [ ! -f "${state_dir}/.labels-seeded" ]; then
-        if [ -n "${GH_LABELS:-}" ]; then
-          IFS=',' read -ra seed_items <<< "${GH_LABELS}"
-          for seed_item in "${seed_items[@]}"; do
-            printf '%s\\n' "${seed_item}" >> "${labels_file}"
-          done
-        fi
-        touch "${state_dir}/.labels-seeded"
-      fi
-      case "${json}" in
-        mergeable,baseRefName | mergeable)
-          mergeable="${GH_MERGEABLE:-CONFLICTING}"
-          if [ -n "${GH_MERGEABLE_SEQUENCE:-}" ]; then
-            idx_file="${state_dir}/mergeable-index"
-            idx=0
-            if [ -f "${idx_file}" ]; then idx="$(< "${idx_file}")"; fi
-            case "${idx}" in
-              ''|*[!0-9]*) idx=0 ;;
-            esac
-            pos=$((idx + 1))
-            i=0
-            answer=""
-            last=""
-            for item in ${GH_MERGEABLE_SEQUENCE}; do
-              i=$((i + 1))
-              last="${item}"
-              if [ "${i}" -eq "${pos}" ]; then
-                answer="${item}"
-                break
-              fi
-            done
-            [ -z "${answer}" ] && answer="${last:-CONFLICTING}"
-            printf '%s\n' "${pos}" > "${idx_file}"
-            mergeable="${answer}"
-          fi
-          if [ "${FAKE_GH_FAIL_MERGEABLE:-0}" = "1" ]; then
-            echo "fake gh: mergeable call failed" >&2
-            exit 1
-          fi
-          if [ "${json}" = "mergeable" ]; then
-            printf '%s\\n' "${mergeable}"
-          else
-            printf '%s %s\\n' "${mergeable}" "${GH_BASE_REF_NAME:-main}"
-          fi
-          ;;
-        labels)
-          if [ "${FAKE_GH_FAIL_LABELS:-0}" = "1" ]; then
-            echo "fake gh: labels call failed" >&2
-            exit 1
-          fi
-          seen=""
-          while IFS= read -r line || [ -n "${line}" ]; do
-            [ -z "${line}" ] && continue
-            case ",${seen}," in
-              *",${line},"*) ;;
-              *) seen="${seen}${seen:+,}${line}" ;;
-            esac
-          done < "${labels_file}"
-          printf '%s\\n' "${seen}"
-          ;;
-        *)
-          echo "fake gh: unsupported --json ${json}" >&2
-          exit 2
-          ;;
-      esac
-      exit 0
-    fi
-    if [ "${1:-}" = "edit" ]; then
-      shift
-      number="${1:?pull request number}"
-      shift
-      add_label=""
-      remove_label=""
-      while [ "$#" -gt 0 ]; do
-        case "${1}" in
-          --repo) shift ;;
-          --add-label)
-            shift
-            add_label="${1:-}"
-            ;;
-          --remove-label)
-            shift
-            remove_label="${1:-}"
-            ;;
-          *) echo "fake gh: unexpected argument ${1}" >&2; exit 2 ;;
-        esac
-        shift
-      done
-      if [ -n "${add_label}" ]; then
-        printf '%s\\n' "${add_label}" >> "${labels_file}"
-        exit 0
-      fi
-      if [ -n "${remove_label}" ]; then
-        kept=""
-        while IFS= read -r line || [ -n "${line}" ]; do
-          if [ "${line}" != "${remove_label}" ]; then
-            kept="${kept}${line}
-"
-          fi
-        done < "${labels_file}"
-        printf '%s' "${kept}" > "${labels_file}"
-        exit 0
-      fi
-      echo "fake gh: --add-label or --remove-label is required" >&2
-      exit 2
-    fi
-    echo "fake gh: unsupported pr call: $*" >&2
-    exit 2
-    ;;
-  *)
-    echo "fake gh: unsupported command: $*" >&2
-    exit 2
-    ;;
-esac
-"""
-
 
 # Host tools the wrapper and the stubs call. The gate rehearsal's PATH holds
 # only git, python3, and pre-commit (ADR-0005), so the test resolves each tool
@@ -374,12 +121,14 @@ esac
 HOST_TOOLS = (
     "bash",
     "base64",
+    "cat",
     "cp",
     "dirname",
     "git",
     "jq",
     "mkdir",
     "mktemp",
+    "python3",
     "rm",
     "sha256sum",
     "touch",
@@ -471,10 +220,9 @@ class BranchSyncTests(unittest.TestCase):
             (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
         (bin_dir / "curl").write_text(FAKE_CURL)
         (bin_dir / "curl").chmod(0o755)
-        (bin_dir / "gh").write_text(FAKE_GH)
-        (bin_dir / "gh").chmod(0o755)
-        self.gh_state = tmp / "gh-state"
-        self.gh_state.mkdir()
+        fake_gh.write(bin_dir)
+        self.fake_gh_dir = tmp / "fake-gh"
+        self.fake_gh_dir.mkdir()
         (tmp / "stub.sh").write_text(STUB_UPSTREAM)
         self.stub = tmp / "stub.sh"
         self.bin_dir = bin_dir
@@ -528,9 +276,9 @@ class BranchSyncTests(unittest.TestCase):
             "REVIEW_PROTECTED_PATHS_FILE": str(
                 REPO_ROOT / ".fullsend" / "harness" / "review.yaml"
             ),
-            "PR_NUMBER": "123",
+            "PR_NUMBER": PR_NUMBER,
             "REPO_FULL_NAME": "org/repo",
-            "GH_STATE": str(self.gh_state),
+            "FAKE_GH_DIR": str(self.fake_gh_dir),
         }
         for name in (
             "GITHUB_ACTIONS",
@@ -563,22 +311,53 @@ class BranchSyncTests(unittest.TestCase):
         _git(self.target, "push", "-q", "origin", "feature")
 
     def _handoff_comments(self) -> list[str]:
-        """Return the stored comment lines that carry the handoff marker."""
-        path = self.gh_state / "comments"
+        """Return the stored comment bodies that carry the handoff marker.
+
+        ``scripts/fake_gh.py`` appends one freestanding JSON array per
+        POST to ``comments_<n>.json`` without merging them, the same way
+        ``gh api --paginate --jq`` streams multiple JSON documents
+        through ``jq``, so this decodes the file as a concatenated JSON
+        stream rather than a single document.
+        """
+        path = self.fake_gh_dir / f"comments_{PR_NUMBER}.json"
         if not path.exists():
             return []
+        text = path.read_text().strip()
+        decoder = json.JSONDecoder()
+        comments: list[dict[str, object]] = []
+        idx = 0
+        while idx < len(text):
+            batch, end = decoder.raw_decode(text, idx)
+            comments.extend(batch)
+            idx = end
+            while idx < len(text) and text[idx].isspace():
+                idx += 1
         return [
-            line
-            for line in path.read_text().splitlines()
-            if line.startswith("<!-- protobot:fix-handoff -->")
+            str(comment["body"])
+            for comment in comments
+            if str(comment.get("body", "")).startswith(HANDOFF_MARKER)
         ]
 
     def _handoff_labels(self) -> list[str]:
         """Return the stored labels."""
-        path = self.gh_state / "labels"
+        path = self.fake_gh_dir / f"labels_{PR_NUMBER}"
         if not path.exists():
             return []
-        return [line for line in path.read_text().splitlines() if line.strip()]
+        return path.read_text().split()
+
+    def _seed_fixture(self, name: str, content: str) -> None:
+        """Write a plain-text FAKE_GH_DIR fixture before a wrapper run."""
+        (self.fake_gh_dir / name).write_text(content, encoding="utf-8")
+
+    def _seed_json_fixture(self, name: str, value: object) -> None:
+        """Write a JSON FAKE_GH_DIR fixture before a wrapper run.
+
+        *name* excludes the ``.json`` suffix the generic sequence-value
+        and structured pr-view primitives in scripts/fake_gh.py read.
+        """
+        (self.fake_gh_dir / f"{name}.json").write_text(
+            json.dumps(value), encoding="utf-8"
+        )
 
     def _wrapper_with_hash(self, sha256: str) -> Path:
         """Copy the wrapper with its pinned hash replaced."""
@@ -756,11 +535,11 @@ class BranchSyncTests(unittest.TestCase):
         stub_log = Path(self._tmp.name) / "stub-log"
         before_remote = _git(self.origin, "rev-parse", "feature")
         before_head = _git(self.target, "rev-parse", "HEAD")
+        self._seed_json_fixture(f"mergeable_{PR_NUMBER}", ["CONFLICTING", "MERGEABLE"])
         result = self._run(
             STUB_ADVANCE_CONFLICT=str(self.other),
             STUB_ADVANCE_CONFLICT_FILE="feature.txt",
             STUB_LOG=str(stub_log),
-            GH_MERGEABLE_SEQUENCE="CONFLICTING MERGEABLE",
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("MERGEABLE", result.stderr)
@@ -776,7 +555,8 @@ class BranchSyncTests(unittest.TestCase):
         self._make_conflict("feature.txt")
         before_remote = _git(self.origin, "rev-parse", "feature")
         before_head = _git(self.target, "rev-parse", "HEAD")
-        result = self._run(GH_BASE_REF_NAME="develop")
+        self._seed_json_fixture(f"base_ref_name_{PR_NUMBER}", "develop")
+        result = self._run()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("develop", result.stderr)
         self.assertIn("main", result.stderr)
@@ -883,11 +663,14 @@ class BranchSyncTests(unittest.TestCase):
     def test_handoff_count_sums_matching_comment_lines(self) -> None:
         """The count reads one line per matching comment across pages."""
         self._make_conflict("feature.txt")
-        (self.gh_state / "comments").write_text(
-            "an unrelated comment\n"
-            "quoted: <!-- protobot:fix-handoff --> not a handoff\n"
-            "<!-- protobot:fix-handoff --> attempt 1\n"
-            "<!-- protobot:fix-handoff --> attempt 2\n"
+        self._seed_json_fixture(
+            f"comments_{PR_NUMBER}",
+            [
+                {"body": "an unrelated comment"},
+                {"body": "quoted: <!-- protobot:fix-handoff --> not a handoff"},
+                {"body": "<!-- protobot:fix-handoff --> attempt 1"},
+                {"body": "<!-- protobot:fix-handoff --> attempt 2"},
+            ],
         )
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1163,7 +946,7 @@ class BranchSyncTests(unittest.TestCase):
         """A failed comments count stops the handoff before upstream runs."""
         self._make_conflict("feature.txt")
         before_remote = _git(self.origin, "rev-parse", "feature")
-        result = self._run(FAKE_GH_FAIL_COUNT="1")
+        result = self._run(FAKE_GH_FAIL_COMMENTS="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("handoff comments", result.stderr)
         self.assertFalse(self.marker.exists(), "upstream script must not run")
@@ -1176,7 +959,8 @@ class BranchSyncTests(unittest.TestCase):
         self._make_conflict("feature.txt")
         before_remote = _git(self.origin, "rev-parse", "feature")
         before_head = _git(self.target, "rev-parse", "HEAD")
-        result = self._run(FAKE_GH_FAIL_LABEL="1")
+        self._seed_fixture("label_edit_fail", "")
+        result = self._run()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("needs-human", result.stderr)
         self.assertTrue(self.marker.exists(), "upstream must run before the record")
@@ -1190,7 +974,8 @@ class BranchSyncTests(unittest.TestCase):
         self._make_conflict("feature.txt")
         before_remote = _git(self.origin, "rev-parse", "feature")
         before_head = _git(self.target, "rev-parse", "HEAD")
-        result = self._run(FAKE_GH_FAIL_COMMENT="1")
+        self._seed_fixture("comment_post_fail", "")
+        result = self._run()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("removing the needs-human label", result.stderr)
         self.assertTrue(self.marker.exists(), "upstream must run before the record")
@@ -1230,7 +1015,8 @@ class BranchSyncTests(unittest.TestCase):
         self._make_conflict("feature.txt")
         before_remote = _git(self.origin, "rev-parse", "feature")
         before_head = _git(self.target, "rev-parse", "HEAD")
-        result = self._run(GH_MERGEABLE="MERGEABLE")
+        self._seed_json_fixture(f"mergeable_{PR_NUMBER}", "MERGEABLE")
+        result = self._run()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("MERGEABLE", result.stderr)
         self.assertIn("rebase-pr", result.stderr)
@@ -1244,7 +1030,8 @@ class BranchSyncTests(unittest.TestCase):
         """A failed forge state read fails closed before upstream runs."""
         self._make_conflict("feature.txt")
         before_remote = _git(self.origin, "rev-parse", "feature")
-        result = self._run(FAKE_GH_FAIL_MERGEABLE="1")
+        self._seed_fixture("mergeable_view_fail", "")
+        result = self._run()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("forge pr state", result.stderr)
         self.assertFalse(self.marker.exists(), "upstream script must not run")
@@ -1257,7 +1044,8 @@ class BranchSyncTests(unittest.TestCase):
         self._make_conflict("feature.txt")
         before_remote = _git(self.origin, "rev-parse", "feature")
         before_head = _git(self.target, "rev-parse", "HEAD")
-        result = self._run(FAKE_GH_FAIL_LABELS="1")
+        self._seed_fixture("labels_view_fail", "")
+        result = self._run()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("labels of PR", result.stderr)
         self.assertTrue(self.marker.exists(), "upstream must run before the record")
@@ -1273,7 +1061,9 @@ class BranchSyncTests(unittest.TestCase):
         self._make_conflict("feature.txt")
         before_remote = _git(self.origin, "rev-parse", "feature")
         before_head = _git(self.target, "rev-parse", "HEAD")
-        result = self._run(GH_LABELS="needs-human", FAKE_GH_FAIL_COMMENT="1")
+        self._seed_fixture(f"labels_{PR_NUMBER}", "needs-human")
+        self._seed_fixture("comment_post_fail", "")
+        result = self._run()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("already present", result.stderr)
         self.assertEqual(self._handoff_comments(), [])
@@ -1412,10 +1202,10 @@ class BranchSyncTests(unittest.TestCase):
         before_head = _git(self.target, "rev-parse", "HEAD")
         before_remote = _git(self.origin, "rev-parse", "feature")
         prescript_output = Path(self._tmp.name) / "prescript_output.txt"
+        self._seed_json_fixture(f"merge_queue_{PR_NUMBER}", ["false", "true"])
         result = self._run(
             GITHUB_ACTIONS="true",
             FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
-            GH_IS_IN_MERGE_QUEUE_SEQUENCE="false true",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("locked in GitHub Merge Queue", result.stdout + result.stderr)
@@ -1477,10 +1267,8 @@ class BranchSyncTests(unittest.TestCase):
         self,
     ) -> None:
         """An unexpected token count in forge merge-queue state logs an error and does not skip."""
-        result = self._run(
-            GITHUB_ACTIONS="true",
-            GH_FAKE_RAW_STATE="OPEN",
-        )
+        self._seed_fixture(f"graphql_raw_{PR_NUMBER}", "OPEN")
+        result = self._run(GITHUB_ACTIONS="true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
             "::error::Unexpected forge merge-queue state format", result.stderr
@@ -1492,8 +1280,8 @@ class BranchSyncTests(unittest.TestCase):
         before_remote = _git(self.origin, "rev-parse", "feature")
         before_head = _git(self.target, "rev-parse", "HEAD")
         prescript_output = Path(self._tmp.name) / "prescript_output.txt"
+        self._seed_json_fixture(f"merge_queue_{PR_NUMBER}", "true")
         result = self._run(
-            GH_PR_IS_IN_MERGE_QUEUE="true",
             FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1507,14 +1295,16 @@ class BranchSyncTests(unittest.TestCase):
     def test_merge_queue_preflight_skips_when_pr_not_open(self) -> None:
         """A merged or closed pull request is skipped before any rebase."""
         before_remote = _git(self.origin, "rev-parse", "feature")
-        result = self._run(GH_PR_STATE="MERGED")
+        self._seed_json_fixture(f"pr_state_{PR_NUMBER}", "MERGED")
+        result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.marker.exists(), "upstream script must not run")
         self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
 
     def test_merge_queue_preflight_failure_does_not_block_sync(self) -> None:
         """A failed merge-queue read logs a notice and does not stop sync."""
-        result = self._run(GITHUB_ACTIONS="true", FAKE_GH_FAIL_GRAPHQL="1")
+        self._seed_fixture("graphql_fail", "")
+        result = self._run(GITHUB_ACTIONS="true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
             "::notice::Merge-queue preflight check could not be read from forge",
@@ -1559,9 +1349,9 @@ class BranchSyncTests(unittest.TestCase):
     def test_merge_queue_real_github_graphql_response_shape(self) -> None:
         """Preflight handles the real GitHub GraphQL JSON response shape with isInMergeQueue."""
         prescript_output = Path(self._tmp.name) / "prescript_output.txt"
+        self._seed_json_fixture(f"pr_state_{PR_NUMBER}", "OPEN")
+        self._seed_json_fixture(f"merge_queue_{PR_NUMBER}", "true")
         result = self._run(
-            GH_PR_STATE="OPEN",
-            GH_PR_IS_IN_MERGE_QUEUE="true",
             FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
         )
         self.assertEqual(result.returncode, 0, result.stderr)

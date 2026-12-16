@@ -38,16 +38,43 @@ Supported commands:
     ``--input -``). ``FAKE_GH_FAIL_COMMENT=1`` fails only a comment
     whose body contains ``conflict-dispatch``; ``FAKE_GH_FAIL_DISPATCH=1``
     fails the dispatch POST. On the ``GET`` side of the same path,
-    ``FAKE_GH_FAIL_COMMENTS=1`` fails every comments fetch.
+    ``FAKE_GH_FAIL_COMMENTS=1`` fails every comments fetch. The
+    generic ``<name>_fail`` / ``<name>_fail_once`` fail primitive below
+    additionally gates the comment POST under the ``comment_post`` name,
+    independent of the body-marker check.
+``gh api graphql``
+    Serves ``{"data": {"repository": {"pullRequest": {"state": ...,
+    "isInMergeQueue": ...}}}}``, reading ``state`` from the
+    ``pr_state_<n>`` response-sequence primitive (default ``"OPEN"``)
+    and ``isInMergeQueue`` from the ``merge_queue_<n>`` primitive
+    (default ``"false"``), where ``<n>`` is the ``pr`` field passed via
+    ``-F pr=<n>``. ``--jq EXPR`` filters the response through the real
+    ``jq`` binary. A ``graphql_raw_<n>`` fixture, if present, is
+    printed verbatim instead, bypassing both the JSON response and
+    ``--jq``, for simulating an unexpected response shape.
+    ``graphql_fail`` / ``graphql_fail_once`` gate the whole call.
 ``gh pr view <n>``
-    Serves ``view_<n>.json``, falling back to the generic
-    ``view.json`` fixture. ``FAKE_GH_FAIL_VIEW=1`` forces failure.
+    ``FAKE_GH_FAIL_VIEW=1`` forces failure regardless of ``--json``.
+    With ``--json mergeable,baseRefName`` or ``--json mergeable``,
+    serves the ``mergeable_<n>`` response-sequence primitive (default
+    ``"CONFLICTING"``) and the ``base_ref_name_<n>`` primitive (default
+    ``"main"``); gated by ``mergeable_view_fail`` /
+    ``mergeable_view_fail_once``. With ``--json labels``, serves the
+    names from the ``labels_<n>`` fixture (see ``gh pr edit`` below);
+    gated by ``labels_view_fail`` / ``labels_view_fail_once``. Without
+    ``--json``, or with any other field list, serves ``view_<n>.json``
+    whole, falling back to the generic ``view.json`` fixture -- the
+    contract every consumer predating issue #1225 relies on. ``--jq
+    EXPR`` filters any of the above responses through the real ``jq``
+    binary.
 ``gh pr edit <n> --add-label / --remove-label``
-    Mutates a ``labels_<n>`` space-separated fixture file.
+    Mutates a ``labels_<n>`` space-separated fixture file. Gated by
+    ``label_edit_fail`` / ``label_edit_fail_once``.
 ``gh label create``
     Succeeds unless ``label_create_fail_once`` (consumed after one
     failure) or ``label_create_fail`` (its contents become stderr) is
-    present in ``FAKE_GH_DIR``.
+    present in ``FAKE_GH_DIR`` -- the ``label_create`` name under the
+    generic fail primitive below.
 ``gh run list --branch``
     Serves ``runs_<workflow>.json`` or ``runs_<workflow>_<status>.json``,
     filtered by ``head_branch`` when ``--branch`` is given: a fixture
@@ -59,6 +86,22 @@ Supported commands:
     Succeeds unless ``FAKE_GH_FAIL_WORKFLOW_RUN=1``.
 
 ``FAKE_GH_FAIL=1`` forces every command to fail before it is parsed.
+
+Generic primitives (issue #1225), used by the call sites documented
+above and available to future consumers:
+
+response-sequence
+    ``sequence_value <name> <default>`` reads
+    ``<FAKE_GH_DIR>/<name>.json``. A JSON array fixture is walked one
+    element per call, persisting the position in a sibling
+    ``.<name>.index`` file and repeating the last element once
+    exhausted; a scalar fixture is returned unchanged on every call;
+    a missing fixture yields ``<default>``.
+fail-once / fail-always
+    ``maybe_fail <name>`` fails the call if ``<FAKE_GH_DIR>/<name>_fail_once``
+    exists (consumed after one failure) or ``<FAKE_GH_DIR>/<name>_fail``
+    exists (fails every call while present); either fixture's content,
+    if any, becomes the stderr message.
 """
 
 from __future__ import annotations
@@ -74,10 +117,102 @@ if [ -n "${FAKE_GH_FAIL:-}" ]; then
   echo "fake gh: forced failure" >&2
   exit 1
 fi
+
+# Generic response-sequence primitive (issue #1225). See the module
+# docstring for the fixture contract.
+sequence_value() {
+  local name="$1" default="$2" fixture idx_file idx next
+  fixture="${FAKE_GH_DIR}/${name}.json"
+  if [ ! -f "${fixture}" ]; then
+    printf '%s' "${default}"
+    return 0
+  fi
+  idx_file="${FAKE_GH_DIR}/.${name}.index"
+  idx=0
+  if [ -f "${idx_file}" ]; then idx="$(cat "${idx_file}")"; fi
+  case "${idx}" in
+    ''|*[!0-9]*) idx=0 ;;
+  esac
+  next=$((idx + 1))
+  printf '%s' "${next}" > "${idx_file}"
+  python3 -c '
+import json, sys
+fixture, pos, default = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+with open(fixture, encoding="utf-8") as fh:
+    value = json.load(fh)
+if isinstance(value, list):
+    print(str(value[min(pos, len(value)) - 1]) if value else default, end="")
+else:
+    print(str(value), end="")
+' "${fixture}" "${next}" "${default}"
+}
+
+# Generic fail-once / fail-always primitive (issue #1225). See the
+# module docstring for the fixture contract.
+maybe_fail() {
+  local name="$1" once always msg
+  once="${FAKE_GH_DIR}/${name}_fail_once"
+  always="${FAKE_GH_DIR}/${name}_fail"
+  if [ -f "${once}" ]; then
+    msg="$(cat "${once}")"
+    python3 -c 'import os, sys; os.remove(sys.argv[1])' "${once}"
+    echo "${msg:-fake gh: ${name} failed}" >&2
+    return 1
+  fi
+  if [ -f "${always}" ]; then
+    msg="$(cat "${always}")"
+    echo "${msg:-fake gh: ${name} failed}" >&2
+    return 1
+  fi
+  return 0
+}
+
 cmd="${1:-}"
 case "$cmd" in
   api)
     shift
+    if [ "${1:-}" = "graphql" ]; then
+      shift
+      pr_number=""
+      jq_expr=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -F)
+            case "$2" in
+              pr=*) pr_number="${2#pr=}" ;;
+            esac
+            shift 2
+            ;;
+          -f) shift 2 ;;
+          --jq) jq_expr="$2"; shift 2 ;;
+          --*) shift ;;
+          *) shift ;;
+        esac
+      done
+      if ! maybe_fail graphql; then
+        exit 1
+      fi
+      raw_fixture="${FAKE_GH_DIR}/graphql_raw_${pr_number}"
+      if [ -f "${raw_fixture}" ]; then
+        cat "${raw_fixture}"
+        exit 0
+      fi
+      pr_state="$(sequence_value "pr_state_${pr_number}" "OPEN")"
+      in_queue="$(sequence_value "merge_queue_${pr_number}" "false")"
+      response="$(python3 -c '
+import json, sys
+state, in_queue = sys.argv[1], sys.argv[2]
+print(json.dumps(
+    {"data": {"repository": {"pullRequest": {"state": state, "isInMergeQueue": in_queue}}}}
+))
+' "${pr_state}" "${in_queue}")"
+      if [ -n "${jq_expr}" ]; then
+        printf '%s' "${response}" | jq -r "${jq_expr}"
+      else
+        printf '%s\n' "${response}"
+      fi
+      exit 0
+    fi
     method="GET"
     path=""
     body=""
@@ -89,6 +224,7 @@ case "$cmd" in
         --jq) jq_expr="$2"; shift 2 ;;
         -X) method="$2"; shift 2 ;;
         -f) body="$2"; shift 2 ;;
+        -F) shift 2 ;;
         --*) shift ;;
         *) path="$1"; shift ;;
       esac
@@ -105,6 +241,9 @@ case "$cmd" in
                 exit 1
                 ;;
             esac
+          fi
+          if ! maybe_fail comment_post; then
+            exit 1
           fi
           rest="${path#*issues/}"
           n="${rest%%/comments*}"
@@ -204,13 +343,73 @@ with open(sys.argv[2], "a", encoding="utf-8") as fh:
       fi
       n="${1:-}"
       shift || true
-      if [ -n "$n" ] && [ -f "${FAKE_GH_DIR}/view_${n}.json" ]; then
-        cat "${FAKE_GH_DIR}/view_${n}.json"
-      elif [ -f "${FAKE_GH_DIR}/view.json" ]; then
-        cat "${FAKE_GH_DIR}/view.json"
+      json_fields=""
+      jq_expr=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --repo) shift 2 ;;
+          --json) json_fields="$2"; shift 2 ;;
+          --jq) jq_expr="$2"; shift 2 ;;
+          *) shift ;;
+        esac
+      done
+      # Only the two structured field sets pre-fix-branch-sync.sh reads
+      # (issue #1225) are synthesized from per-field fixtures; any other
+      # --json field list -- including no --json at all -- falls back to
+      # serving the whole view_<n>.json / view.json fixture verbatim, the
+      # way every other consumer of this fake has always used it.
+      case "${json_fields}" in
+        mergeable,baseRefName)
+          if ! maybe_fail mergeable_view; then
+            exit 1
+          fi
+          mergeable="$(sequence_value "mergeable_${n}" "CONFLICTING")"
+          base_ref_name="$(sequence_value "base_ref_name_${n}" "main")"
+          response="$(python3 -c '
+import json, sys
+print(json.dumps({"mergeable": sys.argv[1], "baseRefName": sys.argv[2]}))
+' "${mergeable}" "${base_ref_name}")"
+          ;;
+        mergeable)
+          if ! maybe_fail mergeable_view; then
+            exit 1
+          fi
+          mergeable="$(sequence_value "mergeable_${n}" "CONFLICTING")"
+          response="$(python3 -c '
+import json, sys
+print(json.dumps({"mergeable": sys.argv[1]}))
+' "${mergeable}")"
+          ;;
+        labels)
+          if ! maybe_fail labels_view; then
+            exit 1
+          fi
+          response="$(python3 -c '
+import json, sys
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as fh:
+        names = fh.read().split()
+except FileNotFoundError:
+    names = []
+print(json.dumps({"labels": [{"name": name} for name in names]}))
+' "${FAKE_GH_DIR}/labels_${n}")"
+          ;;
+        *)
+          if [ -n "$n" ] && [ -f "${FAKE_GH_DIR}/view_${n}.json" ]; then
+            response="$(cat "${FAKE_GH_DIR}/view_${n}.json")"
+          elif [ -f "${FAKE_GH_DIR}/view.json" ]; then
+            response="$(cat "${FAKE_GH_DIR}/view.json")"
+          else
+            echo "fake gh: no view fixture for pr ${n}" >&2
+            exit 1
+          fi
+          ;;
+      esac
+      if [ -n "${jq_expr}" ]; then
+        printf '%s' "${response}" | jq -r "${jq_expr}"
       else
-        echo "fake gh: no view fixture for pr ${n}" >&2
-        exit 1
+        printf '%s\n' "${response}"
       fi
       exit 0
     fi
@@ -230,6 +429,9 @@ with open(sys.argv[2], "a", encoding="utf-8") as fh:
         *) shift ;;
       esac
     done
+    if ! maybe_fail label_edit; then
+      exit 1
+    fi
     python3 -c '
 import sys
 path, add, remove = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -257,14 +459,7 @@ with open(path, "w", encoding="utf-8") as fh:
       echo "fake gh: unsupported label subcommand: ${sub}" >&2
       exit 1
     fi
-    if [ -f "${FAKE_GH_DIR}/label_create_fail_once" ]; then
-      python3 -c 'import os, sys; os.remove(sys.argv[1])' \
-        "${FAKE_GH_DIR}/label_create_fail_once"
-      echo "api error: 500 Internal Server Error" >&2
-      exit 1
-    fi
-    if [ -f "${FAKE_GH_DIR}/label_create_fail" ]; then
-      cat "${FAKE_GH_DIR}/label_create_fail" >&2
+    if ! maybe_fail label_create; then
       exit 1
     fi
     exit 0
