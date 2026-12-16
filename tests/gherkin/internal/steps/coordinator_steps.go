@@ -181,6 +181,18 @@ func registerCoordinatorSteps(ctx *godog.ScenarioContext) {
 	ctx.When(`^harness integrity validates the credential boundary of the fixture definitions$`, harnessIntegrityValidatesFixtureCredentialBoundary)
 	ctx.Then(`^the check rejects each definition and reports the mutation tool is not permitted$`, theCheckRejectsEachDefinitionWithMutationToolDiagnostic)
 
+	ctx.Given(`^the coordinator caller workflow in this checkout$`, theCoordinatorCallerWorkflowInThisCheckout)
+	ctx.When(`^the caller's concurrency configuration is checked against the real workflow files$`, theCallersConcurrencyConfigurationIsChecked)
+	ctx.Then(`^the check confirms a fixed non-cancelling group with no per-job override that excludes other workflows$`, theCheckConfirmsFixedConcurrencySerialization)
+
+	ctx.Given(`^the coordinator caller's status issue validation step in this checkout$`, theCoordinatorCallersStatusIssueValidationStepInThisCheckout)
+	ctx.When(`^the step is run against a status issue from the current repository and the same issue number from another repository$`, theStepIsRunAgainstCurrentAndForeignRepositoryStatusIssues)
+	ctx.Then(`^the step admits the current-repository issue into one matrix entry and rejects the issue from another repository with no matrix output$`, theStepAdmitsCurrentRepositoryAndRejectsForeignRepository)
+
+	ctx.Given(`^the coordinator caller workflow and its matrix step in this checkout$`, theCoordinatorCallerWorkflowAndMatrixStepInThisCheckout)
+	ctx.When(`^the step is run against a valid status issue with no manual dispatch inputs available$`, theStepIsRunWithNoManualDispatchInputs)
+	ctx.Then(`^the check confirms exactly one fixed matrix entry naming the coordinator agent and retro role with no app token minted or emitted$`, theCheckConfirmsExactlyOneFixedMatrixEntryWithNoAppToken)
+
 	registerSourceIssueSteps(ctx)
 }
 
@@ -910,6 +922,288 @@ func theCheckConfirmsBashAndEditExcluded() error {
 	}
 	if !strings.Contains(coordWorld.stdout, "coordinator credential boundary checks passed") {
 		return fmt.Errorf("expected a confirmation of the credential boundary, got: %s", coordWorld.stdout)
+	}
+	return nil
+}
+
+// --- REQ-COORD-00026: fixed, non-cancelling concurrency serialization ------
+
+// fixedConcurrencySerializationCheck parses the real caller and shim
+// workflow files directly (no reimplementation of their parsing logic
+// beyond PyYAML) and confirms the workflow-level concurrency group is the
+// fixed, non-cancelling "protobot-coordinator" literal, that neither job
+// overrides it, that it never names the reusable workflow's own
+// "fullsend-harness" group, and that the evidence/coder shim never
+// references it.
+const fixedConcurrencySerializationCheck = `
+import re
+import sys
+import yaml
+
+with open(".github/workflows/protobot-coordinator.yaml", encoding="utf-8") as f:
+    caller = yaml.safe_load(f)
+with open(".github/workflows/fullsend.yaml", encoding="utf-8") as f:
+    shim = yaml.safe_load(f)
+
+
+def squash(text):
+    return re.sub(r"\s+", " ", text).strip()
+
+
+errors = []
+concurrency = caller["concurrency"]
+if concurrency["cancel-in-progress"] is not False:
+    errors.append("cancel-in-progress is not disabled")
+group = squash(concurrency["group"])
+if "'protobot-coordinator'" not in group:
+    errors.append("concurrency group has no fixed 'protobot-coordinator' literal")
+if "fullsend-harness" in group:
+    errors.append("concurrency group names the reusable workflow's own harness group")
+for job_name in ("prepare", "coordinator"):
+    if "concurrency" in caller["jobs"][job_name]:
+        errors.append(
+            "job %s overrides the fixed workflow-level concurrency group" % job_name
+        )
+shim_text = yaml.dump(shim)
+if "protobot-coordinator" in shim_text:
+    errors.append("the evidence/coder shim references the coordinator's concurrency group")
+
+if errors:
+    print("\n".join(errors))
+    sys.exit(1)
+print("fixed non-cancelling concurrency serialization checks passed")
+`
+
+func theCoordinatorCallerWorkflowInThisCheckout() error {
+	coordWorld = coordinatorWorld{}
+	return nil
+}
+
+func theCallersConcurrencyConfigurationIsChecked() error {
+	return runPythonCheck(fixedConcurrencySerializationCheck)
+}
+
+func theCheckConfirmsFixedConcurrencySerialization() error {
+	if coordWorld.exitCode != 0 {
+		return fmt.Errorf("concurrency serialization check failed:\n%s%s", coordWorld.stdout, coordWorld.stderr)
+	}
+	if !strings.Contains(coordWorld.stdout, "fixed non-cancelling concurrency serialization checks passed") {
+		return fmt.Errorf("expected a confirmation of fixed concurrency serialization, got: %s", coordWorld.stdout)
+	}
+	return nil
+}
+
+// --- REQ-COORD-00030/00035: matrix step harness shared preamble ------------
+
+// matrixStepHarnessPreamble is shared Python setup that extracts the real
+// "matrix" step's run script from the caller workflow and runs it,
+// unmodified, against a fake gh CLI -- the same approach
+// scripts/test_coordinator_caller_workflow.py's PrepareStepTest uses --
+// rather than reimplementing the step's validation logic.
+const matrixStepHarnessPreamble = `
+import json
+import sys
+import tempfile
+from pathlib import Path
+import subprocess
+import yaml
+
+sys.path.insert(0, "scripts")
+import fake_gh
+import host_tool
+
+CALLER_PATH = Path(".github/workflows/protobot-coordinator.yaml")
+with CALLER_PATH.open(encoding="utf-8") as f:
+    caller = yaml.safe_load(f)
+
+PREPARE_STEPS = {s["id"]: s for s in caller["jobs"]["prepare"]["steps"]}
+MATRIX_SCRIPT = PREPARE_STEPS["matrix"]["run"]
+
+BASH = host_tool.require_host_binary("bash")
+JQ = host_tool.require_host_binary("jq")
+CAT = host_tool.require_host_binary("cat")
+
+REPO = "octo/example"
+API_URL = "https://api.github.com"
+
+
+def run_matrix_step(status_issue, issue):
+    """Run the real caller workflow's matrix step against a fake gh CLI.
+
+    Returns (exit_code, github_output_text, stdout_text).
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        fixtures = tmp_path / "fixtures"
+        fixtures.mkdir()
+        fake_gh.write(bin_dir)
+        (bin_dir / "bash").symlink_to(BASH)
+        (bin_dir / "jq").symlink_to(JQ)
+        (bin_dir / "cat").symlink_to(CAT)
+        (fixtures / ("issue_%s.json" % status_issue)).write_text(
+            json.dumps(issue or {}), encoding="utf-8"
+        )
+        output = tmp_path / "github_output"
+        output.touch()
+        env = {
+            "PATH": str(bin_dir),
+            "GH_TOKEN": "unused",
+            "STATUS_ISSUE": status_issue,
+            "REPO": REPO,
+            "API_URL": API_URL,
+            "GITHUB_OUTPUT": str(output),
+            "FAKE_GH_DIR": str(fixtures),
+        }
+        result = subprocess.run(
+            [BASH, "-c", MATRIX_SCRIPT],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode, output.read_text(encoding="utf-8"), result.stdout
+
+
+def own_issue(number="705"):
+    return {
+        "number": int(number),
+        "state": "open",
+        "html_url": "https://github.com/%s/issues/%s" % (REPO, number),
+        "repository_url": "%s/repos/%s" % (API_URL, REPO),
+    }
+
+
+errors = []
+`
+
+// statusIssueRepositoryVariableCheck demonstrates REQ-COORD-00030: the real
+// matrix step accepts a status issue belonging to the current repository,
+// rejects the same issue number scoped to a different repository (the
+// exclusion clause's negative assertion), and the caller wires the issue
+// number from a repository variable rather than mint settings.
+const statusIssueRepositoryVariableCheck = matrixStepHarnessPreamble + `
+code, out, _ = run_matrix_step("705", own_issue())
+if code != 0:
+    errors.append(
+        "expected acceptance for a same-repository status issue, got exit %d" % code
+    )
+elif "matrix=" not in out:
+    errors.append("expected a matrix output for a same-repository status issue")
+
+foreign_issue = own_issue()
+foreign_issue["repository_url"] = "%s/repos/other/repo" % API_URL
+code, out, diag = run_matrix_step("705", foreign_issue)
+if code == 0:
+    errors.append(
+        "expected rejection for a status issue belonging to another repository,"
+        " but the step succeeded"
+    )
+if out.strip():
+    errors.append(
+        "expected no matrix output for a foreign-repository status issue, got: %r" % out
+    )
+if "does not belong to" not in diag:
+    errors.append("expected a diagnostic naming the repository mismatch, got: %r" % diag)
+
+if "mint" in MATRIX_SCRIPT.lower():
+    errors.append("matrix step script references mint settings")
+if "vars.FULLSEND_COORDINATOR_STATUS_ISSUE" not in yaml.dump(caller):
+    errors.append(
+        "caller workflow does not wire the status issue from a repository variable"
+    )
+
+if errors:
+    print("\n".join(errors))
+    sys.exit(1)
+print("status issue repository-variable and same-repository validation checks passed")
+`
+
+func theCoordinatorCallersStatusIssueValidationStepInThisCheckout() error {
+	coordWorld = coordinatorWorld{}
+	return nil
+}
+
+func theStepIsRunAgainstCurrentAndForeignRepositoryStatusIssues() error {
+	return runPythonCheck(statusIssueRepositoryVariableCheck)
+}
+
+func theStepAdmitsCurrentRepositoryAndRejectsForeignRepository() error {
+	if coordWorld.exitCode != 0 {
+		return fmt.Errorf("status issue repository-variable check failed:\n%s%s", coordWorld.stdout, coordWorld.stderr)
+	}
+	if !strings.Contains(coordWorld.stdout, "status issue repository-variable and same-repository validation checks passed") {
+		return fmt.Errorf("expected a confirmation of status issue validation, got: %s", coordWorld.stdout)
+	}
+	return nil
+}
+
+// --- REQ-COORD-00035: exactly one fixed matrix entry, no App token ---------
+
+// fixedSingleMatrixEntryCheck demonstrates REQ-COORD-00035: the caller's
+// workflow_dispatch trigger declares no inputs a manual or recovery run
+// could use to supply arbitrary matrix entries or roles, the caller's text
+// carries no App-token minting marker, and running the real matrix step
+// against a valid status issue produces exactly one fixed entry naming the
+// coordinator agent and retro role, with no token in the output.
+const fixedSingleMatrixEntryCheck = matrixStepHarnessPreamble + `
+# PyYAML (YAML 1.1) reads the bare key "on" as the boolean True, matching
+# scripts/test_coordinator_caller_workflow.py's triggers() helper.
+triggers = caller.get("on", caller.get(True))
+dispatch = triggers["workflow_dispatch"] or {}
+if dispatch.get("inputs"):
+    errors.append(
+        "workflow_dispatch declares inputs a manual/recovery run could use to"
+        " supply matrix entries or roles"
+    )
+
+caller_text = CALLER_PATH.read_text(encoding="utf-8")
+for needle in ("mint-token", "create-github-app-token", "app-token", "PUSH_TOKEN"):
+    if needle in caller_text:
+        errors.append("caller workflow text contains forbidden token marker: %s" % needle)
+
+code, out, _ = run_matrix_step("705", own_issue())
+if code != 0:
+    errors.append(
+        "expected the matrix step to succeed for a valid status issue, got exit %d" % code
+    )
+line = next((ln for ln in out.splitlines() if ln.startswith("matrix=")), None)
+if line is None:
+    errors.append("expected a matrix= output line")
+else:
+    matrix = json.loads(line[len("matrix="):])
+    entries = matrix.get("include", [])
+    if len(entries) != 1:
+        errors.append("expected exactly one fixed matrix entry, got %d" % len(entries))
+    else:
+        entry = entries[0]
+        if entry.get("agent") != "protobot-coordinator" or entry.get("role") != "retro":
+            errors.append("expected the fixed agent/role pair, got: %r" % entry)
+    if "token" in line.lower():
+        errors.append("matrix output line mentions a token")
+
+if errors:
+    print("\n".join(errors))
+    sys.exit(1)
+print("fixed single matrix entry and no-token checks passed")
+`
+
+func theCoordinatorCallerWorkflowAndMatrixStepInThisCheckout() error {
+	coordWorld = coordinatorWorld{}
+	return nil
+}
+
+func theStepIsRunWithNoManualDispatchInputs() error {
+	return runPythonCheck(fixedSingleMatrixEntryCheck)
+}
+
+func theCheckConfirmsExactlyOneFixedMatrixEntryWithNoAppToken() error {
+	if coordWorld.exitCode != 0 {
+		return fmt.Errorf("fixed single matrix entry check failed:\n%s%s", coordWorld.stdout, coordWorld.stderr)
+	}
+	if !strings.Contains(coordWorld.stdout, "fixed single matrix entry and no-token checks passed") {
+		return fmt.Errorf("expected a confirmation of the fixed single matrix entry, got: %s", coordWorld.stdout)
 	}
 	return nil
 }
