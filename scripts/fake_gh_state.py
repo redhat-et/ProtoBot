@@ -67,7 +67,10 @@ def _match(pattern: str, line: str) -> bool:
 
 def _consume_sequence(state_dir: Path, key: str, values: list) -> str:
     counter_path = state_dir / f"{key}.count"
-    count = int(counter_path.read_text()) if counter_path.exists() else 0
+    try:
+        count = int(counter_path.read_text(encoding="utf-8").strip())
+    except FileNotFoundError:
+        count = 0
     value = values[min(count, len(values) - 1)]
     counter_path.write_text(str(count + 1), encoding="utf-8")
     return value
@@ -75,7 +78,10 @@ def _consume_sequence(state_dir: Path, key: str, values: list) -> str:
 
 def _group_count(state_dir: Path, group: str) -> int:
     counter_path = state_dir / f"group-{group}.count"
-    count = int(counter_path.read_text()) if counter_path.exists() else 0
+    try:
+        count = int(counter_path.read_text(encoding="utf-8").strip())
+    except FileNotFoundError:
+        count = 0
     count += 1
     counter_path.write_text(str(count), encoding="utf-8")
     return count
