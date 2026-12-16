@@ -72,8 +72,16 @@ _TOP_LEVEL_RE = re.compile(r"^\S")
 # invocation verify or re-pin the coordinator harness without requiring
 # every argument to be spelled out (issue #1155); explicit arguments
 # still override these defaults for any other target.
-_DEFAULT_CONFIG_PATH = Path(".fullsend/config.yaml")
-_DEFAULT_REPO_ROOT = Path(".")
+#
+# ``_REPO_ROOT`` anchors to this script's own location rather than the
+# caller's working directory (issue #1177): invoking this script with
+# no arguments from outside the repository root (for example, a CI
+# step that ``cd``s elsewhere first) must still resolve ProtoBot's own
+# ``.fullsend/config.yaml`` and harness files, not fail with a
+# missing-file error that depends on where the caller happened to be.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_DEFAULT_CONFIG_PATH = _REPO_ROOT / ".fullsend/config.yaml"
+_DEFAULT_REPO_ROOT = _REPO_ROOT
 _DEFAULT_AGENT_NAME = "protobot-coordinator"
 DEFAULT_COORDINATOR_PATHS = (
     ".fullsend/harness/protobot-coordinator.yaml",
@@ -380,12 +388,15 @@ def update_agent_harness_digest(
 def _build_parser() -> argparse.ArgumentParser:
     """Return the argument parser for `main`.
 
-    ``--config``, ``--repo-root``, ``--agent-name``, and ``relative_paths``
-    all default to ProtoBot's own ``protobot-coordinator`` harness -- this
-    script's single operational target -- so a bare invocation (or
-    ``--update`` alone) verifies or re-pins that harness without
-    requiring every argument spelled out. Passing any of these
-    explicitly overrides its default for a different target.
+    ``--config``, ``--repo-root``, and ``--agent-name`` default to
+    ProtoBot's own ``protobot-coordinator`` harness -- this script's
+    single operational target -- so a bare invocation (or ``--update``
+    alone) verifies or re-pins that harness without requiring every
+    argument spelled out. ``relative_paths`` defaults to the standard
+    coordinator harness file set when ``--agent-name`` is left at its
+    default; omitting positional paths with a non-default agent name is
+    an argument error (exit code 2). Passing any of these explicitly
+    overrides its default for a different target.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -419,7 +430,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Harness files, repo-root-relative, POSIX style "
-            "(default: the standard coordinator harness file set)"
+            f"(default: the standard coordinator harness file set when "
+            f"--agent-name is {_DEFAULT_AGENT_NAME!r}; required otherwise, "
+            "exiting 2 if omitted)"
         ),
     )
     return parser
@@ -429,11 +442,22 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     """Parse *argv* with `_build_parser`, filling in the default harness paths.
 
     An empty or absent ``relative_paths`` positional falls back to
-    ``DEFAULT_COORDINATOR_PATHS`` so a bare invocation targets ProtoBot's
-    own coordinator harness.
+    ``DEFAULT_COORDINATOR_PATHS`` only when ``--agent-name`` is also left
+    at its default (``protobot-coordinator``) -- a bare invocation then
+    targets ProtoBot's own coordinator harness. Omitting positional paths
+    with a non-default ``--agent-name`` is an argument error instead of
+    silently computing the coordinator's digest and attributing it to a
+    different agent (issue #1177): the two arguments are independent and
+    must not couple to each other's defaults.
     """
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
     if not args.relative_paths:
+        if args.agent_name != _DEFAULT_AGENT_NAME:
+            parser.error(
+                "relative_paths required when --agent-name is not "
+                f"{_DEFAULT_AGENT_NAME!r}"
+            )
         args.relative_paths = list(DEFAULT_COORDINATOR_PATHS)
     return args
 
@@ -459,12 +483,15 @@ def main(argv: list[str] | None = None) -> int:
     If the config file cannot be read, reports the error on stderr and
     exits ``1``.
 
-    ``--config``, ``--repo-root``, ``--agent-name``, and ``relative_paths``
-    all default to ProtoBot's own ``protobot-coordinator`` harness --
-    this script's single operational target -- so a bare invocation (or
-    ``--update`` alone) verifies or re-pins that harness without
-    requiring every argument spelled out. Passing any of these
-    explicitly overrides its default for a different target.
+    ``--config``, ``--repo-root``, and ``--agent-name`` default to
+    ProtoBot's own ``protobot-coordinator`` harness -- this script's
+    single operational target -- so a bare invocation (or ``--update``
+    alone) verifies or re-pins that harness without requiring every
+    argument spelled out. ``relative_paths`` defaults to the standard
+    coordinator harness file set when ``--agent-name`` is left at its
+    default; omitting positional paths with a non-default agent name is
+    an argument error (exit code 2). Passing any of these explicitly
+    overrides its default for a different target.
     """
     args = _parse_args(argv)
 
