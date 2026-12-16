@@ -951,6 +951,34 @@ class RealCoordinatorHarnessDigestTests(unittest.TestCase):
             "together.",
         )
 
+    def test_default_paths_anchor_to_repository_root(self) -> None:
+        """``_DEFAULT_CONFIG_PATH`` and ``_DEFAULT_REPO_ROOT`` anchor to repo root.
+
+        Issue #1177: module-level defaults must anchor to this script's
+        on-disk location rather than the caller's working directory, so
+        invocations from outside the repository root still resolve ProtoBot's
+        own config and harness files rather than failing with missing-file
+        errors.
+        """
+        expected_repo_root = Path(checker.__file__).resolve().parent.parent
+        self.assertEqual(checker._DEFAULT_REPO_ROOT, expected_repo_root)
+        self.assertEqual(
+            checker._DEFAULT_CONFIG_PATH,
+            expected_repo_root / ".fullsend" / "config.yaml",
+        )
+
+        previous_cwd = Path.cwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            try:
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    status = checker.main([])
+                self.assertEqual(status, 0)
+                self.assertIn("MATCH", out.getvalue())
+            finally:
+                os.chdir(previous_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()
