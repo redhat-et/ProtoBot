@@ -1135,20 +1135,21 @@ recovery a failed or no-PR dispatched coder run receives instead.
 #### Re-dispatch and escalation
 
 The coordinator classifies the last ended run into four outcomes:
-failed or cancelled conclusion (including preflight/infrastructure
-failures); success with a linked pull request (no
+failed or cancelled conclusion (including
+preflight/infrastructure failures); success with a linked pull request (no
 action); no-PR success with an untested still-active scoped requirement in a
 complete main report; or no-PR success with no untested still-active scoped
-requirement (no action). A report that is missing, incomplete, or
-erroring fails closed: no re-dispatch or escalation (REQ-COORD-00038).
+requirement (no action). For a no-PR outcome, a report missing,
+incomplete, or erroring fails closed: no re-dispatch or escalation
+(REQ-COORD-00038).
 
-Retry counts and the last run ID persist in an upserted marker comment,
+Retry counts and last run ID persist in an upserted marker comment,
 initialized at admission, updated in place. An unreadable
 marker (absent, malformed, untrusted) escalates to `needs-human`
 (REQ-COORD-00046). At rollout, markerless
 admitted issues are unreadable at first evaluation. Failed/cancelled runs
 retry up to 3 times; no-PR untested outcomes up to 2 times, naming
-untested IDs and @req: tags. Both require no `needs-human`,
+untested IDs and `@req:` tags. Both require no `needs-human`,
 `needs-replan`, `queued`, or `superseded` label and at least 60 minutes
 since the issue's previous
 dispatch. Re-dispatch reapplies `ready-to-code` under

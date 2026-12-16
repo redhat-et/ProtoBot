@@ -8,6 +8,8 @@ text: >-
   needs-human to the issue and post a comment stating that the issue's
   retry marker is unreadable.
 applies_to:
+  interfaces:
+    - github-issue-labels
   scopes:
     - coordinator
 relationships: []
