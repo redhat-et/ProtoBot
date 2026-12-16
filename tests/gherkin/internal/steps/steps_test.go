@@ -35,10 +35,14 @@ var registrationMethods = map[string]bool{
 // returns the step pattern registered by each ctx.Given/When/Then/Step
 // call it finds, in file-then-position order. It does not inspect
 // _test.go files, so this file's own fixtures are never collected.
-func collectStepPatterns(dir string) ([]stepRegistration, error) {
+// collectStepPatterns also returns one diagnostic string for every
+// registration call whose first argument could not be resolved as a
+// string literal, so a constant, variable, or helper-call pattern is
+// never silently dropped instead of checked.
+func collectStepPatterns(dir string) ([]stepRegistration, []string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("read dir %s: %w", dir, err)
+		return nil, nil, fmt.Errorf("read dir %s: %w", dir, err)
 	}
 
 	var files []string
@@ -52,28 +56,41 @@ func collectStepPatterns(dir string) ([]stepRegistration, error) {
 	sort.Strings(files)
 
 	var registrations []stepRegistration
+	var diagnostics []string
 	fset := token.NewFileSet()
 	for _, name := range files {
 		path := filepath.Join(dir, name)
 		src, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", path, err)
+			return nil, nil, fmt.Errorf("read %s: %w", path, err)
 		}
 		file, err := parser.ParseFile(fset, path, src, 0)
 		if err != nil {
-			return nil, fmt.Errorf("parse %s: %w", path, err)
+			return nil, nil, fmt.Errorf("parse %s: %w", path, err)
 		}
-		registrations = append(registrations, findStepRegistrations(fset, file, name)...)
+		regs, diags := findStepRegistrations(fset, file, name)
+		registrations = append(registrations, regs...)
+		diagnostics = append(diagnostics, diags...)
 	}
-	return registrations, nil
+	return registrations, diagnostics, nil
 }
 
 // findStepRegistrations walks file's AST looking for calls of the form
 // ctx.Given(pattern, ...), ctx.When(pattern, ...), ctx.Then(pattern, ...),
-// or ctx.Step(pattern, ...) whose first argument is a string literal, and
-// returns the pattern each one registers.
-func findStepRegistrations(fset *token.FileSet, file *ast.File, name string) []stepRegistration {
+// or ctx.Step(pattern, ...). When the first argument is a string
+// literal, it returns the pattern it registers. When the first argument
+// is anything else (an identifier, constant, or function call), it
+// fails closed: it records a diagnostic naming the file, line,
+// registration method, and argument type instead of silently skipping
+// the registration. A skipped registration would never be checked for
+// valid regex compilation or ^...$ anchoring, and would be excluded
+// from the uniqueness map, letting a duplicate step pattern hidden
+// behind a constant or helper function bypass this guard and surface
+// only at runtime as godog.ErrAmbiguous in the merge queue (issue
+// #1220).
+func findStepRegistrations(fset *token.FileSet, file *ast.File, name string) ([]stepRegistration, []string) {
 	var found []stepRegistration
+	var diagnostics []string
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -85,6 +102,9 @@ func findStepRegistrations(fset *token.FileSet, file *ast.File, name string) []s
 		}
 		lit, ok := call.Args[0].(*ast.BasicLit)
 		if !ok || lit.Kind != token.STRING {
+			diagnostics = append(diagnostics, fmt.Sprintf(
+				"%s:%d: %s() step pattern must be a string literal, got %T",
+				name, fset.Position(call.Args[0].Pos()).Line, sel.Sel.Name, call.Args[0]))
 			return true
 		}
 		pattern, err := strconv.Unquote(lit.Value)
@@ -95,7 +115,7 @@ func findStepRegistrations(fset *token.FileSet, file *ast.File, name string) []s
 		found = append(found, stepRegistration{pattern: pattern, file: name, line: pos.Line})
 		return true
 	})
-	return found
+	return found, diagnostics
 }
 
 // validateStepPatterns checks that every registered pattern compiles as a
@@ -166,9 +186,12 @@ func duplicateProblems(byPattern map[string][]stepRegistration) []string {
 // `^the validator exits with a failure$` registration across
 // validator_comparison_steps.go and schema_steps.go (issue #1197).
 func TestStepPatternsAreValidAnchoredAndUnique(t *testing.T) {
-	registrations, err := collectStepPatterns(".")
+	registrations, diagnostics, err := collectStepPatterns(".")
 	if err != nil {
 		t.Fatalf("collectStepPatterns: %s", err)
+	}
+	for _, diagnostic := range diagnostics {
+		t.Error(diagnostic)
 	}
 	if len(registrations) == 0 {
 		t.Fatalf("collectStepPatterns found no registered step patterns")
@@ -240,9 +263,12 @@ func noopFixtureStep() error { return nil }
 func unusedFixtureHelper() {}
 `)
 
-	registrations, err := collectStepPatterns(dir)
+	registrations, diagnostics, err := collectStepPatterns(dir)
 	if err != nil {
 		t.Fatalf("collectStepPatterns: %s", err)
+	}
+	if len(diagnostics) != 0 {
+		t.Errorf("collectStepPatterns reported unexpected diagnostics for all-literal fixtures: %v", diagnostics)
 	}
 
 	got := make(map[string]bool, len(registrations))
@@ -269,5 +295,69 @@ func writeStepFixtureFile(t *testing.T, dir, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 		t.Fatalf("write %s: %s", name, err)
+	}
+}
+
+// TestCollectStepPatternsFlagsNonLiteralStepPatterns is a negative-control
+// test: it writes a fixture step file that registers patterns via a
+// package-level constant and via a helper function call instead of a
+// string literal, and checks that collectStepPatterns reports a
+// diagnostic identifying the file, line, registration method, and
+// non-literal argument type for each, while a valid string literal
+// registration in the same file is still collected without a
+// diagnostic. This guards the AST walker in findStepRegistrations
+// against failing open on non-literal arguments (issue #1220): a
+// skipped registration would never be checked for regex validity or
+// ^...$ anchoring, and a duplicate hidden behind a constant or helper
+// function would bypass TestStepPatternsAreValidAnchoredAndUnique and
+// surface only at runtime as godog.ErrAmbiguous in the merge queue.
+func TestCollectStepPatternsFlagsNonLiteralStepPatterns(t *testing.T) {
+	dir := t.TempDir()
+	writeStepFixtureFile(t, dir, "fixture_dynamic_steps.go", `package steps
+
+import "github.com/cucumber/godog"
+
+const dynamicStep = "^a constant step$"
+
+func getFixtureStepPattern() string {
+	return "^a helper step$"
+}
+
+func registerDynamicFixtureSteps(ctx *godog.ScenarioContext) {
+	ctx.Given(dynamicStep, noopFixtureStep)
+	ctx.When(getFixtureStepPattern(), noopFixtureStep)
+	ctx.Then(`+"`^a fixture literal step$`"+`, noopFixtureStep)
+}
+
+func noopFixtureStep() error { return nil }
+`)
+
+	registrations, diagnostics, err := collectStepPatterns(dir)
+	if err != nil {
+		t.Fatalf("collectStepPatterns: %s", err)
+	}
+
+	if len(diagnostics) != 2 {
+		t.Fatalf("expected 2 diagnostics for non-literal patterns, got %d: %v", len(diagnostics), diagnostics)
+	}
+
+	assertDiagnosticContains := func(substr string) {
+		t.Helper()
+		for _, d := range diagnostics {
+			if strings.Contains(d, substr) {
+				return
+			}
+		}
+		t.Errorf("expected a diagnostic containing %q, got: %v", substr, diagnostics)
+	}
+	assertDiagnosticContains("Given() step pattern must be a string literal, got *ast.Ident")
+	assertDiagnosticContains("When() step pattern must be a string literal, got *ast.CallExpr")
+
+	got := make(map[string]bool, len(registrations))
+	for _, r := range registrations {
+		got[r.pattern] = true
+	}
+	if !got["^a fixture literal step$"] {
+		t.Errorf("collectStepPatterns missed valid literal pattern amid non-literal registrations: %v", registrations)
 	}
 }

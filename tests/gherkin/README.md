@@ -69,13 +69,17 @@ one registered pattern (issue #1197). Before adding a new step:
   the comparison base") rather than overly broad, generic phrasing (for
   example, "the validator exits with a failure") that two unrelated
   features can both plausibly match.
+- Use string literals for step patterns. Step patterns must be string
+  literals (not identifiers, constants, or helper-function calls) so
+  they can be inspected mechanically.
 
 `internal/steps/steps_test.go` enforces this mechanically: it parses
 every non-test `.go` file in `internal/steps/`, extracts the pattern
 registered by each `ctx.Given`/`ctx.When`/`ctx.Then`/`ctx.Step` call, and
 fails `go test ./...` with the offending pattern and file:line
-location(s) if any pattern does not compile as a regular expression, is
-not anchored with `^` and `$`, or is registered more than once.
+location(s) if any pattern argument cannot be resolved as a string
+literal, does not compile as a regular expression, is not anchored with
+`^` and `$`, or is registered more than once.
 
 ## Requirement Evidence Adequacy Standards
 
