@@ -576,6 +576,47 @@ class RedMainRepairTests(unittest.TestCase):
         self.assertEqual(len(update_ops), 1)
         self.assertIn("REQ-AAA-00001", update_ops[0]["body"])
 
+    def test_torn_labels_repair_does_not_fold_settled_assignment(self) -> None:
+        """Issue #1187: PR #1102 widened the torn-repair block to cover
+        every torn coordination-label pair, but the settled-fold branch
+        above it still folded unconditionally. A settled assignment holding
+        a failing requirement must not be folded into a torn repair issue --
+        the requirement would then join neither the repair issue's scope
+        nor the original (now-closed) assignment.
+        """
+        snapshot = _snapshot(
+            open_issues=[
+                _issue(
+                    1,
+                    ["assignment-active", "needs-replan"],
+                    requirements=["REQ-AAA-00001"],
+                    dependencies=[],
+                ),
+                _repair_issue(
+                    2,
+                    [admission.REPAIR_LABEL, "queued", "ready-to-code"],
+                    requirements=[],
+                ),
+            ],
+            evidence_report=_complete_report({"REQ-AAA-00001": "failing"}),
+        )
+        plan = admission.build_admission_plan(snapshot, STATUS_ISSUE)
+        self.assertFalse(
+            any(
+                c["issue"] == 1 and c["reason"] == "repair-fold"
+                for c in plan["closure_candidates"]
+            )
+        )
+        self.assertIn(
+            "#1: settled but not folded into repair issue #2: torn "
+            "coordination labels (['queued', 'ready-to-code']); needs human "
+            "or coordinator review",
+            plan["notes"],
+        )
+        # Scope is not updated into the torn repair issue either.
+        update_ops = [m for m in plan["issue_mutations"] if m["op"] == "update_issue"]
+        self.assertEqual(update_ops, [])
+
     def test_missing_snapshots_defer_repair_fold(self) -> None:
         snapshot = _snapshot(
             open_issues=[
