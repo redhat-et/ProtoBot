@@ -425,7 +425,8 @@ Specification-class (`spec/**`) and Implementation-class (`tests/**`) paths
 (see [Appendix A: Path taxonomy](#appendix-a-path-taxonomy) and
 [ci/README.md](../../ci/README.md#profiles)).
 
-A specification rollback pull request carries steps 1–3:
+A specification rollback pull request carries steps 1–3; a companion
+implementation pull request carries step 4:
 
 1. Keep the successor's record file in `spec/requirements/`. Deleting it
    reintroduces `requirement.deleted`.
@@ -438,16 +439,14 @@ A specification rollback pull request carries steps 1–3:
    requirement status values (`requirement.invalid_status`) and imposes no
    ordering between them, so a `retired`-to-`active` transition is accepted;
    no compensatory new successor ID is required to complete a rollback.
-
-A companion implementation pull request then carries step 4:
-
-4. Retag any test file that moved to the successor's ID back to the
-   predecessor's ID, per [Replacement, retirement, and test
-   tags](#replacement-retirement-and-test-tags), and restore the scenario
-   content to demonstrate the reactivated predecessor's obligation (or the
-   independent reviewer judges adequacy per [Tests and requirement evidence
-   report](#tests-and-requirement-evidence-report)). A retired-ID tag remains
-   runnable historical evidence but does not satisfy an active ID.
+4. In a companion implementation pull request, retag any test file that
+   moved to the successor's ID back to the predecessor's ID, per [Replacement,
+   retirement, and test tags](#replacement-retirement-and-test-tags), and
+   restore the scenario content to demonstrate the reactivated predecessor's
+   obligation (or the independent reviewer judges adequacy per [Tests and
+   requirement evidence report](#tests-and-requirement-evidence-report)). A
+   retired-ID tag remains runnable historical evidence but does not satisfy an
+   active ID.
 
 The rollback leaves the successor's ID retired with an empty `relationships`
 list rather than deleting it or reusing it for a different obligation. If the
