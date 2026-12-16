@@ -463,6 +463,39 @@ def evaluate(repo_root: Path) -> ParityReport:
     )
 
 
+# Appended once, not per-code, after the missing_in_architecture_md
+# block: the split-gate constraint is the same regardless of how many
+# codes are missing, and repeating it per code would just add noise.
+_SPLIT_GATE_GUIDANCE = (
+    "Note: {architecture_md} is Specification-class and validator/ is "
+    "Implementation-class. The split gate forbids modifying both in the "
+    "same PR. Document new diagnostic codes in {architecture_md} via a "
+    "precursor Specification-class PR before landing the Go implementation."
+)
+
+
+def _format_missing_codes(
+    codes: tuple[str, ...],
+    verb: str,
+    destination: str,
+    locations: dict[str, list[str]],
+) -> list[str]:
+    """Return one ``ERROR: diagnostic code ...`` line per missing *codes* entry.
+
+    *verb* is ``"documented"`` or ``"listed"``, matching each destination's
+    established phrasing (``validator/README.md`` is "documented in";
+    ``ProtoBotV2.md`` and ``Architecture.md`` are "listed in").
+    """
+    lines: list[str] = []
+    for code in codes:
+        where = ", ".join(locations.get(code, []))
+        suffix = f" ({where})" if where else ""
+        lines.append(
+            f"ERROR: diagnostic code {code}{suffix} is not {verb} in {destination}"
+        )
+    return lines
+
+
 def format_report(report: ParityReport) -> list[str]:
     """Return stderr diagnostic lines for a failing *report*."""
     lines: list[str] = []
@@ -473,26 +506,30 @@ def format_report(report: ParityReport) -> list[str]:
         locations.setdefault(constant.value, []).append(
             f"{constant.name} at {constant.rel_path}:{constant.line}"
         )
-    for code in report.missing_in_readme:
-        where = ", ".join(locations.get(code, []))
-        suffix = f" ({where})" if where else ""
-        lines.append(
-            "ERROR: diagnostic code "
-            f"{code}{suffix} is not documented in {README_RELATIVE.as_posix()}"
+    lines.extend(
+        _format_missing_codes(
+            report.missing_in_readme,
+            "documented",
+            README_RELATIVE.as_posix(),
+            locations,
         )
-    for code in report.missing_in_protobot_v2:
-        where = ", ".join(locations.get(code, []))
-        suffix = f" ({where})" if where else ""
-        lines.append(
-            "ERROR: diagnostic code "
-            f"{code}{suffix} is not listed in {SPEC_RELATIVE.as_posix()}"
+    )
+    lines.extend(
+        _format_missing_codes(
+            report.missing_in_protobot_v2, "listed", SPEC_RELATIVE.as_posix(), locations
         )
-    for code in report.missing_in_architecture_md:
-        where = ", ".join(locations.get(code, []))
-        suffix = f" ({where})" if where else ""
+    )
+    lines.extend(
+        _format_missing_codes(
+            report.missing_in_architecture_md,
+            "listed",
+            report.architecture_md,
+            locations,
+        )
+    )
+    if report.missing_in_architecture_md:
         lines.append(
-            "ERROR: diagnostic code "
-            f"{code}{suffix} is not listed in {report.architecture_md}"
+            _SPLIT_GATE_GUIDANCE.format(architecture_md=report.architecture_md)
         )
     for duplicate in report.raw_string_duplicates:
         lines.append(

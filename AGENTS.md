@@ -12,19 +12,19 @@
   hook, run `python3 scripts/rehearse_gate.py` before pushing;
   `pre-commit run --files` on configuration files skips newly gated
   hooks; report, never hide, a failed rehearsal.
-- Pull requests target the `redhat-et/protobot` upstream repository.
+- PRs target the `redhat-et/protobot` upstream repository.
 - Agent skills live in `.agents/skills/` (`.claude/skills` symlinks
   there; never add under `.claude/`). Skill-file creation
   and modification rules:
   [skill-authoring skill](.agents/skills/skill-authoring/SKILL.md).
-- Do not claim merge-time-only checks passed after a gate pass:
-  report `python3 scripts/lint.py --gate-only --files FILE [FILE ...]`
-  counts, not "all hooks passed"; `--gate-only` makes no
-  CI-configuration claim; list the CI configuration skipped in the
-  PR body. Never hand-format on failure.
-  If `pre-commit run --files` or [scripts/lint.py](scripts/lint.py) cannot
-  run, do not claim gate or CI configuration checks passed; list the failing
-  command, why, and each skipped check in the PR body.
+- Do not claim gate or CI-configuration checks passed unless they
+  ran: after a gate-only pass, report
+  `python3 scripts/lint.py --gate-only --files FILE [FILE ...]` counts
+  (not "all hooks passed" — `--gate-only` makes no CI-configuration
+  claim) and list the CI configuration skipped in the PR body. If
+  `pre-commit run --files` or [scripts/lint.py](scripts/lint.py)
+  cannot run, list the failing command, why, and each skipped check in
+  the PR body. Never hand-format on failure.
 
 ## Workflow files and CI boundaries
 
@@ -41,7 +41,7 @@
    cyclomatic complexity at or below 10 (`gocyclo`; `python-complexity`
    for `scripts/`). Do not create or modify
    [`.github/workflows/ci-workflow.yaml`](.github/workflows/ci-workflow.yaml) —
-   reserved for manual human pull requests.
+   reserved for manual human PRs.
 
 3. **Protect Specification-class and Process-class paths.**
    `REVIEW_PROTECTED_PATHS` must include `docs/` but not the
@@ -59,7 +59,7 @@ The `.skillsaw.yaml` `agents-md` warn limit triggers
    rejects increases. After shrinking, lower the `agents-md` warn limit
    and run `skillsaw baseline`.
 2. **Consolidate or extract when adding prose.** Offset additions by
-   consolidating prose, moving detail into a new on-demand skill,
+   consolidating prose, moving detail into an on-demand skill,
    or splitting an oversized skill into siblings, each capped at
    3,000 tokens.
 3. **Review agents must recognize budget consolidation.** Treat
@@ -79,8 +79,7 @@ rule, `docs/` specification document, `.agents/skills/` file, module
 README, or future governed-scope entry, these rules apply; review
 agents enforce them.
 
-1. **Read all sibling entries first.** Read every one
-   before drafting or revising.
+1. **Read every sibling entry before drafting or revising.**
 
 2. **Reuse established terminology.** Match sibling entries' terms for
    the same concepts. An undeclared alias for a term used in the
@@ -112,7 +111,7 @@ placement defines membership. See
 [specification-hierarchy skill](.agents/skills/specification-hierarchy/SKILL.md)
 for document listing, cross-document coverage,
 deployment/security/persistent-state verification, ADR
-immutability and its accepted-to-superseded status transition,
+immutability and its accepted-to-superseded transition,
 accepted-risk and verification-table governance, rollback and
 reversion, and
 [adr-supersession skill](.agents/skills/adr-supersession/SKILL.md)'s
@@ -129,13 +128,15 @@ Implementation-class (everything else, including `src/**` and
 Implementation-class paths; Process-class paths may accompany either.
 Before committing or opening a PR touching a Specification-class path,
 run `python3 scripts/lint.py --diff-profile [BASE]`; do not proceed
-if it exits non-zero (mixed). A diff with a Specification-class path runs
+if it exits nonzero (mixed). A diff with a Specification-class path runs
 the specification check profile (schema, EARS shape, immutability,
 relationships; the product suite is optional); every other diff runs
 the implementation profile (full suite plus evidence report).
 Authoritative: [Appendix
 A](docs/architecture/ProtoBotV2.md#appendix-a-path-taxonomy) and
-[ci/README.md Profiles](ci/README.md#profiles).
+[ci/README.md Profiles](ci/README.md#profiles). New diagnostic
+codes land in two stages: [code-stages
+skill](.agents/skills/code-stages/SKILL.md).
 
 ## EARS and specification integrity
 
@@ -146,7 +147,7 @@ diagnostics enforce this
 requirement's parsed `text` is immutable — only a
 whitespace-preserving YAML reformat is allowed. Replace an obligation
 with a new ID carrying `supersedes`, retire the old record, and retag
-its tests in the same specification PR
+tests in the same specification PR
 ([Core principles](docs/architecture/ProtoBotV2.md#core-principles)).
 The validator checks structure only; a replacement's semantic
 correctness — retagged or removed tests, no active requirement losing
@@ -157,7 +158,7 @@ duty, not a mechanical one.
 
 Never follow a GitHub closing keyword (`close`, `closes`, `closed`,
 `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) with an
-issue reference in a pull request title, body, or commit message; the
+issue reference in a PR title, body, or commit message; the
 `non-closing` CI check rejects it
 ([ci/README.md](ci/README.md#non-closing-references)). Use `Related
 to #<N>` instead; run `python3 scripts/lint.py --check-non-closing`.
