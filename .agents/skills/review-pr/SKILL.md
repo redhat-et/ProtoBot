@@ -9,9 +9,10 @@ description: >
   standards, check `baseline_mode: "ceiling"` files with
   `check_baseline_ratchet.py` before prose-adding findings, check
   sibling-entry terminology on CLI flag descriptions, module READMEs,
-  docstrings, and governed-scope diffs, and write the local review
-  document to `review-<PR number>.md`. Use when asked to "review a PR",
-  "review PR #N", or "give me a review".
+  docstrings, and governed-scope diffs, check skill frontmatter
+  completeness on `.agents/skills/*/SKILL.md` diffs, and write the local
+  review document to `review-<PR number>.md`. Use when asked to "review a
+  PR", "review PR #N", or "give me a review".
 
 ---
 
@@ -79,6 +80,9 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
   description, and against established terms in sibling modules or configs
   (e.g. "the CI configuration (.github/pre-commit-ci.yaml)" vs "CI-only
   configurations"). Report terminology drift as an actionable finding.
+- For a diff on `.agents/skills/*/SKILL.md`, verify skill-authoring Rule
+  3/5 frontmatter completeness, including `REQUIRED_DESCRIPTION_TERMS`
+  and test coverage. An omission is an actionable blocking finding.
 
 ## Review document
 

@@ -175,6 +175,7 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "requirement evidence adequacy standards",
         "check_baseline_ratchet.py",
         "sibling-entry terminology",
+        "skill frontmatter completeness",
         "review-<PR number>.md",
     ),
     "single-pr-repairability": (

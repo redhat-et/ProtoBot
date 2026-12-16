@@ -427,6 +427,17 @@ class RepositorySkillFilesTests(unittest.TestCase):
                     checker.REQUIRED_DESCRIPTION_TERMS["review-pr"],
                 )
 
+    def test_review_pr_requires_skill_frontmatter_completeness_term(self) -> None:
+        # Registering "skill frontmatter completeness" for the review-pr
+        # skill keeps its frontmatter coverage from silently regressing
+        # now that the skill body's diff-specific checks also
+        # operationalize skill-authoring Rule 3 and Rule 5 for diffs
+        # adding or modifying `.agents/skills/*/SKILL.md` (issue #1219).
+        self.assertIn(
+            "skill frontmatter completeness",
+            checker.REQUIRED_DESCRIPTION_TERMS["review-pr"],
+        )
+
     def test_every_shipped_skill_has_a_table_entry_and_passes(self) -> None:
         skill_files = sorted(
             (checker.REPO_ROOT / ".agents" / "skills").glob("*/SKILL.md")
