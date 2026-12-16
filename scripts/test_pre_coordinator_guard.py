@@ -14,8 +14,9 @@ import unittest
 from pathlib import Path
 
 if __package__:
-    from scripts import host_tool
+    from scripts import fake_gh, host_tool
 else:
+    import fake_gh
     import host_tool
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -109,55 +110,9 @@ def _linked_branch_pattern_from_source() -> re.Pattern[str]:
 
 
 ISSUE_URL = "https://github.com/example/repo/issues/42"
+ISSUE_NUMBER = "42"
 MANAGED_BODY = "Intent: x\nRequirements: REQ-FOO-00001\nDependencies: none\n"
 STUB_UPSTREAM = '#!/usr/bin/env bash\necho ran > "${MARKER}"\nexit "${STUB_EXIT:-0}"\n'
-FAKE_GH = (
-    "#!/usr/bin/env bash\n"
-    'echo "$*" >> "${GH_LOG}"\n'
-    'if [ -n "${GH_FAIL_ONCE:-}" ] && [ ! -e "${GH_LOG}.failed" ]; then\n'
-    '  touch "${GH_LOG}.failed"; exit 1\n'
-    "fi\n"
-    'if [ -n "${GH_FAIL:-}" ]; then exit 1; fi\n'
-    'api=""\n'
-    'for arg in "$@"; do\n'
-    '  case "${arg}" in repos/*) api="${arg}";; esac\n'
-    "done\n"
-    'case "${api}" in\n'
-    "  repos/*/issues/*/labels)\n"
-    '    if [ -n "${GH_FAIL_LABELS:-}" ]; then exit 1; fi\n'
-    '    printf "%s" "${GH_LABELS:-}" ;;\n'
-    "  repos/*/issues/*)\n"
-    '    if [[ "$*" == *".labels"*"name"* ]]; then\n'
-    '      if [ -n "${GH_FAIL_AUTHORITATIVE_LABELS:-}" ]; then exit 1; fi\n'
-    '      printf "%s" "${GH_AUTHORITATIVE_LABELS:-${GH_LABELS:-}}"\n'
-    "    else\n"
-    '      if [ -n "${GH_FAIL_BODY:-}" ]; then exit 1; fi\n'
-    '      printf "%s" "${GH_ISSUE_BODY:-}"\n'
-    "    fi ;;\n"
-    "  repos/*/pulls*)\n"
-    '    if [ -n "${GH_FAIL_PULLS:-}" ]; then exit 1; fi\n'
-    '    printf "%s" "${GH_PULLS:-}" ;;\n'
-    "  repos/*/actions/runs*in_progress*)\n"
-    '    if [ -n "${GH_FAIL_RUNS:-}" ]; then exit 1; fi\n'
-    '    if [ -n "${GH_RUN_TRANSITION:-}" ]; then\n'
-    '      n=$(cat "${GH_LOG}.state" 2>/dev/null || echo 0); n=$((n + 1))\n'
-    '      printf "%s" "${n}" > "${GH_LOG}.state"\n'
-    '      if [ "${n}" = "2" ]; then printf "%s" "${GH_RUN_TRANSITION}"; fi\n'
-    "      exit 0\n"
-    "    fi\n"
-    '    printf "%s" "${GH_RUNS_IN_PROGRESS:-}" ;;\n'
-    "  repos/*/actions/runs*queued*)\n"
-    '    if [ -n "${GH_FAIL_RUNS:-}" ]; then exit 1; fi\n'
-    '    if [ -n "${GH_RUN_TRANSITION:-}" ]; then\n'
-    '      n=$(cat "${GH_LOG}.state" 2>/dev/null || echo 0); n=$((n + 1))\n'
-    '      printf "%s" "${n}" > "${GH_LOG}.state"\n'
-    '      if [ "${n}" = "1" ]; then printf "%s" "${GH_RUN_TRANSITION}"; fi\n'
-    "      exit 0\n"
-    "    fi\n"
-    '    printf "%s" "${GH_RUNS_QUEUED:-}" ;;\n'
-    '  *) echo "fake gh: unhandled api path ${api}" >&2; exit 1 ;;\n'
-    "esac\n"
-)
 FAKE_CURL = (
     "#!/usr/bin/env bash\n"
     'echo "$*" >> "${CURL_LOG}"\n'
@@ -166,6 +121,33 @@ FAKE_CURL = (
     "  shift\n"
     "done\n"
 )
+
+
+def _parse_pull_row(line: str) -> dict[str, object]:
+    """Turn one 'ref\trepo' GH_PULLS row into a pulls.json PR object."""
+    ref, _, repo = line.partition("\t")
+    return {"head": {"ref": ref, "repo": {"full_name": repo} if repo else None}}
+
+
+def _parse_pulls(value: str) -> list[dict[str, object]]:
+    return [_parse_pull_row(line) for line in value.splitlines() if line]
+
+
+def _parse_run_row(line: str) -> dict[str, object]:
+    """Turn one 'id\tbranch\trepo' GH_RUNS_* row into a workflow run object."""
+    run_id, _, rest = line.partition("\t")
+    branch, _, repo = rest.partition("\t")
+    return {
+        "id": int(run_id) if run_id.isdigit() else run_id,
+        "head_branch": branch,
+        "head_repository": {"full_name": repo} if repo else None,
+    }
+
+
+def _parse_runs(value: str) -> dict[str, object]:
+    return {
+        "workflow_runs": [_parse_run_row(line) for line in value.splitlines() if line]
+    }
 
 
 class GuardTest(unittest.TestCase):
@@ -181,6 +163,7 @@ class GuardTest(unittest.TestCase):
             "cp",
             "dirname",
             "grep",
+            "jq",
             "mktemp",
             "python3",
             "rm",
@@ -205,10 +188,11 @@ class GuardTest(unittest.TestCase):
             )
         guard_dir = root / ".fullsend" / "scripts"
         guard_dir.mkdir(parents=True)
-        for name, body in (("gh", FAKE_GH), ("curl", FAKE_CURL)):
-            path = bin_dir / name
-            path.write_text(body)
-            path.chmod(0o755)
+        fake_gh.write(bin_dir)
+        (bin_dir / "curl").write_text(FAKE_CURL)
+        (bin_dir / "curl").chmod(0o755)
+        self.fake_gh_dir = root / "fake-gh"
+        self.fake_gh_dir.mkdir()
         self.upstream = root / "upstream.sh"
         self.upstream.write_text(STUB_UPSTREAM)
         self.marker = root / "marker"
@@ -216,6 +200,78 @@ class GuardTest(unittest.TestCase):
         self.gh_log = root / "gh.log"
         self.curl_log = root / "curl.log"
         self.bin_dir = bin_dir
+
+    def _seed_gh_fixtures(self, extra: dict[str, str]) -> dict[str, str]:
+        """Translate this suite's GH_* kwargs into FAKE_GH_DIR fixtures.
+
+        Pops every GH_*-prefixed kwarg this suite understands out of
+        *extra* (returned for the caller to merge into the subprocess
+        environment unchanged) and (re)writes the corresponding
+        scripts/fake_gh.py fixture file. Every fixture is rewritten on
+        each call, so a later call in the same test does not inherit an
+        earlier call's state.
+        """
+        labels = extra.pop("GH_LABELS", "")
+        authoritative_labels = extra.pop("GH_AUTHORITATIVE_LABELS", None)
+        if authoritative_labels is None:
+            authoritative_labels = labels
+        body = extra.pop("GH_ISSUE_BODY", "")
+        pulls = extra.pop("GH_PULLS", "")
+        runs_in_progress = extra.pop("GH_RUNS_IN_PROGRESS", "")
+        runs_queued = extra.pop("GH_RUNS_QUEUED", "")
+        run_transition = extra.pop("GH_RUN_TRANSITION", None)
+        fail = extra.pop("GH_FAIL", None)
+        fail_once = extra.pop("GH_FAIL_ONCE", None)
+        fail_authoritative = extra.pop("GH_FAIL_AUTHORITATIVE_LABELS", None)
+        fail_body = extra.pop("GH_FAIL_BODY", None)
+        fail_pulls = extra.pop("GH_FAIL_PULLS", None)
+        fail_runs = extra.pop("GH_FAIL_RUNS", None)
+
+        def _write_json(name: str, value: object) -> None:
+            (self.fake_gh_dir / f"{name}.json").write_text(
+                json.dumps(value), encoding="utf-8"
+            )
+
+        def _set_flag(name: str, value: str | None) -> None:
+            path = self.fake_gh_dir / name
+            if value:
+                path.write_text("", encoding="utf-8")
+            else:
+                path.unlink(missing_ok=True)
+
+        _write_json(
+            f"issue_labels_{ISSUE_NUMBER}",
+            [{"name": name} for name in labels.splitlines() if name],
+        )
+        _write_json(
+            f"issue_{ISSUE_NUMBER}",
+            {
+                "body": body,
+                "labels": [
+                    {"name": name} for name in authoritative_labels.splitlines() if name
+                ],
+            },
+        )
+        _write_json("pulls", _parse_pulls(pulls))
+        _write_json("runs_queued", _parse_runs(runs_queued))
+        _write_json("runs_in_progress", _parse_runs(runs_in_progress))
+        if run_transition is not None:
+            run = _parse_run_row(run_transition.splitlines()[0])
+            _write_json(
+                "run_transition", [{"workflow_runs": [run]}, {"workflow_runs": [run]}]
+            )
+        else:
+            (self.fake_gh_dir / "run_transition.json").unlink(missing_ok=True)
+
+        _set_flag("issue_labels_fail_once", fail_once)
+        _set_flag("authoritative_labels_fail", fail_authoritative)
+        _set_flag("issue_body_fail", fail_body)
+        _set_flag("pulls_fail", fail_pulls)
+        _set_flag("runs_fail", fail_runs)
+
+        if fail is not None:
+            extra["FAKE_GH_FAIL"] = fail
+        return extra
 
     def _run(
         self,
@@ -239,6 +295,7 @@ class GuardTest(unittest.TestCase):
         )
         patched.parent.mkdir(parents=True, exist_ok=True)
         patched.write_text(script)
+        extra = self._seed_gh_fixtures(extra)
         env = {
             "PATH": str(self.bin_dir),
             "COORDINATOR_GUARD_UPSTREAM": kind,
@@ -246,7 +303,8 @@ class GuardTest(unittest.TestCase):
             "STUB_UPSTREAM": str(self.upstream),
             "MARKER": str(self.marker),
             "FULLSEND_PRESCRIPT_OUTPUT": str(self.output),
-            "GH_LOG": str(self.gh_log),
+            "FAKE_GH_DIR": str(self.fake_gh_dir),
+            "FAKE_GH_LOG": str(self.gh_log),
             "CURL_LOG": str(self.curl_log),
             "LABEL_LOOKUP_DELAY": "0",
         }

@@ -214,6 +214,188 @@ class ApiGetTests(FakeGhTestCase):
         self.assertEqual(result.stdout, "write\n")
 
 
+class IssueLabelsTests(FakeGhTestCase):
+    """``repos/*/issues/<n>/labels`` (issue #1232)."""
+
+    def test_prefers_issue_specific_fixture(self) -> None:
+        self._write_json("issue_labels_7.json", [{"name": "bug"}])
+        self._write_json("issue_labels.json", [{"name": "other"}])
+        result = self._run(
+            "api", "--paginate", "repos/o/r/issues/7/labels", "--jq", ".[].name"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "bug\n")
+
+    def test_falls_back_to_generic_fixture(self) -> None:
+        self._write_json("issue_labels.json", [{"name": "bug"}, {"name": "queued"}])
+        result = self._run(
+            "api", "--paginate", "repos/o/r/issues/42/labels", "--jq", ".[].name"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "bug\nqueued\n")
+
+    def test_missing_fixture_defaults_to_empty_array(self) -> None:
+        result = self._run(
+            "api", "--paginate", "repos/o/r/issues/42/labels", "--jq", ".[].name"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_does_not_match_the_bare_issue_path(self) -> None:
+        self._write_json("issue.json", {"number": 42})
+        self._write_json("issue_labels.json", [{"name": "bug"}])
+        result = self._run(
+            "api", "--paginate", "repos/o/r/issues/42/labels", "--jq", ".[].name"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "bug\n")
+
+    def test_fail_once_is_consumed(self) -> None:
+        (self.fixtures / "issue_labels_fail_once").write_text("", encoding="utf-8")
+        first = self._run("api", "repos/o/r/issues/42/labels")
+        self.assertNotEqual(first.returncode, 0)
+        second = self._run("api", "repos/o/r/issues/42/labels")
+        self.assertEqual(second.returncode, 0, second.stderr)
+
+    def test_fail_always_blocks_every_read(self) -> None:
+        (self.fixtures / "issue_labels_fail").write_text(
+            "labels unavailable", encoding="utf-8"
+        )
+        result = self._run("api", "repos/o/r/issues/42/labels")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("labels unavailable", result.stderr)
+
+
+class IssueGetFailureGateTests(FakeGhTestCase):
+    """The bare issue lookup (body vs. authoritative labels), issue #1232.
+
+    ``repos/*/issues/<n>`` backs two distinct reads that differ only by
+    ``--jq``, so each needs its own independent failure gate.
+    """
+
+    def test_body_read_fail_gate_does_not_block_labels_read(self) -> None:
+        self._write_json("issue.json", {"body": "hi", "labels": [{"name": "bug"}]})
+        (self.fixtures / "issue_body_fail").write_text("", encoding="utf-8")
+        body_result = self._run("api", "repos/o/r/issues/42", "--jq", '.body // ""')
+        self.assertNotEqual(body_result.returncode, 0)
+        labels_result = self._run(
+            "api", "repos/o/r/issues/42", "--jq", ".labels[].name"
+        )
+        self.assertEqual(labels_result.returncode, 0, labels_result.stderr)
+        self.assertEqual(labels_result.stdout, "bug\n")
+
+    def test_authoritative_labels_fail_gate_does_not_block_body_read(self) -> None:
+        self._write_json("issue.json", {"body": "hi", "labels": [{"name": "bug"}]})
+        (self.fixtures / "authoritative_labels_fail").write_text("", encoding="utf-8")
+        labels_result = self._run(
+            "api", "repos/o/r/issues/42", "--jq", ".labels[].name"
+        )
+        self.assertNotEqual(labels_result.returncode, 0)
+        body_result = self._run("api", "repos/o/r/issues/42", "--jq", '.body // ""')
+        self.assertEqual(body_result.returncode, 0, body_result.stderr)
+        self.assertEqual(body_result.stdout, "hi\n")
+
+
+class PullsFailureTests(FakeGhTestCase):
+    """``repos/*/pulls`` failure injection (issue #1232)."""
+
+    def test_fail_once_is_consumed(self) -> None:
+        self._write_json("pulls.json", [])
+        (self.fixtures / "pulls_fail_once").write_text("", encoding="utf-8")
+        first = self._run("api", "repos/o/r/pulls?state=open")
+        self.assertNotEqual(first.returncode, 0)
+        second = self._run("api", "repos/o/r/pulls?state=open")
+        self.assertEqual(second.returncode, 0, second.stderr)
+
+
+class ActionsRunsTests(FakeGhTestCase):
+    """``repos/*/actions/runs?status=<status>`` (issue #1232)."""
+
+    def test_missing_fixture_defaults_to_empty_workflow_runs(self) -> None:
+        result = self._run(
+            "api",
+            "--paginate",
+            "repos/o/r/actions/runs?status=queued&per_page=100",
+            "--jq",
+            ".workflow_runs[] | [.id, .head_branch] | @tsv",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_serves_the_status_specific_fixture(self) -> None:
+        self._write_json(
+            "runs_queued.json",
+            {"workflow_runs": [{"id": 1, "head_branch": "agent/1-x"}]},
+        )
+        self._write_json(
+            "runs_in_progress.json",
+            {"workflow_runs": [{"id": 2, "head_branch": "agent/2-x"}]},
+        )
+        queued = self._run(
+            "api",
+            "repos/o/r/actions/runs?status=queued&per_page=100",
+            "--jq",
+            ".workflow_runs[] | [.id, .head_branch] | @tsv",
+        )
+        self.assertEqual(queued.stdout, "1\tagent/1-x\n")
+        in_progress = self._run(
+            "api",
+            "repos/o/r/actions/runs?status=in_progress&per_page=100",
+            "--jq",
+            ".workflow_runs[] | [.id, .head_branch] | @tsv",
+        )
+        self.assertEqual(in_progress.stdout, "2\tagent/2-x\n")
+
+    def test_transition_fixture_is_shared_across_both_statuses(self) -> None:
+        run = {"workflow_runs": [{"id": 3, "head_branch": "agent/3-x"}]}
+        self._write_json("run_transition.json", [run, {"workflow_runs": []}])
+        first = self._run(
+            "api",
+            "repos/o/r/actions/runs?status=queued&per_page=100",
+            "--jq",
+            ".workflow_runs[] | [.id, .head_branch] | @tsv",
+        )
+        self.assertEqual(first.stdout, "3\tagent/3-x\n")
+        second = self._run(
+            "api",
+            "repos/o/r/actions/runs?status=in_progress&per_page=100",
+            "--jq",
+            ".workflow_runs[] | [.id, .head_branch] | @tsv",
+        )
+        self.assertEqual(second.stdout, "")
+
+    def test_fail_gate_blocks_both_statuses(self) -> None:
+        (self.fixtures / "runs_fail").write_text("", encoding="utf-8")
+        queued = self._run("api", "repos/o/r/actions/runs?status=queued&per_page=100")
+        self.assertNotEqual(queued.returncode, 0)
+        in_progress = self._run(
+            "api", "repos/o/r/actions/runs?status=in_progress&per_page=100"
+        )
+        self.assertNotEqual(in_progress.returncode, 0)
+
+
+class SequenceValueStructuredTests(FakeGhTestCase):
+    """``sequence_value`` with object/array elements (issue #1232).
+
+    The pr-view and graphql primitives only ever store string scalars;
+    this exercises the structured (dict/list) element path the
+    ``repos/*/actions/runs`` transition fixture above relies on.
+    """
+
+    def test_structured_element_is_json_serialized(self) -> None:
+        self._write_json("run_transition.json", [{"a": 1}, [1, 2]])
+        first = self._run(
+            "api",
+            "repos/o/r/actions/runs?status=queued&per_page=100",
+        )
+        self.assertEqual(json.loads(first.stdout), {"a": 1})
+        second = self._run(
+            "api",
+            "repos/o/r/actions/runs?status=in_progress&per_page=100",
+        )
+        self.assertEqual(json.loads(second.stdout), [1, 2])
+
+
 class ApiPostTests(FakeGhTestCase):
     def test_post_comment_appends_a_comment_record(self) -> None:
         result = self._run(

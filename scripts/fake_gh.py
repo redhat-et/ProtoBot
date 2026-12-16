@@ -25,10 +25,26 @@ Supported commands:
     fixture wins; a generic fallback covers callers that query a
     single pull request per test run), ``issue_<n>.json`` /
     ``issue.json`` (``repos/*/issues/<n>``, the plain issue lookup --
-    distinct from the ``.../issues/<n>/comments`` path above), or
+    distinct from the ``.../issues/<n>/comments`` path above, and
+    gated by ``issue_body_fail`` / ``issue_body_fail_once`` or
+    ``authoritative_labels_fail`` / ``authoritative_labels_fail_once``
+    depending on whether ``--jq`` mentions ``labels``),
+    ``issue_labels_<n>.json`` / ``issue_labels.json`` (an array of
+    ``{"name": ...}`` objects served by ``repos/*/issues/<n>/labels``,
+    gated by ``issue_labels_fail`` / ``issue_labels_fail_once``), or
     ``permission_<actor>.json`` / ``permission.json``
-    (``repos/*/collaborators/<actor>/permission``). ``--jq EXPR``
-    filters the
+    (``repos/*/collaborators/<actor>/permission``). ``repos/*/pulls``
+    is gated by ``pulls_fail`` / ``pulls_fail_once``.
+    ``repos/*/actions/runs?status=<status>`` serves
+    ``runs_<status>.json`` (default ``{"workflow_runs": []}``), or, when
+    a ``run_transition.json`` fixture is present, the shared
+    ``run_transition`` response-sequence primitive instead -- both the
+    ``queued`` and ``in_progress`` status queries read the same
+    sequence, modeling a run that is queued on the first poll and
+    in progress by the second; gated by ``runs_fail`` /
+    ``runs_fail_once``.
+
+    ``--jq EXPR`` filters the
     response through the real ``jq`` binary, matching ``gh api``'s own
     ``--jq`` semantics, so ``jq`` must be on ``PATH`` for tests that
     use it. ``-X POST`` supports
@@ -96,7 +112,12 @@ response-sequence
     element per call, persisting the position in a sibling
     ``.<name>.index`` file and repeating the last element once
     exhausted; a scalar fixture is returned unchanged on every call;
-    a missing fixture yields ``<default>``.
+    a missing fixture yields ``<default>``. An array element (or a
+    scalar fixture) that is a JSON object or array is re-serialized
+    with ``json.dumps`` instead of printed via ``str()``, so a
+    sequence can carry structured responses (e.g. a
+    ``{"workflow_runs": [...]}`` page) and not just the string/number
+    scalars the pr-view and graphql primitives above use.
 fail-once / fail-always
     ``maybe_fail <name>`` fails the call if ``<FAKE_GH_DIR>/<name>_fail_once``
     exists (consumed after one failure) or ``<FAKE_GH_DIR>/<name>_fail``
@@ -141,9 +162,14 @@ fixture, pos, default = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 with open(fixture, encoding="utf-8") as fh:
     value = json.load(fh)
 if isinstance(value, list):
-    print(str(value[min(pos, len(value)) - 1]) if value else default, end="")
+    element = value[min(pos, len(value)) - 1] if value else default
 else:
-    print(str(value), end="")
+    element = value
+# A structured element (object/array) is re-serialized so a caller can
+# pipe it through jq; a string/number/bool/null scalar prints as before.
+print(element if isinstance(element, str) else
+      (json.dumps(element) if isinstance(element, (dict, list)) else str(element)),
+      end="")
 ' "${fixture}" "${next}" "${default}"
 }
 
@@ -282,7 +308,42 @@ with open(sys.argv[2], "a", encoding="utf-8") as fh:
     fi
     case "$path" in
       repos/*/pulls\?*)
+        if ! maybe_fail pulls; then
+          exit 1
+        fi
         response="$(cat "${FAKE_GH_DIR}/pulls.json")"
+        ;;
+      repos/*/actions/runs\?status=*)
+        if ! maybe_fail runs; then
+          exit 1
+        fi
+        status="${path#*status=}"
+        status="${status%%&*}"
+        if [ -f "${FAKE_GH_DIR}/run_transition.json" ]; then
+          # Shared across both the queued and in_progress status queries
+          # (same sequence name), so the run surfaces on whichever poll
+          # the fixture's next element targets -- modeling a run that is
+          # queued on the first poll and in progress by the second.
+          response="$(sequence_value run_transition '{"workflow_runs": []}')"
+        elif [ -f "${FAKE_GH_DIR}/runs_${status}.json" ]; then
+          response="$(cat "${FAKE_GH_DIR}/runs_${status}.json")"
+        else
+          response='{"workflow_runs": []}'
+        fi
+        ;;
+      repos/*/issues/*/labels)
+        if ! maybe_fail issue_labels; then
+          exit 1
+        fi
+        rest="${path#*/issues/}"
+        n="${rest%/labels}"
+        if [ -f "${FAKE_GH_DIR}/issue_labels_${n}.json" ]; then
+          response="$(cat "${FAKE_GH_DIR}/issue_labels_${n}.json")"
+        elif [ -f "${FAKE_GH_DIR}/issue_labels.json" ]; then
+          response="$(cat "${FAKE_GH_DIR}/issue_labels.json")"
+        else
+          response='[]'
+        fi
         ;;
       repos/*/pulls/*/commits\?*)
         rest="${path#*/pulls/}"
@@ -314,6 +375,22 @@ with open(sys.argv[2], "a", encoding="utf-8") as fh:
         fi
         ;;
       repos/*/issues/*)
+        # The labels-list path above is more specific and matches first;
+        # this bare issue lookup is reused for both the issue body and
+        # the authoritative labels read, distinguished only by --jq, so
+        # each gets its own fail gate.
+        case "${jq_expr}" in
+          *labels*)
+            if ! maybe_fail authoritative_labels; then
+              exit 1
+            fi
+            ;;
+          *)
+            if ! maybe_fail issue_body; then
+              exit 1
+            fi
+            ;;
+        esac
         n="${path#*/issues/}"
         if [ -f "${FAKE_GH_DIR}/issue_${n}.json" ]; then
           response="$(cat "${FAKE_GH_DIR}/issue_${n}.json")"
