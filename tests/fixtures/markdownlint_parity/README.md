@@ -7,13 +7,13 @@ proves they agree on edge cases.
 
 Tracked files:
 
-- `md013.md`, `md018.md`, and `md029.md` hold the edge cases for
-  `MD013/line-length`, `MD018/no-missing-space-atx`, and
-  `MD029/ol-prefix`. Each construct sits in its own group with a short
+- `md013.md`, `md018.md`, `md029.md`, and `md049.md` hold the edge cases for
+  `MD013/line-length`, `MD018/no-missing-space-atx`, `MD029/ol-prefix`, and
+  `MD049/emphasis-style`. Each construct sits in its own group with a short
   `<!-- case: name -->` comment. Lines over 80 columns and lines that
   trip a rule are intentional.
-- `md013.json`, `md018.json`, and `md029.json` record the line numbers
-  that markdownlint-cli2 v0.24.2 flags (the version frozen in
+- `md013.json`, `md018.json`, `md029.json`, and `md049.json` record the line
+  numbers that markdownlint-cli2 v0.24.2 flags (the version frozen in
   `.github/pre-commit-ci.yaml`).
 - This README explains the corpus.
 
@@ -58,6 +58,17 @@ are excluded from this corpus. The checker docstrings document them:
   markdownlint's MD018 anchors at column 0; the Python check allows
   up to three leading spaces.
 - Lines that end with a `#` run (`#123 #`). markdownlint exempts them.
+- Changing ordered-list marker delimiters (`.` vs `)`) between items at
+  the same indentation (MD029 treats both delimiters as feeding a shared
+  numbering sequence).
+- Indented (four-or-more-space) code blocks (MD029 treats their content
+  through generic indentation rules rather than recognizing them as code
+  blocks).
+- Blockquote interior continuation lines using `>` prefixes (MD029
+  models the blockquote marker closing a shallower list, but does not
+  track nested blockquote containers).
+- Tab characters in leading indentation (MD029 counts literal space
+  characters only).
 
 Frontmatter is covered because both sides skip it. HTML and math blocks
 are covered because neither side masks them.

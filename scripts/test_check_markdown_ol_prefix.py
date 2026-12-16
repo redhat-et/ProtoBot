@@ -82,10 +82,10 @@ class FindViolationsNegativeTests(unittest.TestCase):
         violations = checker.find_violations(text)
         self.assertEqual([(2, "5. right after break")], violations)
 
-    def test_bullet_item_interrupts_list_even_without_blank_line(self) -> None:
-        text = "- bullet item\n5. right after bullet\n"
+    def test_bullet_item_followed_by_blank_line_requires_restart_at_one(self) -> None:
+        text = "- bullet item\n\n5. right after blank line\n"
         violations = checker.find_violations(text)
-        self.assertEqual([(2, "5. right after bullet")], violations)
+        self.assertEqual([(3, "5. right after blank line")], violations)
 
     def test_nested_list_closes_on_dedent_and_restarts_sequencing(self) -> None:
         text = "1. Parent one\n   1. Child one\n   5. Child two\n2. Parent two\n"
@@ -168,6 +168,17 @@ class FindViolationsPositiveTests(unittest.TestCase):
         # the new list rather than blocking it -- but the new list must
         # still start at 1.
         text = "- bullet item\n1. ok start\n2. next\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_ordered_item_after_bullet_marker_line_non_one_cannot_interrupt(
+        self,
+    ) -> None:
+        # An ordered item immediately after an open bullet item at the
+        # same column cannot interrupt the bullet item's open paragraph
+        # unless its prefix is 1 (CommonMark paragraph-interruption rule);
+        # when it does not start at 1, it is plain continuation prose,
+        # not a new list item, and produces no MD029 violation.
+        text = "- bullet item\n3. not one\n4. next\n"
         self.assertEqual([], checker.find_violations(text))
 
     def test_closing_paren_delimiter_is_supported(self) -> None:
