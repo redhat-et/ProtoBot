@@ -170,6 +170,49 @@ class ApiGetTests(FakeGhTestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unhandled api path", result.stderr)
 
+    def test_issue_prefers_issue_specific_fixture(self) -> None:
+        self._write_json("issue_7.json", {"number": 7})
+        self._write_json("issue.json", {"number": -1})
+        result = self._run("api", "repos/o/r/issues/7")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"number": 7})
+
+    def test_issue_falls_back_to_generic_fixture(self) -> None:
+        self._write_json("issue.json", {"number": 42})
+        result = self._run("api", "repos/o/r/issues/42")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"number": 42})
+
+    def test_issue_does_not_match_the_comments_path(self) -> None:
+        self._write_json("issue.json", {"number": 42})
+        self._write_json("comments_42.json", [{"id": 1}])
+        result = self._run("api", "repos/o/r/issues/42/comments?per_page=100")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [{"id": 1}])
+
+    def test_permission_prefers_actor_specific_fixture(self) -> None:
+        self._write_json("permission_alice.json", {"role_name": "admin"})
+        self._write_json("permission.json", {"role_name": "none"})
+        result = self._run(
+            "api",
+            "repos/o/r/collaborators/alice/permission",
+            "--jq",
+            ".role_name",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "admin\n")
+
+    def test_permission_falls_back_to_generic_fixture(self) -> None:
+        self._write_json("permission.json", {"role_name": "write"})
+        result = self._run(
+            "api",
+            "repos/o/r/collaborators/mallory/permission",
+            "--jq",
+            ".role_name",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "write\n")
+
 
 class ApiPostTests(FakeGhTestCase):
     def test_post_comment_appends_a_comment_record(self) -> None:

@@ -20,8 +20,9 @@ from pathlib import Path
 import yaml
 
 if __package__:
-    from scripts import host_tool
+    from scripts import fake_gh, host_tool
 else:
+    import fake_gh
     import host_tool
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -462,19 +463,17 @@ class PrepareStepTest(unittest.TestCase):
             tmp_path = Path(tmp)
             bin_dir = tmp_path / "bin"
             bin_dir.mkdir()
-            payload = tmp_path / "issue.json"
-            payload.write_text(json.dumps(issue or {}), encoding="utf-8")
-            fake_gh = bin_dir / "gh"
-            # Answer only the expected endpoint; anything else fails.
-            fake_gh.write_text(
-                "#!/bin/sh\n"
-                f'[ "$1 $2" = "api repos/{REPO_SLUG}/issues/{status_issue}" ] || exit 9\n'
-                f'cat "{payload}"\n',
-                encoding="utf-8",
-            )
-            fake_gh.chmod(0o755)
+            fixtures = tmp_path / "fixtures"
+            fixtures.mkdir()
+            fake_gh.write(bin_dir)
+            (bin_dir / "bash").symlink_to(self.bash)
             (bin_dir / "jq").symlink_to(self.jq)
             (bin_dir / "cat").symlink_to(self.cat)
+            # The fixture is keyed by the requested issue number; a call
+            # against any other endpoint hits fake_gh's unhandled-path exit.
+            (fixtures / f"issue_{status_issue}.json").write_text(
+                json.dumps(issue or {}), encoding="utf-8"
+            )
             output = tmp_path / "github_output"
             output.touch()
             env = {
@@ -484,6 +483,7 @@ class PrepareStepTest(unittest.TestCase):
                 "REPO": REPO_SLUG,
                 "API_URL": API_URL,
                 "GITHUB_OUTPUT": str(output),
+                "FAKE_GH_DIR": str(fixtures),
             }
             result = subprocess.run(
                 [self.bash, "-c", self.script],
@@ -576,6 +576,7 @@ class AuthorizeStepTest(unittest.TestCase):
         cls.matrix_step = steps["matrix"]
         cls.bash = host_tool.require_host_binary("bash")
         cls.jq = host_tool.require_host_binary("jq")
+        cls.cat = host_tool.require_host_binary("cat")
 
     def run_step(self, actor: str, role: str | None) -> tuple[int, str, str]:
         """`role` None makes the permission API call fail."""
@@ -583,27 +584,34 @@ class AuthorizeStepTest(unittest.TestCase):
             tmp_path = Path(tmp)
             bin_dir = tmp_path / "bin"
             bin_dir.mkdir()
-            fake_gh = bin_dir / "gh"
-            body = json.dumps({"role_name": role, "user": {"permissions": {}}})
-            if role is None:
-                fake_gh.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-            else:
-                fake_gh.write_text(
-                    "#!/bin/sh\n"
-                    f'[ "$1 $2" = "api repos/{REPO_SLUG}/collaborators/{actor}/permission" ] || exit 9\n'
-                    f"printf '%s' '{body}' | {self.jq} -r \"$4\"\n",
-                    encoding="utf-8",
-                )
-            fake_gh.chmod(0o755)
-            output = tmp_path / "github_output"
-            output.touch()
+            fixtures = tmp_path / "fixtures"
+            fixtures.mkdir()
+            fake_gh.write(bin_dir)
+            (bin_dir / "bash").symlink_to(self.bash)
+            (bin_dir / "jq").symlink_to(self.jq)
+            (bin_dir / "cat").symlink_to(self.cat)
             env = {
                 "PATH": str(bin_dir),
                 "GH_TOKEN": "unused",
                 "REPO": REPO_SLUG,
                 "ACTOR": actor,
-                "GITHUB_OUTPUT": str(output),
+                "GITHUB_OUTPUT": str(tmp_path / "github_output"),
+                "FAKE_GH_DIR": str(fixtures),
             }
+            if role is None:
+                # FAKE_GH_FAIL forces every invocation to fail before it is
+                # parsed, matching the removed shim's unconditional exit 1.
+                env["FAKE_GH_FAIL"] = "1"
+            elif "/" not in actor:
+                # A malformed actor (e.g. containing "/") never reaches the
+                # permission lookup in production, so no fixture is needed
+                # and one cannot be written at a path-shaped name anyway.
+                body = json.dumps({"role_name": role, "user": {"permissions": {}}})
+                (fixtures / f"permission_{actor}.json").write_text(
+                    body, encoding="utf-8"
+                )
+            output = Path(env["GITHUB_OUTPUT"])
+            output.touch()
             result = subprocess.run(
                 [self.bash, "-c", self.step["run"]],
                 env=env,

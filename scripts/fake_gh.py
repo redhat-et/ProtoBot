@@ -20,10 +20,15 @@ variable is set. No network access is used.
 Supported commands:
 
 ``gh api``
-    ``GET`` reads from ``pulls.json``, ``commits_<n>.json``, or
+    ``GET`` reads from ``pulls.json``, ``commits_<n>.json``,
     ``comments_<n>.json`` / ``comments.json`` (a PR-number-specific
     fixture wins; a generic fallback covers callers that query a
-    single pull request per test run). ``--jq EXPR`` filters the
+    single pull request per test run), ``issue_<n>.json`` /
+    ``issue.json`` (``repos/*/issues/<n>``, the plain issue lookup --
+    distinct from the ``.../issues/<n>/comments`` path above), or
+    ``permission_<actor>.json`` / ``permission.json``
+    (``repos/*/collaborators/<actor>/permission``). ``--jq EXPR``
+    filters the
     response through the real ``jq`` binary, matching ``gh api``'s own
     ``--jq`` semantics, so ``jq`` must be on ``PATH`` for tests that
     use it. ``-X POST`` supports
@@ -158,6 +163,23 @@ with open(sys.argv[2], "a", encoding="utf-8") as fh:
           response="$(cat "${FAKE_GH_DIR}/comments.json")"
         else
           response='[]'
+        fi
+        ;;
+      repos/*/collaborators/*/permission)
+        rest="${path#*/collaborators/}"
+        actor="${rest%/permission}"
+        if [ -f "${FAKE_GH_DIR}/permission_${actor}.json" ]; then
+          response="$(cat "${FAKE_GH_DIR}/permission_${actor}.json")"
+        else
+          response="$(cat "${FAKE_GH_DIR}/permission.json")"
+        fi
+        ;;
+      repos/*/issues/*)
+        n="${path#*/issues/}"
+        if [ -f "${FAKE_GH_DIR}/issue_${n}.json" ]; then
+          response="$(cat "${FAKE_GH_DIR}/issue_${n}.json")"
+        else
+          response="$(cat "${FAKE_GH_DIR}/issue.json")"
         fi
         ;;
       *)
