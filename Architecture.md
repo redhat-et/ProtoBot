@@ -1302,7 +1302,9 @@ approval and passing checks to be eligible for that path, and it additionally
 needs every condition below, checked against its current head commit, to
 start unattended enqueue.
 
-**Actor and triggering events.** A repository-owned enqueue automation acts
+##### Actor and triggering events
+
+A repository-owned enqueue automation acts
 whenever an event completes all eligibility conditions for a pull request's
 current head commit. Review approval, label application, and CI completion are
 independent, asynchronous webhook events; the automation treats each as an
@@ -1330,7 +1332,9 @@ and require a security review of the token or GitHub App permission set before
 merging that implementation. This contract fixes the actor, the triggering
 events, and the eligibility conditions it must enforce.
 
-**Eligibility.** All of the following hold for the pull request's current
+##### Eligibility
+
+All of the following hold for the pull request's current
 head commit, re-read from the GitHub API at enqueue time rather than trusted
 from earlier state:
 
@@ -1360,12 +1364,16 @@ from earlier state:
   separate queue orchestration ([Operating
   model](#operating-model)).
 
+##### Non-qualifying pull requests
+
 A Specification-class, Process-class, or mixed-class pull request, and any
 pull request not created by the Fullsend code agent, never qualifies for
 unattended enqueue; it keeps the human-approval path in [Protected
 paths](#protected-paths) regardless of any label or review state.
 
-**Review sufficiency.** For a pull request meeting every eligibility
+##### Review sufficiency
+
+For a pull request meeting every eligibility
 condition above, the Fullsend review agent's approval satisfies the branch
 protection review requirement by itself; no additional maintainer approval is
 required before enqueue. Branch protection's required-review and CODEOWNERS
@@ -1383,7 +1391,9 @@ the eligibility classification is unavailable or ambiguous at review time; it
 must not weaken the human-approval requirement for any Specification-class,
 Process-class, or mixed-class pull request.
 
-**Fail-closed.** A pull request not created by the Fullsend code agent, a
+##### Fail-closed
+
+A pull request not created by the Fullsend code agent, a
 Specification-class, Process-class, or mixed-class pull request, a missing
 permission, a failing or absent required status check, a missing or stale
 approval, or a missing or stale `ready-for-merge` label each independently
@@ -1394,7 +1404,9 @@ the pull request falls back to the human-approval path in [Protected
 paths](#protected-paths); nothing here prevents a human from merging it through
 the ordinary path instead.
 
-**Closure stays separate.** Unattended enqueue and merge change only the Git
+##### Closure stays separate
+
+Unattended enqueue and merge change only the Git
 history on the default branch. They do not close the managed or source issue;
 the coordinator continues to own verified closure from merged-main evidence
 ([Completion and closure](#completion-and-closure)), and the non-closing
