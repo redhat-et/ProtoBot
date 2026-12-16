@@ -8,7 +8,7 @@
       "rule_id": "content-inconsistent-terminology",
       "file_path": ".agents/skills/pull-request/SKILL.md",
       "line": 16,
-      "message": "Inconsistent terminology: PR/pull request/merge request — multiple variants used across files. Pick one and use it consistently.",
+      "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
       "severity": "info"
     },
     {
@@ -16,7 +16,7 @@
       "rule_id": "content-inconsistent-terminology",
       "file_path": ".agents/skills/rebase-pr/SKILL.md",
       "line": 20,
-      "message": "Inconsistent terminology: PR/pull request/merge request — multiple variants used across files. Pick one and use it consistently.",
+      "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
       "severity": "info"
     },
     {
@@ -24,7 +24,15 @@
       "rule_id": "content-inconsistent-terminology",
       "file_path": ".agents/skills/single-pr-repairability/SKILL.md",
       "line": 22,
-      "message": "Inconsistent terminology: PR/pull request/merge request — multiple variants used across files. Pick one and use it consistently.",
+      "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
+      "severity": "info"
+    },
+    {
+      "fingerprint": "303855f76d27a69c",
+      "rule_id": "content-inconsistent-terminology",
+      "file_path": "AGENTS.md",
+      "line": 16,
+      "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
       "severity": "info"
     },
     {
@@ -32,7 +40,7 @@
       "rule_id": "content-inconsistent-terminology",
       "file_path": "Architecture.md",
       "line": 46,
-      "message": "Inconsistent terminology: PR/pull request/merge request — multiple variants used across files. Pick one and use it consistently.",
+      "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
       "severity": "info"
     },
     {
@@ -40,7 +48,7 @@
       "rule_id": "content-inconsistent-terminology",
       "file_path": "Vision.md",
       "line": 53,
-      "message": "Inconsistent terminology: PR/pull request/merge request — multiple variants used across files. Pick one and use it consistently.",
+      "message": "Inconsistent terminology: PR/pull request/merge request \u2014 multiple variants used across files. Pick one and use it consistently.",
       "severity": "info"
     },
     {
@@ -132,14 +140,6 @@
       "severity": "info"
     },
     {
-      "fingerprint": "09cc9edeaa015eb9",
-      "rule_id": "content-section-length",
-      "file_path": "Architecture.md",
-      "line": 1135,
-      "message": "Section 'Re-dispatch and escalation' is ~661 tokens (max recommended: 500)",
-      "severity": "info"
-    },
-    {
       "fingerprint": "f1a2b74fe0b10933",
       "rule_id": "content-section-length",
       "file_path": "Architecture.md",
@@ -216,7 +216,7 @@
       "rule_id": "content-unlinked-internal-reference",
       "file_path": "Architecture.md",
       "line": 1678,
-      "message": "Unlinked path reference: '.fullsend/config.yaml' — consider wrapping in link syntax [.fullsend/config.yaml](.fullsend/config.yaml)",
+      "message": "Unlinked path reference: '.fullsend/config.yaml' \u2014 consider wrapping in link syntax [.fullsend/config.yaml](.fullsend/config.yaml)",
       "severity": "info"
     },
     {
@@ -224,7 +224,7 @@
       "rule_id": "content-weak-language",
       "file_path": "Architecture.md",
       "line": 1372,
-      "message": "Weak language (hedging): 'as needed' — Replace 'as needed' with specific triggers",
+      "message": "Weak language (hedging): 'as needed' \u2014 Replace 'as needed' with specific triggers",
       "severity": "info"
     },
     {
