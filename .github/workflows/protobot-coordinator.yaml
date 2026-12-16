@@ -37,9 +37,10 @@
 #
 # Trigger authorization is owned here, in the `prepare` job: the triggering
 # actor must hold admin, maintain, or write permission (collaborator
-# permission API, as in fullsend.yaml) or be a trusted Fullsend bot, and the
-# check fails closed. The preflight cannot see the original event (the
-# matrix carries only the status issue), so it does not check the trigger.
+# permission API, as in fullsend.yaml) or be a trusted bot (Fullsend bots or
+# github-merge-queue[bot]), and the check fails closed. The preflight cannot
+# see the original event (the matrix carries only the status issue), so it
+# does not check the trigger.
 # A pull request author without write access who closes their own pull
 # request therefore starts no coordinator work; the next authorized event or
 # a manual dispatch recovers the assignment. The manual /fs-triage and
@@ -115,7 +116,7 @@ jobs:
           set -euo pipefail
           authorized=false
           case "${ACTOR}" in
-            "fullsend-ai-retro[bot]"|"fullsend-ai-coder[bot]"|"fullsend-ai[bot]")
+            "fullsend-ai-retro[bot]"|"fullsend-ai-coder[bot]"|"fullsend-ai[bot]"|"github-merge-queue[bot]")
               authorized=true ;;
             ""|*[!A-Za-z0-9._-]*)
               echo "::warning::Triggering actor login is empty or malformed" ;;

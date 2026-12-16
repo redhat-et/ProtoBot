@@ -642,11 +642,12 @@ class AuthorizeStepTest(unittest.TestCase):
         self.assertEqual((code, output), (0, "authorized=false"))
         self.assertIn("failing closed", log)
 
-    def test_trusted_fullsend_bots_are_authorized_without_lookup(self) -> None:
+    def test_trusted_bots_are_authorized_without_lookup(self) -> None:
         for bot in (
             "fullsend-ai-retro[bot]",
             "fullsend-ai-coder[bot]",
             "fullsend-ai[bot]",
+            "github-merge-queue[bot]",
         ):
             with self.subTest(bot=bot):
                 code, output, _ = self.run_step(bot, None)

@@ -1101,7 +1101,8 @@ issues, on `assignment-active`, `ready-to-code`, and `needs-replan` label
 changes, and on manual `workflow_dispatch` on main. It has no pull request
 trigger. The
 `prepare` job authorizes the triggering actor (write permission or higher
-through the collaborator permission API, or a trusted Fullsend bot) and fails
+through the collaborator permission API, or a trusted bot (Fullsend bots or
+`github-merge-queue[bot]`)) and fails
 closed; preflight does not check the trigger. Runs are serialized in one
 non-cancelling group: a burst of events does not cancel the running
 coordinator, and a newer pending event replaces an older pending event.
