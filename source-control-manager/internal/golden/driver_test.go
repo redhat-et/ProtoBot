@@ -222,7 +222,7 @@ func (d *driver) git(dir string, args ...string) string {
 // the state never runs a planted repository program itself.
 func (d *driver) inspect(dir string, args ...string) string {
 	d.t.Helper()
-	return d.gitWith(dir, []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)
+	return d.gitWith(dir, []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false"}, args...)
 }
 
 func (d *driver) gitWith(dir string, options []string, args ...string) string {

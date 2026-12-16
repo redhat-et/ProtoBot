@@ -28,11 +28,15 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(0, checker.check(["notes.txt", "script.py"]))
         run.assert_not_called()
 
-    def test_go_test_files_skip_the_go_tool(self) -> None:
-        """Ignore ``_test.go`` files so Go-less runs on them still pass."""
-        with mock.patch.object(checker.subprocess, "run") as run:
+    def test_go_test_files_are_passed_to_the_go_tool(self) -> None:
+        """Pass ``_test.go`` files to the checker; they are not exempt."""
+        completed = subprocess.CompletedProcess([], 0)
+        with mock.patch.object(
+            checker.subprocess, "run", return_value=completed
+        ) as run:
             self.assertEqual(0, checker.check(["pkg/a_test.go"]))
-        run.assert_not_called()
+        command = run.call_args.args[0]
+        self.assertEqual([str(Path("pkg/a_test.go").resolve())], command[5:])
 
     def test_go_files_are_resolved_and_filtered(self) -> None:
         """Pass only absolute .go paths to ``go run`` from the module dir."""
@@ -113,6 +117,29 @@ class EndToEndTests(unittest.TestCase):
     def test_conforming_file_passes(self) -> None:
         """Run the real tool and pass a file using os.DevNull."""
         path = self.write_go("ok.go", "package p\nvar _ = os.DevNull\n")
+        self.assertEqual(0, checker.check([path]))
+
+    def test_test_go_file_violation_fails_with_diagnostic(self) -> None:
+        """A ``_test.go`` fixture is no longer exempt from enforcement."""
+        path = self.write_go(
+            "bad_test.go", 'package p\nvar _ = "GIT_CONFIG_GLOBAL=/dev/null"\n'
+        )
+        result = subprocess.run(
+            ["python3", str(Path(checker.__file__)), path],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(1, result.returncode)
+        self.assertIn("os.DevNull", result.stdout)
+        self.assertIn(path, result.stdout)
+
+    def test_test_go_file_with_pragma_passes(self) -> None:
+        """A ``_test.go`` fixture suppressed with the pragma still passes."""
+        path = self.write_go(
+            "ok_test.go",
+            'package p\n// portability:allow-null-device\nvar _ = "/dev/null"\n',
+        )
         self.assertEqual(0, checker.check([path]))
 
 

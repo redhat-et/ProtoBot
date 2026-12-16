@@ -418,8 +418,8 @@ func gitOutput(t *testing.T, root string, args ...string) string {
 	command := exec.Command("git", append([]string{"-C", root}, args...)...)
 	command.Env = append(command.Env,
 		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
 	)
 	output, err := command.Output()
@@ -434,8 +434,8 @@ func git(t *testing.T, root string, args ...string) {
 	command := exec.Command("git", append([]string{"-C", root}, args...)...)
 	command.Env = append(command.Env,
 		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
 	)
 	if output, err := command.CombinedOutput(); err != nil {

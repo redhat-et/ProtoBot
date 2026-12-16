@@ -328,6 +328,7 @@ func TestGitArgValidation(t *testing.T) {
 	defer func() { _ = session.Close() }()
 
 	forbiddenCalls := [][]string{
+		// portability:allow-null-device -- diff fixture argument, not an OS path redirection.
 		{"diff", "--no-index", "--", "/etc/passwd", "/dev/null"},
 		{"log", "--output=/tmp/leak.txt"},
 		{"log", "--output", "/tmp/leak.txt"},
