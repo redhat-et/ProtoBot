@@ -473,9 +473,11 @@ net_fork_point=""
 net_original_tip=""
 governed_loaded=false
 governed_failed=false
-identity_args=()
+rebase_args=()
 unmerged_files=()
 phantom_resolved=()
+phantom_max_stops=0
+no_hooks_dir="${work_dir}/no-hooks"
 
 # Load the governed paths once; a failure is logged once and stays failed.
 ensure_governed_paths() {
@@ -489,13 +491,18 @@ ensure_governed_paths() {
   return 1
 }
 
-# Fill identity_args with the committer identity for rebase commits.
-init_identity_args() {
+# Fill rebase_args with the committer identity for rebase commits and an
+# empty core.hooksPath. git rebase runs prepare-commit-msg for every pick, so
+# without the empty hooks directory a hook of the checkout could stop or
+# change the sync.
+init_rebase_args() {
   local name email
   name="${GIT_COMMITTER_NAME:-$(git_repo config user.name || true)}"
   email="${GIT_COMMITTER_EMAIL:-$(git_repo config user.email || true)}"
-  identity_args=(-c "user.name=${name:-fullsend-fix}"
-    -c "user.email=${email:-fullsend-fix@users.noreply.github.com}")
+  mkdir -p "${no_hooks_dir}"
+  rebase_args=(-c "user.name=${name:-fullsend-fix}"
+    -c "user.email=${email:-fullsend-fix@users.noreply.github.com}"
+    -c "core.hooksPath=${no_hooks_dir}")
 }
 
 # Return 0 while a rebase is stopped or running in the checkout. --git-path is
@@ -576,22 +583,26 @@ keep_base_version() {
 # drops a commit that resolution left empty, and the published branch must
 # keep every commit of the pull request. -C REBASE_HEAD keeps the original
 # author, date and message, without the "# Conflicts:" trailer git adds to
-# the default message. --no-verify matches rebase, which runs no commit hooks.
+# the default message; --allow-empty-message replays an empty message as
+# rebase does. rebase_args runs no hook of the checkout.
 resolve_phantom_stop() {
   local file output
   for file in "${unmerged_files[@]}"; do
     keep_base_version "${file}" || return 1
   done
-  output="$(git_repo "${identity_args[@]}" commit --no-verify --allow-empty -C REBASE_HEAD 2>&1)" || {
-    log_error "Cannot commit the reconciled stop: ${output}"
+  output="$(git_repo "${rebase_args[@]}" \
+    commit --allow-empty --allow-empty-message -C REBASE_HEAD 2>&1)" || {
+    log_error "Cannot commit the reconciled stop: ${output:-git printed no reason}"
     return 1
   }
   # A new stop is expected and is classified by the caller's loop. A failure
-  # that leaves no stop to classify is logged here, so the run has a reason.
-  output="$(GIT_EDITOR=: git_repo "${identity_args[@]}" rebase --continue 2>&1)" || {
+  # that leaves the rebase stopped with no unmerged file is logged here, so the
+  # run has a reason; a failure that ends the rebase is caught by the
+  # commit-count verification or by the caller's classification.
+  output="$(GIT_EDITOR=: git_repo "${rebase_args[@]}" rebase --continue 2>&1)" || {
     if rebase_in_progress && read_unmerged_paths \
       && [ "${#unmerged_files[@]}" -eq 0 ]; then
-      log_error "Cannot continue the rebase of ${pr_branch}: ${output}"
+      log_error "Cannot continue the rebase of ${pr_branch}: ${output:-git printed no reason}"
     fi
     return 0
   }
@@ -635,21 +646,27 @@ verify_phantom_rebase() {
   fi
 }
 
-# While the rebase is stopped only on governed files that the pull request
-# leaves untouched, keep the base version of each and continue. Return 0 when
-# the rebase finished, 1 when it is still stopped (or never could be resolved)
-# for the caller to classify, and 2 after a failed verification.
-reconcile_phantom_governed_conflicts() {
-  local attempt max_stops
+# Read the net diff endpoints, the governed paths, the rebase arguments and
+# the stop bound before reconciling. Each stop consumes at least one commit,
+# so the commit count bounds the loop. Return non-zero when any is unreadable.
+init_phantom_reconcile() {
   phantom_resolved=()
   net_original_tip="$(git_repo rev-parse --verify "${pr_branch}" 2>/dev/null || true)"
   net_fork_point="$(git_repo merge-base "${base_ref}" "${net_original_tip}" 2>/dev/null || true)"
   [ -n "${net_original_tip}" ] && [ -n "${net_fork_point}" ] || return 1
   ensure_governed_paths || return 1
-  init_identity_args
-  # Each stop consumes at least one commit, so the commit count bounds the loop.
-  max_stops="$(git_repo rev-list --count "${base_ref}..${net_original_tip}")" || return 1
-  for ((attempt = 0; attempt < max_stops; attempt++)); do
+  init_rebase_args
+  phantom_max_stops="$(git_repo rev-list --count "${base_ref}..${net_original_tip}")"
+}
+
+# While the rebase is stopped only on governed files that the pull request
+# leaves untouched, keep the base version of each and continue. Return 0 when
+# the rebase finished, 1 when it is still stopped (or never could be resolved)
+# for the caller to classify, and 2 after a failed verification.
+reconcile_phantom_governed_conflicts() {
+  local attempt
+  init_phantom_reconcile || return 1
+  for ((attempt = 0; attempt < phantom_max_stops; attempt++)); do
     stop_is_phantom || return 1
     resolve_phantom_stop || return 1
     if ! rebase_in_progress; then
@@ -660,6 +677,26 @@ reconcile_phantom_governed_conflicts() {
     fi
   done
   return 1
+}
+
+# Write the paths that every commit after the stopped commit $1 touches,
+# NUL-delimited, to the file $2. Return non-zero when the stopped commit is
+# unknown, is not on the branch, or git fails.
+list_remaining_paths() {
+  local rebase_head="$1" out="$2" found=false commit revlist
+  : > "${out}"
+  [ -n "${rebase_head}" ] && [ -n "${net_original_tip}" ] || return 1
+  revlist="$(git_repo rev-list --reverse "${base_ref}..${net_original_tip}")" || return 1
+  while IFS= read -r commit; do
+    if [ "${found}" = "true" ]; then
+      # --root covers a root commit; without it diff-tree prints nothing.
+      git_repo diff-tree -r --root --no-renames --name-only --no-commit-id -z \
+        "${commit}" >> "${out}" || return 1
+    elif [ -n "${commit}" ] && [ "${commit}" = "${rebase_head}" ]; then
+      found=true
+    fi
+  done <<< "${revlist}"
+  [ "${found}" = "true" ]
 }
 
 # Rebase the checkout onto the current origin/<base> unless one already
@@ -693,11 +730,11 @@ rebase_onto_base() {
   fi
 
   local rebase_status=0 rebase_output
-  init_identity_args
+  init_rebase_args
   # --reapply-cherry-picks keeps a commit whose patch the base already holds
   # in its history, for example one that the base cherry-picked and reverted.
   # Without it, git drops that commit before replaying and exits 0.
-  rebase_output="$(git_repo "${identity_args[@]}" \
+  rebase_output="$(git_repo "${rebase_args[@]}" \
     rebase --empty=keep --reapply-cherry-picks "${base_ref}" 2>&1)" || rebase_status=$?
   if [ "${rebase_status}" -ne 0 ]; then
     if rebase_in_progress; then
@@ -721,29 +758,10 @@ rebase_onto_base() {
       # same rebase could still touch a governed path. Prove that no
       # remaining commit does, while the rebase is still stopped.
       local remaining_list="${work_dir}/remaining-paths" remaining_failed=false
-      local rebase_head="" found=false commit revlist=""
-      : > "${remaining_list}"
+      local rebase_head=""
       rebase_head="$(git_repo rev-parse --verify REBASE_HEAD 2>/dev/null || true)"
-      if [ -z "${rebase_head}" ] || [ -z "${net_original_tip}" ]; then
+      if ! list_remaining_paths "${rebase_head}" "${remaining_list}"; then
         remaining_failed=true
-      elif ! revlist="$(git_repo rev-list --reverse "${base_ref}..${net_original_tip}")"; then
-        remaining_failed=true
-      else
-        while IFS= read -r commit; do
-          [ -z "${commit}" ] && continue
-          if [ "${found}" = "true" ]; then
-            # --root covers a root commit; without it diff-tree prints nothing.
-            if ! git_repo diff-tree -r --root --no-renames --name-only --no-commit-id -z "${commit}" >> "${remaining_list}"; then
-              remaining_failed=true
-              break
-            fi
-          elif [ "${commit}" = "${rebase_head}" ]; then
-            found=true
-          fi
-        done <<< "${revlist}"
-        if [ "${found}" = "false" ]; then
-          remaining_failed=true
-        fi
       fi
       local stopped_list="${work_dir}/stopped-paths" stopped_failed=false
       : > "${stopped_list}"

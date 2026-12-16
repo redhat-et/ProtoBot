@@ -60,7 +60,10 @@ The wrapper fetches the pull request base branch and the pull request branch,
 then rebases the workspace onto `origin/<base>` with `--empty=keep` and
 `--reapply-cherry-picks`. The second flag keeps a commit whose patch the base
 already holds, for example one that the base cherry-picked and reverted, which
-a default rebase drops without a conflict. It then runs the upstream script on
+a default rebase drops without a conflict. The rebase and every reconciled
+commit run with an empty `core.hooksPath`, because `git rebase` runs the
+`prepare-commit-msg` hook for each replayed commit, and a hook of the checkout
+must not stop or change the sync. It then runs the upstream script on
 the rebased tree, so that it resolves pre-commit tools from the synced
 checkout. When the upstream script moved `origin/<base>`, which it does for a
 forge-reported conflict, the wrapper rebases once more. Only after that does it
@@ -91,8 +94,9 @@ One case is reconciled instead (issue #1154). When every unmerged file of a
 stop is a governed path that the pull request branch leaves untouched, net of
 its fork point from the base branch (an intermediate edit that a later commit
 reverts), the wrapper keeps the base version of each file (or removes a file
-the base deleted), commits the stop with `--allow-empty`, `--no-verify`, and
-`-C REBASE_HEAD` (original author, date, and message kept), and continues.
+the base deleted), commits the stop with `--allow-empty`,
+`--allow-empty-message`, and `-C REBASE_HEAD` (original author, date, and
+message kept), and continues.
 After the rebase it verifies that the branch kept every commit and that the
 rebased branch changes no governed path against the base, so each reconciled
 path matches the base and a governed change that a later or bundled commit
@@ -117,13 +121,14 @@ succeeds, the wrapper rechecks the base. If the base did not move, the wrapper
 rechecks the forge state and handoff cap, adds the `needs-human` label, posts
 one handoff comment, and exits 0. Whenever the upstream script moves the base,
 whether the first rebase succeeded or handed off, the wrapper rechecks and
-reclassifies the second rebase. A governed conflict stops the run. A
-non-governed conflict aborts that rebase and restores `HEAD`. The wrapper
-rechecks the forge state and handoff cap, and records the handoff without a
-second `pre-fix.sh` run. A clean rebase follows the normal publish path. The
-sandbox starts with `FIX_CONFLICT_UPDATE_STRATEGY: rebase`. The agent rebases
-and resolves the conflict, and the post-script publishes the result. No handoff
-creates a merge commit.
+reclassifies the second rebase. A governed conflict stops the run, unless
+the wrapper reconciles a governed path that the pull request leaves untouched
+(see above). A non-governed conflict aborts that rebase and restores `HEAD`.
+The wrapper rechecks the forge state and handoff cap, and records the handoff
+without a second `pre-fix.sh` run. A clean rebase follows the normal publish
+path. The sandbox starts with `FIX_CONFLICT_UPDATE_STRATEGY: rebase`. The agent
+rebases and resolves the conflict, and the post-script publishes the result. No
+handoff creates a merge commit.
 
 The handoff cap is three attempts per pull request. One
 `<!-- protobot:fix-handoff -->` comment counts as one attempt. The wrapper
@@ -237,8 +242,8 @@ its writes cannot start a loop.
 For a conflicting pull request, use the `rebase-pr` procedure. Do not
 post `/fs-fix ... rebase and resolve conflicts` as the recovery
 instruction. A governed-path conflict stops the run before the agent
-starts, unless the gate reconciles a governed path that the pull request
-leaves untouched (see above). A non-governed conflict needs no such
+starts, unless the branch-sync gate reconciles a governed path that the
+pull request leaves untouched (see above). A non-governed conflict needs no such
 instruction, because the handoff lets the agent reconcile the branch.
 
 Keep `/fs-fix rebase` for a stale but mergeable branch. If a fix run is

@@ -1,4 +1,4 @@
-"""Tests for the fix harness branch-sync pre-script (issues #549, #548)."""
+"""Tests for the fix harness branch-sync pre-script (issues #549, #548, #1154)."""
 
 from __future__ import annotations
 
@@ -444,20 +444,8 @@ class BranchSyncTests(unittest.TestCase):
         self,
     ) -> None:
         """An intermediate governed edit that a later commit reverts rebases."""
-        self._commit(self.other, "AGENTS.md", "base rule 1\nbase rule 2\n")
-        _git(self.other, "push", "-q", "origin", "main")
-        _git(self.target, "fetch", "-q", "origin")
-        _git(self.target, "rebase", "-q", "origin/main")
-        self._commit(
-            self.target, "AGENTS.md", "base rule 1\nintermediate rule\nbase rule 2\n"
-        )
-        self._commit(self.target, "AGENTS.md", "base rule 1\nbase rule 2\n")
-        self._commit(self.target, "code.py", "print('hello')\n")
-        _git(self.target, "push", "-q", "--force", "origin", "feature")
-        self._commit(
-            self.other, "AGENTS.md", "base rule 1\nmain updated rule\nbase rule 2\n"
-        )
-        _git(self.other, "push", "-q", "origin", "main")
+        self._stage_phantom_branch()
+        self._append_feature_commit("code.py", "print('hello')\n")
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("conflicts in governed paths", result.stderr)
@@ -481,16 +469,41 @@ class BranchSyncTests(unittest.TestCase):
         )
         self.assertEqual(self._handoff_comments(), [])
 
-    def _stage_phantom_branch(self, name: str = "AGENTS.md") -> None:
-        """Land a base file, then a branch edit, a revert, and a moving main."""
+    def _stage_phantom_branch(
+        self,
+        name: str = "AGENTS.md",
+        *,
+        intermediate: str = "base rule 1\nintermediate\nbase rule 2\n",
+        bundle: str | None = None,
+        base_deletes: bool = False,
+        message: str | None = None,
+    ) -> None:
+        """Land a base file, then a branch edit, a revert, and a moving main.
+
+        bundle adds one more path to the edit commit, base_deletes makes main
+        delete name instead of editing it, and message replaces the edit
+        commit message, which may be empty.
+        """
         self._commit(self.other, name, "base rule 1\nbase rule 2\n")
         _git(self.other, "push", "-q", "origin", "main")
         _git(self.target, "fetch", "-q", "origin")
         _git(self.target, "rebase", "-q", "origin/main")
-        self._commit(self.target, name, "base rule 1\nintermediate\nbase rule 2\n")
+        paths = [name, bundle] if bundle else [name]
+        for path in paths:
+            file = self.target / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(intermediate if path == name else f"{path}\n")
+        _git(self.target, "add", *paths)
+        if message is None:
+            message = f"edit {name}"
+        _git(self.target, "commit", "-q", "--allow-empty-message", "-m", message)
         self._commit(self.target, name, "base rule 1\nbase rule 2\n")
         _git(self.target, "push", "-q", "--force", "origin", "feature")
-        self._commit(self.other, name, "base rule 1\nmain updated\nbase rule 2\n")
+        if base_deletes:
+            _git(self.other, "rm", "-q", name)
+            _git(self.other, "commit", "-q", "-m", f"drop {name}")
+        else:
+            self._commit(self.other, name, "base rule 1\nmain updated\nbase rule 2\n")
         _git(self.other, "push", "-q", "origin", "main")
 
     def _shim_git(self) -> None:
@@ -507,25 +520,12 @@ class BranchSyncTests(unittest.TestCase):
 
     def test_phantom_stop_with_a_bundled_non_governed_change_rebases(self) -> None:
         """A stopped commit that also carries a non-governed change continues."""
-        self._commit(self.other, "AGENTS.md", "base rule 1\nbase rule 2\n")
-        _git(self.other, "push", "-q", "origin", "main")
-        _git(self.target, "fetch", "-q", "origin")
-        _git(self.target, "rebase", "-q", "origin/main")
-        (self.target / "AGENTS.md").write_text("base rule 1\nbundled\nbase rule 2\n")
-        (self.target / "helper.txt").write_text("helper\n")
-        _git(self.target, "add", "AGENTS.md", "helper.txt")
-        _git(self.target, "commit", "-q", "-m", "bundle")
-        self._commit(self.target, "AGENTS.md", "base rule 1\nbase rule 2\n")
-        _git(self.target, "push", "-q", "--force", "origin", "feature")
-        self._commit(
-            self.other, "AGENTS.md", "base rule 1\nmain updated\nbase rule 2\n"
-        )
-        _git(self.other, "push", "-q", "origin", "main")
+        self._stage_phantom_branch(bundle="helper.txt")
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         _git(self.target, "fetch", "-q", "origin")
         self.assertEqual(
-            _git(self.target, "show", "origin/feature:helper.txt"), "helper"
+            _git(self.target, "show", "origin/feature:helper.txt"), "helper.txt"
         )
         self.assertEqual(
             _git(self.target, "rev-list", "--count", "origin/main..origin/feature"),
@@ -560,9 +560,9 @@ class BranchSyncTests(unittest.TestCase):
         )
 
     def test_phantom_reconcile_keeps_author_and_message(self) -> None:
-        """A reconciled commit keeps its author and message, with no trailer."""
+        """A reconciled commit keeps its author, date and message, no trailer."""
         self._stage_phantom_branch()
-        fmt = "%an <%ae>%n%B"
+        fmt = "%an <%ae> %ad%n%B"
         before = _git(self.target, "log", "--format=" + fmt, "origin/main..HEAD")
         result = self._run(
             GIT_COMMITTER_NAME="Sync Bot", GIT_COMMITTER_EMAIL="bot@example.com"
@@ -580,16 +580,9 @@ class BranchSyncTests(unittest.TestCase):
 
     def test_phantom_reconcile_removes_a_path_the_base_deleted(self) -> None:
         """A governed path the base deleted is removed, not restored."""
-        self._commit(self.other, "AGENTS.md", "base rule 1\nbase rule 2\n")
-        _git(self.other, "push", "-q", "origin", "main")
-        _git(self.target, "fetch", "-q", "origin")
-        _git(self.target, "rebase", "-q", "origin/main")
-        self._commit(self.target, "AGENTS.md", "base rule 1\nintermediate\n")
-        self._commit(self.target, "AGENTS.md", "base rule 1\nbase rule 2\n")
-        _git(self.target, "push", "-q", "--force", "origin", "feature")
-        _git(self.other, "rm", "-q", "AGENTS.md")
-        _git(self.other, "commit", "-q", "-m", "drop AGENTS.md")
-        _git(self.other, "push", "-q", "origin", "main")
+        self._stage_phantom_branch(
+            intermediate="base rule 1\nintermediate\n", base_deletes=True
+        )
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         _git(self.target, "fetch", "-q", "origin")
@@ -617,13 +610,27 @@ class BranchSyncTests(unittest.TestCase):
         self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
 
     def test_phantom_reconcile_runs_no_commit_hooks(self) -> None:
-        """A failing pre-commit hook does not block the reconciled commits."""
+        """No failing commit hook of the checkout runs for reconciled commits."""
         self._stage_phantom_branch()
-        hook = self.target / ".git" / "hooks" / "pre-commit"
-        hook.write_text("#!/bin/sh\nexit 1\n")
-        hook.chmod(0o755)
+        ran = Path(self._tmp.name) / "hooks-ran"
+        for name in ("pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"):
+            hook = self.target / ".git" / "hooks" / name
+            hook.write_text(f"#!/bin/sh\necho {name} >> '{ran}'\nexit 1\n")
+            hook.chmod(0o755)
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(ran.exists(), ran.read_text() if ran.exists() else "")
+
+    def test_phantom_reconcile_keeps_an_empty_commit_message(self) -> None:
+        """A reconciled commit with an empty message replays as rebase does."""
+        self._stage_phantom_branch(message="")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _git(self.target, "fetch", "-q", "origin")
+        self.assertEqual(
+            _git(self.target, "rev-list", "--count", "origin/main..origin/feature"),
+            "3",
+        )
 
     def test_phantom_reconcile_log_folds_line_breaks_in_file_names(self) -> None:
         """A governed file name with a newline cannot forge a workflow command."""
@@ -668,6 +675,25 @@ class BranchSyncTests(unittest.TestCase):
         )
         self._assert_aborted_unpublished(result, "the conflict is treated as governed")
 
+    def test_phantom_reconcile_failed_continue_is_logged_once(self) -> None:
+        """A continue that fails without a new stop is logged, then fails closed."""
+        self._stage_phantom_branch()
+        self._shim_git()
+        self._record_before()
+        result = self._run(FAIL_PATTERN="rebase --continue")
+        self._assert_aborted_unpublished(result, "the conflict is treated as governed")
+        lines = [
+            line
+            for line in result.stderr.splitlines()
+            if "Cannot continue the rebase" in line
+        ]
+        self.assertEqual(len(lines), 1, result.stderr)
+        self.assertIn("git printed no reason", lines[0])
+        self.assertLess(
+            result.stderr.index("Cannot continue the rebase"),
+            result.stderr.index("treated as governed"),
+        )
+
     def test_phantom_reconcile_with_a_later_clean_governed_change_aborts(
         self,
     ) -> None:
@@ -682,21 +708,7 @@ class BranchSyncTests(unittest.TestCase):
 
     def test_phantom_stop_with_a_bundled_governed_change_aborts(self) -> None:
         """A phantom stop commit that also nets a governed change aborts."""
-        self._commit(self.other, "AGENTS.md", "base rule 1\nbase rule 2\n")
-        _git(self.other, "push", "-q", "origin", "main")
-        _git(self.target, "fetch", "-q", "origin")
-        _git(self.target, "rebase", "-q", "origin/main")
-        (self.target / "AGENTS.md").write_text("base rule 1\nbundled\nbase rule 2\n")
-        (self.target / "docs").mkdir()
-        (self.target / "docs" / "bundled.md").write_text("bundled\n")
-        _git(self.target, "add", "AGENTS.md", "docs/bundled.md")
-        _git(self.target, "commit", "-q", "-m", "bundle")
-        self._commit(self.target, "AGENTS.md", "base rule 1\nbase rule 2\n")
-        _git(self.target, "push", "-q", "--force", "origin", "feature")
-        self._commit(
-            self.other, "AGENTS.md", "base rule 1\nmain updated\nbase rule 2\n"
-        )
-        _git(self.other, "push", "-q", "origin", "main")
+        self._stage_phantom_branch(bundle="docs/bundled.md")
         self._record_before()
         result = self._run()
         self._assert_aborted_unpublished(
