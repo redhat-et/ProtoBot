@@ -1221,7 +1221,7 @@ from earlier state:
 - The changed paths, classified by [Appendix A: Path
   taxonomy](#appendix-a-path-taxonomy) computed against the current
   default-branch base at enqueue time (consistent with the per-pull-request
-  split-gate re-evaluation described in [CI mechanics](#ci-mechanics)), are
+  split-gate re-evaluation described in [CI mechanics](#check-profiles)), are
   Implementation-class only; any Specification-class or Process-class path
   makes the pull request ineligible for this path.
 - The Fullsend review agent's `APPROVED` review names the pull request's
