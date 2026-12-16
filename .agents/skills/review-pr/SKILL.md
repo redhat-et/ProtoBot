@@ -9,9 +9,10 @@ description: >
   standards, check `baseline_mode: "ceiling"` files with
   `check_baseline_ratchet.py` before prose-adding findings, check
   sibling-entry terminology on CLI flag descriptions, module READMEs,
-  docstrings, and governed-scope diffs, and write the local review
-  document to `review-<PR number>.md`. Use when asked to "review a PR",
-  "review PR #N", or "give me a review".
+  docstrings, and governed-scope diffs, check skill frontmatter
+  completeness on `.agents/skills/*/SKILL.md` diffs, and write the local
+  review document to `review-<PR number>.md`. Use when asked to "review a
+  PR", "review PR #N", or "give me a review".
 
 ---
 
@@ -50,6 +51,7 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
 - Write the review to `review-<PR number>.md` in the repository root. Do not
   commit it, do not post it, do not push.
 
+<!-- skillsaw-disable-next-line content-section-length -->
 ### Diff-specific checks
 
 - For a diff touching `docs/decisions/`, run
@@ -79,6 +81,7 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
   description, and against established terms in sibling modules or configs
   (e.g. "the CI configuration (.github/pre-commit-ci.yaml)" vs "CI-only
   configurations"). Report terminology drift as an actionable finding.
+- For a diff adding or modifying `.agents/skills/*/SKILL.md`, verify the [skill-authoring skill](../skill-authoring/SKILL.md) Rule 3 and Rule 5: the frontmatter description enumerates every added or modified skill-body operation, lifecycle transition, and diagnostic or hook rejection trigger; verify that `REQUIRED_DESCRIPTION_TERMS` in `scripts/check_skill_frontmatter.py` and its test `scripts/test_check_skill_frontmatter.py` carry the matching term; report an omission as an actionable blocking finding.
 
 ## Review document
 
