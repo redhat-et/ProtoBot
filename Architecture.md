@@ -1129,7 +1129,7 @@ is untested in a complete main report (including "no changes needed"). A
 missing, incomplete, or erroring report fails closed with no action.
 
 Per-bucket retry counts and the last run ID persist in an upserted marker
-comment. Admission initializes the marker with zero retries; subsequent updates
+comment. Admission initializes the marker with zero retries; later updates
 modify it in place. The coordinator trusts the marker only when authored by its
 trusted identity, failing closed (no automatic re-dispatch) if absent,
 malformed, or untrusted. Failed or cancelled runs retry up to 3 times; no-PR
@@ -1141,8 +1141,8 @@ retrigger guards
 [Scoped parallel admission](#scoped-parallel-admission-and-assignment-lifetime).
 The caller invokes the coordinator on a fixed 15-minute schedule
 (REQ-COORD-00045); periodic invocation re-evaluates pending
-re-dispatch eligibility. Runs re-evaluate; events between runs
-re-check at run start.
+re-dispatch eligibility, and events between runs re-check at run
+start.
 
 Retry counts reset on human `/fs-code`, linked PR open/close, or human changes
 to coordination labels (`queued`, `ready-to-code`, `needs-replan`,
