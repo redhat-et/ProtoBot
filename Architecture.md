@@ -1291,6 +1291,132 @@ The protection boundary is immutable requirement text, not human-frozen test
 assertions. This is a deliberate tradeoff: tests may change, but they must
 still be adequate interpretations of the current EARS statement.
 
+#### Unattended merge for eligible Fullsend implementation pull requests
+
+An eligible Fullsend implementation pull request enqueues and merges through
+the repository's existing merge queue without a human or a separate
+human-authenticated session enqueuing it. This narrows the normal
+implementation auto-approval and auto-merge path from [Protected
+paths](#protected-paths): a pull request still needs independent reviewer
+approval and passing checks to be eligible for that path, and it additionally
+needs every condition below, checked against its current head commit, to
+start unattended enqueue.
+
+##### Actor and triggering events
+
+A repository-owned enqueue automation acts
+whenever an event completes all eligibility conditions for a pull request's
+current head commit. Review approval, label application, and CI completion are
+independent, asynchronous webhook events; the automation treats each as a
+trigger for an idempotent eligibility check: (1) the Fullsend review agent
+submits an `APPROVED` review on the current head commit; (2) the
+`ready-for-merge` label is applied to that head commit; or (3) `CI Workflow -
+Success` completes successfully on that head commit. Evaluating eligibility on
+any of these three events ensures that an eligible pull request is enqueued
+whenever the last-satisfied condition becomes true, regardless of arrival
+order. The automation runs with a distinct, newly scoped non-interactive
+credential strictly scoped to merge-queue-entry operations (specifically
+excluding `contents:write` and branch-push rights) — not the existing
+coordinator post-script credential bound by the 'not PR writes' restriction in
+[Trusted state and credential boundary](#trusted-state-and-credential-boundary)
+— never a human-authenticated session. It enqueues the pull request into the
+repository's existing merge queue (via the GitHub API's merge-queue entry point
+or GitHub's auto-merge toggle, which by documented GitHub behavior adds
+qualifying pull requests to a required merge queue once requirements pass).
+[Implement unattended enqueue for eligible Fullsend implementation pull
+requests (#1181)][issue-1181] builds and validates the exact mechanism; local
+queue behavior and credential scoping remain to be verified. The implementation
+must verify the credential is scoped to the literal minimum GitHub API
+permission for merge-queue entry (no `contents:write`, no branch-push rights)
+and require a security review of the token or GitHub App permission set before
+merging that implementation. This contract fixes the actor, the triggering
+events, and the eligibility conditions it must enforce.
+
+##### Eligibility
+
+All of the following hold for the pull request's current
+head commit, re-read from the GitHub API at enqueue time rather than trusted
+from earlier state:
+
+- The pull request was created by the Fullsend code agent, not by a human or
+  another automation; the caller verifies that the pull request was created by
+  the Fullsend code agent via the GitHub App or bot identity standard used for
+  review approval — not merely that a `ready-for-merge` label exists.
+- The changed paths, classified by [Appendix A: Path
+  taxonomy](#appendix-a-path-taxonomy) computed against the current
+  default-branch base at enqueue time (consistent with the per-pull-request
+  split-gate re-evaluation described in [Check profiles](#check-profiles)), are
+  Implementation-class only; any Specification-class or Process-class path
+  makes the pull request ineligible for this path.
+- The Fullsend review agent's `APPROVED` review names the pull request's
+  current head commit and is verified to originate from the specific
+  Fullsend review-agent GitHub App or bot identity (not an arbitrary user or
+  account submitting an approval), and `ready-for-merge` is applied to that
+  same head commit (evaluated by verifying the label event occurred at or after
+  the current head commit push, since labels are pull-request-scoped). A later
+  push changes the head commit, so an approval or label carried over from
+  an earlier head commit does not satisfy this condition; the automation
+  re-validates the review's commit SHA, the reviewing actor's App/bot
+  identity, and the label event against the current head commit rather than
+  trusting either as a standing grant.
+- The required status check, `CI Workflow - Success`, reports success for the
+  current head commit.
+- The repository's existing merge queue, or an automation-driven equivalent
+  approved for this path, performs the merge itself; this contract adds no
+  separate queue orchestration ([Operating
+  model](#operating-model)).
+
+##### Non-qualifying pull requests
+
+A Specification-class, Process-class, or
+mixed-class pull request, and any pull request not created by the Fullsend code
+agent, never qualifies for unattended enqueue; it keeps the human-approval path
+in [Protected paths](#protected-paths) regardless of any label or review state.
+
+##### Review sufficiency
+
+For a pull request meeting every eligibility
+condition above, the Fullsend review agent's approval satisfies the branch
+protection review requirement by itself; no additional maintainer approval is
+required before enqueue. Branch protection's required-review and CODEOWNERS
+settings on the default branch ([Branch protection
+settings](docs/architecture/git-integration.md#branch-protection-settings)) are
+scoped so the Fullsend review agent's approval counts toward that requirement
+for this eligibility class only, tracked in [Scope required reviews for
+eligible Fullsend implementation pull requests (#1182)][issue-1182]; before that
+implementation merges, the branch-protection and CODEOWNERS scoping must be
+reviewed by a human security reviewer and enforced via required-reviewer
+GitHub App identity binding (not just label or approval state matching). The
+scoping must be restricted strictly to the eligible class with continuous audit
+and monitoring, and must fail closed (reverting to requiring human approval) if
+the eligibility classification is unavailable or ambiguous at review time; it
+must not weaken the human-approval requirement for any Specification-class,
+Process-class, or mixed-class pull request.
+
+##### Fail-closed
+
+A pull request not created by the Fullsend code agent, a
+Specification-class, Process-class, or mixed-class pull request, a missing
+permission, a failing or absent required status check, a missing or stale
+approval, or a missing or stale `ready-for-merge` label each independently
+prevents unattended enqueue; none of these defaults to proceeding. When any
+condition is not satisfied upon a triggering event, enqueue does not occur; if
+conditions remain unmet after all triggering events fire, or if checks fail,
+the pull request falls back to the human-approval path in [Protected
+paths](#protected-paths); nothing here prevents a human from merging it through
+the ordinary path instead.
+
+##### Closure stays separate
+
+Unattended enqueue and merge change only the Git
+history on the default branch. They do not close the managed or source issue;
+the coordinator continues to own verified closure from merged-main evidence
+([Completion and closure](#completion-and-closure)), and the non-closing
+controls there apply to this merge path exactly as they do to any other.
+
+[issue-1181]: https://github.com/redhat-et/ProtoBot/issues/1181
+[issue-1182]: https://github.com/redhat-et/ProtoBot/issues/1182
+
 #### Check profiles
 
 The split rule is an always-running classify/aggregate gate evaluated before any
@@ -1453,7 +1579,11 @@ drafting precede coordinator admission. Coordinator-triggered Fullsend coding
 remains enabled.
 
 **Auto-merge.** Ordinary implementation and test PRs passing checks and
-touching no protected paths; never Specification-class or process changes.
+touching no protected paths; never Specification-class or process changes. An
+eligible Fullsend implementation pull request also enqueues without a human or
+a separate human-authenticated session enqueuing it ([Unattended merge for
+eligible Fullsend implementation pull
+requests](#unattended-merge-for-eligible-fullsend-implementation-pull-requests)).
 
 **Merge path.** One ordinary safe path; per-PR and merge-group runs validate the
 current candidate. Initial squash-message sources and non-closing checks are
