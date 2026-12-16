@@ -19,11 +19,14 @@ else:
 # Issue #1167 restored six declared phrases sourced from AGENTS.md
 # itself, guarding the EARS/specification-integrity clause, the
 # non-closing reference rule, and the worktree convention against
-# lossy consolidation. The other six declared phrases source from
-# skill files: five moved to the specification-hierarchy skill (four
-# by issue #840, a fifth, 'Accepted risks require authorization', added
-# there directly by issue #843) and the sixth, the Rule 4 grammatical
-# referent, moved to the skill-authoring skill by issue #389.
+# lossy consolidation. Issue #1241 added two more AGENTS.md-sourced
+# phrases guarding the gate-reporting bullet's destination clause and
+# its fallback grammatical referents, for a total of eight. The other
+# six declared phrases source from skill files: five moved to the
+# specification-hierarchy skill (four by issue #840, a fifth,
+# 'Accepted risks require authorization', added there directly by
+# issue #843) and the sixth, the Rule 4 grammatical referent, moved
+# to the skill-authoring skill by issue #389.
 _VALID_AGENTS_MD = """# AGENTS
 
 See the skill-authoring skill for skill-file rules.
@@ -41,6 +44,11 @@ Related to #<N> instead.
 
 An isolated checkout for rebasing or review validation uses a local
 Git worktree under `.worktrees/<name>`; remove it when done.
+
+## Gate reporting
+
+Do not claim gate or CI-configuration checks passed unless they ran;
+list the CI configuration skipped in the PR body.
 """
 
 # The one declared phrase whose ``source`` is the skill-authoring skill
@@ -142,13 +150,41 @@ class MissingInAgentsMdTests(unittest.TestCase):
     def test_valid_file_has_no_missing_phrases(self) -> None:
         self.assertEqual([], checker.missing_in_agents_md(_VALID_AGENTS_MD))
 
-    def test_six_declared_phrases_source_from_agents_md(self) -> None:
+    def test_eight_declared_phrases_source_from_agents_md(self) -> None:
         """Issue #1167 restored six AGENTS.md-sourced phrases after issue #389
         left zero: the PR #1165 consolidation dropped 'GitHub' and the
         worktree sentence's subject and referent undetected, and review
         findings on PR #1208 added guards for the EARS/specification-integrity
-        clause."""
-        self.assertEqual(6, len(checker.phrases_for_source(checker.AGENTS_MD_RELATIVE)))
+        clause. Issue #1241 added two more, guarding the gate-reporting
+        bullet's destination clause and fallback grammatical referents
+        against the PR #1211 lossy-consolidation regression, for a total
+        of eight."""
+        self.assertEqual(8, len(checker.phrases_for_source(checker.AGENTS_MD_RELATIVE)))
+
+    def test_dropped_gate_reporting_destination_is_detected(self) -> None:
+        """Dropping the destination clause is the PR #1211 finding B1 regression."""
+        corrupted = _VALID_AGENTS_MD.replace(
+            "list the CI configuration skipped in the PR body",
+            "",
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(
+            ["list the CI configuration skipped in the PR body"],
+            [p.phrase for p in missing],
+        )
+
+    def test_dropped_gate_reporting_referents_is_detected(self) -> None:
+        """Replacing the fallback referents with 'claim neither passed' is
+        the PR #1211 finding f_5bf9f47292e76cbd regression."""
+        corrupted = _VALID_AGENTS_MD.replace(
+            "Do not claim gate or CI-configuration checks passed",
+            "Do not claim neither passed",
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(
+            ["Do not claim gate or CI-configuration checks passed"],
+            [p.phrase for p in missing],
+        )
 
     def test_dropped_github_qualifier_is_detected(self) -> None:
         """Dropping 'GitHub' from the closing-keyword rule is the PR #1165 regression."""
@@ -674,7 +710,7 @@ class CheckTests(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 result = checker.check(repo_root=repo_root)
         self.assertEqual(0, result)
-        self.assertIn("Validated 12", stdout.getvalue())
+        self.assertIn("Validated 14", stdout.getvalue())
 
     def test_missing_phrase_fails_with_actionable_diagnostic(self) -> None:
         corrupted = _VALID_SPEC_HIERARCHY_SKILL.replace(
@@ -720,6 +756,16 @@ class CheckTests(unittest.TestCase):
                 "independent Fullsend reviewer",
                 "Fullsend reviewer",
                 "independent Fullsend reviewer",
+            ),
+            (
+                "list the CI configuration skipped in the PR body",
+                "",
+                "list the CI configuration skipped in the PR body",
+            ),
+            (
+                "Do not claim gate or CI-configuration checks passed",
+                "Do not claim neither passed",
+                "Do not claim gate or CI-configuration checks passed",
             ),
         ]
         for original, replacement, phrase in cases:
