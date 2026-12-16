@@ -105,16 +105,22 @@ func runExclusionVerification(candidate map[string]any) (verified, rejected []ma
 	)
 	cmd.Dir = root
 	if output, runErr := cmd.CombinedOutput(); runErr != nil {
-		if _, ok := runErr.(*exec.ExitError); !ok {
-			return nil, nil, fmt.Errorf("steps: running verify_source_exclusions.py: %w: %s", runErr, output)
-		}
+		return nil, nil, fmt.Errorf("steps: running verify_source_exclusions.py: %w: %s", runErr, output)
 	}
 
-	if data, readErr := os.ReadFile(verifiedPath); readErr == nil {
-		_ = json.Unmarshal(data, &verified)
+	data, err = os.ReadFile(verifiedPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("steps: reading verified exclusions output: %w", err)
 	}
-	if data, readErr := os.ReadFile(rejectedPath); readErr == nil {
-		_ = json.Unmarshal(data, &rejected)
+	if err := json.Unmarshal(data, &verified); err != nil {
+		return nil, nil, fmt.Errorf("steps: unmarshaling verified exclusions output: %w", err)
+	}
+	data, err = os.ReadFile(rejectedPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("steps: reading rejected exclusions output: %w", err)
+	}
+	if err := json.Unmarshal(data, &rejected); err != nil {
+		return nil, nil, fmt.Errorf("steps: unmarshaling rejected exclusions output: %w", err)
 	}
 	return verified, rejected, nil
 }

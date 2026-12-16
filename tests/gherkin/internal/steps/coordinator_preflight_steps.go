@@ -369,14 +369,10 @@ func runGit(dir string, args ...string) (string, error) {
 }
 
 func gitIdentityEnv() []string {
-	env := make([]string, 0, len(os.Environ())+5)
-	env = append(env, os.Environ()...)
-	env = append(env,
+	return append(gitFixtureEnv(),
 		"GIT_AUTHOR_NAME=dev", "GIT_AUTHOR_EMAIL=dev@example.com",
 		"GIT_COMMITTER_NAME=dev", "GIT_COMMITTER_EMAIL=dev@example.com",
-		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull,
 	)
-	return env
 }
 
 func copyFile(src, dst string, mode os.FileMode) error {
@@ -897,9 +893,9 @@ func noPersistedGitCredentialRemains() error {
 			return fmt.Errorf("expected %s to be removed before staging, but it still exists", name)
 		}
 	}
-	url, stderr, exitCode, runErr := runCommandWithEnv(fixture.target, gitIdentityEnv(), "git", "remote", "get-url", "upstream")
-	if runErr != nil || exitCode != 0 {
-		return fmt.Errorf("steps: reading sanitized remote url: %v %s", runErr, stderr)
+	url, err := runGit(fixture.target, "remote", "get-url", "upstream")
+	if err != nil {
+		return fmt.Errorf("steps: reading sanitized remote url: %w", err)
 	}
 	if strings.TrimSpace(url) != "https://github.com/org/repo.git" {
 		return fmt.Errorf("expected the embedded remote credential to be sanitized, got: %s", strings.TrimSpace(url))
