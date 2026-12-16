@@ -211,6 +211,24 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
         ),
         source=AGENTS_MD_RELATIVE,
     ),
+    GovernancePhrase(
+        phrase="list the CI configuration skipped in the PR body",
+        rationale=(
+            "Gate-only CI reporting destination (AGENTS.md, 'AGENTS'); "
+            "prevents lossy consolidation dropping where the skipped "
+            "CI configuration must be recorded (issue #1190, PR #1211)"
+        ),
+        source=AGENTS_MD_RELATIVE,
+    ),
+    GovernancePhrase(
+        phrase="Do not claim gate or CI-configuration checks passed",
+        rationale=(
+            "Gate reporting fallback referents (AGENTS.md, 'AGENTS'); "
+            "prevents lossy consolidation dropping grammatical referents "
+            "into 'claim neither passed' (PR #1211 finding f_5bf9f47292e76cbd)"
+        ),
+        source=AGENTS_MD_RELATIVE,
+    ),
 )
 
 
