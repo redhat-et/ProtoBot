@@ -1052,6 +1052,36 @@ class FormatReportTests(unittest.TestCase):
         )
         self.assertIn("precursor Specification-class PR", output)
 
+    def test_missing_in_architecture_md_guidance_interpolates_legacy_path(
+        self,
+    ) -> None:
+        """Interpolate legacy architecture spec path into split-gate guidance."""
+        report = checker.ParityReport(
+            constants=(),
+            missing_in_readme=(),
+            missing_in_protobot_v2=(),
+            missing_in_architecture_md=("sample.code",),
+            raw_string_duplicates=(),
+            errors=(),
+            architecture_md="docs/architecture.md",
+        )
+        lines = checker.format_report(report)
+        output = "\n".join(lines)
+        self.assertIn(
+            "ERROR: diagnostic code sample.code is not listed in docs/architecture.md",
+            output,
+        )
+        self.assertIn(
+            "Note: docs/architecture.md is Specification-class and validator/ is "
+            "Implementation-class",
+            output,
+        )
+        self.assertIn(
+            "Document new diagnostic codes in docs/architecture.md via a "
+            "precursor Specification-class PR",
+            output,
+        )
+
     def test_no_split_gate_guidance_when_architecture_md_complete(self) -> None:
         """Omit the guidance note when no code is missing from Architecture.md."""
         report = checker.ParityReport(

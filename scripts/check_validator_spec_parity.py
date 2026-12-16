@@ -467,9 +467,9 @@ def evaluate(repo_root: Path) -> ParityReport:
 # block: the split-gate constraint is the same regardless of how many
 # codes are missing, and repeating it per code would just add noise.
 _SPLIT_GATE_GUIDANCE = (
-    "Note: Architecture.md is Specification-class and validator/ is "
+    "Note: {architecture_md} is Specification-class and validator/ is "
     "Implementation-class. The split gate forbids modifying both in the "
-    "same PR. Document new diagnostic codes in Architecture.md via a "
+    "same PR. Document new diagnostic codes in {architecture_md} via a "
     "precursor Specification-class PR before landing the Go implementation."
 )
 
@@ -528,7 +528,9 @@ def format_report(report: ParityReport) -> list[str]:
         )
     )
     if report.missing_in_architecture_md:
-        lines.append(_SPLIT_GATE_GUIDANCE)
+        lines.append(
+            _SPLIT_GATE_GUIDANCE.format(architecture_md=report.architecture_md)
+        )
     for duplicate in report.raw_string_duplicates:
         lines.append(
             "ERROR: raw diagnostic string "
