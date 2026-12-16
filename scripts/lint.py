@@ -963,8 +963,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "run only the gate configuration (.pre-commit-config.yaml) and "
-            "skip CI-only configurations, for an offline sandbox that lacks "
-            "VCS egress"
+            "skip the CI configuration (.github/pre-commit-ci.yaml), for an "
+            "offline sandbox that lacks VCS egress"
         ),
     )
     online_group = parser.add_mutually_exclusive_group()
