@@ -3369,9 +3369,9 @@ class RepositoryConfigTests(unittest.TestCase):
         """
         hooks = [
             hook
-            for repo in data.get("repos", [])
+            for repo in data.get("repos") or []
             if isinstance(repo, dict)
-            for hook in repo.get("hooks", [])
+            for hook in repo.get("hooks") or []
             if isinstance(hook, dict) and hook.get("id") == hook_id
         ]
         self.assertEqual(
@@ -3406,6 +3406,34 @@ class RepositoryConfigTests(unittest.TestCase):
             AssertionError, "Expected exactly one some-hook hook in config.yaml"
         ):
             self._find_hook(duplicated_data, "some-hook", "config.yaml")
+
+    def test_find_hook_handles_null_repos_and_hooks(self) -> None:
+        """``_find_hook`` must fail closed, not raise, on null YAML values.
+
+        ``yaml.safe_load`` maps an explicit or implicit null value
+        (``repos: null``, ``hooks: ~``, or a key with no value) to
+        ``None``, so ``dict.get(key, default)`` returns ``None`` rather
+        than the fallback. Iterating that ``None`` used to raise
+        ``TypeError: 'NoneType' object is not iterable`` instead of the
+        intended ``AssertionError`` diagnostic (issue #1185, sibling to
+        the guard applied for issue #998 in ``scripts/lint.py``'s
+        ``_as_list`` and
+        ``scripts/test_check_agents_governance.py``'s
+        ``_get_agents_governance_hook``).
+        """
+        malformed_data = [
+            {"repos": None},
+            {"repos": [{"repo": "local", "hooks": None}]},
+            {"repos": [None]},
+        ]
+        for data in malformed_data:
+            with (
+                self.subTest(data=data),
+                self.assertRaisesRegex(
+                    AssertionError, "Expected exactly one any-hook hook in config.yaml"
+                ),
+            ):
+                self._find_hook(data, "any-hook", "config.yaml")
 
     def test_harness_integrity_hook_triggers_on_taxonomy(self) -> None:
         """The harness-integrity hook must fire on taxonomy.go edits.
