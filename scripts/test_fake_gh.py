@@ -293,6 +293,198 @@ class PrEditTests(FakeGhTestCase):
         labels = (self.fixtures / "labels_7").read_text().split()
         self.assertEqual(labels, ["b"])
 
+    def test_fail_once_blocks_the_edit_then_clears(self) -> None:
+        (self.fixtures / "label_edit_fail_once").write_text("", encoding="utf-8")
+        first = self._run("pr", "edit", "7", "--add-label", "merge-conflict")
+        self.assertNotEqual(first.returncode, 0)
+        self.assertFalse((self.fixtures / "labels_7").exists())
+        second = self._run("pr", "edit", "7", "--add-label", "merge-conflict")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        labels = (self.fixtures / "labels_7").read_text().split()
+        self.assertEqual(labels, ["merge-conflict"])
+
+    def test_fail_always_blocks_every_edit(self) -> None:
+        (self.fixtures / "label_edit_fail").write_text(
+            "edit disabled", encoding="utf-8"
+        )
+        result = self._run("pr", "edit", "7", "--add-label", "merge-conflict")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("edit disabled", result.stderr)
+
+
+class CommentPostFailureTests(FakeGhTestCase):
+    def test_fail_primitive_fails_regardless_of_body(self) -> None:
+        """The generic comment_post gate is independent of the body marker."""
+        (self.fixtures / "comment_post_fail").write_text("", encoding="utf-8")
+        result = self._run(
+            "api",
+            "-X",
+            "POST",
+            "repos/o/r/issues/7/comments",
+            "-f",
+            "body=a router comment",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.fixtures / "comments_7.json").exists())
+
+    def test_fail_once_is_consumed(self) -> None:
+        (self.fixtures / "comment_post_fail_once").write_text("", encoding="utf-8")
+        first = self._run(
+            "api",
+            "-X",
+            "POST",
+            "repos/o/r/issues/7/comments",
+            "-f",
+            "body=hello",
+        )
+        self.assertNotEqual(first.returncode, 0)
+        second = self._run(
+            "api",
+            "-X",
+            "POST",
+            "repos/o/r/issues/7/comments",
+            "-f",
+            "body=hello",
+        )
+        self.assertEqual(second.returncode, 0, second.stderr)
+
+
+class PrViewJsonTests(FakeGhTestCase):
+    def test_mergeable_and_base_ref_name_default(self) -> None:
+        result = self._run(
+            "pr",
+            "view",
+            "123",
+            "--json",
+            "mergeable,baseRefName",
+            "--jq",
+            r'"\(.mergeable) \(.baseRefName)"',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "CONFLICTING main")
+
+    def test_mergeable_scalar_fixture_is_static(self) -> None:
+        self._write_json("mergeable_123.json", "MERGEABLE")
+        first = self._run("pr", "view", "123", "--json", "mergeable")
+        second = self._run("pr", "view", "123", "--json", "mergeable")
+        self.assertEqual(json.loads(first.stdout), {"mergeable": "MERGEABLE"})
+        self.assertEqual(json.loads(second.stdout), {"mergeable": "MERGEABLE"})
+
+    def test_mergeable_sequence_fixture_advances_and_then_repeats(self) -> None:
+        self._write_json("mergeable_123.json", ["CONFLICTING", "MERGEABLE"])
+        values = [
+            json.loads(self._run("pr", "view", "123", "--json", "mergeable").stdout)[
+                "mergeable"
+            ]
+            for _ in range(3)
+        ]
+        self.assertEqual(values, ["CONFLICTING", "MERGEABLE", "MERGEABLE"])
+
+    def test_mergeable_view_fail_once_is_consumed(self) -> None:
+        (self.fixtures / "mergeable_view_fail_once").write_text("", encoding="utf-8")
+        first = self._run("pr", "view", "123", "--json", "mergeable")
+        self.assertNotEqual(first.returncode, 0)
+        second = self._run("pr", "view", "123", "--json", "mergeable")
+        self.assertEqual(second.returncode, 0, second.stderr)
+
+    def test_labels_json_reads_the_labels_fixture(self) -> None:
+        self._run("pr", "edit", "123", "--add-label", "needs-human")
+        result = self._run(
+            "pr",
+            "view",
+            "123",
+            "--json",
+            "labels",
+            "--jq",
+            '[.labels[].name] | join(",")',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "needs-human")
+
+    def test_labels_view_fail_blocks_the_read(self) -> None:
+        (self.fixtures / "labels_view_fail").write_text(
+            "labels unavailable", encoding="utf-8"
+        )
+        result = self._run("pr", "view", "123", "--json", "labels")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("labels unavailable", result.stderr)
+
+    def test_other_json_field_lists_fall_back_to_the_whole_fixture(self) -> None:
+        """A field list outside the structured ones serves view_<n>.json raw.
+
+        ``scripts/test_conflict_router.py`` and others pass arbitrary
+        ``--json`` field lists and expect the whole fixture back,
+        unfiltered, as they did before issue #1225 added structured
+        ``mergeable``/``labels`` support.
+        """
+        self._write_json("view_123.json", {"state": "OPEN", "mergeable": "X"})
+        result = self._run("pr", "view", "123", "--json", "state,mergeable")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"state": "OPEN", "mergeable": "X"})
+
+    def test_other_json_field_lists_still_fail_without_a_fixture(self) -> None:
+        result = self._run("pr", "view", "123", "--json", "state")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no view fixture", result.stderr)
+
+
+class GraphqlTests(FakeGhTestCase):
+    def _graphql(
+        self, *extra_args: str, **env: str
+    ) -> subprocess.CompletedProcess[str]:
+        return self._run(
+            "api",
+            "graphql",
+            "-F",
+            "owner=o",
+            "-F",
+            "repo=r",
+            "-F",
+            "pr=123",
+            "-f",
+            "query=unused",
+            *extra_args,
+            **env,
+        )
+
+    def test_default_response_is_open_and_not_queued(self) -> None:
+        result = self._graphql(
+            "--jq",
+            '"\\(.data.repository.pullRequest.state) '
+            '\\(.data.repository.pullRequest.isInMergeQueue)"',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "OPEN false")
+
+    def test_sequence_fixture_advances_across_calls(self) -> None:
+        self._write_json("merge_queue_123.json", ["false", "true"])
+        jq_expr = "[.data.repository.pullRequest.isInMergeQueue]"
+        first = json.loads(self._graphql("--jq", jq_expr).stdout)
+        second = json.loads(self._graphql("--jq", jq_expr).stdout)
+        self.assertEqual(first, ["false"])
+        self.assertEqual(second, ["true"])
+
+    def test_raw_fixture_bypasses_json_and_jq(self) -> None:
+        (self.fixtures / "graphql_raw_123").write_text("OPEN", encoding="utf-8")
+        result = self._graphql("--jq", ".data")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OPEN")
+
+    def test_fail_once_is_consumed(self) -> None:
+        (self.fixtures / "graphql_fail_once").write_text("", encoding="utf-8")
+        first = self._graphql()
+        self.assertNotEqual(first.returncode, 0)
+        second = self._graphql()
+        self.assertEqual(second.returncode, 0, second.stderr)
+
+    def test_fail_persists_while_fixture_present(self) -> None:
+        (self.fixtures / "graphql_fail").write_text(
+            "graphql disabled", encoding="utf-8"
+        )
+        result = self._graphql()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("graphql disabled", result.stderr)
+
 
 class LabelCreateTests(FakeGhTestCase):
     def test_succeeds_by_default(self) -> None:
