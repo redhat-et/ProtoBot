@@ -51,6 +51,7 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
 - Write the review to `review-<PR number>.md` in the repository root. Do not
   commit it, do not post it, do not push.
 
+<!-- skillsaw-disable-next-line content-section-length -->
 ### Diff-specific checks
 
 - For a diff touching `docs/decisions/`, run
