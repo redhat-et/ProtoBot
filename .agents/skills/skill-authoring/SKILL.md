@@ -38,6 +38,13 @@ For `.agents/skills/` skill files:
 3. **Keep frontmatter descriptions complete.** `description` must
    enumerate skill-body operations, lifecycle transitions, and
    diagnostic or hook rejection triggers; an omission is a defect.
+   Adding or changing any of these also requires updating its entry
+   in `REQUIRED_DESCRIPTION_TERMS` in
+   `scripts/check_skill_frontmatter.py` and the matching case in
+   `scripts/test_check_skill_frontmatter.py`, in the same commit. That
+   hand-maintained table is the check's sole target: exit code 0 only
+   confirms declared terms still match, not that a new operation
+   gained a term in either place.
 
 4. **Review agents must check for a linked issue or
    justification.** When reviewing a PR creating or modifying a skill
