@@ -7,12 +7,13 @@ proves they agree on edge cases.
 
 Tracked files:
 
-- `md013.md` and `md018.md` hold the edge cases for `MD013/line-length`
-  and `MD018/no-missing-space-atx`. Each construct sits in its own group
-  with a short `<!-- case: name -->` comment. Lines over 80 columns and
-  lines that trip a rule are intentional.
-- `md013.json` and `md018.json` record the line numbers that
-  markdownlint-cli2 v0.24.2 flags (the version frozen in
+- `md013.md`, `md018.md`, and `md029.md` hold the edge cases for
+  `MD013/line-length`, `MD018/no-missing-space-atx`, and
+  `MD029/ol-prefix`. Each construct sits in its own group with a short
+  `<!-- case: name -->` comment. Lines over 80 columns and lines that
+  trip a rule are intentional.
+- `md013.json`, `md018.json`, and `md029.json` record the line numbers
+  that markdownlint-cli2 v0.24.2 flags (the version frozen in
   `.github/pre-commit-ci.yaml`).
 - This README explains the corpus.
 
@@ -21,8 +22,9 @@ Tracked files:
 `scripts/test_markdown_gate_parity.py` compares its three sources:
 
 1. The Python checker (`scripts/check_markdown_line_length.py`,
-   `scripts/check_markdown_atx_headings.py`, or
-   `scripts/check_markdown_emphasis_style.py`) applied to the fixture.
+   `scripts/check_markdown_atx_headings.py`,
+   `scripts/check_markdown_emphasis_style.py`, or
+   `scripts/check_markdown_ol_prefix.py`) applied to the fixture.
 2. The recorded line numbers in the JSON file.
 3. A live markdownlint-cli2 run with `.github/markdownlint-cli2.yaml`,
    when the binary is available.
