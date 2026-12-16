@@ -139,6 +139,11 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "check_adr_amendments.py",
     ),
     "board-tidy": ("project board", "ready", "stale"),
+    "code-stages": (
+        "specification-class pr",
+        "split gate",
+        "check_validator_spec_parity.py",
+    ),
     "drafting-specifications": ("review checkpoints", "ears candidates"),
     # One term per Operating Rule in .agents/skills/eliciting-requirements/
     # SKILL.md (issue #906), reusing each rule's own wording: intended

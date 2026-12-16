@@ -1028,6 +1028,45 @@ class FormatReportTests(unittest.TestCase):
         self.assertIn("sample.error is not documented", lines[0])
         self.assertIn("sample.error is not listed", lines[1])
 
+    def test_missing_in_architecture_md_includes_split_gate_guidance(self) -> None:
+        """Include split-gate precursor PR guidance when missing from Architecture.md."""
+        report = checker.ParityReport(
+            constants=(),
+            missing_in_readme=(),
+            missing_in_protobot_v2=(),
+            missing_in_architecture_md=("sample.code",),
+            raw_string_duplicates=(),
+            errors=(),
+            architecture_md="Architecture.md",
+        )
+        lines = checker.format_report(report)
+        output = "\n".join(lines)
+        self.assertIn(
+            "ERROR: diagnostic code sample.code is not listed in Architecture.md",
+            output,
+        )
+        self.assertIn(
+            "Note: Architecture.md is Specification-class and validator/ is "
+            "Implementation-class",
+            output,
+        )
+        self.assertIn("precursor Specification-class PR", output)
+
+    def test_no_split_gate_guidance_when_architecture_md_complete(self) -> None:
+        """Omit the guidance note when no code is missing from Architecture.md."""
+        report = checker.ParityReport(
+            constants=(),
+            missing_in_readme=("sample.error",),
+            missing_in_protobot_v2=(),
+            missing_in_architecture_md=(),
+            raw_string_duplicates=(),
+            errors=(),
+        )
+        lines = checker.format_report(report)
+        self.assertNotIn(
+            "Note: Architecture.md is Specification-class", "\n".join(lines)
+        )
+
     def test_ok_is_false_for_each_failure_kind(self) -> None:
         """Each populated failure field makes the report not ok."""
         empty = checker.ParityReport((), (), (), (), (), ())
