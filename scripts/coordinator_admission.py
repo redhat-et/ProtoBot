@@ -915,12 +915,19 @@ def build_admission_plan(
                         "coordinator proposal"
                     )
                 elif repair_issue is not None:
-                    repair_number, _ = repair_issue
+                    repair_number, repair_info = repair_issue
                     if unscoped_active:
                         notes.append(
                             f"#{number}: settled but not folded: repair intake "
                             "is halted until every active assignment's scope is "
                             "verifiable"
+                        )
+                    elif repair_info["is_torn"]:
+                        notes.append(
+                            f"#{number}: settled but not folded into repair "
+                            f"issue #{repair_number}: torn coordination labels "
+                            f"({repair_info['torn_labels']}); needs human or "
+                            "coordinator review"
                         )
                     else:
                         closure_candidates.append(
