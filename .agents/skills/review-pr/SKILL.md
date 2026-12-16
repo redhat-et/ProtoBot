@@ -80,9 +80,7 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
   description, and against established terms in sibling modules or configs
   (e.g. "the CI configuration (.github/pre-commit-ci.yaml)" vs "CI-only
   configurations"). Report terminology drift as an actionable finding.
-- For a diff on `.agents/skills/*/SKILL.md`, verify skill-authoring Rule
-  3/5 frontmatter completeness, including `REQUIRED_DESCRIPTION_TERMS`
-  and test coverage. An omission is an actionable blocking finding.
+- For a diff adding or modifying `.agents/skills/*/SKILL.md`, verify the [skill-authoring skill](../skill-authoring/SKILL.md) Rule 3 and Rule 5: the frontmatter description enumerates every added or modified skill-body operation, lifecycle transition, and diagnostic or hook rejection trigger; verify that `REQUIRED_DESCRIPTION_TERMS` in `scripts/check_skill_frontmatter.py` and its test `scripts/test_check_skill_frontmatter.py` carry the matching term; report an omission as an actionable blocking finding.
 
 ## Review document
 
