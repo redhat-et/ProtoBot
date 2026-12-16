@@ -3,16 +3,19 @@ id: REQ-COORD-00040
 type: event-driven
 text: >-
   When the coordinator evaluates an assignment-active managed issue that
-  does not carry needs-human, needs-replan, or superseded, whose last
-  dispatched coder run was classified as a success with no linked pull
-  request while a still-active scoped requirement is untested, the
-  issue's no-PR retry count is below 2, and at least 60 minutes have
-  elapsed since the issue's previous dispatch, whether in response to an
-  event or when the coordinator is invoked on its periodic schedule, the
-  coordinator shall re-dispatch the coder by reapplying ready-to-code,
-  post a comment naming each still-active scoped requirement ID that is
-  untested and the @req:-tagged Gherkin evidence convention, and
-  increment the no-PR retry count.
+  does not carry needs-human, needs-replan, queued, or superseded, whose
+  last dispatched coder run was classified as a success with no linked pull
+  request while a still-active scoped requirement is untested, whose latest
+  main evidence report is complete and records no failures, no run is live
+  for the issue, no pull request linked to the issue is open, and the
+  issue's dependencies are satisfied, the issue's no-PR retry count is
+  below 2, and at least 60 minutes have elapsed since the issue's previous
+  dispatch, whether in response to an event or when the coordinator is
+  invoked on its periodic schedule, the coordinator shall re-dispatch the
+  coder by reapplying ready-to-code, post a comment naming each
+  still-active scoped requirement ID that is untested and the
+  @req:-tagged Gherkin evidence convention, and increment the no-PR retry
+  count.
 applies_to:
   interfaces:
     - github-issue-labels

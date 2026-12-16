@@ -5,11 +5,13 @@ text: >-
   When the coordinator classifies a dispatched coder run's outcome as a
   failed or cancelled conclusion or as a success with no linked pull
   request while a still-active scoped requirement is untested, and the
-  applicable retry count for that issue has already reached its cap, the
-  coordinator shall halt automatic re-dispatch, remove the prior
+  applicable retry count for that issue has already reached its cap, and
+  the issue does not carry needs-human, needs-replan, queued, or
+  superseded, the coordinator shall halt automatic re-dispatch, remove the prior
   coordination label, apply needs-human, and post a comment summarizing
   the failed or no-PR runs and the remaining untested scoped requirement
-  IDs.
+  IDs. Escalation is evaluated once per classified run outcome, not
+  re-derived on the periodic schedule.
 applies_to:
   interfaces:
     - github-issue-labels
