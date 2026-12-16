@@ -1307,26 +1307,26 @@ start unattended enqueue.
 A repository-owned enqueue automation acts
 whenever an event completes all eligibility conditions for a pull request's
 current head commit. Review approval, label application, and CI completion are
-independent, asynchronous webhook events; the automation treats each as an
-independent trigger for an idempotent eligibility check: (1) the Fullsend
-review agent submits an `APPROVED` review on the current head commit; (2) the
+independent, asynchronous webhook events; the automation treats each as a
+trigger for an idempotent eligibility check: (1) the Fullsend review agent
+submits an `APPROVED` review on the current head commit; (2) the
 `ready-for-merge` label is applied to that head commit; or (3) `CI Workflow -
 Success` completes successfully on that head commit. Evaluating eligibility on
 any of these three events ensures that an eligible pull request is enqueued
-whenever the last-satisfied condition becomes true, regardless of the arrival
+whenever the last-satisfied condition becomes true, regardless of arrival
 order. The automation runs with a distinct, newly scoped non-interactive
-credential — not the existing coordinator post-script credential bound by the
-'not PR writes' restriction in [Trusted state and credential
-boundary](#trusted-state-and-credential-boundary) — never a
-human-authenticated session. The credential is strictly scoped to
-merge-queue-entry operations (specifically excluding `contents:write` and
-branch-push rights). It enqueues the pull request directly into the
-repository's existing merge queue (for example, through the GitHub API's
-merge-queue entry point), rather than relying on GitHub's generic auto-merge
-toggle, whose compatibility with a required merge queue is unverified.
+credential strictly scoped to merge-queue-entry operations (specifically
+excluding `contents:write` and branch-push rights) — not the existing
+coordinator post-script credential bound by the 'not PR writes' restriction in
+[Trusted state and credential boundary](#trusted-state-and-credential-boundary)
+— never a human-authenticated session. It enqueues the pull request into the
+repository's existing merge queue (via the GitHub API's merge-queue entry point
+or GitHub's auto-merge toggle, which by documented GitHub behavior adds
+qualifying pull requests to a required merge queue once requirements pass).
 [Implement unattended enqueue for eligible Fullsend implementation pull
-requests (#1181)][issue-1181] builds and validates the exact mechanism; it must
-verify that the issued credential is scoped to the literal minimum GitHub API
+requests (#1181)][issue-1181] builds and validates the exact mechanism; local
+queue behavior and credential scoping remain to be verified. The implementation
+must verify the credential is scoped to the literal minimum GitHub API
 permission for merge-queue entry (no `contents:write`, no branch-push rights)
 and require a security review of the token or GitHub App permission set before
 merging that implementation. This contract fixes the actor, the triggering
@@ -1339,11 +1339,13 @@ head commit, re-read from the GitHub API at enqueue time rather than trusted
 from earlier state:
 
 - The pull request was created by the Fullsend code agent, not by a human or
-  another automation.
+  another automation; the caller verifies that the pull request was created by
+  the Fullsend code agent via the GitHub App or bot identity standard used for
+  review approval — not merely that a `ready-for-merge` label exists.
 - The changed paths, classified by [Appendix A: Path
   taxonomy](#appendix-a-path-taxonomy) computed against the current
   default-branch base at enqueue time (consistent with the per-pull-request
-  split-gate re-evaluation described in [CI mechanics](#check-profiles)), are
+  split-gate re-evaluation described in [Check profiles](#check-profiles)), are
   Implementation-class only; any Specification-class or Process-class path
   makes the pull request ineligible for this path.
 - The Fullsend review agent's `APPROVED` review names the pull request's
@@ -1366,10 +1368,10 @@ from earlier state:
 
 ##### Non-qualifying pull requests
 
-A Specification-class, Process-class, or mixed-class pull request, and any
-pull request not created by the Fullsend code agent, never qualifies for
-unattended enqueue; it keeps the human-approval path in [Protected
-paths](#protected-paths) regardless of any label or review state.
+A Specification-class, Process-class, or
+mixed-class pull request, and any pull request not created by the Fullsend code
+agent, never qualifies for unattended enqueue; it keeps the human-approval path
+in [Protected paths](#protected-paths) regardless of any label or review state.
 
 ##### Review sufficiency
 
