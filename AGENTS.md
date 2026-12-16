@@ -113,9 +113,9 @@ for document listing, cross-document coverage,
 deployment/security/persistent-state verification, ADR
 immutability and its accepted-to-superseded transition,
 accepted-risk and verification-table governance, rollback and
-reversion, and
+reversion, mirror parity, and
 [adr-supersession skill](.agents/skills/adr-supersession/SKILL.md)'s
-pre-PR `check_adr_amendments.py` check.
+`check_adr_amendments.py` check.
 
 ## V2 path taxonomy, split gate, and check profiles
 

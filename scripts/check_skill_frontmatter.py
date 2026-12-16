@@ -206,6 +206,8 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "accepted-risk",
         "check_adr_amendments.py",
         "rollback and reversion",
+        "mirror-parity",
+        "check_protobotv2_mirror_parity.py",
     ),
     "upgrade-fullsend": ("lock.yaml", "dry-run", "--check", "branch-sync"),
 }

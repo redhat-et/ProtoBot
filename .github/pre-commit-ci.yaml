@@ -110,6 +110,25 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(check_adr_amendments|test_check_adr_amendments)\.py$
+      # protobotv2-mirror-parity resolves a default-branch merge base
+      # (scripts/git_base.py), so it belongs here, not the gate (ADR-0005).
+      - id: protobotv2-mirror-parity
+        name: protobotv2-mirror-parity
+        entry: python3 scripts/check_protobotv2_mirror_parity.py
+        language: system
+        pass_filenames: false
+        # Pre-commit's staged-file list excludes deletions
+        # (--diff-filter=ACMRTUXB); a Removal R6 deletion of
+        # ProtoBotV2.md must still run the hook. always_run: true makes
+        # pre-commit run it anyway; files: stays as scope documentation.
+        always_run: true
+        files: ^(docs/architecture/ProtoBotV2\.md|Architecture\.md|scripts/(check_protobotv2_mirror_parity|markdown_fence|git_base)\.py)$
+      - id: test-protobotv2-mirror-parity
+        name: test-protobotv2-mirror-parity
+        entry: python3 scripts/test_check_protobotv2_mirror_parity.py
+        language: system
+        pass_filenames: false
+        files: ^scripts/(check_protobotv2_mirror_parity|test_check_protobotv2_mirror_parity)\.py$
       - id: baseline-ratchet
         name: baseline-ratchet
         entry: python scripts/check_baseline_ratchet.py
