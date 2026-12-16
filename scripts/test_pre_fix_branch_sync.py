@@ -496,7 +496,15 @@ class BranchSyncTests(unittest.TestCase):
         _git(self.target, "add", *paths)
         if message is None:
             message = f"edit {name}"
-        _git(self.target, "commit", "-q", "--allow-empty-message", "-m", message)
+        _git(
+            self.target,
+            "commit",
+            "-q",
+            "--allow-empty-message",
+            "--cleanup=verbatim",
+            "-m",
+            message,
+        )
         self._commit(self.target, name, "base rule 1\nbase rule 2\n")
         _git(self.target, "push", "-q", "--force", "origin", "feature")
         if base_deletes:
@@ -507,13 +515,21 @@ class BranchSyncTests(unittest.TestCase):
         _git(self.other, "push", "-q", "origin", "main")
 
     def _shim_git(self) -> None:
-        """Wrap git so a call that matches FAIL_PATTERN exits 1."""
+        """Wrap git so a call that matches FAIL_PATTERN exits 1.
+
+        FAIL_AFTER=n (with FAIL_COUNT naming a scratch file) spares the first n
+        matching calls.
+        """
         real = host_tool.require_host_binary("git")
         shim = self.bin_dir / "git"
         shim.unlink()
         shim.write_text(
             "#!/usr/bin/env bash\n"
-            'case "$*" in *"$FAIL_PATTERN"*) exit 1 ;; esac\n'
+            'case "$*" in *"$FAIL_PATTERN"*)\n'
+            '  n="$(cat "${FAIL_COUNT:-/dev/null}" 2>/dev/null)"; n=$((${n:-0} + 1))\n'
+            '  echo "${n}" > "${FAIL_COUNT:-/dev/null}"\n'
+            '  if [ "${n}" -gt "${FAIL_AFTER:-0}" ]; then exit 1; fi ;;\n'
+            "esac\n"
             f'exec "{real}" "$@"\n'
         )
         shim.chmod(0o755)
@@ -599,15 +615,25 @@ class BranchSyncTests(unittest.TestCase):
         """A rebase whose commit count cannot be proven is not published."""
         self._stage_phantom_branch()
         self._shim_git()
-        before_remote = _git(self.origin, "rev-parse", "feature")
-        before_head = _git(self.target, "rev-parse", "HEAD")
+        self._record_before()
         result = self._run(
             FAIL_PATTERN="rev-list --count refs/remotes/origin/main..HEAD"
         )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("commits instead of", result.stderr)
-        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
-        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
+        self._assert_aborted_unpublished(result, "commits instead of")
+
+    def test_phantom_reconcile_unreadable_branch_tip_count_restores_head(
+        self,
+    ) -> None:
+        """A branch commit count that cannot be read is not proven, so not published."""
+        self._stage_phantom_branch()
+        self._shim_git()
+        self._record_before()
+        result = self._run(
+            FAIL_PATTERN=f"rev-list --count refs/remotes/origin/main..{self.before_head}",
+            FAIL_AFTER="1",
+            FAIL_COUNT=str(Path(self._tmp.name) / "fail-count"),
+        )
+        self._assert_aborted_unpublished(result, "commits instead of an unknown number")
 
     def test_phantom_reconcile_runs_no_commit_hooks(self) -> None:
         """No failing commit hook of the checkout runs for reconciled commits."""
@@ -728,16 +754,117 @@ class BranchSyncTests(unittest.TestCase):
         )
         self.assertIn("(AGENTS.md)", result.stderr)
 
+    def test_rename_delete_conflict_on_a_governed_target_aborts(self) -> None:
+        """A path that the base renamed and the branch deleted is not phantom."""
+        draft = "line 1\nline 2\nline 3\nline 4\nline 5\n"
+        self._commit(self.other, "docs/draft.md", draft)
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        _git(self.target, "rm", "-q", "docs/draft.md")
+        _git(self.target, "commit", "-q", "-m", "delete draft")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        _git(self.other, "mv", "docs/draft.md", "docs/guide.md")
+        _git(self.other, "commit", "-q", "-m", "rename draft")
+        _git(self.other, "push", "-q", "origin", "main")
+        self._record_before()
+        result = self._run()
+        self._assert_aborted_unpublished(
+            result, "conflicts in governed paths: docs/guide.md"
+        )
+
+    def test_phantom_reconcile_then_second_sync_conflict_does_not_hand_off(
+        self,
+    ) -> None:
+        """A non-governed stop in the second sync, after a reconciled first, aborts."""
+        self._stage_phantom_branch()
+        self._append_feature_commit("code.py", "feature code\n")
+        self._record_before()
+        result = self._run(
+            STUB_ADVANCE_CONFLICT=str(self.other),
+            STUB_ADVANCE_CONFLICT_FILE="code.py",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("A handoff would replay the governed conflicts", result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), self.before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), self.before_head)
+        self.assertFalse((self.target / ".git" / "rebase-merge").exists())
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def test_phantom_reconcile_then_clean_second_rebase_is_verified(self) -> None:
+        """A clean second rebase that drops base governed content is not published."""
+        self._stage_phantom_branch()
+        self._commit(self.target, "docs/rules.md", "conflicting main version\n")
+        _git(self.target, "rm", "-q", "docs/rules.md")
+        _git(self.target, "commit", "-q", "-m", "remove rules")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        self._record_before()
+        result = self._run(
+            STUB_ADVANCE_CONFLICT=str(self.other),
+            STUB_ADVANCE_CONFLICT_FILE="docs/rules.md",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "the rebased branch changes governed paths: docs/rules.md", result.stderr
+        )
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), self.before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), self.before_head)
+        self.assertEqual(self._handoff_comments(), [])
+
+    def test_phantom_reconcile_then_moved_base_publishes(self) -> None:
+        """A base that the upstream script moves under a reconciled branch syncs."""
+        self._stage_phantom_branch()
+        result = self._run(STUB_ADVANCE=str(self.other))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("moved while the upstream script ran", result.stdout)
+        _git(self.target, "fetch", "-q", "origin")
+        self.assertEqual(
+            _git(self.target, "diff", "--name-only", "origin/main", "origin/feature"),
+            "feature.txt",
+        )
+        self.assertEqual(
+            _git(self.target, "rev-list", "--count", "origin/main..origin/feature"),
+            "3",
+        )
+
+    def test_phantom_reconcile_keeps_message_bytes(self) -> None:
+        """A reconciled commit keeps blank runs and trailing spaces of its message."""
+        message = "subject\n\n\n\nbody  \n\n   \nend"
+        self._stage_phantom_branch(message=message)
+        self.assertEqual(
+            _git(self.target, "log", "-1", "--format=%B", "HEAD~1"), message
+        )
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _git(self.target, "fetch", "-q", "origin")
+        self.assertEqual(
+            _git(self.target, "log", "-1", "--format=%B", "origin/feature~1"), message
+        )
+
+    def test_phantom_reconcile_unreadable_base_path_is_not_removed(self) -> None:
+        """A base path that cannot be read fails closed instead of being removed."""
+        self._stage_phantom_branch()
+        self._shim_git()
+        self._record_before()
+        result = self._run(FAIL_PATTERN="ls-tree -r --name-only -z refs/remotes")
+        self._assert_aborted_unpublished(result, "Cannot read AGENTS.md in origin/main")
+
+    def test_phantom_reconcile_log_folds_control_bytes_in_file_names(self) -> None:
+        """An escape byte in a governed file name cannot reach the log."""
+        self._stage_phantom_branch("docs/evil\x1b[31m.md")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("\x1b", result.stdout)
+        self.assertIn("evil [31m.md", result.stdout)
+
     def test_unreadable_fork_point_aborts_fail_closed(self) -> None:
         """An unreadable net diff keeps the governed abort."""
         self._stage_phantom_branch()
         self._shim_git()
-        before_remote = _git(self.origin, "rev-parse", "feature")
+        self._record_before()
         result = self._run(FAIL_PATTERN="merge-base refs/remotes/origin/main")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("governed", result.stderr)
-        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
-        self.assertEqual(self._handoff_comments(), [])
+        self._assert_aborted_unpublished(result, "governed")
 
     def test_phantom_stop_mixed_with_a_non_governed_conflict_aborts(self) -> None:
         """A stop that also conflicts outside governed paths still aborts."""
@@ -755,15 +882,9 @@ class BranchSyncTests(unittest.TestCase):
         for name in ("AGENTS.md", "code.py"):
             self._commit(self.other, name, "one\nmain\ntwo\n")
         _git(self.other, "push", "-q", "origin", "main")
-        before_remote = _git(self.origin, "rev-parse", "feature")
-        before_head = _git(self.target, "rev-parse", "HEAD")
+        self._record_before()
         result = self._run()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("governed", result.stderr)
-        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
-        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
-        self.assertEqual(self._handoff_comments(), [])
-        self.assertEqual(self._handoff_labels(), [])
+        self._assert_aborted_unpublished(result, "governed")
 
     def test_governed_conflict_with_nonempty_net_diff_still_aborts(self) -> None:
         """A branch that nets a governed change keeps the fail-closed abort."""
