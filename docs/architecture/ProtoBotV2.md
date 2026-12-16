@@ -1057,34 +1057,34 @@ recovery a failed or no-PR dispatched coder run receives instead.
 ### Re-dispatch and escalation
 
 When a dispatched coder run ends for an assignment-active managed issue, the
-coordinator classifies the outcome: a failure or cancelled conclusion
-(including preflight or infrastructure failures); a success with a linked
-pull request, needing no action; or a no-PR success while a still-active
-scoped requirement is untested in a complete main report (including
-agent-determined "no changes needed"). An incomplete, missing, or erroring
-report fails closed: no re-dispatch or escalation occurs.
+coordinator classifies the outcome: failure or cancelled conclusion
+(including preflight or infrastructure failures); success with a linked pull
+request (no action); or no-PR success while a still-active scoped requirement
+is untested in a complete main report (including "no changes needed"). A
+missing, incomplete, or erroring report fails closed with no action.
 
-The coordinator persists per-bucket retry counts and the last run ID in an
-upserted marker comment. It trusts recorded retry counts only when authored
-by its own trusted identity, failing closed with no re-dispatch if absent,
-malformed, or untrusted. Failed or cancelled runs retry up to 3 times;
-no-PR-with-untested-scope outcomes retry up to 2 times, naming untested IDs
-and the `@req:`-tagged Gherkin evidence convention. Both require at least 60
-minutes since the issue's previous dispatch, reapplying `ready-to-code` under
-retrigger guards ([Scoped parallel admission and assignment
-lifetime](#scoped-parallel-admission-and-assignment-lifetime)). When backoff
-has not elapsed or evidence is incomplete, the assignment stays untouched;
-subsequent runs or manual dispatch recover it.
+Per-bucket retry counts and the last run ID persist in an upserted marker
+comment. An absent marker is treated as zero retries (a fresh assignment); a
+present marker is trusted only when authored by the coordinator's trusted
+identity, failing closed if malformed or untrusted. Failed or cancelled runs
+retry up to 3 times; no-PR untested-scope outcomes retry up to 2 times,
+naming untested IDs and the `@req:` convention. Both require 60 minutes since
+the previous dispatch, reapplying `ready-to-code` under retrigger guards
+([Scoped parallel admission and assignment
+lifetime](#scoped-parallel-admission-and-assignment-lifetime)). Lacking a
+scheduled cron trigger, automatic re-dispatch is best-effort: when backoff has
+not elapsed, the assignment stays untouched until the next authorized event or
+manual dispatch evaluates it.
 
-Retry counts reset on human activity (`/fs-code`, coordination or assignment
-label changes, excluding coordinator mutations) or linked PR open/close;
-only consecutive automatic re-dispatches count toward the cap. Resets
-ignore other label churn (`queued`, `ready-to-code`, `needs-replan`,
-`needs-human`, `superseded`, and `assignment-active` alone reset) to prevent
-triage churn extending caps. At cap, the coordinator halts re-dispatch,
-removes the prior coordination label, applies `needs-human`, and posts a
-summary comment. Closure rules are unweakened: closure requires all scoped
-requirements passing in a complete report (REQ-COORD-00022/00023).
+Retry counts reset on human `/fs-code`, linked PR open/close, or a human
+adding or removing coordination labels (`queued`, `ready-to-code`,
+`needs-replan`, `needs-human`, `superseded`) or the assignment label
+(`assignment-active`); other label churn and coordinator mutations are
+ignored so triage cannot extend caps. Only consecutive automatic retries
+count toward the cap. At cap, the coordinator halts re-dispatch, removes the
+prior coordination label, applies `needs-human`, and posts a summary comment.
+Closure rules are unweakened: closure requires all scoped requirements passing
+in a complete report (REQ-COORD-00022/00023).
 
 ### Completion and closure
 
