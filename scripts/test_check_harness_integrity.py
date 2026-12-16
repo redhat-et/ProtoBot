@@ -3171,7 +3171,7 @@ class HarnessLockCoverageTests(unittest.TestCase):
         """
         return next(
             hook
-            for repo in config["repos"] or []
+            for repo in config.get("repos") or []
             if isinstance(repo, dict)
             for hook in repo.get("hooks") or []
             if isinstance(hook, dict) and hook.get("id") == hook_id
