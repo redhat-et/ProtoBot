@@ -538,7 +538,7 @@ repos:
         additional_dependencies:
           - pyyaml==6.0.4
         pass_filenames: false
-        files: ^(\.github/workflows/(protobot-coordinator|fullsend|ci-workflow)\.yaml|\.fullsend/harness/protobot-coordinator\.yaml|scripts/(host_tool|test_coordinator_caller_workflow)\.py)$
+        files: ^(\.github/workflows/(protobot-coordinator|fullsend|ci-workflow)\.yaml|\.fullsend/harness/protobot-coordinator\.yaml|scripts/(host_tool|test_coordinator_caller_workflow|fake_gh)\.py)$
       - id: test-conflict-dispatch-workflow
         name: test-conflict-dispatch-workflow
         entry: python scripts/test_conflict_dispatch_workflow.py
