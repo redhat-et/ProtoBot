@@ -4,22 +4,22 @@ description: >
   Use when creating, reviewing, or modifying a specification document
   under `docs/` or an architecture decision record under
   `docs/decisions/`. Lists every governed `docs/` hierarchy member and
-  states the components, interfaces, and constraints rule; the
-  cross-document coverage and cross-document staleness rules; the
+  states: the components, interfaces, and constraints rule;
+  cross-document coverage and cross-document staleness rules;
   deployment-topology, security-posture, and persistent-state
-  verification rules; the ADR immutability rule, its authorized
-  accepted-to-superseded status transition, its formatting-only
-  whitespace rewrap exemption, and the required
-  `check_adr_amendments.py` review-agent verification; the
-  accepted-risk and verification-table governance rule; and the
-  rollback and reversion protocol. A dropped invariant phrase here
-  trips the `agents-governance` hook, like a drop from `AGENTS.md`
-  does.
+  verification; ADR immutability, its accepted-to-superseded
+  transition, and the required `check_adr_amendments.py`
+  verification; accepted-risk and verification-table governance;
+  rollback and reversion; and the
+  `docs/architecture/ProtoBotV2.md`/`Architecture.md` mirror-parity
+  rule enforced by `check_protobotv2_mirror_parity.py`. A dropped
+  invariant phrase here trips the `agents-governance` hook, like a drop
+  from `AGENTS.md` does.
 ---
 
 # Specification Document Hierarchy
 
-Every `docs/` Markdown file, plus the root `Vision.md` and
+Every `docs/` Markdown file, plus root `Vision.md` and
 `Architecture.md`, is a governed hierarchy member; prefix or root
 placement defines membership.
 
@@ -28,8 +28,8 @@ placement defines membership.
   persistent state, environmental constraints).
 - `docs/architecture/overview.md` — guiding principles, EARS
   format, workflow, and platform.
-- `docs/architecture/components.md` — component architecture,
-  interfaces, and cross-cutting concerns.
+- `docs/architecture/components.md` — components, interfaces, and
+  cross-cutting concerns.
 - [`docs/architecture/git-integration.md`][git-integration-doc] — Git
   integration.
 - [`docs/architecture/validation-rules.md`][validation-rules-doc] —
@@ -40,16 +40,17 @@ placement defines membership.
   Job Site sandbox contract.
 - `docs/architecture/user-interaction-flow.md` — phase details,
   sequence diagrams, testing strategy.
-- `docs/architecture/drafting-table-ux.md` — stable interaction
-  contract for the first local Drafting Table.
+- `docs/architecture/drafting-table-ux.md` — contract for the first
+  local Drafting Table.
 - [`docs/architecture/agent-harness/`][agent-harness-doc] —
-  Adapter Contract and bindings.
+  Adapter Contract.
 - [`docs/architecture/related-work.md`][related-work-doc] —
   related work.
 - [`docs/architecture/evaluation-corpus.md`][evaluation-corpus-doc] —
   evaluation corpus contract.
 - `docs/architecture/open-questions.md` — unresolved design questions
   across all areas.
+- `docs/architecture/ProtoBotV2.md` — mirror.
 - `docs/decisions/` — architecture decision records.
 
 [git-integration-doc]: ../../../docs/architecture/git-integration.md
@@ -164,3 +165,26 @@ For `docs/` documents:
    specification rollback PR for omitting test retags; verify test
    retags and restored scenario obligations in the companion
    implementation PR.
+
+9. **Keep `docs/architecture/ProtoBotV2.md` and `Architecture.md`'s V2
+   appendix mirror-parity.** Per ADR-0004, `Architecture.md`'s
+   "Appendix: ProtoBot V2 Design" mirrors
+   `docs/architecture/ProtoBotV2.md` until pending Removal R6 (#394)
+   retires the standalone file. When a change touches either file,
+   inspect and update the other to match, except the three
+   `docs/architecture/ProtoBotV2.md` top-level sections with no
+   appendix analog: "What V2 drops from V1", "Relationship to V1",
+   and the document's own "Related Documents" list. The
+   `protobotv2-mirror-parity` CI hook
+   (`scripts/check_protobotv2_mirror_parity.py`) mechanically flags a
+   diff that edits one file without the other; it does not verify the
+   edits say the same thing, which stays a human and review-agent
+   judgment.
+
+10. **Review agents must check mirror parity.** When reviewing a PR
+    that edits `docs/architecture/ProtoBotV2.md` or `Architecture.md`'s
+    V2 appendix, verify the matching file received the corresponding
+    edit (Rule 9's three exceptions aside) and that the two describe
+    the same contract — not just that `protobotv2-mirror-parity`
+    passed, since the hook only detects a one-sided edit, not a
+    content mismatch between the two.
