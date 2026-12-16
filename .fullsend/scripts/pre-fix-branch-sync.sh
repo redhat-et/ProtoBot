@@ -16,7 +16,9 @@
 # governed path, or an upstream failure, aborts the run before any push. The
 # one exception (issue #1154): a stop whose unmerged files are all governed
 # paths that the pull request branch leaves untouched, net of its fork point,
-# keeps the base version, continues, and is verified afterwards.
+# keeps the base version and continues. The finished rebase must keep every
+# commit and change no governed path against the base; a later stop outside
+# governed paths aborts instead of handing off.
 # No code path creates a merge commit.
 #
 # UPSTREAM_TAG must equal the tag in the `base:` URL of harness/fix.yaml.
@@ -463,7 +465,10 @@ restore_original_head() {
 # stop. Any failure to read the net
 # diff counts as touched, so the check fails closed. Only the unmerged files
 # get this relaxation; the stopped-commit and later-commit checks still treat
-# any governed path as governed.
+# any governed path as governed. A rebase that finishes after reconciliation
+# must change no governed path against the base, and one that stops again
+# outside governed paths is not handed off, because the abort discards the
+# reconciled stops.
 net_fork_point=""
 net_original_tip=""
 governed_loaded=false
@@ -592,10 +597,24 @@ resolve_phantom_stop() {
   }
 }
 
-# After the rebase finished, prove that it kept every commit and that each
-# reconciled path now matches the base. Restore the original HEAD otherwise.
+# Print the governed paths of a NUL-delimited path list, joined with ", ".
+governed_in_list() {
+  local path hits=""
+  while IFS= read -r -d '' path; do
+    if [ -n "${path}" ] && is_governed "${path}"; then
+      hits="${hits}${hits:+, }${path}"
+    fi
+  done < "$1"
+  printf '%s' "${hits}"
+}
+
+# After the rebase finished, prove that it kept every commit and that it
+# changes no governed path against the base. A rebase that stopped anywhere
+# keeps criterion 4 for every governed path, including one that a cleanly
+# applied commit changes; each reconciled path must match the base. Restore
+# the original HEAD otherwise.
 verify_phantom_rebase() {
-  local file expected actual
+  local expected actual net_list="${work_dir}/phantom-net-paths" hits
   expected="$(git_repo rev-list --count "${base_ref}..${net_original_tip}" 2>/dev/null || true)"
   actual="$(git_repo rev-list --count "${base_ref}..HEAD" 2>/dev/null || true)"
   if [ -z "${expected}" ] || [ "${expected}" != "${actual}" ]; then
@@ -603,13 +622,17 @@ verify_phantom_rebase() {
     restore_original_head || true
     return 1
   fi
-  for file in "${phantom_resolved[@]}"; do
-    if ! git_repo diff --quiet "${base_ref}" HEAD -- ":(literal)${file}"; then
-      log_error "After reconciling ${file}, which ${pr_branch} leaves untouched, it still differs from origin/${base_branch}. Nothing was pushed."
-      restore_original_head || true
-      return 1
-    fi
-  done
+  if ! git_repo diff -z --no-renames --name-only "${base_ref}" HEAD -- > "${net_list}"; then
+    log_error "After reconciling ${pr_branch}, cannot list the paths it changes against origin/${base_branch}; the conflict is treated as governed. Nothing was pushed."
+    restore_original_head || true
+    return 1
+  fi
+  hits="$(governed_in_list "${net_list}")"
+  if [ -n "${hits}" ]; then
+    log_error "Rebasing ${pr_branch} onto origin/${base_branch} stopped, and the rebased branch changes governed paths: ${hits}. Resolve the conflict by hand; nothing was pushed."
+    restore_original_head || true
+    return 1
+  fi
 }
 
 # While the rebase is stopped only on governed files that the pull request
@@ -723,6 +746,7 @@ rebase_onto_base() {
         fi
       fi
       local stopped_list="${work_dir}/stopped-paths" stopped_failed=false
+      : > "${stopped_list}"
       if [ -n "${rebase_head}" ]; then
         if ! git_repo diff-tree -r --root --no-renames --name-only --no-commit-id -z "${rebase_head}" > "${stopped_list}"; then
           stopped_failed=true
@@ -760,31 +784,22 @@ rebase_onto_base() {
         log_error "Rebasing ${pr_branch} onto origin/${base_branch} conflicts in governed paths: ${governed_hits}. Resolve the conflict by hand; nothing was pushed."
         return 1
       fi
-      if [ -s "${stopped_list}" ]; then
-        local stopped_hits="" stopped_path
-        while IFS= read -r -d '' stopped_path; do
-          [ -z "${stopped_path}" ] && continue
-          if is_governed "${stopped_path}"; then
-            stopped_hits="${stopped_hits}${stopped_hits:+, }${stopped_path}"
-          fi
-        done < "${stopped_list}"
-        if [ -n "${stopped_hits}" ]; then
-          log_error "The stopped commit touches governed paths: ${stopped_hits}. Resolve the conflict by hand; nothing was pushed."
-          return 1
-        fi
+      local stopped_hits remaining_hits
+      stopped_hits="$(governed_in_list "${stopped_list}")"
+      if [ -n "${stopped_hits}" ]; then
+        log_error "The stopped commit touches governed paths: ${stopped_hits}. Resolve the conflict by hand; nothing was pushed."
+        return 1
       fi
-      if [ -s "${remaining_list}" ]; then
-        local remaining_hits="" remaining_path
-        while IFS= read -r -d '' remaining_path; do
-          [ -z "${remaining_path}" ] && continue
-          if is_governed "${remaining_path}"; then
-            remaining_hits="${remaining_hits}${remaining_hits:+, }${remaining_path}"
-          fi
-        done < "${remaining_list}"
-        if [ -n "${remaining_hits}" ]; then
-          log_error "A later commit in the rebase touches governed paths: ${remaining_hits}. Resolve the conflict by hand; nothing was pushed."
-          return 1
-        fi
+      remaining_hits="$(governed_in_list "${remaining_list}")"
+      if [ -n "${remaining_hits}" ]; then
+        log_error "A later commit in the rebase touches governed paths: ${remaining_hits}. Resolve the conflict by hand; nothing was pushed."
+        return 1
+      fi
+      # The abort discarded the reconciled stops. The fix agent would replay
+      # them and stop on, or resolve, a governed conflict, so do not hand off.
+      if [ "${#phantom_resolved[@]}" -gt 0 ]; then
+        log_error "Rebasing ${pr_branch} onto origin/${base_branch} reconciled governed paths that the pull request leaves untouched (${phantom_resolved[*]}), then stopped outside governed paths. A handoff would replay the governed conflicts, so the conflict is treated as governed. Rebase by hand with the rebase-pr procedure; nothing was pushed."
+        return 1
       fi
       handoff=true
       # Fold line breaks so a file name cannot start a second workflow

@@ -90,13 +90,19 @@ human resolves a governed-path conflict with the `rebase-pr` procedure.
 One case is reconciled instead (issue #1154). When every unmerged file of a
 stop is a governed path that the pull request branch leaves untouched, net of
 its fork point from the base branch (an intermediate edit that a later commit
-reverts), the wrapper keeps the base version of each file, commits the stop
-with `--allow-empty`, and continues. After the rebase it verifies that the
-branch kept every commit and that each reconciled path matches the base. On a
-mismatch it restores `HEAD`, pushes nothing, and fails the run. A stop that
-mixes such a path with a non-governed conflict still aborts, because the
-stopped commit touches a governed path. An unreadable net diff counts as a
-net change and fails closed.
+reverts), the wrapper keeps the base version of each file (or removes a file
+the base deleted), commits the stop with `--allow-empty`, `--no-verify`, and
+`-C REBASE_HEAD` (original author, date, and message kept), and continues.
+After the rebase it verifies that the branch kept every commit and that the
+rebased branch changes no governed path against the base, so each reconciled
+path matches the base and a governed change that a later or bundled commit
+applied cleanly still keeps criterion 4. On a failed verification it restores
+`HEAD`, pushes nothing, and fails the run. A stop that mixes such a path with
+a non-governed conflict still aborts, because the stopped commit touches a
+governed path. When the rebase later stops outside governed paths, the abort
+discards the reconciled stops, so the wrapper treats the conflict as governed
+and records no handoff. An unreadable net diff counts as a net change and
+fails closed.
 
 A conflict that touches only non-governed paths hands off to the sandbox fix
 agent. On a first-rebase conflict, the wrapper aborts the local rebase,

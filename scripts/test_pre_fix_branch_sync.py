@@ -640,18 +640,81 @@ class BranchSyncTests(unittest.TestCase):
         for line in result.stdout.splitlines():
             self.assertFalse(line.startswith("::error::"), line)
 
-    def test_phantom_reconcile_failed_verification_restores_head(self) -> None:
-        """A reconciled path that differs from the base stops the run."""
+    def _assert_aborted_unpublished(
+        self, result: subprocess.CompletedProcess[str], message: str
+    ) -> None:
+        """Assert a failed run that names message and leaves everything as is."""
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+        self.assertEqual(_git(self.origin, "rev-parse", "feature"), self.before_remote)
+        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), self.before_head)
+        self.assertFalse((self.target / ".git" / "rebase-merge").exists())
+        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self.assertEqual(self._handoff_comments(), [])
+        self.assertEqual(self._handoff_labels(), [])
+
+    def _record_before(self) -> None:
+        """Record the remote branch and the checkout before a run."""
+        self.before_remote = _git(self.origin, "rev-parse", "feature")
+        self.before_head = _git(self.target, "rev-parse", "HEAD")
+
+    def test_phantom_reconcile_unreadable_net_diff_restores_head(self) -> None:
+        """An unreadable post-rebase net diff stops the run fail-closed."""
         self._stage_phantom_branch()
         self._shim_git()
-        before_remote = _git(self.origin, "rev-parse", "feature")
-        before_head = _git(self.target, "rev-parse", "HEAD")
-        result = self._run(FAIL_PATTERN="diff --quiet refs/remotes/origin/main HEAD")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("still differs from origin/main", result.stderr)
-        self.assertEqual(_git(self.origin, "rev-parse", "feature"), before_remote)
-        self.assertEqual(_git(self.target, "rev-parse", "HEAD"), before_head)
-        self.assertFalse(self.marker.exists(), "upstream script must not run")
+        self._record_before()
+        result = self._run(
+            FAIL_PATTERN="diff -z --no-renames --name-only refs/remotes/origin/main HEAD"
+        )
+        self._assert_aborted_unpublished(result, "the conflict is treated as governed")
+
+    def test_phantom_reconcile_with_a_later_clean_governed_change_aborts(
+        self,
+    ) -> None:
+        """A later commit that cleanly nets a governed change is not published."""
+        self._stage_phantom_branch()
+        self._append_feature_commit("docs/spec.md", "feature spec\n")
+        self._record_before()
+        result = self._run()
+        self._assert_aborted_unpublished(
+            result, "the rebased branch changes governed paths: docs/spec.md"
+        )
+
+    def test_phantom_stop_with_a_bundled_governed_change_aborts(self) -> None:
+        """A phantom stop commit that also nets a governed change aborts."""
+        self._commit(self.other, "AGENTS.md", "base rule 1\nbase rule 2\n")
+        _git(self.other, "push", "-q", "origin", "main")
+        _git(self.target, "fetch", "-q", "origin")
+        _git(self.target, "rebase", "-q", "origin/main")
+        (self.target / "AGENTS.md").write_text("base rule 1\nbundled\nbase rule 2\n")
+        (self.target / "docs").mkdir()
+        (self.target / "docs" / "bundled.md").write_text("bundled\n")
+        _git(self.target, "add", "AGENTS.md", "docs/bundled.md")
+        _git(self.target, "commit", "-q", "-m", "bundle")
+        self._commit(self.target, "AGENTS.md", "base rule 1\nbase rule 2\n")
+        _git(self.target, "push", "-q", "--force", "origin", "feature")
+        self._commit(
+            self.other, "AGENTS.md", "base rule 1\nmain updated\nbase rule 2\n"
+        )
+        _git(self.other, "push", "-q", "origin", "main")
+        self._record_before()
+        result = self._run()
+        self._assert_aborted_unpublished(
+            result, "the rebased branch changes governed paths: docs/bundled.md"
+        )
+
+    def test_phantom_reconcile_then_non_governed_conflict_does_not_hand_off(
+        self,
+    ) -> None:
+        """A non-governed stop after reconciled stops aborts without a handoff."""
+        self._stage_phantom_branch()
+        self._make_conflict("code.py")
+        self._record_before()
+        result = self._run()
+        self._assert_aborted_unpublished(
+            result, "A handoff would replay the governed conflicts"
+        )
+        self.assertIn("(AGENTS.md)", result.stderr)
 
     def test_unreadable_fork_point_aborts_fail_closed(self) -> None:
         """An unreadable net diff keeps the governed abort."""
