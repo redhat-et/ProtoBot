@@ -536,7 +536,7 @@ One specification PR may produce several managed issues.
 | Dependencies | GitHub's native issue dependencies: the issues that must finish first. |
 | Active assignment | An `assignment-active` label holds the issue's requirement scope while work is live or dispatch is ambiguous. |
 | Evidence links | Relevant spec PR or revision, main report SHA, runs, PRs. |
-| Coordination label | `queued`, `ready-to-code`, `needs-replan`, `needs-human`, or `superseded` (mutually exclusive status labels; `needs-human` replaces the prior coordination label when automatic re-dispatch exhausts its retry cap). |
+| Coordination label | `queued`, `ready-to-code`, `needs-replan`, `needs-human`, or `superseded` (mutually exclusive status labels; `needs-human` replaces the prior coordination label when automatic re-dispatch exhausts its retry cap (REQ-COORD-00041) or the issue's retry marker is unreadable (REQ-COORD-00046)). |
 
 Blocking uses these native dependencies, not text statements or manual labels.
 
@@ -1069,29 +1069,28 @@ recovery a failed or no-PR dispatched coder run receives instead.
 
 ### Re-dispatch and escalation
 
-The coordinator classifies the last ended run into four outcomes:
-failed or cancelled conclusion (including
-preflight/infrastructure failures); success with a linked pull request (no
-action); no-PR success with an untested still-active scoped requirement in a
-complete main report; or no-PR success with no untested still-active scoped
-requirement (no action). For a no-PR outcome, a report missing,
-incomplete, or erroring fails closed: no re-dispatch or escalation
-(REQ-COORD-00038).
+The coordinator classifies the last ended run:
+failed or cancelled conclusion; success with a linked pull
+request (no action); no-PR success with an untested
+still-active scoped requirement in a complete main report; or no-PR success
+with no untested still-active scoped requirement (no action). For a no-PR
+outcome, a report missing, incomplete, or erroring fails closed: no
+re-dispatch or escalation (REQ-COORD-00038).
 
-Retry counts and last run ID persist in an upserted marker comment,
-initialized at admission, updated in place. An unreadable
-marker (absent, malformed, untrusted) escalates to `needs-human`
-(REQ-COORD-00046). At rollout, markerless
-admitted issues are unreadable at first evaluation. Failed/cancelled runs
+Retry counts and last run ID persist in upserted marker comments,
+initialized at admission, updated in place. An unreadable marker (absent,
+malformed, untrusted) escalates to `needs-human` (REQ-COORD-00046). At rollout,
+markerless admitted issues are migrated (not escalated) per the follow-up
+issue. Failed/cancelled runs
 retry up to 3 times; no-PR untested outcomes up to 2 times, naming
 untested IDs and `@req:` tags. Both require no `needs-human`,
 `needs-replan`, `queued`, or `superseded` label and at least 60 minutes
 since the issue's previous
-dispatch. Re-dispatch reapplies `ready-to-code` under
-retrigger guards
-[Scoped parallel admission](#scoped-parallel-admission-and-assignment-lifetime);
-the count increments only on re-dispatch, never on guard-blocked no-ops.
-A fixed 15-minute schedule invokes the coordinator
+dispatch. Re-dispatch reapplies `ready-to-code` under retrigger guards
+([Scoped parallel admission and assignment
+lifetime](#scoped-parallel-admission-and-assignment-lifetime));
+the count increments only on re-dispatch, never on
+guard-blocked no-ops. A fixed 15-minute schedule invokes the coordinator
 (REQ-COORD-00045); every run re-evaluates pending eligibility.
 
 Retry counts reset on human `/fs-code`, a coordinator-recorded linked PR
