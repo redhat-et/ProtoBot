@@ -2,14 +2,14 @@
 id: REQ-COORD-00042
 type: ubiquitous
 text: >-
-  The coordinator shall persist each managed issue's preflight retry
-  count, no-PR retry count, and last dispatched run identifier in one
-  machine-readable marker comment on that issue upserted in place rather
-  than appended, treat an absent marker comment as retry counts of zero,
-  read back and trust the recorded retry counts only when the marker
-  comment's author matches the coordinator's own trusted identity, and
-  fail closed by taking no automatic re-dispatch action if the marker
-  comment is malformed or not authored by that identity.
+  The coordinator shall initialize each admitted managed issue with one
+  machine-readable marker comment recording preflight and no-PR retry
+  counts of zero and the last dispatched run identifier, persist subsequent
+  retry counts and run identifiers by updating the marker comment in place
+  rather than appending, read back and trust the recorded retry counts only
+  when the marker comment's author matches the coordinator's own trusted
+  identity, and fail closed by taking no automatic re-dispatch action if the
+  marker comment is absent, malformed, or not authored by that identity.
 applies_to:
   scopes:
     - coordinator

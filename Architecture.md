@@ -1129,27 +1129,28 @@ is untested in a complete main report (including "no changes needed"). A
 missing, incomplete, or erroring report fails closed with no action.
 
 Per-bucket retry counts and the last run ID persist in an upserted marker
-comment. An absent marker is treated as zero retries (a fresh assignment); a
-present marker is trusted only when authored by the coordinator's trusted
-identity, failing closed if malformed or untrusted. Failed or cancelled runs
-retry up to 3 times; no-PR untested-scope outcomes retry up to 2 times,
-naming untested IDs and the `@req:` convention. Both require 60 minutes since
-the previous dispatch, reapplying `ready-to-code` under retrigger guards
-([Scoped parallel admission and assignment
-lifetime](#scoped-parallel-admission-and-assignment-lifetime)). Lacking a
-scheduled cron trigger, automatic re-dispatch is best-effort: when backoff has
-not elapsed, the assignment stays untouched until the next authorized event or
-manual dispatch evaluates it.
+comment. Admission initializes the marker with zero retries; subsequent updates
+modify it in place. The coordinator trusts the marker only when authored by its
+trusted identity, failing closed (no automatic re-dispatch) if absent,
+malformed, or untrusted. Failed or cancelled runs retry up to 3 times; no-PR
+untested-scope outcomes retry up to 2 times, naming untested IDs and the `@req:`
+convention. Both require the issue does not carry `needs-human` and at least 60
+minutes since previous dispatch, reapplying `ready-to-code` under retrigger
+guards ([Scoped parallel admission and assignment
+lifetime](#scoped-parallel-admission-and-assignment-lifetime)). Lacking a cron
+trigger, automatic re-dispatch is best-effort: while backoff is unelapsed, the
+assignment stays untouched until the next authorized event or manual dispatch
+evaluates it.
 
-Retry counts reset on human `/fs-code`, linked PR open/close, or a human
-adding or removing coordination labels (`queued`, `ready-to-code`,
-`needs-replan`, `needs-human`, `superseded`) or the assignment label
-(`assignment-active`); other label churn and coordinator mutations are
-ignored so triage cannot extend caps. Only consecutive automatic retries
-count toward the cap. At cap, the coordinator halts re-dispatch, removes the
-prior coordination label, applies `needs-human`, and posts a summary comment.
-Closure rules are unweakened: closure requires all scoped requirements passing
-in a complete report (REQ-COORD-00022/00023).
+Retry counts reset on human `/fs-code`, linked PR open/close, or human changes
+to coordination labels (`queued`, `ready-to-code`, `needs-replan`,
+`needs-human`, `superseded`) or the assignment label (`assignment-active`);
+other label churn and coordinator mutations are ignored so triage cannot extend
+caps. Only consecutive automatic retries count toward the cap. At cap, the
+coordinator halts re-dispatch, removes the prior coordination label, applies
+`needs-human`, and posts a summary comment. Closure rules are unweakened:
+closure requires all scoped requirements passing in a complete report
+(REQ-COORD-00022/00023).
 
 #### Completion and closure
 
