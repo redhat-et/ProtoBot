@@ -3337,6 +3337,9 @@ class CiWorkflowContractTests(unittest.TestCase):
         key = key_lines[0]
         self.assertIn("${{ runner.os }}", key)
         self.assertIn("BASH_3_2_BUILD_RECIPE", key)
+        # The key embeds the pinned binary hash so a refreshed pin
+        # abandons stale keys (self-healing after toolchain rotation).
+        self.assertIn("BASH_3_2_57_BIN_SHA256", key)
         self.assertIn("BASH_3_2_57_SHA256", key)
         # The recipe version must be declared so the cache can be busted
         # without changing the tarball: a future configure/CFLAGS change

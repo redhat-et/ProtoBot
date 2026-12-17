@@ -102,18 +102,26 @@ jobs:
 
       - name: Restore Bash 3.2 cache
         # Issue #1280: reuse the compiled Bash 3.2 prefix across runs,
-        # keyed on the runner OS, the build recipe version, and the
-        # pinned tarball checksum, so a cache hit skips the download and
-        # compilation entirely. If the cache backend is unavailable the
-        # action fails open to a cache miss (the normal install path
-        # runs); it never fails the job.
+        # keyed on the runner OS, the build recipe version, the pinned
+        # binary hash, and the pinned tarball checksum, so a cache hit
+        # skips the download and compilation entirely. The binary hash in
+        # the key lets a refreshed BASH_3_2_57_BIN_SHA256 abandon keys
+        # whose contents predate the pin (self-healing after a runner
+        # toolchain rotation). Residual limit: a poisoned entry created
+        # for the exact current key cannot be overwritten by the job
+        # (actions/cache keys are immutable and the job holds no cache
+        # write/delete permissions), so it causes a warning annotation
+        # and a rebuild on each run until GitHub evicts it (7 days
+        # unused) or a maintainer bumps BASH_3_2_BUILD_RECIPE. If the
+        # cache backend is unavailable the action fails open to a cache
+        # miss (the normal install path runs); it never fails the job.
         # https://github.com/actions/cache
         # zizmor: ignore[cache-poisoning]
         id: bash32-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/bash32
-          key: ${{ runner.os }}-bash-3.2.57-${{ env.BASH_3_2_BUILD_RECIPE }}-${{ env.BASH_3_2_57_SHA256 }}
+          key: ${{ runner.os }}-bash-3.2.57-${{ env.BASH_3_2_BUILD_RECIPE }}-${{ env.BASH_3_2_57_BIN_SHA256 }}-${{ env.BASH_3_2_57_SHA256 }}
 
       - name: Verify Bash 3.2 cache integrity
         # Issue #1280: a cache hit restores a prebuilt binary that
