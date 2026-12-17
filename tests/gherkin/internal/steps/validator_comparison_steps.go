@@ -1,7 +1,9 @@
 // Steps in this file demonstrate the validator's base-relative comparison
 // checks -- deletion (REQ-VALIDATOR-00011), identifier reuse
-// (REQ-VALIDATOR-00012), and parsed-text immutability
-// (REQ-VALIDATOR-00013) -- against the real validator binary built by
+// (REQ-VALIDATOR-00012), parsed-text immutability
+// (REQ-VALIDATOR-00013), and a newly introduced supersedes relationship
+// whose predecessor was not retired in the same change
+// (REQ-VALIDATOR-00017) -- against the real validator binary built by
 // validatorPath in steps.go, following this package's existing convention
 // of shelling out to the relevant module instead of importing its internal
 // packages. Each scenario builds a throwaway Git checkout distinct from
@@ -71,9 +73,11 @@ func resetComparisonWorld(ctx context.Context, _ *godog.Scenario) (context.Conte
 func registerComparisonSteps(ctx *godog.ScenarioContext) {
 	ctx.Before(resetComparisonWorld)
 	ctx.Given(`^a specification checkout whose comparison base declares requirement "([^"]+)"$`, aComparisonBaseDeclaresRequirement)
+	ctx.Given(`^a specification checkout whose comparison base declares retired requirement "([^"]+)"$`, aComparisonBaseDeclaresARetiredRequirement)
 	ctx.When(`^the target checkout deletes the requirement record for "([^"]+)"$`, theTargetDeletesTheRequirementRecordFor)
 	ctx.When(`^the target checkout reuses requirement identifier "([^"]+)" for a different record at "([^"]+)"$`, theTargetReusesRequirementIdentifierForADifferentRecordAt)
 	ctx.When(`^the target checkout changes the parsed text of requirement "([^"]+)"$`, theTargetChangesTheParsedTextOfRequirement)
+	ctx.When(`^the target checkout adds requirement "([^"]+)" with a supersedes relationship targeting "([^"]+)"$`, theTargetCheckoutAddsRequirementWithSupersedesRelationshipTargeting)
 	ctx.When(`^a contributor invokes the validator command line against the comparison base$`, aContributorInvokesTheValidatorCommandLineAgainstTheComparisonBase)
 	ctx.Then(`^the validator exits with a failure against the comparison base$`, theValidatorExitsWithAFailure)
 	ctx.Then(`^the validator reports "([^"]+)" for "([^"]+)"$`, theValidatorReportsCodeForID)
@@ -81,11 +85,10 @@ func registerComparisonSteps(ctx *godog.ScenarioContext) {
 	ctx.Then(`^the validator does not report "([^"]+)" for "([^"]+)"$`, theValidatorDoesNotReportCodeForID)
 }
 
-// aComparisonBaseDeclaresRequirement creates a scratch Git checkout, writes
-// one requirement record for id, and commits it. The committed commit is
-// the comparison base the later "against the comparison base" step
-// compares the (subsequently mutated) working tree against.
-func aComparisonBaseDeclaresRequirement(id string) error {
+// newComparisonBaseFixture creates a scratch Git checkout, writes one
+// requirement record for id with the given parsed text and status, and commits
+// it as the comparison base for later comparison steps.
+func newComparisonBaseFixture(id, text, status string) error {
 	dir, err := os.MkdirTemp("", "protobot-gherkin-comparison-")
 	if err != nil {
 		return fmt.Errorf("steps: creating scratch checkout: %w", err)
@@ -95,10 +98,47 @@ func aComparisonBaseDeclaresRequirement(id string) error {
 	if err := initGitFixtureRepo(dir); err != nil {
 		return err
 	}
-	if err := writeRequirementRecord(dir, canonicalRequirementPath(id), id, "The validator demonstration fixture shall remain unchanged."); err != nil {
+	if err := writeRequirementRecordWithStatus(dir, canonicalRequirementPath(id), id, text, status); err != nil {
 		return err
 	}
 	return commitGitFixture(dir, "comparison base")
+}
+
+// aComparisonBaseDeclaresRequirement creates a scratch Git checkout, writes
+// one requirement record for id, and commits it. The committed commit is
+// the comparison base the later "against the comparison base" step
+// compares the (subsequently mutated) working tree against.
+func aComparisonBaseDeclaresRequirement(id string) error {
+	return newComparisonBaseFixture(id, "The validator demonstration fixture shall remain unchanged.", "active")
+}
+
+// aComparisonBaseDeclaresARetiredRequirement creates a scratch Git checkout,
+// writes one already-retired requirement record for id, and commits it.
+// Because id is retired in the committed comparison base itself, a later
+// supersedes relationship targeting id is not "retired in this change" --
+// the predecessor's retirement predates the change under test, which is
+// the condition REQ-VALIDATOR-00017 demonstrates.
+func aComparisonBaseDeclaresARetiredRequirement(id string) error {
+	return newComparisonBaseFixture(id, "The validator demonstration fixture shall remain retired.", "retired")
+}
+
+// theTargetCheckoutAddsRequirementWithSupersedesRelationshipTargeting writes
+// a new, active requirement record carrying newID with a single supersedes
+// relationship targeting predecessorID, without committing the change. The
+// new record did not exist in the comparison base committed by
+// aComparisonBaseDeclaresARetiredRequirement, so the supersedes edge is
+// newly introduced in this (uncommitted) change.
+func theTargetCheckoutAddsRequirementWithSupersedesRelationshipTargeting(newID, predecessorID string) error {
+	if comparisonScenario.repoDir == "" {
+		return fmt.Errorf("steps: no comparison scratch checkout is active; call a comparison base Given step first")
+	}
+	return writeRequirementRecordWithSupersedes(
+		comparisonScenario.repoDir,
+		canonicalRequirementPath(newID),
+		newID,
+		"The validator demonstration fixture shall supersede its predecessor.",
+		predecessorID,
+	)
 }
 
 // theTargetDeletesTheRequirementRecordFor removes id's canonical record
@@ -247,6 +287,14 @@ func readRequirementText(path string) (string, error) {
 // record (ubiquitous EARS shape, one applicable scope, no relationships)
 // carrying id and text to relPath under repoDir.
 func writeRequirementRecord(repoDir, relPath, id, text string) error {
+	return writeRequirementRecordWithStatus(repoDir, relPath, id, text, "active")
+}
+
+// writeRequirementRecordWithRelationshipsAndStatus writes a minimal,
+// schema-valid V2 requirement record (ubiquitous EARS shape, one applicable
+// scope) carrying id, text, a relationships YAML fragment, and status to
+// relPath under repoDir.
+func writeRequirementRecordWithRelationshipsAndStatus(repoDir, relPath, id, text, relationshipsFragment, status string) error {
 	content := fmt.Sprintf(`id: %s
 type: ubiquitous
 text: %s
@@ -254,9 +302,35 @@ applies_to:
   interfaces: []
   scopes:
     - demo
-relationships: []
-status: active
-`, id, text)
+relationships:%s
+status: %s
+`, id, text, relationshipsFragment, status)
+	return writeScratchComparisonFile(repoDir, relPath, content)
+}
+
+// writeRequirementRecordWithStatus writes a minimal, schema-valid V2
+// requirement record (ubiquitous EARS shape, one applicable scope, no
+// relationships) carrying id, text, and status to relPath under repoDir.
+func writeRequirementRecordWithStatus(repoDir, relPath, id, text, status string) error {
+	return writeRequirementRecordWithRelationshipsAndStatus(repoDir, relPath, id, text, " []", status)
+}
+
+// writeRequirementRecordWithSupersedes writes a minimal, schema-valid,
+// active V2 requirement record carrying id and text to relPath under
+// repoDir, with a single supersedes relationship targeting predecessorID.
+func writeRequirementRecordWithSupersedes(repoDir, relPath, id, text, predecessorID string) error {
+	fragment := fmt.Sprintf("\n  - type: supersedes\n    target: %s", predecessorID)
+	return writeRequirementRecordWithRelationshipsAndStatus(repoDir, relPath, id, text, fragment, "active")
+}
+
+// writeScratchComparisonFile writes content to relPath under repoDir,
+// creating any missing parent directories. Shared by the requirement
+// record writers so all apply the same directory-creation and file-mode
+// conventions.
+func writeScratchComparisonFile(repoDir, relPath, content string) error {
+	if repoDir == "" {
+		return fmt.Errorf("steps: no comparison scratch checkout is active; call a comparison base Given step first")
+	}
 	target := filepath.Join(repoDir, filepath.FromSlash(relPath))
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fmt.Errorf("steps: creating directory for %s: %w", relPath, err)

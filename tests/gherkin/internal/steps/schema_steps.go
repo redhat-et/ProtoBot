@@ -38,6 +38,7 @@ func registerSchemaSteps(ctx *godog.ScenarioContext) {
 	ctx.Given(`^interface record "([^"]+)" contains:$`, interfaceRecordContains)
 	ctx.When(`^a contributor invokes the validator command line against the scratch checkout$`, aContributorInvokesTheValidatorCommandLineAgainstTheScratchCheckout)
 	ctx.Then(`^the validator exits with a failure$`, theValidatorExitsWithFailure)
+	ctx.Then(`^the validator exits successfully against the scratch checkout$`, theValidatorExitsSuccessfullyAgainstTheScratchCheckout)
 	ctx.Then(`^the validator output mentions '(.+)'$`, theValidatorOutputMentions)
 }
 
@@ -138,6 +139,16 @@ func aContributorInvokesTheValidatorCommandLineAgainstTheScratchCheckout() error
 func theValidatorExitsWithFailure() error {
 	if schema.exitCode == 0 {
 		return fmt.Errorf("schema: validator unexpectedly exited 0:\n%s", schema.output)
+	}
+	return nil
+}
+
+// theValidatorExitsSuccessfullyAgainstTheScratchCheckout confirms that the
+// most recent scratch-checkout validator invocation exited 0, demonstrating
+// a record that the validator permits rather than rejects.
+func theValidatorExitsSuccessfullyAgainstTheScratchCheckout() error {
+	if schema.exitCode != 0 {
+		return fmt.Errorf("schema: validator unexpectedly exited %d:\n%s", schema.exitCode, schema.output)
 	}
 	return nil
 }
