@@ -706,10 +706,10 @@ func aPreflightCheckoutWithPersistedCredentials() error {
 		}
 	}
 	if err := writeFiles(map[string]string{
-		filepath.Join(fixture.target, ".git-credentials"):          "https://x:y@github.com\n",
-		filepath.Join(fixture.target, ".netrc"):                    "machine github.com password secret\n",
-		filepath.Join(fixture.target, "_netrc"):                    "machine github.com password secret\n",
-		filepath.Join(fixture.target, ".git", "credentials"):       "https://x:y@github.com\n",
+		filepath.Join(fixture.target, ".git-credentials"):           "https://x:y@github.com\n",
+		filepath.Join(fixture.target, ".netrc"):                     "machine github.com password secret\n",
+		filepath.Join(fixture.target, "_netrc"):                     "machine github.com password secret\n",
+		filepath.Join(fixture.target, ".git", "credentials"):        "https://x:y@github.com\n",
 		filepath.Join(fixture.target, ".gh", "hosts.yml"):           "github.com:\n  oauth_token: secret\n",
 		filepath.Join(fixture.target, ".config", "gh", "hosts.yml"): "github.com:\n  oauth_token: secret\n",
 	}); err != nil {
