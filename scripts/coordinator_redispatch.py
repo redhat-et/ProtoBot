@@ -8,10 +8,10 @@ path for a dispatched coder run on an `assignment-active` managed issue:
 classify the run's outcome, bound automatic re-dispatch by a per-bucket
 retry count persisted in an upserted marker comment, and escalate to
 `needs-human` once a bucket's cap is reached or the marker comment cannot
-be trusted. This module is the pure, network-free wrapper the trusted
-post-script uses to make that decision, following the precedent set by
-`scripts/coordinator_mutations.py` and `scripts/coordinator_admission.py`:
-it never calls the GitHub API itself.
+be trusted. This module is the pure, network-free wrapper intended for the
+trusted post-script and awaits wiring (tracked in issue #1273), following
+the precedent set by `scripts/coordinator_mutations.py` and
+`scripts/coordinator_admission.py`: it never calls the GitHub API itself.
 
 Four concerns, kept distinct:
 
@@ -107,16 +107,23 @@ def _report_is_usable(evidence_report: dict[str, Any] | None) -> bool:
     """Return whether *evidence_report* is a complete, error-free report.
 
     Fails closed (REQ-COORD-00038): ``None`` (report not collected), a
-    missing or non-``complete`` ``status``, or a recorded ``error`` key all
-    count as unusable, matching
+    missing or non-``complete`` ``status``, a recorded ``error`` key, or
+    a malformed ``requirements`` field (must be a list of dicts with
+    hashable string IDs) all count as unusable, matching
     `scripts/coordinator_mutations.py`'s ``check_settled_status`` "fail
     closed on a missing or unreadable snapshot file" precedent.
     """
     if not isinstance(evidence_report, dict) or not evidence_report:
         return False
-    if evidence_report.get("status") != "complete":
+    if evidence_report.get("status") != "complete" or evidence_report.get("error"):
         return False
-    return not evidence_report.get("error")
+    requirements = evidence_report.get("requirements")
+    if not isinstance(requirements, list):
+        return False
+    return all(
+        isinstance(item, dict) and isinstance(item.get("requirement_id"), str)
+        for item in requirements
+    )
 
 
 def classify_run_outcome(
@@ -151,10 +158,11 @@ def classify_run_outcome(
 def _untested_requirement_ids(
     evidence_report: dict[str, Any] | None, scoped_requirement_ids: list[str]
 ) -> list[str]:
+    if not _report_is_usable(evidence_report):
+        return []
     statuses_by_id = {
-        requirement.get("requirement_id"): requirement.get("status")
+        requirement["requirement_id"]: requirement.get("status")
         for requirement in (evidence_report or {}).get("requirements", [])
-        if isinstance(requirement, dict)
     }
     return [
         req_id
@@ -344,7 +352,7 @@ def decide_redispatch(
     else:
         return _decision(False, f"outcome {outcome!r} does not re-dispatch", None, None)
 
-    if not marker.get("ok", True):
+    if not marker.get("ok", False):
         return _decision(False, "retry marker is unreadable", bucket, None)
 
     blocking = BLOCKING_LABELS.intersection(labels)
@@ -376,10 +384,43 @@ def decide_redispatch(
     return _decision(True, "eligible for bounded automatic re-dispatch", bucket, count)
 
 
+def _resolve_untested_ids(
+    untested_requirement_ids: list[str] | None,
+    evidence_report: dict[str, Any] | None,
+    scoped_requirement_ids: list[str] | None,
+) -> list[str]:
+    if untested_requirement_ids is not None:
+        return list(untested_requirement_ids)
+    if evidence_report is not None and scoped_requirement_ids:
+        return _untested_requirement_ids(evidence_report, scoped_requirement_ids)
+    return []
+
+
+def _escalation_bucket(
+    outcome: str, marker: dict[str, Any]
+) -> tuple[int, int, str] | None:
+    if outcome == OUTCOME_FAILED_OR_CANCELLED:
+        return (
+            marker.get("preflight_retry_count", 0),
+            PREFLIGHT_RETRY_CAP,
+            "failed or cancelled run",
+        )
+    if outcome == OUTCOME_SUCCESS_NO_PR_UNTESTED:
+        return (
+            marker.get("no_pr_retry_count", 0),
+            NO_PR_RETRY_CAP,
+            "no-PR success with untested scope",
+        )
+    return None
+
+
 def decide_escalation(
     outcome: str,
     labels: list[str],
     marker: dict[str, Any],
+    evidence_report: dict[str, Any] | None = None,
+    scoped_requirement_ids: list[str] | None = None,
+    untested_requirement_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Decide whether to escalate to `needs-human` (REQ-COORD-00041, 00046).
 
@@ -392,7 +433,9 @@ def decide_escalation(
     suppressed if the issue carries `needs-replan`, `queued`, or
     `superseded` (those labels mean a human or an earlier triage decision
     already owns the issue's next step); an unreadable marker escalates
-    regardless of those labels per REQ-COORD-00046.
+    regardless of those labels per REQ-COORD-00046. When cap-reached
+    escalation occurs, the comment summarizes the retry count cap and
+    any remaining untested scoped requirement IDs.
 
     Returns ``{"escalate": bool, "reason": str, "remove_label": str | None,
     "apply_label": "needs-human" | None, "comment": str | None}``.
@@ -411,7 +454,7 @@ def decide_escalation(
         (label for label in labels if label in COORDINATION_LABELS), None
     )
 
-    if not marker.get("ok", True):
+    if not marker.get("ok", False):
         comment = (
             "This issue's retry marker is unreadable "
             f"({marker.get('reason', 'unknown')}); automatic re-dispatch is "
@@ -435,13 +478,8 @@ def decide_escalation(
             "comment": None,
         }
 
-    if outcome == OUTCOME_FAILED_OR_CANCELLED:
-        count, cap = marker.get("preflight_retry_count", 0), PREFLIGHT_RETRY_CAP
-        bucket_desc = "failed or cancelled run"
-    elif outcome == OUTCOME_SUCCESS_NO_PR_UNTESTED:
-        count, cap = marker.get("no_pr_retry_count", 0), NO_PR_RETRY_CAP
-        bucket_desc = "no-PR success with untested scope"
-    else:
+    bucket_info = _escalation_bucket(outcome, marker)
+    if bucket_info is None:
         return {
             "escalate": False,
             "reason": f"outcome {outcome!r} does not escalate",
@@ -449,6 +487,7 @@ def decide_escalation(
             "apply_label": None,
             "comment": None,
         }
+    count, cap, bucket_desc = bucket_info
 
     if count < cap:
         return {
@@ -459,9 +498,17 @@ def decide_escalation(
             "comment": None,
         }
 
+    untested_ids = _resolve_untested_ids(
+        untested_requirement_ids, evidence_report, scoped_requirement_ids
+    )
+    req_suffix = (
+        f" Remaining untested requirement(s): {', '.join(sorted(untested_ids))}."
+        if untested_ids
+        else ""
+    )
     comment = (
         f"Automatic re-dispatch is halted: the {bucket_desc} retry count "
-        f"({count}) has reached its cap ({cap})."
+        f"({count}) has reached its cap ({cap}).{req_suffix}"
     )
     return {
         "escalate": True,
@@ -473,17 +520,30 @@ def decide_escalation(
 
 
 def _cmd_classify(args: argparse.Namespace) -> int:
-    evidence_report = _load_json_or_none(args.evidence_report_file)
-    scoped_ids = args.scoped_requirement_id or []
-    outcome = classify_run_outcome(
-        args.conclusion, args.linked_pull_request, evidence_report, scoped_ids
+    evidence_report, error = _load_json_or_error(
+        args.evidence_report_file, "evidence report"
     )
+    if error:
+        sys.stderr.write(f"{error}\n")
+        return 1
+    scoped_ids = args.scoped_requirement_id or []
+    try:
+        outcome = classify_run_outcome(
+            args.conclusion, args.linked_pull_request, evidence_report, scoped_ids
+        )
+    except RedispatchError as exc:
+        sys.stderr.write(f"classification error: {exc}\n")
+        return 1
     print(json.dumps({"outcome": outcome}, indent=2))
     return 0
 
 
 def _cmd_read_marker(args: argparse.Namespace) -> int:
-    comments = json.loads(args.comments_file.read_text(encoding="utf-8")) or []
+    comments_data, error = _load_json_or_error(args.comments_file, "comments")
+    if error:
+        sys.stderr.write(f"{error}\n")
+        return 1
+    comments = comments_data if isinstance(comments_data, list) else []
     trusted = (
         frozenset(args.trusted_login) if args.trusted_login else DEFAULT_TRUSTED_LOGINS
     )
@@ -505,31 +565,73 @@ def _cmd_reset_marker(args: argparse.Namespace) -> int:
     return 0
 
 
+def _extract_evaluate_guards(payload: dict[str, Any]) -> tuple[bool, bool, bool]:
+    run_is_live = (
+        True if payload.get("run_is_live") is None else bool(payload["run_is_live"])
+    )
+    open_pull_request_linked = (
+        True
+        if payload.get("open_pull_request_linked") is None
+        else bool(payload["open_pull_request_linked"])
+    )
+    dependencies_satisfied = (
+        False
+        if payload.get("dependencies_satisfied") is None
+        else bool(payload["dependencies_satisfied"])
+    )
+    return run_is_live, open_pull_request_linked, dependencies_satisfied
+
+
 def _cmd_evaluate(args: argparse.Namespace) -> int:
-    payload = json.loads(args.input.read_text(encoding="utf-8"))
+    payload, error = _load_json_or_error(args.input, "input")
+    if error:
+        sys.stderr.write(f"{error}\n")
+        return 1
+    if not isinstance(payload, dict):
+        sys.stderr.write(
+            f"expected JSON object in {args.input}, got {type(payload).__name__}\n"
+        )
+        return 1
+    conclusion = payload.get("conclusion")
+    if not isinstance(conclusion, str) or not conclusion:
+        sys.stderr.write(
+            f"missing or invalid 'conclusion' in evaluate input: {args.input}\n"
+        )
+        return 1
     evidence_report = payload.get("evidence_report")
     scoped_ids = payload.get("scoped_requirement_ids") or []
-    outcome = classify_run_outcome(
-        payload["conclusion"],
-        bool(payload.get("linked_pull_request")),
-        evidence_report,
-        scoped_ids,
-    )
+    try:
+        outcome = classify_run_outcome(
+            conclusion,
+            bool(payload.get("linked_pull_request")),
+            evidence_report,
+            scoped_ids,
+        )
+    except RedispatchError as exc:
+        sys.stderr.write(f"classification error: {exc}\n")
+        return 1
     trusted = frozenset(payload.get("trusted_logins") or DEFAULT_TRUSTED_LOGINS)
     marker = read_retry_marker(payload.get("marker_comments") or [], trusted)
     labels = payload.get("labels") or []
+    run_is_live, open_pr_linked, deps_satisfied = _extract_evaluate_guards(payload)
     redispatch = decide_redispatch(
         outcome,
         labels,
         marker,
         evidence_report,
-        bool(payload.get("run_is_live")),
-        bool(payload.get("open_pull_request_linked")),
-        bool(payload.get("dependencies_satisfied", True)),
+        run_is_live,
+        open_pr_linked,
+        deps_satisfied,
         payload.get("minutes_since_previous_dispatch"),
         scoped_requirement_ids=scoped_ids,
     )
-    escalation = decide_escalation(outcome, labels, marker)
+    escalation = decide_escalation(
+        outcome,
+        labels,
+        marker,
+        evidence_report=evidence_report,
+        scoped_requirement_ids=scoped_ids,
+    )
     result = {
         "outcome": outcome,
         "marker": marker,
@@ -540,13 +642,18 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     return 0
 
 
-def _load_json_or_none(path: Path | None) -> dict[str, Any] | None:
+def _load_json_or_error(
+    path: Path | None, description: str
+) -> tuple[Any | None, str | None]:
     if path is None:
-        return None
-    text = path.read_text(encoding="utf-8").strip()
-    if not text:
-        return None
-    return json.loads(text)
+        return None, None
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+        if not text:
+            return None, None
+        return json.loads(text), None
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, f"could not parse {description} JSON from {path}: {exc}"
 
 
 def main(argv: list[str] | None = None) -> int:

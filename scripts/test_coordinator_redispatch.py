@@ -115,7 +115,54 @@ class ClassifyRunOutcomeTests(unittest.TestCase):
         )
 
     def test_success_no_pr_collection_error_report_is_unusable(self) -> None:
-        report = {"status": "incomplete", "error": "infrastructure error"}
+        report = {
+            "status": "incomplete",
+            "collection": {"status": "incomplete", "error": "infrastructure error"},
+        }
+        self.assertEqual(
+            redispatch.classify_run_outcome("success", False, report, ["REQ-X-00001"]),
+            redispatch.OUTCOME_REPORT_UNUSABLE,
+        )
+
+    def test_success_no_pr_requirements_null_is_unusable(self) -> None:
+        report = {"status": "complete", "requirements": None}
+        self.assertEqual(
+            redispatch.classify_run_outcome("success", False, report, ["REQ-X-00001"]),
+            redispatch.OUTCOME_REPORT_UNUSABLE,
+        )
+
+    def test_success_no_pr_requirements_non_list_is_unusable(self) -> None:
+        for bad_requirements in (5, "garbage", {"REQ-X-00001": "untested"}):
+            with self.subTest(bad_requirements=bad_requirements):
+                report = {"status": "complete", "requirements": bad_requirements}
+                self.assertEqual(
+                    redispatch.classify_run_outcome(
+                        "success", False, report, ["REQ-X-00001"]
+                    ),
+                    redispatch.OUTCOME_REPORT_UNUSABLE,
+                )
+
+    def test_success_no_pr_requirements_non_dict_entry_is_unusable(self) -> None:
+        report = {"status": "complete", "requirements": ["not-a-dict"]}
+        self.assertEqual(
+            redispatch.classify_run_outcome("success", False, report, ["REQ-X-00001"]),
+            redispatch.OUTCOME_REPORT_UNUSABLE,
+        )
+
+    def test_success_no_pr_requirements_unhashable_id_is_unusable(self) -> None:
+        report = {
+            "status": "complete",
+            "requirements": [
+                {"requirement_id": ["unhashable-list"], "status": "untested"}
+            ],
+        }
+        self.assertEqual(
+            redispatch.classify_run_outcome("success", False, report, ["REQ-X-00001"]),
+            redispatch.OUTCOME_REPORT_UNUSABLE,
+        )
+
+    def test_success_no_pr_requirements_missing_key_is_unusable(self) -> None:
+        report = {"status": "complete"}
         self.assertEqual(
             redispatch.classify_run_outcome("success", False, report, ["REQ-X-00001"]),
             redispatch.OUTCOME_REPORT_UNUSABLE,
@@ -330,6 +377,21 @@ class DecideRedispatchTests(unittest.TestCase):
         )
         self.assertFalse(decision["eligible"])
 
+    def test_redispatch_blocked_when_marker_missing_ok(self) -> None:
+        report = _complete_report({})
+        decision = redispatch.decide_redispatch(
+            redispatch.OUTCOME_FAILED_OR_CANCELLED,
+            ["assignment-active", "ready-to-code"],
+            {},
+            report,
+            False,
+            False,
+            True,
+            90,
+        )
+        self.assertFalse(decision["eligible"])
+        self.assertEqual(decision["reason"], "retry marker is unreadable")
+
     def test_no_pr_untested_run_is_eligible_and_names_requirements(self) -> None:
         report = _complete_report({"REQ-X-00001": "untested"})
         decision = redispatch.decide_redispatch(
@@ -463,8 +525,33 @@ class DecideEscalationTests(unittest.TestCase):
             redispatch.OUTCOME_SUCCESS_NO_PR_UNTESTED,
             ["assignment-active", "ready-to-code"],
             _ok_marker(no_pr=redispatch.NO_PR_RETRY_CAP),
+            untested_requirement_ids=["REQ-COORD-00099"],
         )
         self.assertTrue(decision["escalate"])
+        self.assertIn("REQ-COORD-00099", decision["comment"])
+        self.assertIn("retry count (2) has reached its cap (2)", decision["comment"])
+
+    def test_escalates_when_no_pr_cap_is_reached_with_evidence_report(self) -> None:
+        decision = redispatch.decide_escalation(
+            redispatch.OUTCOME_SUCCESS_NO_PR_UNTESTED,
+            ["assignment-active", "ready-to-code"],
+            _ok_marker(no_pr=redispatch.NO_PR_RETRY_CAP),
+            evidence_report=_complete_report({"REQ-COORD-00099": "untested"}),
+            scoped_requirement_ids=["REQ-COORD-00099"],
+        )
+        self.assertTrue(decision["escalate"])
+        self.assertIn("REQ-COORD-00099", decision["comment"])
+
+    def test_escalates_when_marker_missing_ok(self) -> None:
+        decision = redispatch.decide_escalation(
+            redispatch.OUTCOME_FAILED_OR_CANCELLED,
+            ["assignment-active", "ready-to-code"],
+            {},
+        )
+        self.assertTrue(decision["escalate"])
+        self.assertEqual(decision["apply_label"], redispatch.NEEDS_HUMAN_LABEL)
+        self.assertEqual(decision["reason"], "retry marker is unreadable")
+        self.assertIn("unreadable", decision["comment"])
 
     def test_does_not_escalate_when_already_needs_human(self) -> None:
         decision = redispatch.decide_escalation(
@@ -609,6 +696,49 @@ class CLITests(unittest.TestCase):
             )
             self.assertTrue(parsed["redispatch"]["eligible"])
             self.assertFalse(parsed["escalation"]["escalate"])
+        finally:
+            path.unlink()
+
+    def test_evaluate_cli_guards_default_closed(self) -> None:
+        payload = {
+            "conclusion": "failure",
+            "labels": ["assignment-active", "ready-to-code"],
+            "marker_comments": [_trusted_marker_comment(0, 0)],
+            "evidence_report": _complete_report({}),
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+            json.dump(payload, handle)
+            path = Path(handle.name)
+        try:
+            result = self._run("evaluate", "--input", str(path))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            parsed = json.loads(result.stdout)
+            self.assertFalse(parsed["redispatch"]["eligible"])
+            self.assertIn("live", parsed["redispatch"]["reason"])
+        finally:
+            path.unlink()
+
+    def test_evaluate_cli_malformed_json_exits_cleanly(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+            handle.write("{not valid json")
+            path = Path(handle.name)
+        try:
+            result = self._run("evaluate", "--input", str(path))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("could not parse input JSON", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+        finally:
+            path.unlink()
+
+    def test_read_marker_cli_malformed_json_exits_cleanly(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+            handle.write("{not valid json")
+            path = Path(handle.name)
+        try:
+            result = self._run("read-marker", "--comments-file", str(path))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("could not parse comments JSON", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
         finally:
             path.unlink()
 

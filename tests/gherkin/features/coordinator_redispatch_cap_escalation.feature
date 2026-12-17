@@ -37,6 +37,7 @@ Feature: The coordinator escalates to needs-human once a retry cap is reached
     When the coordinator evaluates the run
     Then the coordinator escalates to "needs-human"
     And the escalation removes the "ready-to-code" label
+    And the escalation comment mentions "REQ-COORD-00099"
 
   Scenario: An issue already carrying needs-human is not escalated again
     Given the dispatched coder run concluded "failure"
