@@ -321,6 +321,65 @@ func (o *outlineState) handleExamplesRow(cells []string) []string {
 	return expanded
 }
 
+func (o *outlineState) flush(steps *[]string) {
+	if o.active && o.examplesProcessed == 0 {
+		*steps = append(*steps, o.steps...)
+	}
+}
+
+func (o *outlineState) handleBlockStart(trimmed string, steps *[]string) bool {
+	if isScenarioOutlineStart(trimmed) {
+		o.flush(steps)
+		o.reset(true)
+		return true
+	}
+	if isNonOutlineBlockStart(trimmed) {
+		o.flush(steps)
+		o.reset(false)
+		return true
+	}
+	if isExamplesStart(trimmed) {
+		if o.active {
+			o.inExamples = true
+			o.headers = nil
+		}
+		return true
+	}
+	return false
+}
+
+func (o *outlineState) handleExamples(trimmed string, steps *[]string) bool {
+	if !o.active || !o.inExamples {
+		return false
+	}
+	if cells := parseTableRow(trimmed); cells != nil {
+		*steps = append(*steps, o.handleExamplesRow(cells)...)
+		return true
+	}
+	o.inExamples = false
+	return false
+}
+
+func (o *outlineState) recordStep(trimmed string, steps *[]string) {
+	stepText, ok := stripStepKeyword(trimmed)
+	if !ok {
+		return
+	}
+	if o.active {
+		o.steps = append(o.steps, stepText)
+	} else {
+		*steps = append(*steps, stepText)
+	}
+}
+
+func shouldSkipFeatureLine(trimmed string, inDocString *bool) bool {
+	if trimmed == `"""` {
+		*inDocString = !*inDocString
+		return true
+	}
+	return *inDocString || trimmed == "" || strings.HasPrefix(trimmed, "#")
+}
+
 // parseFeatureStepLines returns the text of every Gherkin scenario step
 // line in content, with its leading Given/When/Then/And/But keyword
 // stripped. Lines inside a """ doc string block are skipped: they are
@@ -333,58 +392,21 @@ func parseFeatureStepLines(content string) []string {
 	var outline outlineState
 	inDocString := false
 
-	flushOutline := func() {
-		if outline.active && outline.examplesProcessed == 0 {
-			steps = append(steps, outline.steps...)
-		}
-	}
-
 	for _, rawLine := range strings.Split(content, "\n") {
 		trimmed := strings.TrimSpace(rawLine)
-		if trimmed == `"""` {
-			inDocString = !inDocString
+		if shouldSkipFeatureLine(trimmed, &inDocString) {
 			continue
 		}
-		if inDocString || trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		if outline.handleBlockStart(trimmed, &steps) {
 			continue
 		}
-
-		if isScenarioOutlineStart(trimmed) {
-			flushOutline()
-			outline.reset(true)
+		if outline.handleExamples(trimmed, &steps) {
 			continue
 		}
-		if isNonOutlineBlockStart(trimmed) {
-			flushOutline()
-			outline.reset(false)
-			continue
-		}
-		if isExamplesStart(trimmed) {
-			if outline.active {
-				outline.inExamples = true
-				outline.headers = nil
-			}
-			continue
-		}
-
-		if outline.active && outline.inExamples {
-			if cells := parseTableRow(trimmed); cells != nil {
-				steps = append(steps, outline.handleExamplesRow(cells)...)
-				continue
-			}
-			outline.inExamples = false
-		}
-
-		if stepText, ok := stripStepKeyword(trimmed); ok {
-			if outline.active {
-				outline.steps = append(outline.steps, stepText)
-			} else {
-				steps = append(steps, stepText)
-			}
-		}
+		outline.recordStep(trimmed, &steps)
 	}
 
-	flushOutline()
+	outline.flush(&steps)
 	return steps
 }
 
