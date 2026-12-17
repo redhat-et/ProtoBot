@@ -909,7 +909,10 @@ applies to enforce it.
   another automation's pull request never carries the Fullsend
   code-agent authorship condition, so it keeps today's
   `@redhat-et/sdlc-maintainers` CODEOWNERS approval requirement
-  unchanged.
+  unchanged. The narrower Implementation-class CODEOWNERS line lists
+  `@redhat-et/sdlc-maintainers` as a co-owner alongside the Fullsend
+  review-agent identity, and an approval from the Fullsend review
+  agent cannot satisfy required review for any non-Fullsend author.
 - **Specification-class.** `@redhat-et/sdlc-maintainers` CODEOWNERS
   approval is always required, regardless of author or review agent
   state ([Protected paths][protected-paths-sec]).
@@ -927,16 +930,38 @@ applies to enforce it.
 @redhat-et/sdlc-maintainers` line in `.github/CODEOWNERS` stays
 unchanged. A narrower line, listing path globs for Implementation-class
 paths only (per [Appendix A: Path taxonomy][appendix-a-sec]) and naming
-the Fullsend review agent's GitHub App or bot identity as an added code
-owner, is appended below the catch-all. CODEOWNERS evaluates the last
-matching pattern, so the narrower, later line decides ownership for
-Implementation-class paths without changing the catch-all's effect on
-every other path. Branch protection's required-review setting keeps
-requiring CODEOWNERS approval; verifying that an approval actually
-originates from the Fullsend review agent's GitHub App or bot identity,
-not merely a CODEOWNERS pattern match, is the required-reviewer GitHub
-App identity binding that [Review sufficiency][review-sufficiency-sec]
-requires.
+both `@redhat-et/sdlc-maintainers` and the Fullsend review agent's
+GitHub App or bot identity as co-owners, is appended below the
+catch-all. CODEOWNERS evaluates the last matching pattern, so the
+narrower, later line decides ownership for Implementation-class paths
+without changing the catch-all's effect on every other path. Listing
+`@redhat-et/sdlc-maintainers` on that line preserves maintainers as
+authorized code owners for all implementation files.
+
+Because GitHub's CODEOWNERS evaluation matches changed paths rather
+than pull-request authors, CODEOWNERS alone cannot distinguish who
+created a pull request. Two complementary mechanisms enforce the
+per-author boundary:
+
+1. **Review agent approval scope:** the Fullsend review agent's
+   dispatch and review workflow is restricted strictly to pull requests
+   created by the verified Fullsend code agent; it never submits an
+   `APPROVED` review or applies `ready-for-merge` to a pull request
+   created by a human or another automation.
+2. **Author-verification gating:** branch protection and ruleset
+   enforcement require that a Fullsend review-agent approval satisfies
+   the review requirement only when the pull request author is
+   verified as the Fullsend code agent. For pull requests created by any
+   other author, GitHub ruleset configuration or merge-protection checks
+   gate approval on human `@redhat-et/sdlc-maintainers` review; an
+   approval from the review agent on a non-Fullsend pull request does not
+   satisfy branch protection and cannot enable enqueue.
+
+Branch protection's required-review setting keeps requiring CODEOWNERS
+approval; verifying that an approval actually originates from the
+Fullsend review agent's GitHub App or bot identity, not merely a
+CODEOWNERS pattern match, is the required-reviewer GitHub App identity
+binding that [Review sufficiency][review-sufficiency-sec] requires.
 
 This CODEOWNERS complement is deferred: it is not added by this
 document or by any pull request implementing it. It lands only after
@@ -966,8 +991,9 @@ lands and before relying on it:
 
 1. Confirm `.github/CODEOWNERS` still has the catch-all `*
    @redhat-et/sdlc-maintainers` line, followed by the new
-   Implementation-class-scoped line naming the Fullsend review agent's
-   GitHub App or bot identity, in that order.
+   Implementation-class-scoped line naming both
+   `@redhat-et/sdlc-maintainers` and the Fullsend review agent's
+   GitHub App or bot identity as co-owners, in that order.
 2. Positive case: on a real Implementation-class-only pull request
    created by the Fullsend code agent, obtain the Fullsend review
    agent's `APPROVED` review and `ready-for-merge` label on its current
@@ -976,7 +1002,10 @@ lands and before relying on it:
 3. Negative cases: confirm merge eligibility stays blocked on a missing
    required review when, independently:
    - the diff includes a Specification-class or Process-class path;
-   - the author is not the Fullsend code agent;
+   - the author is not the Fullsend code agent (confirming that an
+     approval from the Fullsend review agent does not satisfy review
+     requirements for human or third-party pull requests, and that
+     maintainer approval remains required);
    - the `APPROVED` review or `ready-for-merge` label does not
      originate from the Fullsend review agent's specific GitHub App or
      bot identity;
@@ -988,10 +1017,10 @@ lands and before relying on it:
    for each case in the repository's administrator change record.
 
 If the CODEOWNERS pattern cannot resolve the Fullsend review agent's
-identity, or the required-reviewer GitHub App identity binding cannot
-be verified, branch protection falls back to requiring
-`@redhat-et/sdlc-maintainers` approval, consistent with
-[Fail-closed][fail-closed-sec].
+identity, the author cannot be verified as the Fullsend code agent, or
+the required-reviewer GitHub App identity binding cannot be verified,
+branch protection falls back to requiring `@redhat-et/sdlc-maintainers`
+approval, consistent with [Fail-closed][fail-closed-sec].
 
 #### Maintainer single-PR override
 
