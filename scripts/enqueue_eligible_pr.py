@@ -42,6 +42,7 @@ import os
 import shlex
 import subprocess
 import sys
+import urllib.parse
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -328,10 +329,21 @@ def _compare_file_paths(files: list[object]) -> list[str]:
             raise GhError(
                 "diff cannot be classified safely (compare file entry is not an object)"
             )
-        for key in ("filename", "previous_filename"):
-            value = entry.get(key)
-            if isinstance(value, str) and value:
-                paths.append(value)
+        filename = entry.get("filename")
+        if not isinstance(filename, str) or not filename:
+            raise GhError(
+                "diff cannot be classified safely (compare file entry lacks a filename)"
+            )
+        paths.append(filename)
+        previous = entry.get("previous_filename")
+        if entry.get("status") == "renamed" and (
+            not isinstance(previous, str) or not previous
+        ):
+            raise GhError(
+                "diff cannot be classified safely (compare file entry lacks a previous_filename)"
+            )
+        if isinstance(previous, str) and previous:
+            paths.append(previous)
     return paths
 
 
@@ -353,7 +365,12 @@ def parse_classification(doc: object) -> dict[str, list[str]]:
 
 
 def classify_paths(paths: list[str], splitgate_cmd: str) -> dict[str, list[str]]:
-    argv = shlex.split(splitgate_cmd)
+    try:
+        argv = shlex.split(splitgate_cmd)
+    except ValueError as exc:
+        raise GhError(
+            f"diff cannot be classified safely (classifier command could not be parsed: {exc})"
+        ) from exc
     if not argv:
         raise GhError(
             "diff cannot be classified safely (ENQUEUE_SPLITGATE_CMD is empty)"
@@ -493,20 +510,62 @@ def check_reviews_api(
     review_login: str,
     detail: dict[str, object],
 ) -> list[str]:
-    reviews = gh_json(
-        ["api", f"repos/{repo}/pulls/{pr_number}/reviews"], token, "reviews"
+    reviews = gh_json_pages(
+        ["api", "--paginate", f"repos/{repo}/pulls/{pr_number}/reviews"],
+        token,
+        "reviews",
     )
-    if not isinstance(reviews, list):
-        raise GhError("reviews: expected a JSON array")
     return check_reviews(reviews, head_sha, review_login, detail)
 
 
-def labeled_instant(event: object, label: str) -> datetime | None:
-    if not isinstance(event, dict) or event.get("event") != "labeled":
-        return None
-    if dig(event, "label", "name") != label:
-        return None
-    return parse_rfc3339(str(event.get("created_at") or ""))
+HEAD_CHANGE_EVENTS = frozenset(
+    {"committed", "head_ref_force_pushed", "head_ref_restored", "head_ref_deleted"}
+)
+
+
+def _is_labeled_for(event: object, label: str) -> bool:
+    return (
+        isinstance(event, dict)
+        and event.get("event") == "labeled"
+        and dig(event, "label", "name") == label
+    )
+
+
+def _head_change_index(events: list[object]) -> int:
+    latest = -1
+    for index, event in enumerate(events):
+        if isinstance(event, dict) and event.get("event") in HEAD_CHANGE_EVENTS:
+            latest = index
+    return latest
+
+
+def _label_index(events: list[object], label: str) -> int:
+    latest = -1
+    for index, event in enumerate(events):
+        if _is_labeled_for(event, label):
+            latest = index
+    return latest
+
+
+def _last_label_time(events: list[object], label: str) -> datetime | None:
+    latest: datetime | None = None
+    for event in events:
+        if not _is_labeled_for(event, label):
+            continue
+        instant = parse_rfc3339(str(event.get("created_at") or ""))
+        if instant is not None and (latest is None or instant > latest):
+            latest = instant
+    return latest
+
+
+def _freshness_reasons(head_change: int, label_index: int, label: str) -> list[str]:
+    if head_change == -1:
+        return ["timeline does not show the head push"]
+    if label_index == -1:
+        return [f"no timeline 'labeled' event for {label!r} found"]
+    if label_index <= head_change:
+        return [f"label {label!r} was applied before the current head push (stale)"]
+    return []
 
 
 def check_label(
@@ -516,29 +575,25 @@ def check_label(
     head_date: datetime | None,
     detail: dict[str, object],
 ) -> list[str]:
+    # Freshness is decided by timeline ordering (the label event must
+    # come after the last head-changing event), never by wall-clock
+    # timestamps: the committer date does not bound push time. The
+    # timestamps are kept only as informational detail.
     names = [entry.get("name") for entry in labels if isinstance(entry, dict)]
     present = label in names
-    latest: datetime | None = None
-    for event in events:
-        instant = labeled_instant(event, label)
-        if instant is not None and (latest is None or instant > latest):
-            latest = instant
+    head_change = _head_change_index(events)
+    label_index = _label_index(events, label)
     detail["label"] = {
         "present": present,
-        "latest_labeled_event": _iso(latest),
+        "latest_labeled_event": _iso(_last_label_time(events, label)),
         "head_commit_date": _iso(head_date),
+        "head_change_event_index": head_change,
+        "label_event_index": label_index,
     }
     reasons = []
     if not present:
         reasons.append(f"label {label!r} is not applied to the pull request")
-    if head_date is None:
-        reasons.append("the head commit committer date is missing or unparseable")
-    elif latest is None:
-        reasons.append(f"no timeline 'labeled' event for {label!r} found")
-    elif latest < head_date:
-        reasons.append(
-            f"label {label!r} was applied before the current head commit (stale)"
-        )
+    reasons += _freshness_reasons(head_change, label_index, label)
     return reasons
 
 
@@ -550,11 +605,11 @@ def check_label_api(
     label: str,
     detail: dict[str, object],
 ) -> list[str]:
-    labels = gh_json(
-        ["api", f"repos/{repo}/issues/{pr_number}/labels"], token, "labels"
+    labels = gh_json_pages(
+        ["api", "--paginate", f"repos/{repo}/issues/{pr_number}/labels"],
+        token,
+        "labels",
     )
-    if not isinstance(labels, list):
-        raise GhError("labels: expected a JSON array")
     commit = gh_json(["api", f"repos/{repo}/commits/{head_sha}"], token, "commit")
     head_date = parse_rfc3339(str(dig(commit, "commit", "committer", "date") or ""))
     events = gh_json_pages(
@@ -610,17 +665,18 @@ def check_required_check_api(
     app: str,
     detail: dict[str, object],
 ) -> list[str]:
+    # Server-side name filter: no page-size dependence. The evaluator
+    # still filters by app slug and keeps most-recent-by-completed_at.
+    filter_name = urllib.parse.quote(name, safe="")
     doc = gh_json(
-        ["api", f"repos/{repo}/commits/{head_sha}/check-runs"], token, "check runs"
+        ["api", f"repos/{repo}/commits/{head_sha}/check-runs?check_name={filter_name}"],
+        token,
+        "check runs",
     )
     runs = doc.get("check_runs") if isinstance(doc, dict) else None
     if not isinstance(runs, list):
         raise GhError("check runs: response is missing the check_runs list")
     return check_required_check(runs, name, app, detail)
-
-
-def _boolish(value: object) -> bool:
-    return value is True or (isinstance(value, str) and value.lower() == "true")
 
 
 def run_enqueue(
@@ -654,9 +710,14 @@ def run_enqueue(
         "isInMergeQueue precheck",
     )
     raise_on_graphql_errors(precheck, "isInMergeQueue precheck")
-    in_queue = _boolish(
-        dig(precheck, "data", "repository", "pullRequest", "isInMergeQueue")
+    in_queue_value = dig(
+        precheck, "data", "repository", "pullRequest", "isInMergeQueue"
     )
+    if not isinstance(in_queue_value, bool):
+        raise GhError(
+            "isInMergeQueue precheck did not return a boolean; refusing to enqueue"
+        )
+    in_queue = in_queue_value
     detail["in_merge_queue"] = in_queue
     if in_queue:
         return True, False
@@ -679,9 +740,14 @@ def run_enqueue(
         scrub_read=True,
     )
     raise_on_graphql_errors(response, "enqueuePullRequest")
-    detail["merge_queue_entry"] = dig(
-        response, "data", "enqueuePullRequest", "mergeQueueEntry"
-    )
+    entry = dig(response, "data", "enqueuePullRequest", "mergeQueueEntry")
+    entry_id = entry.get("id") if isinstance(entry, dict) else None
+    if not isinstance(entry_id, str) or not entry_id:
+        raise GhError(
+            "enqueue result inconclusive: no merge queue entry returned; "
+            "verify queue state before retrying"
+        )
+    detail["merge_queue_entry"] = entry
     return False, True
 
 

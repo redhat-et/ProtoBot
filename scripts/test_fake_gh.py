@@ -768,8 +768,8 @@ class GraphqlTests(FakeGhTestCase):
         jq_expr = "[.data.repository.pullRequest.isInMergeQueue]"
         first = json.loads(self._graphql("--jq", jq_expr).stdout)
         second = json.loads(self._graphql("--jq", jq_expr).stdout)
-        self.assertEqual(first, ["false"])
-        self.assertEqual(second, ["true"])
+        self.assertEqual(first, [False])
+        self.assertEqual(second, [True])
 
     def test_raw_fixture_bypasses_json_and_jq(self) -> None:
         (self.fixtures / "graphql_raw_123").write_text("OPEN", encoding="utf-8")

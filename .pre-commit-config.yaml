@@ -550,7 +550,7 @@ repos:
         entry: python3 scripts/test_enqueue_eligible_pr.py
         language: system
         pass_filenames: false
-        files: ^(scripts/(enqueue_eligible_pr|test_enqueue_eligible_pr|fake_gh|host_tool)\.py|\.github/workflows/enqueue-eligible\.yml|validator/cmd/split-gate/[^/]+\.go|validator/internal/splitgatecli/[^/]+\.go|validator/internal/taxonomy/[^/]+\.go)$
+        files: ^(scripts/(enqueue_eligible_pr|test_enqueue_eligible_pr|fake_gh|host_tool)\.py|\.github/workflows/enqueue-eligible\.yml)$
       - id: test-enqueue-eligible-workflow
         name: test-enqueue-eligible-workflow
         entry: python scripts/test_enqueue_eligible_workflow.py

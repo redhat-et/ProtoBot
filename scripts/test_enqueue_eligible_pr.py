@@ -4,16 +4,15 @@ Hermetic tests: every GitHub API call goes through the shared fake
 ``gh`` CLI (scripts/fake_gh.py) backed by fixture files in
 ``FAKE_GH_DIR``. The split-gate classifier is stubbed by a helper
 script (ENQUEUE_SPLITGATE_CMD) that serves a classification document
-from ``classification.json`` in ``FAKE_GH_DIR``; two integration tests
-exercise the real Go classifier (``go run ./validator/cmd/split-gate``).
-The Go toolchain is required for them: ``host_tool.require_host_binary``
-makes them fail loudly when it is missing.
+from ``classification.json`` in ``FAKE_GH_DIR``. The two integration
+tests with the real Go classifier live in
+``scripts/test_enqueue_eligible_pr_go.py`` (the CI configuration runs
+them; this module never requires Go).
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -45,7 +44,6 @@ LABEL = "ready-for-merge"
 
 HEAD_DATE = "2026-12-10T00:00:00Z"
 AFTER_HEAD = "2026-12-11T00:00:00Z"
-BEFORE_HEAD = "2026-12-09T00:00:00Z"
 
 SPLITGATE_STUB = """#!/usr/bin/env python3
 import json
@@ -206,12 +204,13 @@ class EnqueueTestCase(unittest.TestCase):
         self._write_json(
             f"timeline_{PR}.json",
             [
+                {"event": "committed", "sha": HEAD_SHA},
                 {
                     "event": "labeled",
                     "label": {"name": LABEL},
                     "created_at": AFTER_HEAD,
                     "actor": {"login": REVIEW_BOT},
-                }
+                },
             ],
         )
         self._write_json(
@@ -369,45 +368,29 @@ class ClassificationTests(EnqueueTestCase):
         self._touch("compare_fail", "compare exploded")
         self._assert_no_enqueue(self._run_enqueue(), "diff cannot be classified safely")
 
-    def _run_with_go(self, *args: str) -> subprocess.CompletedProcess[str]:
-        # Extend the hermetic PATH with the real Go toolchain directory;
-        # the fake gh CLI must stay the same binary. go is a required
-        # host binary for these tests: require_host_binary fails loudly
-        # when it is missing (never skips).
-        go = host_tool.require_host_binary(
-            "go",
-            candidates=("/usr/local/go/bin/go", "/usr/lib/go/bin/go", "/snap/bin/go"),
-        )
-        return self._run(
-            *args,
-            PATH=f"{self.bin_dir}:{os.path.dirname(go)}",
-            ENQUEUE_SPLITGATE_CMD=None,
-        )
-
-    def test_real_go_classifier_process_path_ineligible(self) -> None:
-        (self.fixtures / "classification.json").unlink()
+    def test_compare_entry_missing_filename_is_ineligible(self) -> None:
         self._write_json(
             self._compare_fixture_name(),
             {
                 "merge_base_commit": {"sha": "mergebase123"},
-                "files": [{"filename": ".github/workflows/x.yml", "status": "added"}],
+                "files": [{"status": "modified"}],
             },
         )
-        result = self._run_with_go("--pr", str(PR))
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("Process", self._reasons(result))
+        self._assert_no_enqueue(self._run_enqueue(), "lacks a filename")
 
-    def test_real_go_classifier_implementation_path_eligible(self) -> None:
-        (self.fixtures / "classification.json").unlink()
+    def test_renamed_entry_missing_previous_filename_is_ineligible(self) -> None:
         self._write_json(
             self._compare_fixture_name(),
             {
                 "merge_base_commit": {"sha": "mergebase123"},
-                "files": [{"filename": "scripts/foo.py", "status": "modified"}],
+                "files": [{"filename": "scripts/new.py", "status": "renamed"}],
             },
         )
-        result = self._run_with_go("--pr", str(PR))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self._assert_no_enqueue(self._run_enqueue(), "previous_filename")
+
+    def test_unparseable_classifier_command_is_ineligible(self) -> None:
+        result = self._run_enqueue(ENQUEUE_SPLITGATE_CMD="'unterminated")
+        self._assert_no_enqueue(result, "classifier command could not be parsed")
 
 
 class LabelTests(EnqueueTestCase):
@@ -415,22 +398,55 @@ class LabelTests(EnqueueTestCase):
         self._write_json(f"issue_labels_{PR}.json", [])
         self._assert_no_enqueue(self._run_enqueue(), LABEL)
 
+    def _timeline(self, *events: dict[str, object]) -> None:
+        self._write_json(f"timeline_{PR}.json", list(events))
+
+    def _labeled(self) -> dict[str, object]:
+        return {
+            "event": "labeled",
+            "label": {"name": LABEL},
+            "created_at": AFTER_HEAD,
+            "actor": {"login": REVIEW_BOT},
+        }
+
     def test_stale_label_before_head_push_is_ineligible(self) -> None:
-        self._write_json(
-            f"timeline_{PR}.json",
-            [
-                {
-                    "event": "labeled",
-                    "label": {"name": LABEL},
-                    "created_at": BEFORE_HEAD,
-                    "actor": {"login": REVIEW_BOT},
-                }
-            ],
+        self._timeline(self._labeled(), {"event": "committed", "sha": HEAD_SHA})
+        self._assert_no_enqueue(self._run_enqueue(), "stale")
+
+    def test_force_push_after_label_is_ineligible(self) -> None:
+        self._timeline(
+            {"event": "committed", "sha": HEAD_SHA},
+            self._labeled(),
+            {"event": "head_ref_force_pushed", "sha": HEAD_SHA},
         )
         self._assert_no_enqueue(self._run_enqueue(), "stale")
 
+    def test_relabel_after_head_change_is_eligible(self) -> None:
+        self._timeline(
+            {"event": "committed", "sha": HEAD_SHA},
+            self._labeled(),
+            {"event": "head_ref_force_pushed", "sha": HEAD_SHA},
+            self._labeled(),
+        )
+        result = self._run("--pr", str(PR))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_second_push_without_relabel_is_ineligible(self) -> None:
+        self._timeline(
+            {"event": "committed", "sha": HEAD_SHA},
+            self._labeled(),
+            {"event": "committed", "sha": HEAD_SHA},
+        )
+        self._assert_no_enqueue(self._run_enqueue(), "stale")
+
+    def test_timeline_without_head_push_is_ineligible(self) -> None:
+        self._timeline(self._labeled())
+        self._assert_no_enqueue(
+            self._run_enqueue(), "timeline does not show the head push"
+        )
+
     def test_no_labeled_event_is_ineligible(self) -> None:
-        self._write_json(f"timeline_{PR}.json", [])
+        self._timeline({"event": "committed", "sha": HEAD_SHA})
         self._assert_no_enqueue(self._run_enqueue(), "labeled")
 
     def test_timeline_api_failure_is_ineligible(self) -> None:
@@ -495,6 +511,35 @@ class CheckRunTests(EnqueueTestCase):
         self._touch("check_runs_fail", "check runs exploded")
         self._assert_no_enqueue(self._run_enqueue(), "check runs")
 
+    def _run_entry(self, conclusion: str, completed_at: str) -> dict[str, object]:
+        return {
+            "name": REQUIRED_CHECK,
+            "status": "completed",
+            "conclusion": conclusion,
+            "app": {"slug": "github-actions"},
+            "started_at": "2026-12-11T00:00:00Z",
+            "completed_at": completed_at,
+        }
+
+    def test_newest_success_decides_when_earlier_failed(self) -> None:
+        self._set_check_runs(
+            [
+                self._run_entry("failure", "2026-12-11T00:00:00Z"),
+                self._run_entry("success", "2026-12-12T00:00:00Z"),
+            ]
+        )
+        result = self._run("--pr", str(PR))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_newest_failure_decides_when_earlier_succeeded(self) -> None:
+        self._set_check_runs(
+            [
+                self._run_entry("success", "2026-12-11T00:00:00Z"),
+                self._run_entry("failure", "2026-12-12T00:00:00Z"),
+            ]
+        )
+        self._assert_no_enqueue(self._run_enqueue(), "failure")
+
 
 class ReviewTests(EnqueueTestCase):
     def _set_reviews(self, reviews: list[object]) -> None:
@@ -538,6 +583,50 @@ class ReviewTests(EnqueueTestCase):
         self._assert_no_enqueue(result, "CHANGES_REQUESTED")
         self.assertIn("human-reviewer", self._reasons(result))
 
+    def test_approval_on_page_one_with_blocking_on_page_two_is_ineligible(self) -> None:
+        self._write_json(
+            f"reviews_multipage_{PR}.json",
+            [
+                [
+                    {
+                        "user": {"login": REVIEW_BOT},
+                        "state": "APPROVED",
+                        "commit_id": HEAD_SHA,
+                        "submitted_at": AFTER_HEAD,
+                    }
+                ],
+                [
+                    {
+                        "user": {"login": "human-reviewer"},
+                        "state": "CHANGES_REQUESTED",
+                        "commit_id": HEAD_SHA,
+                        "submitted_at": "2026-12-11T01:00:00Z",
+                    }
+                ],
+            ],
+        )
+        result = self._run_enqueue()
+        self._assert_no_enqueue(result, "CHANGES_REQUESTED")
+        self.assertIn("human-reviewer", self._reasons(result))
+
+    def test_approval_only_on_page_two_without_blocking_is_eligible(self) -> None:
+        self._write_json(
+            f"reviews_multipage_{PR}.json",
+            [
+                [],
+                [
+                    {
+                        "user": {"login": REVIEW_BOT},
+                        "state": "APPROVED",
+                        "commit_id": HEAD_SHA,
+                        "submitted_at": AFTER_HEAD,
+                    }
+                ],
+            ],
+        )
+        result = self._run("--pr", str(PR))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_changes_requested_by_review_bot_blocks(self) -> None:
         self._set_reviews(
             [
@@ -568,13 +657,39 @@ class EnqueueMutationTests(EnqueueTestCase):
         self.assertIn("GH_TOKEN_ENQUEUE", self._reasons(result))
 
     def test_enqueue_graphql_error_is_reported_without_secrets(self) -> None:
-        self._touch("enqueue_fail", "merge queue unavailable")
+        self._touch(
+            "enqueue_fail",
+            "merge queue unavailable; provider rejected token test-enqueue-token "
+            "(read auth test-read-token)",
+        )
         result = self._run_enqueue()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("merge queue unavailable", self._reasons(result))
         self.assertFalse((self.fixtures / "enqueued.jsonl").exists())
         self.assertNotIn("test-enqueue-token", result.stdout)
         self.assertNotIn("test-read-token", result.stdout)
+
+    def test_precheck_null_pull_request_is_ineligible(self) -> None:
+        (self.fixtures / "graphql_raw_7").write_text(
+            '{"data":{"repository":{"pullRequest":null}}}', encoding="utf-8"
+        )
+        result = self._run_enqueue()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse((self.fixtures / "enqueued.jsonl").exists())
+        self.assertIn("did not return a boolean", self._reasons(result))
+
+    def test_inconclusive_enqueue_result_is_ineligible(self) -> None:
+        (self.fixtures / "graphql_raw_enqueue").write_text(
+            '{"data":{"enqueuePullRequest":{"mergeQueueEntry":null}}}',
+            encoding="utf-8",
+        )
+        result = self._run_enqueue()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        report = self._report(result)
+        self.assertFalse(report["enqueued"])
+        self.assertFalse(report["already_in_queue"])
+        self.assertFalse((self.fixtures / "enqueued.jsonl").exists())
+        self.assertIn("enqueue result inconclusive", self._reasons(result))
 
 
 class ApiFailureTests(EnqueueTestCase):

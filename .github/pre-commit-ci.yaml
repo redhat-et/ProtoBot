@@ -194,6 +194,15 @@ repos:
         language: system
         pass_filenames: false
         files: ^ci/(aggregate|test_aggregate)\.py$
+      # The two real-Go classifier integration tests need the Go
+      # toolchain, which CI provides on PATH in the pre-commit job;
+      # they fail loudly when it is missing (ADR-0005).
+      - id: test-enqueue-eligible-pr-go
+        name: test-enqueue-eligible-pr-go
+        entry: python3 scripts/test_enqueue_eligible_pr_go.py
+        language: system
+        pass_filenames: false
+        files: ^(scripts/(enqueue_eligible_pr|test_enqueue_eligible_pr_go|fake_gh|host_tool)\.py|validator/cmd/split-gate/[^/]+\.go|validator/internal/(splitgate|splitgatecli|taxonomy)/[^/]+\.go)$
       - id: test-ci-non-closing
         name: test-ci-non-closing
         entry: python3 ci/test_check_non_closing.py
