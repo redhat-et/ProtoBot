@@ -913,8 +913,8 @@ applies to enforce it.
   `@redhat-et/sdlc-maintainers` as a co-owner alongside the Fullsend
   review-agent identity, and an approval from the Fullsend review
   agent cannot satisfy required review for any non-Fullsend author
-  (enforced via the author-verification gating described below, since
-  CODEOWNERS configuration alone cannot distinguish pull-request
+  (enforced via the author-verification status check described below,
+  since CODEOWNERS configuration alone cannot distinguish pull-request
   authors).
 - **Specification-class.** `@redhat-et/sdlc-maintainers` CODEOWNERS
   approval is always required, regardless of author or review agent
@@ -951,14 +951,26 @@ per-author boundary:
    created by the verified Fullsend code agent; it never submits an
    `APPROVED` review or applies `ready-for-merge` to a pull request
    created by a human or another automation.
-2. **Author-verification gating:** branch protection and ruleset
-   enforcement require that a Fullsend review-agent approval satisfies
-   the review requirement only when the pull request author is
-   verified as the Fullsend code agent. For pull requests created by any
-   other author, GitHub ruleset configuration or merge-protection checks
-   gate approval on human `@redhat-et/sdlc-maintainers` review; an
-   approval from the review agent on a non-Fullsend pull request does not
-   satisfy branch protection and cannot enable enqueue.
+2. **Platform-enforced author-verification status check:** GitHub's
+   native branch-protection review and CODEOWNERS settings evaluate
+   path globs and approval identities without gating on pull-request
+   author identity. Platform-enforced author gating is therefore bound
+   to a required status check in branch protection or repository
+   rulesets (such as an external status check or ruleset custom check
+   gating merge and enqueue on author and approval identity). The check
+   validates that:
+   - For pull requests created by the verified Fullsend code agent, an
+     `APPROVED` review from the Fullsend review agent's GitHub App or
+     bot identity satisfies the check.
+   - For pull requests created by any other author (human or other
+     automation), an `APPROVED` review from
+     `@redhat-et/sdlc-maintainers` is strictly required; an approval
+     from the Fullsend review agent alone fails the check and blocks
+     merge and merge-queue enqueue.
+   Additionally, the repository-owned enqueue automation ([Actor and
+   triggering events][unattended-merge-sec], [Implement unattended
+   enqueue (#1181)][issue-1181]) independently verifies the pull request
+   author identity before initiating enqueue.
 
 Branch protection's required-review setting keeps requiring CODEOWNERS
 approval; verifying that an approval actually originates from the
@@ -984,10 +996,14 @@ process, makes it directly in `.github/CODEOWNERS` and the host's
 ruleset settings. No agent workflow makes this change, and a human
 security reviewer reviews the exact CODEOWNERS patterns and ruleset
 settings before they take effect ([Review
-sufficiency][review-sufficiency-sec]). `CI Workflow - Success` stays
-the sole required status check throughout; this scoping changes only
-which approval satisfies required review, not the required status
-check.
+sufficiency][review-sufficiency-sec]). `CI Workflow - Success` remains
+a required status check throughout; the required status check
+configuration in branch protection or repository rulesets includes the
+author-verification status check (e.g., a dedicated gating check or a
+job incorporated into `CI Workflow - Success`) to enforce
+author-and-approval pairing, ensuring that this scoping does not allow
+review-agent approval to satisfy requirements for human-authored pull
+requests.
 
 **Verification steps**, run by the administrator once the complement
 lands and before relying on it:
@@ -1003,27 +1019,30 @@ lands and before relying on it:
    head commit, and confirm the pull request reaches merge eligibility
    without any `@redhat-et/sdlc-maintainers` approval.
 3. Negative cases: confirm merge eligibility stays blocked on a missing
-   required review when, independently:
+   required review or failing required status check when, independently:
    - the diff includes a Specification-class or Process-class path;
-   - the author is not the Fullsend code agent (confirming that an
-     approval from the Fullsend review agent does not satisfy review
-     requirements for human or third-party pull requests, and that
-     maintainer approval remains required);
+   - the author is not the Fullsend code agent (confirming that the
+     author-verification status check blocks merge eligibility and that
+     an approval from the Fullsend review agent does not satisfy review
+     requirements for human or third-party pull requests, leaving
+     maintainer approval strictly required);
    - the `APPROVED` review or `ready-for-merge` label does not
      originate from the Fullsend review agent's specific GitHub App or
      bot identity;
    - the `APPROVED` review or `ready-for-merge` label is stale, carried
      over from an earlier head commit after a later push.
-4. Confirm `CI Workflow - Success` still independently blocks merge in
+4. Confirm required status checks (including `CI Workflow - Success` and
+   the author-verification check) still independently block merge in
    every case above, unaffected by review state.
 5. Record the pull request links, timestamps, and reviewing identity
    for each case in the repository's administrator change record.
 
 If the CODEOWNERS pattern cannot resolve the Fullsend review agent's
-identity, the author cannot be verified as the Fullsend code agent, or
-the required-reviewer GitHub App identity binding cannot be verified,
-branch protection falls back to requiring `@redhat-et/sdlc-maintainers`
-approval, consistent with [Fail-closed][fail-closed-sec].
+identity, the author cannot be verified as the Fullsend code agent, the
+author-verification status check fails, or the required-reviewer GitHub
+App identity binding cannot be verified, branch protection falls back to
+requiring `@redhat-et/sdlc-maintainers` approval, consistent with
+[Fail-closed][fail-closed-sec].
 
 #### Maintainer single-PR override
 
