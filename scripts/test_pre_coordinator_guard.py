@@ -670,10 +670,15 @@ class GuardTest(unittest.TestCase):
         # A stale index left by an earlier GH_RUN_TRANSITION seed must not
         # survive re-seeding with an empty value, and the empty value
         # itself must not reach splitlines()[0] (which would raise
-        # IndexError on an empty list).
+        # IndexError on an empty list). Pre-seed a non-empty transition
+        # fixture first so run_transition.json and the index both exist on
+        # disk; otherwise the negative assertions below pass vacuously
+        # whether or not the empty-string branch actually unlinks anything.
+        self._seed_gh_fixtures({"GH_RUN_TRANSITION": "123\tagent/42-x\texample/repo\n"})
         (self.fake_gh_dir / ".run_transition.index").write_text("1", encoding="utf-8")
-        extra = self._seed_gh_fixtures({"GH_RUN_TRANSITION": ""})
-        self.assertNotIn("GH_RUN_TRANSITION", extra)
+        self.assertTrue((self.fake_gh_dir / "run_transition.json").exists())
+
+        self._seed_gh_fixtures({"GH_RUN_TRANSITION": ""})
         self.assertFalse((self.fake_gh_dir / "run_transition.json").exists())
         self.assertFalse((self.fake_gh_dir / ".run_transition.index").exists())
 
