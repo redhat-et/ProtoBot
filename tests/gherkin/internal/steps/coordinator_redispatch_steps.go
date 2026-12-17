@@ -64,9 +64,7 @@ func registerRedispatchSteps(ctx *godog.ScenarioContext) {
 	ctx.Given(`^no coder run is live for the issue$`, noCoderRunIsLiveForTheIssue)
 	ctx.Given(`^a coder run is live for the issue$`, aCoderRunIsLiveForTheIssue)
 	ctx.Given(`^no pull request is linked to the issue$`, noPullRequestIsLinkedToTheIssue)
-	ctx.Given(`^an open pull request is linked to the issue$`, anOpenPullRequestIsLinkedToTheIssue)
 	ctx.Given(`^the issue's dependencies are satisfied$`, theIssuesDependenciesAreSatisfied)
-	ctx.Given(`^the issue's dependencies are not satisfied$`, theIssuesDependenciesAreNotSatisfied)
 	ctx.Given(`^(\d+) minutes have elapsed since the issue's previous dispatch$`, minutesHaveElapsedSincePreviousDispatch)
 	ctx.Given(`^the issue has no retry marker comment$`, theIssueHasNoRetryMarkerComment)
 	ctx.Given(`^the issue has a retry marker from the coordinator recording (\d+) preflight and (\d+) no-PR retries$`, theIssueHasATrustedRetryMarker)
@@ -151,18 +149,8 @@ func noPullRequestIsLinkedToTheIssue() error {
 	return nil
 }
 
-func anOpenPullRequestIsLinkedToTheIssue() error {
-	redispatchWorldState.openPullRequestLinked = true
-	return nil
-}
-
 func theIssuesDependenciesAreSatisfied() error {
 	redispatchWorldState.dependenciesSatisfied = true
-	return nil
-}
-
-func theIssuesDependenciesAreNotSatisfied() error {
-	redispatchWorldState.dependenciesSatisfied = false
 	return nil
 }
 

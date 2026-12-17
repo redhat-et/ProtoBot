@@ -201,6 +201,349 @@ func TestStepPatternsAreValidAnchoredAndUnique(t *testing.T) {
 	}
 }
 
+// featureStepKeywords are the Gherkin keywords that prefix a scenario
+// step line. parseFeatureStepLines strips them, leaving the step's text
+// so it can be tested against a registered step pattern's regex.
+var featureStepKeywords = []string{"Given ", "When ", "Then ", "And ", "But "}
+
+// extractFeatureStepLines reads every .feature file in dir and returns
+// the text of every Gherkin scenario step line found, with its leading
+// keyword stripped.
+func extractFeatureStepLines(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read dir %s: %w", dir, err)
+	}
+
+	var lines []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".feature") {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", path, err)
+		}
+		lines = append(lines, parseFeatureStepLines(string(content))...)
+	}
+	return lines, nil
+}
+
+// stripStepKeyword returns the step text without its leading Gherkin
+// keyword if trimmed begins with one, or ("", false) otherwise.
+func stripStepKeyword(trimmed string) (string, bool) {
+	for _, kw := range featureStepKeywords {
+		if strings.HasPrefix(trimmed, kw) {
+			return strings.TrimPrefix(trimmed, kw), true
+		}
+	}
+	return "", false
+}
+
+// isScenarioOutlineStart reports whether line begins a Scenario Outline
+// or Scenario Template block.
+func isScenarioOutlineStart(line string) bool {
+	return strings.HasPrefix(line, "Scenario Outline:") ||
+		strings.HasPrefix(line, "Scenario Template:")
+}
+
+// isNonOutlineBlockStart reports whether line begins a non-outline Gherkin
+// section that closes any preceding Scenario Outline.
+func isNonOutlineBlockStart(line string) bool {
+	return strings.HasPrefix(line, "Scenario:") ||
+		strings.HasPrefix(line, "Example:") ||
+		strings.HasPrefix(line, "Background:") ||
+		strings.HasPrefix(line, "Rule:") ||
+		strings.HasPrefix(line, "Feature:")
+}
+
+// isExamplesStart reports whether line begins an Examples or Scenarios table.
+func isExamplesStart(line string) bool {
+	return strings.HasPrefix(line, "Examples:") ||
+		strings.HasPrefix(line, "Scenarios:")
+}
+
+// parseTableRow parses a pipe-delimited Gherkin table row into trimmed cell values.
+func parseTableRow(line string) []string {
+	if !strings.HasPrefix(line, "|") || !strings.HasSuffix(line, "|") {
+		return nil
+	}
+	parts := strings.Split(line, "|")
+	if len(parts) < 2 {
+		return nil
+	}
+	var cells []string
+	for _, p := range parts[1 : len(parts)-1] {
+		cells = append(cells, strings.TrimSpace(p))
+	}
+	return cells
+}
+
+// substituteParams replaces each <header> in step with the corresponding row cell value.
+func substituteParams(step string, headers []string, values []string) string {
+	result := step
+	for i, h := range headers {
+		if i < len(values) {
+			result = strings.ReplaceAll(result, "<"+h+">", values[i])
+		}
+	}
+	return result
+}
+
+type outlineState struct {
+	active            bool
+	inExamples        bool
+	steps             []string
+	headers           []string
+	examplesProcessed int
+}
+
+func (o *outlineState) reset(active bool) {
+	o.active = active
+	o.inExamples = false
+	o.steps = nil
+	o.headers = nil
+	o.examplesProcessed = 0
+}
+
+func (o *outlineState) handleExamplesRow(cells []string) []string {
+	if o.headers == nil {
+		o.headers = cells
+		return nil
+	}
+	o.examplesProcessed++
+	var expanded []string
+	for _, template := range o.steps {
+		expanded = append(expanded, substituteParams(template, o.headers, cells))
+	}
+	return expanded
+}
+
+func (o *outlineState) flush(steps *[]string) {
+	if o.active && o.examplesProcessed == 0 {
+		*steps = append(*steps, o.steps...)
+	}
+}
+
+func (o *outlineState) handleBlockStart(trimmed string, steps *[]string) bool {
+	if isScenarioOutlineStart(trimmed) {
+		o.flush(steps)
+		o.reset(true)
+		return true
+	}
+	if isNonOutlineBlockStart(trimmed) {
+		o.flush(steps)
+		o.reset(false)
+		return true
+	}
+	if isExamplesStart(trimmed) {
+		if o.active {
+			o.inExamples = true
+			o.headers = nil
+		}
+		return true
+	}
+	return false
+}
+
+func (o *outlineState) handleExamples(trimmed string, steps *[]string) bool {
+	if !o.active || !o.inExamples {
+		return false
+	}
+	if cells := parseTableRow(trimmed); cells != nil {
+		*steps = append(*steps, o.handleExamplesRow(cells)...)
+		return true
+	}
+	o.inExamples = false
+	return false
+}
+
+func (o *outlineState) recordStep(trimmed string, steps *[]string) {
+	stepText, ok := stripStepKeyword(trimmed)
+	if !ok {
+		return
+	}
+	if o.active {
+		o.steps = append(o.steps, stepText)
+	} else {
+		*steps = append(*steps, stepText)
+	}
+}
+
+func shouldSkipFeatureLine(trimmed string, inDocString *bool) bool {
+	if trimmed == `"""` {
+		*inDocString = !*inDocString
+		return true
+	}
+	return *inDocString || trimmed == "" || strings.HasPrefix(trimmed, "#")
+}
+
+// parseFeatureStepLines returns the text of every Gherkin scenario step
+// line in content, with its leading Given/When/Then/And/But keyword
+// stripped. Lines inside a """ doc string block are skipped: they are
+// step argument content (for example, a requirement record body), not
+// step text, and would otherwise be matched against step patterns they
+// were never meant to satisfy. For Scenario Outlines, each step line is
+// expanded by substituting each Examples row into its <param> placeholders.
+func parseFeatureStepLines(content string) []string {
+	var steps []string
+	var outline outlineState
+	inDocString := false
+
+	for _, rawLine := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if shouldSkipFeatureLine(trimmed, &inDocString) {
+			continue
+		}
+		if outline.handleBlockStart(trimmed, &steps) {
+			continue
+		}
+		if outline.handleExamples(trimmed, &steps) {
+			continue
+		}
+		outline.recordStep(trimmed, &steps)
+	}
+
+	outline.flush(&steps)
+	return steps
+}
+
+// unreferencedStepProblems reports one diagnostic for every registration
+// whose compiled pattern matches none of the given feature step lines.
+// A registered pattern that cannot compile is skipped here; checkPattern
+// already reports that problem, and a pattern that does not compile
+// cannot be meaningfully tested for feature-file references.
+func unreferencedStepProblems(registrations []stepRegistration, featureLines []string) []string {
+	var problems []string
+	for _, r := range registrations {
+		re, err := regexp.Compile(r.pattern)
+		if err != nil {
+			continue
+		}
+		matched := false
+		for _, line := range featureLines {
+			if re.MatchString(line) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			problems = append(problems, fmt.Sprintf(
+				"%s:%d: step pattern %q matches no feature scenario steps",
+				r.file, r.line, r.pattern))
+		}
+	}
+	return problems
+}
+
+// TestRegisteredStepPatternsAreReferencedByFeatureFiles checks that
+// every step pattern registered in this package's non-test .go files
+// matches at least one scenario step line in
+// tests/gherkin/features/*.feature. A registered pattern matching zero
+// feature steps is dead step code: authored (often speculatively to
+// mirror a sibling step) but never wired into a scenario, so it is never
+// exercised by the test suite that nominally covers it. This is the
+// regression guard for `theValidatorDoesNotReportCodeForID`, registered
+// in validator_comparison_steps.go by PR #1206 but never invoked by any
+// feature file (issue #1222).
+func TestRegisteredStepPatternsAreReferencedByFeatureFiles(t *testing.T) {
+	registrations, diagnostics, err := collectStepPatterns(".")
+	if err != nil {
+		t.Fatalf("collectStepPatterns: %s", err)
+	}
+	for _, diagnostic := range diagnostics {
+		t.Error(diagnostic)
+	}
+
+	featureLines, err := extractFeatureStepLines("../../features")
+	if err != nil {
+		t.Fatalf("extractFeatureStepLines: %s", err)
+	}
+	if len(featureLines) == 0 {
+		t.Fatalf("extractFeatureStepLines found no feature scenario step lines")
+	}
+
+	for _, problem := range unreferencedStepProblems(registrations, featureLines) {
+		t.Error(problem)
+	}
+}
+
+// TestUnreferencedStepProblemsFlagsOrphanedRegistration is a
+// mutation/negative-control test: it feeds unreferencedStepProblems a
+// synthetic registration list containing one pattern matched by a
+// feature step line and one unreferenced pattern, and checks that only
+// the unreferenced registration is flagged.
+func TestUnreferencedStepProblemsFlagsOrphanedRegistration(t *testing.T) {
+	registrations := []stepRegistration{
+		{pattern: `^a referenced step$`, file: "a.go", line: 1},
+		{pattern: `^an orphaned step$`, file: "a.go", line: 2},
+	}
+	featureLines := []string{"a referenced step"}
+
+	problems := unreferencedStepProblems(registrations, featureLines)
+
+	if len(problems) != 1 {
+		t.Fatalf("expected 1 problem, got %d: %v", len(problems), problems)
+	}
+	if !strings.Contains(problems[0], `a.go:2: step pattern "^an orphaned step$" matches no feature scenario steps`) {
+		t.Errorf("unexpected problem message: %q", problems[0])
+	}
+}
+
+// TestParseFeatureStepLinesExpandsScenarioOutlines verifies that
+// parseFeatureStepLines expands Scenario Outline step templates across
+// their Examples table rows, substituting <param> placeholders while
+// leaving regular scenario steps and non-parameterized outline steps
+// intact.
+func TestParseFeatureStepLinesExpandsScenarioOutlines(t *testing.T) {
+	content := `
+Feature: Outline demonstration
+
+  Scenario: A regular scenario
+    Given a regular step
+    When something happens:
+      """
+      doc string line
+      """
+    Then the regular check passes
+
+  Scenario Outline: An outline with <count> items
+    Given the inventory has <count> <item>
+    When <action>
+    Then the remaining count is <remaining>
+
+    Examples:
+      | count | item   | action             | remaining |
+      | 5     | apples | a customer buys 2  | 3         |
+      | 10    | pears  | a customer buys 10 | 0         |
+`
+
+	steps := parseFeatureStepLines(content)
+
+	expected := []string{
+		"a regular step",
+		"something happens:",
+		"the regular check passes",
+		"the inventory has 5 apples",
+		"a customer buys 2",
+		"the remaining count is 3",
+		"the inventory has 10 pears",
+		"a customer buys 10",
+		"the remaining count is 0",
+	}
+
+	if len(steps) != len(expected) {
+		t.Fatalf("expected %d step lines, got %d:\n%v", len(expected), len(steps), steps)
+	}
+	for i, exp := range expected {
+		if steps[i] != exp {
+			t.Errorf("step[%d] = %q; want %q", i, steps[i], exp)
+		}
+	}
+}
+
 // TestValidateStepPatternsDetectsDuplicatesAndUnanchoredPatterns is a
 // mutation/negative-control test: it feeds validateStepPatterns a
 // synthetic set of registrations containing a duplicate pattern, an
