@@ -887,6 +887,112 @@ repository lacks these settings, an unreviewed push or a run with a
 skipped member job can reach the default branch. Without these
 settings, branch protection does not hold.
 
+#### Required review scoping for eligible Fullsend implementation pull requests
+
+[Unattended merge for eligible Fullsend implementation pull
+requests][unattended-merge-sec]'s [Review sufficiency][review-sufficiency-sec]
+names the required-review boundary this subsection specifies: exactly
+which approval satisfies the review requirement above for each path
+classification in [Appendix A: Path taxonomy][appendix-a-sec], and the
+exact ruleset and CODEOWNERS settings a repository administrator
+applies to enforce it.
+
+**Required approval, by pull request class:**
+
+- **Implementation-class, created by the Fullsend code agent.** The
+  Fullsend review agent's `APPROVED` review on the current head commit,
+  verified against its GitHub App or bot identity, satisfies the
+  required review by itself once every condition in
+  [Eligibility][eligibility-sec] holds. No additional
+  `@redhat-et/sdlc-maintainers` approval is required for this class.
+- **Implementation-class, created by any other author.** A human or
+  another automation's pull request never carries the Fullsend
+  code-agent authorship condition, so it keeps today's
+  `@redhat-et/sdlc-maintainers` CODEOWNERS approval requirement
+  unchanged.
+- **Specification-class.** `@redhat-et/sdlc-maintainers` CODEOWNERS
+  approval is always required, regardless of author or review agent
+  state ([Protected paths][protected-paths-sec]).
+- **Process-class.** `@redhat-et/sdlc-maintainers` CODEOWNERS approval
+  is always required, regardless of author or review agent state
+  ([Protected paths][protected-paths-sec]).
+- **Mixed-class.** The split gate in [Check
+  profiles][check-profiles-sec] fails a diff mixing Specification-class
+  and Implementation-class paths before review matters; if a
+  mixed-class diff is ever under review regardless,
+  `@redhat-et/sdlc-maintainers` CODEOWNERS approval is required, the
+  same as Specification-class and Process-class.
+
+**CODEOWNERS and ruleset design (not yet applied):** the catch-all `*
+@redhat-et/sdlc-maintainers` line in `.github/CODEOWNERS` stays
+unchanged. A narrower line, listing path globs for Implementation-class
+paths only (per [Appendix A: Path taxonomy][appendix-a-sec]) and naming
+the Fullsend review agent's GitHub App or bot identity as an added code
+owner, is appended below the catch-all. CODEOWNERS evaluates the last
+matching pattern, so the narrower, later line decides ownership for
+Implementation-class paths without changing the catch-all's effect on
+every other path. Branch protection's required-review setting keeps
+requiring CODEOWNERS approval; verifying that an approval actually
+originates from the Fullsend review agent's GitHub App or bot identity,
+not merely a CODEOWNERS pattern match, is the required-reviewer GitHub
+App identity binding that [Review sufficiency][review-sufficiency-sec]
+requires.
+
+This CODEOWNERS complement is deferred: it is not added by this
+document or by any pull request implementing it. It lands only after
+[Implement unattended enqueue for eligible Fullsend implementation pull
+requests (#1181)][issue-1181] demonstrates the implementation-only path
+check against a real pull request, per the sequencing in [Scope
+required reviews for eligible Fullsend implementation pull requests
+(#1182)][issue-1182]. Until then, every pull request, including an
+eligible Fullsend implementation pull request, still requires
+`@redhat-et/sdlc-maintainers` CODEOWNERS approval, and unattended
+enqueue cannot start.
+
+Applying the CODEOWNERS complement and the matching ruleset
+required-reviewer configuration is a repository-configuration change: a
+repository administrator, or the approved repository-configuration
+process, makes it directly in `.github/CODEOWNERS` and the host's
+ruleset settings. No agent workflow makes this change, and a human
+security reviewer reviews the exact CODEOWNERS patterns and ruleset
+settings before they take effect ([Review
+sufficiency][review-sufficiency-sec]). `CI Workflow - Success` stays
+the sole required status check throughout; this scoping changes only
+which approval satisfies required review, not the required status
+check.
+
+**Verification steps**, run by the administrator once the complement
+lands and before relying on it:
+
+1. Confirm `.github/CODEOWNERS` still has the catch-all `*
+   @redhat-et/sdlc-maintainers` line, followed by the new
+   Implementation-class-scoped line naming the Fullsend review agent's
+   GitHub App or bot identity, in that order.
+2. Positive case: on a real Implementation-class-only pull request
+   created by the Fullsend code agent, obtain the Fullsend review
+   agent's `APPROVED` review and `ready-for-merge` label on its current
+   head commit, and confirm the pull request reaches merge eligibility
+   without any `@redhat-et/sdlc-maintainers` approval.
+3. Negative cases: confirm merge eligibility stays blocked on a missing
+   required review when, independently:
+   - the diff includes a Specification-class or Process-class path;
+   - the author is not the Fullsend code agent;
+   - the `APPROVED` review or `ready-for-merge` label does not
+     originate from the Fullsend review agent's specific GitHub App or
+     bot identity;
+   - the `APPROVED` review or `ready-for-merge` label is stale, carried
+     over from an earlier head commit after a later push.
+4. Confirm `CI Workflow - Success` still independently blocks merge in
+   every case above, unaffected by review state.
+5. Record the pull request links, timestamps, and reviewing identity
+   for each case in the repository's administrator change record.
+
+If the CODEOWNERS pattern cannot resolve the Fullsend review agent's
+identity, or the required-reviewer GitHub App identity binding cannot
+be verified, branch protection falls back to requiring
+`@redhat-et/sdlc-maintainers` approval, consistent with
+[Fail-closed][fail-closed-sec].
+
 #### Maintainer single-PR override
 
 The administrator exemption from branch protection settings is also the
@@ -1423,6 +1529,16 @@ resurface.
   — Record schemas, `base_commit`, and the artifact registry.
 - [ADR-0003](../decisions/0003-ears-manager-storage-layout.md) —
   Store paths, schema version keys, and the `stores` block.
+
+[appendix-a-sec]: ProtoBotV2.md#appendix-a-path-taxonomy
+[check-profiles-sec]: ProtoBotV2.md#check-profiles
+[eligibility-sec]: ProtoBotV2.md#eligibility
+[fail-closed-sec]: ProtoBotV2.md#fail-closed
+[issue-1181]: https://github.com/redhat-et/ProtoBot/issues/1181
+[issue-1182]: https://github.com/redhat-et/ProtoBot/issues/1182
+[protected-paths-sec]: ProtoBotV2.md#protected-paths
+[review-sufficiency-sec]: ProtoBotV2.md#review-sufficiency
+[unattended-merge-sec]: ProtoBotV2.md#unattended-merge-for-eligible-fullsend-implementation-pull-requests
 
 [adr1-diff]: ../decisions/0001-requirements-storage-format.md#1-git-diffmerge-compatibility
 [adr1-history]: ../decisions/0001-requirements-storage-format.md#change-set-history-representation
