@@ -23,7 +23,14 @@ Supported commands:
     ``GET`` reads from ``pulls.json``, ``commits_<n>.json``,
     ``comments_<n>.json`` / ``comments.json`` (a PR-number-specific
     fixture wins; a generic fallback covers callers that query a
-    single pull request per test run), ``issue_<n>.json`` /
+    single pull request per test run). When the call passes
+    ``--paginate``, ``comments_multipage_<n>.json`` / ``comments_multipage.json``
+    (preferred over the single-page fixtures above, PR-specific fixture
+    winning) instead serves a multi-page response: a JSON array of
+    pages, each page itself an array of comment objects, concatenated
+    back to back with no separators (``[...][...]``) -- the same raw
+    stream shape ``gh api --paginate`` emits for a multi-page result
+    without ``--jq`` (issue #1191). ``issue_<n>.json`` /
     ``issue.json`` (``repos/*/issues/<n>``, the plain issue lookup --
     distinct from the ``.../issues/<n>/comments`` path above, and
     gated by ``issue_body_fail`` / ``issue_body_fail_once`` or
@@ -193,6 +200,20 @@ maybe_fail() {
   return 0
 }
 
+# Multi-page response primitive (issue #1191). See the module docstring
+# for the fixture contract. Prints each page's JSON array back to back
+# (no separators), matching the raw concatenated-array stream `gh api
+# --paginate` emits without `--jq`.
+concat_pages() {
+  local fixture="$1"
+  python3 -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    pages = json.load(fh)
+sys.stdout.write("".join(json.dumps(page) for page in pages))
+' "${fixture}"
+}
+
 cmd="${1:-}"
 case "$cmd" in
   api)
@@ -243,9 +264,10 @@ print(json.dumps(
     path=""
     body=""
     jq_expr=""
+    paginate=0
     while [ $# -gt 0 ]; do
       case "$1" in
-        --paginate) shift ;;
+        --paginate) paginate=1; shift ;;
         --input) shift 2 ;;
         --jq) jq_expr="$2"; shift 2 ;;
         -X) method="$2"; shift 2 ;;
@@ -357,7 +379,11 @@ with open(sys.argv[2], "a", encoding="utf-8") as fh:
         fi
         rest="${path#*issues/}"
         n="${rest%%/comments*}"
-        if [ -f "${FAKE_GH_DIR}/comments_${n}.json" ]; then
+        if [ "${paginate}" = "1" ] && [ -f "${FAKE_GH_DIR}/comments_multipage_${n}.json" ]; then
+          response="$(concat_pages "${FAKE_GH_DIR}/comments_multipage_${n}.json")"
+        elif [ "${paginate}" = "1" ] && [ -f "${FAKE_GH_DIR}/comments_multipage.json" ]; then
+          response="$(concat_pages "${FAKE_GH_DIR}/comments_multipage.json")"
+        elif [ -f "${FAKE_GH_DIR}/comments_${n}.json" ]; then
           response="$(cat "${FAKE_GH_DIR}/comments_${n}.json")"
         elif [ -f "${FAKE_GH_DIR}/comments.json" ]; then
           response="$(cat "${FAKE_GH_DIR}/comments.json")"
