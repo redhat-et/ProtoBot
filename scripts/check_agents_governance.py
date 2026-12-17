@@ -145,7 +145,7 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
         phrase="declared-term check",
         rationale=(
             "Sibling terminology consistency between skill-authoring Rule 3 "
-            "and scripts/check_skill_frontmatter.py:59"
+            "and the module docstring of scripts/check_skill_frontmatter.py"
         ),
         source=SKILL_AUTHORING_SKILL_RELATIVE,
     ),
