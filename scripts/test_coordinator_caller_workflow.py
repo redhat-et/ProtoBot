@@ -751,6 +751,14 @@ class AuthorizeStepTest(unittest.TestCase):
                 )
                 self.assertEqual((code, output), (0, "authorized=false"))
 
+    def test_malformed_actor_cannot_inject_workflow_commands(self) -> None:
+        for actor in ("evil::error::x", "a b", "x\n::error::pwned", "evil]::"):
+            with self.subTest(actor=actor):
+                code, output, log = self.run_step(actor, None, event_name="schedule")
+                self.assertEqual((code, output), (0, "authorized=false"))
+                self.assertNotIn("::error::x", log)
+                self.assertNotIn("::error::pwned", log)
+
     def test_schedule_event_edge_actors(self) -> None:
         for actor in ("", "a/b", "GitHub-Actions[Bot]", "x y"):
             with self.subTest(actor=actor):

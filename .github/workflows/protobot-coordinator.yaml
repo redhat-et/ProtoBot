@@ -138,6 +138,16 @@ jobs:
         run: |
           set -euo pipefail
           authorized=false
+          # Sanitize the actor for display in log commands: echo the
+          # exact known bot identities or strict-charset logins only.
+          case "${ACTOR}" in
+            "fullsend-ai-retro[bot]"|"fullsend-ai-coder[bot]"|"fullsend-ai[bot]"|"github-actions[bot]"|"github-merge-queue[bot]"|"dependabot[bot]")
+              safe_actor="${ACTOR}" ;;
+            *[!A-Za-z0-9._-]*)
+              safe_actor="<malformed>" ;;
+            *)
+              safe_actor="${ACTOR}" ;;
+          esac
           if [[ "${EVENT_NAME:-}" == "schedule" && "${ACTOR}" == "github-actions[bot]" ]]; then
             # A schedule event's actor is github-actions[bot] or the
             # user who changed the default branch or last edited the
@@ -167,15 +177,15 @@ jobs:
                     admin|maintain|write) authorized=true ;;
                   esac
                 else
-                  echo "::warning::Permission lookup failed for ${ACTOR}; failing closed"
+                  echo "::warning::Permission lookup failed for ${safe_actor}; failing closed"
                 fi ;;
             esac
           fi
           if [[ "${authorized}" != "true" ]]; then
             if [[ "${EVENT_NAME:-}" == "schedule" ]]; then
-              echo "::warning::Scheduled run actor ${ACTOR} is not authorized; re-edit the schedule as an actor with write access to restore the 15-minute anchor"
+              echo "::warning::Scheduled run actor ${safe_actor} is not authorized; re-edit the schedule as an actor with write access to restore the 15-minute anchor"
             else
-              echo "::notice::Triggering actor ${ACTOR} is not authorized to start the coordinator"
+              echo "::notice::Triggering actor ${safe_actor} is not authorized to start the coordinator"
             fi
           fi
           echo "authorized=${authorized}" >> "${GITHUB_OUTPUT}"
