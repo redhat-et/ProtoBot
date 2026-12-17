@@ -1320,7 +1320,7 @@ It is inert until a human sets `FULLSEND_UNATTENDED_ENQUEUE_ENABLED=true`.
 Eligibility is fail-closed; the minted installation token carries only
 `merge_queues: write` (no `contents`, no `pull-requests`). A human must
 security-review the GitHub App permission set before enabling. Merge-queue
-behavior is verified by the #1183 rehearsal. This contract fixes the
+behavior is not yet verified by the #1183 rehearsal. This contract fixes the
 actor, the triggering events, and the eligibility conditions it enforces.
 
 #### Eligibility
