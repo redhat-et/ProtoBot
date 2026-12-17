@@ -1776,10 +1776,9 @@ from the V2 MVP. Issue #346 records them for post-MVP consideration.
    escalation](#re-dispatch-and-escalation)); it is not a plain scheduled
    job, because semantic grouping needs inference. The event-driven caller
    with a manual `workflow_dispatch` fallback is implemented (issue #371),
-   and the caller's 15-minute `schedule` trigger is implemented (issue
-   #1274); the 15-minute schedule is specified in REQ-COORD-00045 and the
-   invocation path exists, while demonstration flows through the ordinary
-   main evidence report.
+   and the `schedule` trigger for the fixed 15-minute schedule is
+   implemented (issue #1274); demonstration still flows through the
+   ordinary main evidence report.
 
 ### Appendix A: Path taxonomy
 
