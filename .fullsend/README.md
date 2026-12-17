@@ -860,13 +860,40 @@ Fullsend integration" and "Completion and closure". It runs at
 write-privileged GitHub token and the staged proposal
 (`$FULLSEND_OUTPUT_DIR/agent-result.json`) and snapshot
 (`.fullsend-coordinator-snapshot/`) are present; re-verifies the coordinator
-status issue live, independent of what the pre-script already staged; runs
-the proposal-independent admission wrapper
-(`scripts/coordinator_admission.py`, "Coordinator admission and red-main
-repair" below) over the staged snapshot alone; validates the proposal
+status issue live, independent of what the pre-script already staged; validates
+the proposal
 against its strict schema
 (`scripts/validate_coordinator_proposal.py`), applying zero mutations on
-failure; runs the deterministic wrapper
+failure; runs
+the proposal-independent admission wrapper
+(`scripts/coordinator_admission.py`, "Coordinator admission and red-main
+repair" below) over the staged snapshot alone, initializing each admitted
+managed issue's retry marker comment (zeroed counts,
+`scripts/coordinator_redispatch.py`; if that initialization fails, the
+failure is recorded in the run summary ('API verification failures') and
+the bounded pass initializes the marker on a later run); runs the bounded
+re-dispatch and
+escalation wrapper (`scripts/coordinator_redispatch.py`) over the staged
+snapshot and live API state -- resetting retry counts on human intervention,
+re-dispatching failed or no-PR-untested coder runs within their
+per-bucket caps (reapplying `ready-to-code`); the dispatched coder run is
+identified from the `fullsend:agent-status:<run-id>` status comment the
+runner posts on the issue (authored by `fullsend-ai-coder[bot]`), and the
+run is then fetched by id (production runs are `head_branch: main`,
+`event: issue_comment`). The comment contract relies on
+`status_notifications.comment.start: enabled` in `.fullsend/config.yaml`;
+with `disabled` no agent-status comment is posted and the discovery
+cannot match. Liveness is a non-terminal coder status comment
+or a live `fullsend` run on the issue's branch; linked pull requests for
+classification must be authored by the trusted coder identity, and an open
+pull request holds the guard only when authored by the trusted coder
+identity or a repository owner, member, or collaborator (author_association
+OWNER/MEMBER/COLLABORATOR). Initializing a missing retry
+marker for a pre-marker admitted issue happens in place of escalating.
+This diverges from REQ-COORD-00046 as written; tracked in issue #1310.
+The wrapper also escalates to `needs-human` at a cap or on an unreadable
+marker -- deferring the whole re-dispatch batch if main advanced; runs the
+deterministic wrapper
 (`scripts/coordinator_mutations.py`) to check preconditions (status issue
 exclusion, requirement references against the staged evidence report, scope
 overlap within the proposal and against existing managed issues,
@@ -886,7 +913,8 @@ deferral when main advances or fails verification skips the summary comment
 so stale state is not marked evaluated). Pure,
 network-free validation and planning logic lives in
 `scripts/validate_coordinator_proposal.py` and
-`scripts/coordinator_mutations.py` so it can be unit tested without a GitHub
+`scripts/coordinator_mutations.py`, and `scripts/coordinator_redispatch.py`
+so it can be unit tested without a GitHub
 API double; `scripts/test_post_protobot_coordinator.py` exercises the wrapper
 itself against a fake `gh` CLI, following the same pattern
 `scripts/test_pre_protobot_coordinator.py` uses for the sibling pre-script.
@@ -1024,7 +1052,11 @@ In order, each run:
    `assignment-active` and the coordination label `ready-to-code` in one
    `admit_issue` mutation, applied through the same restricted
    `gh_issue_api`/`set_coordination_label` helpers the rest of the
-   post-script's issue mutations use.
+   post-script's issue mutations use; admission also initializes the
+   issue's retry marker comment (zeroed `preflight_retry_count` and
+   `no_pr_retry_count`, `scripts/coordinator_redispatch.py`) unless a
+   trusted marker already exists, so the bounded re-dispatch and
+   escalation pass reads a marker from the first run after admission.
 
 Issue numbers this run's coordinator proposal already targets
 (`managed_issue_proposals[].issue`/`.source_issues[]`) are kept in the
