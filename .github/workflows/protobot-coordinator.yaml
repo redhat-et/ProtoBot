@@ -48,8 +48,11 @@
 # actor must hold admin, maintain, or write permission (collaborator
 # permission API, as in fullsend.yaml) or be a trusted bot (Fullsend bots or
 # github-merge-queue[bot]), and the check fails closed. A `schedule`
-# event's actor is github-actions[bot]; it is admitted explicitly only for
-# a `schedule` event and fails closed otherwise. The preflight cannot see
+# event's actor is usually github-actions[bot]; that exact pairing is
+# admitted explicitly. A user actor on a schedule run (the user who changed
+# the default branch or last edited the cron, per GitHub docs) goes through
+# the standard authorization policy, and unauthorized actors fail closed.
+# The preflight cannot see the
 # the original event (the matrix carries only the status issue), so it does
 # not check the trigger.
 # A pull request author without write access who closes their own pull
@@ -131,14 +134,13 @@ jobs:
         run: |
           set -euo pipefail
           authorized=false
-          if [[ "${EVENT_NAME:-}" == "schedule" ]]; then
-            # A schedule event's actor is github-actions[bot]; admit that
-            # exact pairing and fail closed for anything else.
-            if [[ "${ACTOR}" == "github-actions[bot]" ]]; then
-              authorized=true
-            else
-              echo "::warning::Scheduled run with unexpected triggering actor ${ACTOR}; failing closed"
-            fi
+          if [[ "${EVENT_NAME:-}" == "schedule" && "${ACTOR}" == "github-actions[bot]" ]]; then
+            # A schedule event's actor is usually github-actions[bot];
+            # admit that exact pairing explicitly. A user actor on a
+            # schedule run (the user who changed the default branch or
+            # last edited the cron, per GitHub docs) goes through the
+            # standard authorization policy below.
+            authorized=true
           else
           case "${ACTOR}" in
             "fullsend-ai-retro[bot]"|"fullsend-ai-coder[bot]"|"fullsend-ai[bot]"|"github-merge-queue[bot]")

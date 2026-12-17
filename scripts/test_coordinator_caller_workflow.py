@@ -716,10 +716,19 @@ class AuthorizeStepTest(unittest.TestCase):
         )
         self.assertEqual((code, output), (0, "authorized=true"))
 
-    def test_schedule_event_fails_closed_for_other_actors(self) -> None:
-        for actor in ("alice", "fullsend-ai[bot]", "", "x y"):
-            with self.subTest(actor=actor):
-                code, output, _ = self.run_step(actor, None, event_name="schedule")
+    def test_schedule_event_user_actor_uses_standard_policy(self) -> None:
+        # The user who changed the default branch or last edited the cron
+        # becomes the schedule run's actor (GitHub docs); that actor goes
+        # through the standard collaborator-permission policy.
+        for role in ("admin", "maintain", "write"):
+            with self.subTest(role=role):
+                code, output, _ = self.run_step("alice", role, event_name="schedule")
+                self.assertEqual((code, output), (0, "authorized=true"))
+
+    def test_schedule_event_fails_closed_for_unauthorized_actors(self) -> None:
+        for role in ("triage", "read", "none", None):
+            with self.subTest(role=role):
+                code, output, _ = self.run_step("mallory", role, event_name="schedule")
                 self.assertEqual((code, output), (0, "authorized=false"))
 
     def test_github_actions_bot_is_not_admitted_for_other_events(self) -> None:
