@@ -42,7 +42,7 @@ For `.agents/skills/` skill files:
    `REQUIRED_DESCRIPTION_TERMS` in `scripts/check_skill_frontmatter.py`
    and its covering test in `scripts/test_check_skill_frontmatter.py`
    (sweep test or dedicated case), in the same commit. That
-   hand-maintained table is the frontmatter terms check's sole
+   hand-maintained table is the declared-term check's sole
    target: exit code 0 confirms declared terms match, not that a new
    operation gained a term in either place.
 

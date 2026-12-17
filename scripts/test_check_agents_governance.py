@@ -22,11 +22,13 @@ else:
 # lossy consolidation. Issue #1241 added two more AGENTS.md-sourced
 # phrases guarding the gate-reporting bullet's destination clause and
 # its fallback grammatical referents, for a total of eight. The other
-# six declared phrases source from skill files: five moved to the
+# seven declared phrases source from skill files: five moved to the
 # specification-hierarchy skill (four by issue #840, a fifth,
 # 'Accepted risks require authorization', added there directly by
-# issue #843) and the sixth, the Rule 4 grammatical referent, moved
-# to the skill-authoring skill by issue #389.
+# issue #843) and two source from the skill-authoring skill: the
+# Rule 4 grammatical referent, moved there by issue #389, and the
+# Rule 3 declared-term check name, added there directly by issue
+# #1259.
 _VALID_AGENTS_MD = """# AGENTS
 
 See the skill-authoring skill for skill-file rules.
@@ -51,12 +53,21 @@ Do not claim gate or CI-configuration checks passed unless they ran;
 list the CI configuration skipped in the PR body.
 """
 
-# The one declared phrase whose ``source`` is the skill-authoring skill
-# (the Rule 4 grammatical referent, moved out of AGENTS.md by issue #389).
+# The two declared phrases whose ``source`` is the skill-authoring skill:
+# the Rule 4 grammatical referent (moved out of AGENTS.md by issue #389)
+# and the Rule 3 declared-term check name (issue #1259, restoring
+# sibling-terminology parity with scripts/check_skill_frontmatter.py:59
+# after PR #1255 introduced the undeclared alias 'frontmatter terms
+# check').
 _VALID_SKILL_AUTHORING_SKILL = """---
 name: "skill-authoring"
 description: test fixture
 ---
+
+3. **Keep frontmatter descriptions complete.** That hand-maintained
+   table is the declared-term check's sole target: exit code 0
+   confirms declared terms match, not that a new operation gained a
+   term in either place.
 
 4. **Review agents must check for a linked issue or
    justification.** When reviewing a PR creating or modifying a skill
@@ -235,7 +246,9 @@ class MissingInAgentsMdTests(unittest.TestCase):
 
 
 class MissingInSkillAuthoringSkillTests(unittest.TestCase):
-    """The one phrase whose ``source`` moved to the skill-authoring skill (issue #389)."""
+    """The two phrases whose ``source`` is the skill-authoring skill
+    (the Rule 4 grammatical referent, issue #389; the Rule 3
+    declared-term check name, issue #1259)."""
 
     def _missing(self, text: str) -> list[checker.GovernancePhrase]:
         return checker.missing_phrases_in_text(
@@ -254,6 +267,19 @@ class MissingInSkillAuthoringSkillTests(unittest.TestCase):
         missing = self._missing(corrupted)
         self.assertEqual(
             ["verify the PR meets Rule 2's issue-or-justification requirement"],
+            [p.phrase for p in missing],
+        )
+
+    def test_dropped_declared_term_check_name_is_detected(self) -> None:
+        """Reverting Rule 3's name to the undeclared 'frontmatter terms
+        check' alias (PR #1255) is the issue #1259 regression."""
+        corrupted = _VALID_SKILL_AUTHORING_SKILL.replace(
+            "declared-term check",
+            "frontmatter terms check",
+        )
+        missing = self._missing(corrupted)
+        self.assertEqual(
+            ["declared-term check"],
             [p.phrase for p in missing],
         )
 
@@ -710,7 +736,7 @@ class CheckTests(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 result = checker.check(repo_root=repo_root)
         self.assertEqual(0, result)
-        self.assertIn("Validated 14", stdout.getvalue())
+        self.assertIn("Validated 15", stdout.getvalue())
 
     def test_missing_phrase_fails_with_actionable_diagnostic(self) -> None:
         corrupted = _VALID_SPEC_HIERARCHY_SKILL.replace(

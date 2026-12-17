@@ -142,6 +142,14 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
         source=SKILL_AUTHORING_SKILL_RELATIVE,
     ),
     GovernancePhrase(
+        phrase="declared-term check",
+        rationale=(
+            "Sibling terminology consistency between skill-authoring Rule 3 "
+            "and scripts/check_skill_frontmatter.py:59"
+        ),
+        source=SKILL_AUTHORING_SKILL_RELATIVE,
+    ),
+    GovernancePhrase(
         phrase="Accepted risks require authorization",
         rationale=(
             "ADR accepted-risk governance (specification-hierarchy "
