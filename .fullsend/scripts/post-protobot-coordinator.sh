@@ -1759,7 +1759,8 @@ PYEOF
           # not depend on counts and proceeds regardless.
           unreadable="$(jq -r '.unreadable // false' <<<"${action}")"
           if [ "${kind}" = "escalate" ] && [ "${unreadable}" = "true" ]; then
-            revalidate="skip"
+            # An unreadable-marker escalation does not need revalidation.
+            :
           else
             anchor_run_id="$(jq -r '.run_id // empty' <<<"${action}")"
             case "${kind}" in
