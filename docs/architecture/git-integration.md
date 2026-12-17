@@ -912,7 +912,10 @@ applies to enforce it.
   unchanged. The narrower Implementation-class CODEOWNERS line lists
   `@redhat-et/sdlc-maintainers` as a co-owner alongside the Fullsend
   review-agent identity, and an approval from the Fullsend review
-  agent cannot satisfy required review for any non-Fullsend author.
+  agent cannot satisfy required review for any non-Fullsend author
+  (enforced via the author-verification gating described below, since
+  CODEOWNERS configuration alone cannot distinguish pull-request
+  authors).
 - **Specification-class.** `@redhat-et/sdlc-maintainers` CODEOWNERS
   approval is always required, regardless of author or review agent
   state ([Protected paths][protected-paths-sec]).
