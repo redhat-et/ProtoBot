@@ -378,7 +378,17 @@ with open(sys.argv[2], "a", encoding="utf-8") as fh:
         # The labels-list path above is more specific and matches first;
         # this bare issue lookup is reused for both the issue body and
         # the authoritative labels read, distinguished only by --jq, so
-        # each gets its own fail gate.
+        # each gets its own fail gate. Bash case `*` matches `/`, so this
+        # pattern also matches unhandled multi-segment sub-resources (e.g.
+        # `issues/7/timeline`); reject a `/` in the extracted remainder
+        # before falling back to a generic `issue.json` fixture.
+        n="${path#*/issues/}"
+        case "${n}" in
+          */*)
+            echo "fake gh: unhandled api path: ${path}" >&2
+            exit 1
+            ;;
+        esac
         case "${jq_expr}" in
           *labels*)
             if ! maybe_fail authoritative_labels; then
@@ -391,7 +401,6 @@ with open(sys.argv[2], "a", encoding="utf-8") as fh:
             fi
             ;;
         esac
-        n="${path#*/issues/}"
         if [ -f "${FAKE_GH_DIR}/issue_${n}.json" ]; then
           response="$(cat "${FAKE_GH_DIR}/issue_${n}.json")"
         else

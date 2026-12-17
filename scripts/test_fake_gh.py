@@ -190,6 +190,18 @@ class ApiGetTests(FakeGhTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), [{"id": 1}])
 
+    def test_issue_rejects_multi_segment_subresource_paths(self) -> None:
+        # A generic `issue.json` fallback fixture must not mask unhandled
+        # multi-segment sub-resource paths falling through to the bare
+        # `repos/*/issues/*` pattern, which also matches `/` (issue #1252).
+        self._write_json("issue.json", {"number": 42})
+        result = self._run("api", "repos/o/r/issues/42/timeline")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unhandled api path", result.stderr)
+
+        result_labels = self._run("api", "repos/o/r/issues/42/labels")
+        self.assertEqual(result_labels.returncode, 0, result_labels.stderr)
+
     def test_permission_prefers_actor_specific_fixture(self) -> None:
         self._write_json("permission_alice.json", {"role_name": "admin"})
         self._write_json("permission.json", {"role_name": "none"})
