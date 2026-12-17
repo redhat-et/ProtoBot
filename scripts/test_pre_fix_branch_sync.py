@@ -635,11 +635,29 @@ class BranchSyncTests(unittest.TestCase):
         )
         self._assert_aborted_unpublished(result, "commits instead of an unknown number")
 
+    def test_unreadable_pass_start_head_fails_closed(self) -> None:
+        """A HEAD that cannot be read before the rebase is not published."""
+        self._stage_phantom_branch()
+        self._shim_git()
+        self._record_before()
+        result = self._run(
+            FAIL_PATTERN="rev-parse HEAD",
+            FAIL_AFTER="1",
+            FAIL_COUNT=str(Path(self._tmp.name) / "fail-count"),
+        )
+        self._assert_aborted_unpublished(result, "Cannot read the HEAD")
+
     def test_phantom_reconcile_runs_no_commit_hooks(self) -> None:
         """No failing commit hook of the checkout runs for reconciled commits."""
         self._stage_phantom_branch()
         ran = Path(self._tmp.name) / "hooks-ran"
-        for name in ("pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"):
+        for name in (
+            "pre-commit",
+            "prepare-commit-msg",
+            "commit-msg",
+            "post-commit",
+            "post-checkout",
+        ):
             hook = self.target / ".git" / "hooks" / name
             hook.write_text(f"#!/bin/sh\necho {name} >> '{ran}'\nexit 1\n")
             hook.chmod(0o755)

@@ -508,7 +508,8 @@ ensure_governed_paths() {
 # Fill rebase_args with the committer identity for rebase commits and a
 # core.hooksPath that points at an empty directory. git rebase runs
 # prepare-commit-msg and post-commit for every replayed commit and
-# post-checkout once, so without that directory a hook of the checkout could
+# post-checkout once, and the path checkout that keeps the base version runs
+# post-checkout too, so without that directory a hook of the checkout could
 # stop or change the sync. The setting covers every rebase of the run, not
 # only the reconciled commits (see the README).
 init_rebase_args() {
@@ -572,9 +573,12 @@ stop_is_phantom() {
 # Record a resolved path once.
 note_phantom_resolved() {
   local seen
-  for seen in "${phantom_resolved[@]}"; do
-    [ "${seen}" = "$1" ] && return 0
-  done
+  # The guard keeps an empty array from tripping set -u on Bash < 4.4.
+  if [ "${#phantom_resolved[@]}" -gt 0 ]; then
+    for seen in "${phantom_resolved[@]}"; do
+      [ "${seen}" = "$1" ] && return 0
+    done
+  fi
   phantom_resolved+=("$1")
 }
 
@@ -598,16 +602,16 @@ keep_base_version() {
   base_holds_path "${file}" || holds=$?
   [ "${holds}" -ne 2 ] || return 1
   if [ "${holds}" -eq 0 ]; then
-    output="$(git_repo checkout "${base_ref}" -- ":(literal)${file}" 2>&1)" || {
+    output="$(git_repo "${rebase_args[@]}" checkout "${base_ref}" -- ":(literal)${file}" 2>&1)" || {
       log_error "Cannot keep the base version of ${file}: ${output}"
       return 1
     }
-    output="$(git_repo add -- ":(literal)${file}" 2>&1)" || {
+    output="$(git_repo "${rebase_args[@]}" add -- ":(literal)${file}" 2>&1)" || {
       log_error "Cannot stage ${file}: ${output}"
       return 1
     }
   else
-    output="$(git_repo rm -q -- ":(literal)${file}" 2>&1)" || {
+    output="$(git_repo "${rebase_args[@]}" rm -q -- ":(literal)${file}" 2>&1)" || {
       log_error "Cannot remove ${file}: ${output}"
       return 1
     }
@@ -851,7 +855,11 @@ rebase_onto_base() {
   fi
 
   local rebase_status=0 rebase_output pass_start
-  pass_start="$(git_repo rev-parse HEAD)"
+  pass_start="$(git_repo rev-parse HEAD 2>/dev/null || true)"
+  if [ -z "${pass_start}" ]; then
+    log_error "Cannot read the HEAD of ${pr_branch} before rebasing it, so the rebase could not be verified. Nothing was rewritten or pushed."
+    return 1
+  fi
   init_rebase_args
   # --reapply-cherry-picks keeps a commit whose patch the base already holds
   # in its history, for example one that the base cherry-picked and reverted.
