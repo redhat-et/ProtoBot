@@ -655,9 +655,11 @@ The preflight writes the credential-free snapshot to
   UTC hour bucket, whenever `open-issues.json` contains at least one
   non-pull-request issue labelled `assignment-active`), used for early-exit
   comparison against the status issue's recorded digest marker. The conditional
-  `hour_bucket` input makes an elapsed 60-minute re-dispatch backoff a material
-  change on runs invoked on the periodic schedule, at most one extra run per
-  hour while an assignment-active issue exists.
+  `hour_bucket` input is a coarse signal for an elapsed 60-minute re-dispatch
+  backoff on runs invoked on the periodic schedule: backoff expiry alone does
+  not change the digest, and the snapshot becomes material only after a later
+  hour rollover, at most one extra run per hour while an assignment-active
+  issue exists.
 
 ### Source-ask exclusion verification
 
