@@ -10,3 +10,10 @@ rules:
       # state itself. Its prepare job authorizes the triggering actor and
       # fails closed. It has no pull_request trigger.
       - "protobot-coordinator.yaml"
+      # Native unattended-enqueue workflow (issue #1181). It never checks
+      # out or runs pull request code (checkout uses the default branch,
+      # trusted state only), and it is inert until a human sets
+      # FULLSEND_UNATTENDED_ENQUEUE_ENABLED; the pull_request/
+      # pull_request_review triggers only gate which events may start the
+      # fail-closed eligibility evaluation.
+      - "enqueue-eligible.yml"

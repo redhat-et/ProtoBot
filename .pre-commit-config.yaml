@@ -545,6 +545,21 @@ repos:
           - pyyaml==6.0.4
         pass_filenames: false
         files: ^(\.github/workflows/(protobot-coordinator|fullsend|ci-workflow)\.yaml|\.fullsend/harness/protobot-coordinator\.yaml|scripts/(host_tool|test_coordinator_caller_workflow|fake_gh)\.py)$
+      - id: test-enqueue-eligible-pr
+        name: test-enqueue-eligible-pr
+        entry: python3 scripts/test_enqueue_eligible_pr.py
+        language: system
+        pass_filenames: false
+        files: ^(scripts/(enqueue_eligible_pr|test_enqueue_eligible_pr|fake_gh|host_tool)\.py|\.github/workflows/enqueue-eligible\.yml|validator/cmd/split-gate/[^/]+\.go|validator/internal/splitgatecli/[^/]+\.go|validator/internal/taxonomy/[^/]+\.go)$
+      - id: test-enqueue-eligible-workflow
+        name: test-enqueue-eligible-workflow
+        entry: python scripts/test_enqueue_eligible_workflow.py
+        language: python
+        # The test parses the workflow file with PyYAML.
+        additional_dependencies:
+          - pyyaml==6.0.4
+        pass_filenames: false
+        files: ^(\.github/workflows/enqueue-eligible\.yml|scripts/(host_tool|test_enqueue_eligible_workflow)\.py)$
       - id: test-conflict-dispatch-workflow
         name: test-conflict-dispatch-workflow
         entry: python scripts/test_conflict_dispatch_workflow.py
