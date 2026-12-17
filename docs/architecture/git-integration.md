@@ -907,15 +907,17 @@ applies to enforce it.
   `@redhat-et/sdlc-maintainers` approval is required for this class.
 - **Implementation-class, created by any other author.** A human or
   another automation's pull request never carries the Fullsend
-  code-agent authorship condition, so it keeps today's
-  `@redhat-et/sdlc-maintainers` CODEOWNERS approval requirement
-  unchanged. The narrower Implementation-class CODEOWNERS line lists
-  `@redhat-et/sdlc-maintainers` as a co-owner alongside the Fullsend
-  review-agent identity, and an approval from the Fullsend review
-  agent cannot satisfy required review for any non-Fullsend author
-  (enforced via the author-verification status check described below,
-  since CODEOWNERS configuration alone cannot distinguish pull-request
-  authors).
+  code-agent authorship condition, so today's maintainer approval
+  requirement stays unchanged: `@redhat-et/sdlc-maintainers` CODEOWNERS
+  approval remains strictly required. The forthcoming narrower
+  Implementation-class CODEOWNERS line broadens eligible owners
+  structurally by listing `@redhat-et/sdlc-maintainers` as a co-owner
+  alongside the Fullsend review-agent identity, but that complement is
+  deferred and inert until applied alongside the author-verification
+  status check described below, ensuring that an approval from the
+  Fullsend review agent cannot satisfy required review for any
+  non-Fullsend author (since CODEOWNERS configuration alone cannot
+  distinguish pull-request authors).
 - **Specification-class.** `@redhat-et/sdlc-maintainers` CODEOWNERS
   approval is always required, regardless of author or review agent
   state ([Protected paths][protected-paths-sec]).
