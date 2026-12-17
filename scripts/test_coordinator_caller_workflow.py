@@ -603,13 +603,19 @@ class AuthorizeStepTest(unittest.TestCase):
                 # parsed, matching the removed shim's unconditional exit 1.
                 env["FAKE_GH_FAIL"] = "1"
             elif "/" not in actor:
-                # A malformed actor (e.g. containing "/") never reaches the
-                # permission lookup in production, so no fixture is needed
-                # and one cannot be written at a path-shaped name anyway.
                 body = json.dumps({"role_name": role, "user": {"permissions": {}}})
                 (fixtures / f"permission_{actor}.json").write_text(
                     body, encoding="utf-8"
                 )
+            else:
+                # For malformed actors that production should short-circuit
+                # before the permission lookup, supply a generic fixture
+                # with write permissions. If production regresses and calls
+                # the API anyway, the lookup succeeds and sets
+                # authorized=true, failing the test assertion instead of
+                # masking the regression behind a missing-fixture error.
+                body = json.dumps({"role_name": "write", "user": {"permissions": {}}})
+                (fixtures / "permission.json").write_text(body, encoding="utf-8")
             output = Path(env["GITHUB_OUTPUT"])
             output.touch()
             result = subprocess.run(
