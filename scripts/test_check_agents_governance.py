@@ -56,9 +56,9 @@ list the CI configuration skipped in the PR body.
 # The two declared phrases whose ``source`` is the skill-authoring skill:
 # the Rule 4 grammatical referent (moved out of AGENTS.md by issue #389)
 # and the Rule 3 declared-term check name (issue #1259, restoring
-# sibling-terminology parity with scripts/check_skill_frontmatter.py:59
-# after PR #1255 introduced the undeclared alias 'frontmatter terms
-# check').
+# sibling-terminology parity with the module docstring of
+# scripts/check_skill_frontmatter.py after PR #1255 introduced the
+# undeclared alias 'frontmatter terms check').
 _VALID_SKILL_AUTHORING_SKILL = """---
 name: "skill-authoring"
 description: test fixture
@@ -141,6 +141,18 @@ def _write_fixture_repo(
         skill_authoring_skill, encoding="utf-8"
     )
     return tmp_path
+
+
+class GovernancePhraseRationaleTests(unittest.TestCase):
+    def test_no_governance_phrase_rationale_cites_line_number(self) -> None:
+        """Rationales use symbolic anchors rather than fragile line numbers."""
+        for phrase in checker.GOVERNANCE_PHRASES:
+            with self.subTest(phrase=phrase.phrase):
+                self.assertIsNone(
+                    re.search(r":\d+", phrase.rationale),
+                    f"Governance phrase {phrase.phrase!r} rationale "
+                    f"{phrase.rationale!r} contains a line number",
+                )
 
 
 class NormalizeTests(unittest.TestCase):
