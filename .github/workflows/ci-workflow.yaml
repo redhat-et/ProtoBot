@@ -48,9 +48,12 @@ jobs:
       # archive; keys the Bash 3.2 binary cache and gates the install.
       # BASH_3_2_BUILD_RECIPE versions the build recipe (configure flags
       # and CFLAGS); bump it whenever the recipe changes so stale cached
-      # binaries miss instead of being served.
+      # binaries miss instead of being served. BASH_3_2_57_BIN_SHA256 is
+      # the hash of bin/bash as built by the recipe on the runner image;
+      # it authenticates cache restores independently of the cache entry.
       BASH_3_2_57_SHA256: 3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4 # pragma: allowlist secret
       BASH_3_2_BUILD_RECIPE: bash-3.2.57-recipe-v1
+      BASH_3_2_57_BIN_SHA256: 1ca4f68942f41641d7bf6d51000233cdf99090da077089d78d5a7fd998eaace5 # pragma: allowlist secret
 
     steps:
       - name: Checkout repository
@@ -101,7 +104,9 @@ jobs:
         # Issue #1280: reuse the compiled Bash 3.2 prefix across runs,
         # keyed on the runner OS, the build recipe version, and the
         # pinned tarball checksum, so a cache hit skips the download and
-        # compilation entirely.
+        # compilation entirely. If the cache backend is unavailable the
+        # action fails open to a cache miss (the normal install path
+        # runs); it never fails the job.
         # https://github.com/actions/cache
         # zizmor: ignore[cache-poisoning]
         id: bash32-cache
@@ -112,20 +117,23 @@ jobs:
 
       - name: Verify Bash 3.2 cache integrity
         # Issue #1280: a cache hit restores a prebuilt binary that
-        # bypasses the tarball SHA256 check, so verify the cached
-        # binary against the manifest that the fresh build wrote next
-        # to it (path-relative sha256sum manifest of bash32/bin/bash)
-        # before it is linked onto the PATH. On mismatch, discard the
-        # cache entry and rebuild from the checksum-verified source.
+        # bypasses the tarball SHA256 check, so authenticate it against
+        # BASH_3_2_57_BIN_SHA256, a hash pinned in the job env from the
+        # trusted build, never against anything stored in the cache.
+        # On mismatch, discard the cache entry, surface a warning, and
+        # rebuild from the checksum-verified source. A persistent
+        # mismatch (for example after a runner toolchain rotation)
+        # warns on every run until the pin is refreshed or
+        # BASH_3_2_BUILD_RECIPE is bumped to restore a clean cache.
         if: steps.bash32-cache.outputs.cache-hit == 'true'
         id: bash32-verify
         run: |
           set -euo pipefail
-          if (cd "$RUNNER_TEMP/bash32" && sha256sum -c .sha256-manifest); then
-            echo "Bash 3.2 cache integrity verified."
+          if echo "${BASH_3_2_57_BIN_SHA256}  $RUNNER_TEMP/bash32/bin/bash" | sha256sum -c -; then
+            echo "Bash 3.2 cache integrity verified against BASH_3_2_57_BIN_SHA256."
             echo "verified=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Bash 3.2 cache failed integrity verification; discarding and rebuilding from source."
+            echo "::warning::Bash 3.2 cache failed integrity verification against BASH_3_2_57_BIN_SHA256; discarding and rebuilding from the checksum-verified source. If the runner toolchain changed, refresh the pin or bump BASH_3_2_BUILD_RECIPE."
             rm -rf "$RUNNER_TEMP/bash32"
             echo "verified=false" >> "$GITHUB_OUTPUT"
           fi
@@ -166,9 +174,13 @@ jobs:
             CFLAGS_FOR_BUILD="-std=gnu89 -g -O2 -fcommon -Wno-implicit-function-declaration"
           make -j"$(nproc)"
           make install
-          # Issue #1280: record the checksum of the installed binary so
-          # the verify step can authenticate cached restores later.
-          (cd "$RUNNER_TEMP/bash32" && sha256sum bin/bash > .sha256-manifest)
+          # Issue #1280: the fresh build's provenance is the
+          # SHA256-verified tarball above, so a mismatch here is not
+          # fatal; it indicates runner toolchain rotation. Warn loudly
+          # so the pin can be refreshed deliberately.
+          if ! echo "${BASH_3_2_57_BIN_SHA256}  $RUNNER_TEMP/bash32/bin/bash" | sha256sum -c -; then
+            echo "::warning::Fresh Bash 3.2 binary does not match BASH_3_2_57_BIN_SHA256 (runner toolchain rotation?). Provenance is the checksum-verified tarball; refresh the pin when convenient."
+          fi
 
       - name: Link Bash 3.2
         # Runs on cache hits and fresh builds alike so the symlink and
@@ -176,7 +188,6 @@ jobs:
         run: |
           sudo ln -sf "$RUNNER_TEMP/bash32/bin/bash" /usr/local/bin/bash3.2
           bash3.2 --version
-          sha256sum "$RUNNER_TEMP/bash32/bin/bash" # pragma: allowlist secret
 
       - name: Enable cache for pre-commit hooks
         # https://github.com/actions/cache

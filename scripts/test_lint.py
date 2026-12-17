@@ -3346,15 +3346,23 @@ class CiWorkflowContractTests(unittest.TestCase):
 
     def test_pre_commit_job_verifies_bash32_cache_before_install(self) -> None:
         # Issue #1280: a cache hit restores a prebuilt binary that
-        # bypasses the tarball SHA256 check, so the restored prefix must
-        # be authenticated against the build-time manifest before use;
+        # bypasses the tarball SHA256 check, so the restored binary must
+        # be authenticated against BASH_3_2_57_BIN_SHA256 (pinned in the
+        # job env, never against anything inside the cache) before use;
         # on mismatch the cache is discarded and Bash 3.2 is rebuilt
         # from the checksum-verified source.
         job_text = _without_yaml_comments(
             _split_job(self.text, self._PRE_COMMIT_JOB)[0]
         )
-        self.assertIn(".sha256-manifest", job_text)
-        self.assertIn("sha256sum -c .sha256-manifest", job_text)
+        self.assertIn("BASH_3_2_57_BIN_SHA256:", job_text)
+        # The authenticating comparison pins the env constant, never a
+        # manifest stored in the cache entry itself.
+        pin_check = (
+            'echo "${BASH_3_2_57_BIN_SHA256}  $RUNNER_TEMP/bash32/bin/bash"'
+            " | sha256sum -c -"
+        )
+        self.assertIn(pin_check, job_text)
+        self.assertNotIn(".sha256-manifest", job_text)
         install_start = job_text.index("Install Bash 3.2")
         verify_start = job_text.index("Verify Bash 3.2 cache integrity")
         self.assertLess(verify_start, install_start)
@@ -3365,10 +3373,10 @@ class CiWorkflowContractTests(unittest.TestCase):
         )
         self.assertIn("steps.bash32-cache.outputs.cache-hit != 'true'", install_if)
         self.assertIn("steps.bash32-verify.outputs.verified == 'false'", install_if)
-        # The fresh build records the manifest next to the binary.
-        self.assertIn("sha256sum bin/bash > .sha256-manifest", job_text)
-        # The verify step discards a mismatched cache before rebuilding.
+        # The verify step discards a mismatched cache before rebuilding,
+        # with a visible warning instead of a silent repeated rebuild.
         self.assertIn('rm -rf "$RUNNER_TEMP/bash32"', job_text)
+        self.assertIn("::warning::", job_text)
 
     def test_pre_commit_job_bash32_download_falls_back_in_order(self) -> None:
         # Issue #1280: the download falls back from ftp.gnu.org to the
