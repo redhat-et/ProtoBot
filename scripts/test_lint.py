@@ -3374,8 +3374,14 @@ class CiWorkflowContractTests(unittest.TestCase):
             for line in job_text[install_start:].splitlines()
             if line.lstrip().startswith("if:")
         )
-        self.assertIn("steps.bash32-cache.outputs.cache-hit != 'true'", install_if)
-        self.assertIn("steps.bash32-verify.outputs.verified == 'false'", install_if)
+        # The exact expression is pinned: the || is load-bearing, because
+        # bash32-verify is skipped on a cache miss and verified is empty,
+        # so the cache-hit clause alone must allow the install to run.
+        self.assertEqual(
+            "if: steps.bash32-cache.outputs.cache-hit != 'true'"
+            " || steps.bash32-verify.outputs.verified == 'false'",
+            install_if.strip(),
+        )
         # The verify step discards a mismatched cache before rebuilding,
         # with a visible warning instead of a silent repeated rebuild.
         self.assertIn('rm -rf "$RUNNER_TEMP/bash32"', job_text)
@@ -3412,6 +3418,15 @@ class CiWorkflowContractTests(unittest.TestCase):
         self.assertIn(
             'echo "${BASH_3_2_57_SHA256}  $archive" | sha256sum -c -', job_text
         )
+        # The hardening flags reach every mirror invocation through the
+        # shared CURL_OPTS array: the definition plus exactly three
+        # uses, one per mirror, tied to the mirror URL on the line.
+        self.assertIn("CURL_OPTS=(-sSfL ", job_text)
+        self.assertEqual(job_text.count('"${CURL_OPTS[@]}"'), 3)
+        for url in (primary, redirector, static):
+            with self.subTest(invocation_url=url):
+                invocation = next(line for line in job_text.splitlines() if url in line)
+                self.assertIn('"${CURL_OPTS[@]}"', invocation)
 
     def test_pre_commit_job_links_bash32_after_install_or_cache_hit(self) -> None:
         # Issue #1280: the Link Bash 3.2 step runs unconditionally so the
