@@ -201,6 +201,146 @@ func TestStepPatternsAreValidAnchoredAndUnique(t *testing.T) {
 	}
 }
 
+// featureStepKeywords are the Gherkin keywords that prefix a scenario
+// step line. parseFeatureStepLines strips them, leaving the step's text
+// so it can be tested against a registered step pattern's regex.
+var featureStepKeywords = []string{"Given ", "When ", "Then ", "And ", "But "}
+
+// extractFeatureStepLines reads every .feature file in dir and returns
+// the text of every Gherkin scenario step line found, with its leading
+// keyword stripped.
+func extractFeatureStepLines(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read dir %s: %w", dir, err)
+	}
+
+	var lines []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".feature") {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", path, err)
+		}
+		lines = append(lines, parseFeatureStepLines(string(content))...)
+	}
+	return lines, nil
+}
+
+// parseFeatureStepLines returns the text of every Gherkin scenario step
+// line in content, with its leading Given/When/Then/And/But keyword
+// stripped. Lines inside a """ doc string block are skipped: they are
+// step argument content (for example, a requirement record body), not
+// step text, and would otherwise be matched against step patterns they
+// were never meant to satisfy.
+func parseFeatureStepLines(content string) []string {
+	var steps []string
+	inDocString := false
+	for _, rawLine := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == `"""` {
+			inDocString = !inDocString
+			continue
+		}
+		if inDocString {
+			continue
+		}
+		for _, kw := range featureStepKeywords {
+			if strings.HasPrefix(trimmed, kw) {
+				steps = append(steps, strings.TrimPrefix(trimmed, kw))
+				break
+			}
+		}
+	}
+	return steps
+}
+
+// unreferencedStepProblems reports one diagnostic for every registration
+// whose compiled pattern matches none of the given feature step lines.
+// A registered pattern that cannot compile is skipped here; checkPattern
+// already reports that problem, and a pattern that does not compile
+// cannot be meaningfully tested for feature-file references.
+func unreferencedStepProblems(registrations []stepRegistration, featureLines []string) []string {
+	var problems []string
+	for _, r := range registrations {
+		re, err := regexp.Compile(r.pattern)
+		if err != nil {
+			continue
+		}
+		matched := false
+		for _, line := range featureLines {
+			if re.MatchString(line) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			problems = append(problems, fmt.Sprintf(
+				"%s:%d: step pattern %q matches no feature scenario steps",
+				r.file, r.line, r.pattern))
+		}
+	}
+	return problems
+}
+
+// TestRegisteredStepPatternsAreReferencedByFeatureFiles checks that
+// every step pattern registered in this package's non-test .go files
+// matches at least one scenario step line in
+// tests/gherkin/features/*.feature. A registered pattern matching zero
+// feature steps is dead step code: authored (often speculatively to
+// mirror a sibling step) but never wired into a scenario, so it is never
+// exercised by the test suite that nominally covers it. This is the
+// regression guard for `theValidatorDoesNotReportCodeForID`, registered
+// in validator_comparison_steps.go by PR #1206 but never invoked by any
+// feature file (issue #1222).
+func TestRegisteredStepPatternsAreReferencedByFeatureFiles(t *testing.T) {
+	registrations, diagnostics, err := collectStepPatterns(".")
+	if err != nil {
+		t.Fatalf("collectStepPatterns: %s", err)
+	}
+	for _, diagnostic := range diagnostics {
+		t.Error(diagnostic)
+	}
+
+	featureLines, err := extractFeatureStepLines("../../features")
+	if err != nil {
+		t.Fatalf("extractFeatureStepLines: %s", err)
+	}
+	if len(featureLines) == 0 {
+		t.Fatalf("extractFeatureStepLines found no feature scenario step lines")
+	}
+
+	for _, problem := range unreferencedStepProblems(registrations, featureLines) {
+		t.Error(problem)
+	}
+}
+
+// TestUnreferencedStepProblemsFlagsOrphanedRegistration is a
+// mutation/negative-control test: it feeds unreferencedStepProblems a
+// synthetic registration list containing one pattern matched by a
+// feature step line and one unreferenced pattern, and checks that only
+// the unreferenced registration is flagged.
+func TestUnreferencedStepProblemsFlagsOrphanedRegistration(t *testing.T) {
+	registrations := []stepRegistration{
+		{pattern: `^a referenced step$`, file: "a.go", line: 1},
+		{pattern: `^an orphaned step$`, file: "a.go", line: 2},
+	}
+	featureLines := []string{"a referenced step"}
+
+	problems := unreferencedStepProblems(registrations, featureLines)
+
+	if len(problems) != 1 {
+		t.Fatalf("expected 1 problem, got %d: %v", len(problems), problems)
+	}
+	if !strings.Contains(problems[0], `a.go:2: step pattern "^an orphaned step$" matches no feature scenario steps`) {
+		t.Errorf("unexpected problem message: %q", problems[0])
+	}
+}
+
 // TestValidateStepPatternsDetectsDuplicatesAndUnanchoredPatterns is a
 // mutation/negative-control test: it feeds validateStepPatterns a
 // synthetic set of registrations containing a duplicate pattern, an
