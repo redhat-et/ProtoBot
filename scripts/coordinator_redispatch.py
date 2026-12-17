@@ -143,17 +143,7 @@ def classify_run_outcome(
         return OUTCOME_SUCCESS_WITH_PR
     if not _report_is_usable(evidence_report):
         return OUTCOME_REPORT_UNUSABLE
-    statuses_by_id = {
-        requirement.get("requirement_id"): requirement.get("status")
-        for requirement in (evidence_report or {}).get("requirements", [])
-        if isinstance(requirement, dict)
-    }
-    untested = [
-        req_id
-        for req_id in scoped_requirement_ids
-        if statuses_by_id.get(req_id) == _UNTESTED_STATUS
-    ]
-    if untested:
+    if _untested_requirement_ids(evidence_report, scoped_requirement_ids):
         return OUTCOME_SUCCESS_NO_PR_UNTESTED
     return OUTCOME_SUCCESS_NO_PR_TESTED
 
@@ -297,6 +287,7 @@ def decide_redispatch(
     open_pull_request_linked: bool,
     dependencies_satisfied: bool,
     minutes_since_previous_dispatch: float | None,
+    scoped_requirement_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Decide bounded automatic re-dispatch eligibility.
 
@@ -315,7 +306,7 @@ def decide_redispatch(
     untested_ids = (
         []
         if outcome != OUTCOME_SUCCESS_NO_PR_UNTESTED
-        else _untested_requirement_ids(evidence_report, marker.get("_scoped_ids", []))
+        else _untested_requirement_ids(evidence_report, scoped_requirement_ids or [])
     )
 
     def _decision(
@@ -396,16 +387,18 @@ def decide_escalation(
     reached its cap for a failed/cancelled or no-PR-untested outcome
     (REQ-COORD-00041), or the retry marker itself is unreadable --
     absent, malformed, or not authored by a trusted identity
-    (REQ-COORD-00046). Either is suppressed if the issue already carries
-    `needs-human`, `needs-replan`, `queued`, or `superseded` -- the same
-    guard re-dispatch applies, since those labels mean a human or an
-    earlier escalation already owns the issue's next step.
+    (REQ-COORD-00046). Escalation is suppressed if the issue already
+    carries `needs-human`. Cap-reached escalation is additionally
+    suppressed if the issue carries `needs-replan`, `queued`, or
+    `superseded` (those labels mean a human or an earlier triage decision
+    already owns the issue's next step); an unreadable marker escalates
+    regardless of those labels per REQ-COORD-00046.
 
     Returns ``{"escalate": bool, "reason": str, "remove_label": str | None,
     "apply_label": "needs-human" | None, "comment": str | None}``.
     """
-    blocking = BLOCKING_LABELS.intersection(labels)
-    if blocking:
+    if NEEDS_HUMAN_LABEL in labels:
+        blocking = BLOCKING_LABELS.intersection(labels)
         return {
             "escalate": False,
             "reason": f"blocked by label(s) {sorted(blocking)}",
@@ -430,6 +423,16 @@ def decide_escalation(
             "remove_label": prior_coordination_label,
             "apply_label": NEEDS_HUMAN_LABEL,
             "comment": comment,
+        }
+
+    blocking = BLOCKING_LABELS.intersection(labels)
+    if blocking:
+        return {
+            "escalate": False,
+            "reason": f"blocked by label(s) {sorted(blocking)}",
+            "remove_label": None,
+            "apply_label": None,
+            "comment": None,
         }
 
     if outcome == OUTCOME_FAILED_OR_CANCELLED:
@@ -514,18 +517,17 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     )
     trusted = frozenset(payload.get("trusted_logins") or DEFAULT_TRUSTED_LOGINS)
     marker = read_retry_marker(payload.get("marker_comments") or [], trusted)
-    marker_for_decisions = dict(marker)
-    marker_for_decisions["_scoped_ids"] = scoped_ids
     labels = payload.get("labels") or []
     redispatch = decide_redispatch(
         outcome,
         labels,
-        marker_for_decisions,
+        marker,
         evidence_report,
         bool(payload.get("run_is_live")),
         bool(payload.get("open_pull_request_linked")),
         bool(payload.get("dependencies_satisfied", True)),
         payload.get("minutes_since_previous_dispatch"),
+        scoped_requirement_ids=scoped_ids,
     )
     escalation = decide_escalation(outcome, labels, marker)
     result = {

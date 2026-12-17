@@ -41,3 +41,13 @@ Feature: An unreadable retry marker escalates to needs-human
     And the issue has no retry marker comment
     When the coordinator evaluates the run
     Then the coordinator does not escalate
+
+  Scenario: An issue carrying another coordination label escalates when the retry marker is unreadable
+    Given the dispatched coder run concluded "failure"
+    And the run has no linked pull request
+    And the managed issue under evaluation is labeled "assignment-active, queued"
+    And the issue has no retry marker comment
+    When the coordinator evaluates the run
+    Then the retry marker is unreadable with reason "absent"
+    And the coordinator escalates to "needs-human"
+    And the escalation removes the "queued" label

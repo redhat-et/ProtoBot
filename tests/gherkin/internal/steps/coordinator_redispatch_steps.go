@@ -40,7 +40,6 @@ type redispatchWorld struct {
 	minutesSincePreviousDispatch *float64
 
 	result         map[string]any
-	markerResult   map[string]any
 	renderedMarker string
 	resetResult    map[string]any
 }

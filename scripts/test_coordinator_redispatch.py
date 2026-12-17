@@ -44,15 +44,12 @@ def _trusted_marker_comment(
     }
 
 
-def _ok_marker(
-    preflight: int = 0, no_pr: int = 0, scoped_ids: list[str] | None = None
-) -> dict:
+def _ok_marker(preflight: int = 0, no_pr: int = 0) -> dict:
     return {
         "ok": True,
         "preflight_retry_count": preflight,
         "no_pr_retry_count": no_pr,
         "last_run_id": "run-1",
-        "_scoped_ids": scoped_ids or [],
     }
 
 
@@ -283,6 +280,26 @@ class DecideRedispatchTests(unittest.TestCase):
         )
         self.assertFalse(decision["eligible"])
 
+    def test_failed_run_blocked_when_minutes_since_previous_dispatch_is_none(
+        self,
+    ) -> None:
+        report = _complete_report({})
+        decision = redispatch.decide_redispatch(
+            redispatch.OUTCOME_FAILED_OR_CANCELLED,
+            ["assignment-active", "ready-to-code"],
+            _ok_marker(preflight=0),
+            report,
+            False,
+            False,
+            True,
+            None,
+        )
+        self.assertFalse(decision["eligible"])
+        self.assertIn(
+            f"fewer than {redispatch.REDISPATCH_BACKOFF_MINUTES} minutes have elapsed",
+            decision["reason"],
+        )
+
     def test_failed_run_blocked_while_a_run_is_live(self) -> None:
         # Fixture non-vacuity: isolates the live-run guard with every other
         # guard clear.
@@ -318,12 +335,13 @@ class DecideRedispatchTests(unittest.TestCase):
         decision = redispatch.decide_redispatch(
             redispatch.OUTCOME_SUCCESS_NO_PR_UNTESTED,
             ["assignment-active", "ready-to-code"],
-            _ok_marker(no_pr=0, scoped_ids=["REQ-X-00001"]),
+            _ok_marker(no_pr=0),
             report,
             False,
             False,
             True,
             90,
+            scoped_requirement_ids=["REQ-X-00001"],
         )
         self.assertTrue(decision["eligible"])
         self.assertEqual(decision["bucket"], "no_pr")
@@ -336,12 +354,13 @@ class DecideRedispatchTests(unittest.TestCase):
         decision = redispatch.decide_redispatch(
             redispatch.OUTCOME_SUCCESS_NO_PR_UNTESTED,
             ["assignment-active"],
-            _ok_marker(no_pr=redispatch.NO_PR_RETRY_CAP, scoped_ids=["REQ-X-00001"]),
+            _ok_marker(no_pr=redispatch.NO_PR_RETRY_CAP),
             report,
             False,
             False,
             True,
             90,
+            scoped_requirement_ids=["REQ-X-00001"],
         )
         self.assertFalse(decision["eligible"])
         self.assertEqual(decision["bucket"], "no_pr")
@@ -488,6 +507,20 @@ class DecideEscalationTests(unittest.TestCase):
             {"ok": False, "reason": redispatch.MARKER_ABSENT},
         )
         self.assertFalse(decision["escalate"])
+
+    def test_unreadable_marker_escalates_when_issue_has_blocking_coordination_label(
+        self,
+    ) -> None:
+        for label in ("queued", "needs-replan", "superseded"):
+            with self.subTest(label=label):
+                decision = redispatch.decide_escalation(
+                    redispatch.OUTCOME_FAILED_OR_CANCELLED,
+                    ["assignment-active", label],
+                    {"ok": False, "reason": redispatch.MARKER_ABSENT},
+                )
+                self.assertTrue(decision["escalate"])
+                self.assertEqual(decision["apply_label"], redispatch.NEEDS_HUMAN_LABEL)
+                self.assertEqual(decision["remove_label"], label)
 
     def test_success_with_pr_never_escalates(self) -> None:
         decision = redispatch.decide_escalation(
