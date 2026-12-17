@@ -846,6 +846,15 @@ fi
 content_digest() {
   sha256sum <"$1" | cut -d ' ' -f1
 }
+# An elapsed 60-minute backoff on a pending re-dispatch of an
+# assignment-active managed issue is a material change for the digest
+# comparison (Architecture.md, "Staged-state digest and early exit";
+# REQ-COORD-00039/00040). No staged input changes when that backoff
+# elapses, so roll an hourly bucket into the digest whenever at least
+# one assignment-active managed issue exists. This yields at most one
+# extra coordinator run per hour while such an issue exists and none
+# while the repository is quiescent.
+assignment_active_count="$(jq '[.[] | select((.pull_request // false) | not) | select((.labels // []) | index("assignment-active"))] | length' "${snapshot_dir}/open-issues.json")"
 staged_digest_input="$(
   printf 'evidence-report.json:%s\n' "$(content_digest "${snapshot_dir}/evidence-report.json")"
   printf 'open-issues.json:%s\n' "$(content_digest "${snapshot_dir}/open-issues.json")"
@@ -859,6 +868,9 @@ staged_digest_input="$(
   fi
   printf 'main_sha:%s\n' "${main_sha}"
   printf 'status_issue:%s\n' "${status_issue_raw}"
+  if [ "${assignment_active_count}" -gt 0 ]; then
+    printf 'hour_bucket:%s\n' "$(date -u +%Y-%m-%dT%H)"
+  fi
 )"
 staged_digest="sha256:$(printf '%s' "${staged_digest_input}" | sha256sum | cut -d ' ' -f1)"
 
