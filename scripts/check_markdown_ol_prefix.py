@@ -420,14 +420,13 @@ def _resolve_list_action(
             action = "sibling"
         else:
             # Same column, different list kind: the open list ends and
-            # a new one of this kind begins (subject to the
-            # paragraph-interruption guard below for an ordered list
-            # attempting to replace an open bullet list).
+            # a new one of this kind begins; not a paragraph
+            # interruption.
             action = "replace"
 
     if (
         kind == "ol"
-        and action in ("nested-new", "top-new", "replace")
+        and action in ("nested-new", "top-new")
         and prev_is_paragraph_like
         and number != 1
     ):
@@ -455,7 +454,14 @@ def _apply_list_action(
         stack.extend_sibling(anchor_index, kind, content_indent, item)
         return True
     if action in ("replace", "nested-new", "top-new"):
-        stack.close_deeper_than(anchor_index if action == "nested-new" else None)
+        limit: int | None
+        if action == "nested-new":
+            limit = anchor_index
+        elif action == "replace" and anchor_index is not None:
+            limit = anchor_index - 1
+        else:
+            limit = None
+        stack.close_deeper_than(limit)
         stack.push(kind, indent, content_indent, item)
         return True
     # "ambiguous" or "blocked": not a recognized list item here.
