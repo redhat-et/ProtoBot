@@ -46,7 +46,11 @@ jobs:
     env:
       # Issue #1280: pinned SHA256 of the bash-3.2.57.tar.gz source
       # archive; keys the Bash 3.2 binary cache and gates the install.
+      # BASH_3_2_BUILD_RECIPE versions the build recipe (configure flags
+      # and CFLAGS); bump it whenever the recipe changes so stale cached
+      # binaries miss instead of being served.
       BASH_3_2_57_SHA256: 3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4 # pragma: allowlist secret
+      BASH_3_2_BUILD_RECIPE: bash-3.2.57-recipe-v1
 
     steps:
       - name: Checkout repository
@@ -95,15 +99,36 @@ jobs:
 
       - name: Restore Bash 3.2 cache
         # Issue #1280: reuse the compiled Bash 3.2 prefix across runs,
-        # keyed on the runner OS and the pinned tarball checksum, so a
-        # cache hit skips the download and compilation entirely.
+        # keyed on the runner OS, the build recipe version, and the
+        # pinned tarball checksum, so a cache hit skips the download and
+        # compilation entirely.
         # https://github.com/actions/cache
         # zizmor: ignore[cache-poisoning]
         id: bash32-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/bash32
-          key: ${{ runner.os }}-bash-3.2.57-${{ env.BASH_3_2_57_SHA256 }}
+          key: ${{ runner.os }}-bash-3.2.57-${{ env.BASH_3_2_BUILD_RECIPE }}-${{ env.BASH_3_2_57_SHA256 }}
+
+      - name: Verify Bash 3.2 cache integrity
+        # Issue #1280: a cache hit restores a prebuilt binary that
+        # bypasses the tarball SHA256 check, so verify the cached
+        # binary against the manifest that the fresh build wrote next
+        # to it (path-relative sha256sum manifest of bash32/bin/bash)
+        # before it is linked onto the PATH. On mismatch, discard the
+        # cache entry and rebuild from the checksum-verified source.
+        if: steps.bash32-cache.outputs.cache-hit == 'true'
+        id: bash32-verify
+        run: |
+          set -euo pipefail
+          if (cd "$RUNNER_TEMP/bash32" && sha256sum -c .sha256-manifest); then
+            echo "Bash 3.2 cache integrity verified."
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Bash 3.2 cache failed integrity verification; discarding and rebuilding from source."
+            rm -rf "$RUNNER_TEMP/bash32"
+            echo "verified=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install Bash 3.2
         # Issue #959: scripts/test_pre_coordinator_guard.py runs a Bash 3.2
@@ -118,8 +143,9 @@ jobs:
         # retries, and the download falls back from ftp.gnu.org to the
         # GNU mirror redirector and then to the independent static
         # kernel.org mirror. The pinned SHA256 verification below still
-        # gates whichever archive is used.
-        if: steps.bash32-cache.outputs.cache-hit != 'true'
+        # gates whichever archive is used. Runs on a cache miss or when
+        # the restored cache fails integrity verification.
+        if: steps.bash32-cache.outputs.cache-hit != 'true' || steps.bash32-verify.outputs.verified == 'false'
         run: |
           sudo apt-get update
           sudo apt-get install -y bison
@@ -140,6 +166,9 @@ jobs:
             CFLAGS_FOR_BUILD="-std=gnu89 -g -O2 -fcommon -Wno-implicit-function-declaration"
           make -j"$(nproc)"
           make install
+          # Issue #1280: record the checksum of the installed binary so
+          # the verify step can authenticate cached restores later.
+          (cd "$RUNNER_TEMP/bash32" && sha256sum bin/bash > .sha256-manifest)
 
       - name: Link Bash 3.2
         # Runs on cache hits and fresh builds alike so the symlink and
