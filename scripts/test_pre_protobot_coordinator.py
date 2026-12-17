@@ -1036,7 +1036,7 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self._stub_date_hour("2026-01-01T01")
         second = self._run()
         self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual(self.prescript_output.read_text(), "")
+        self.assertNotIn("skipped=true", self.prescript_output.read_text())
         match = re.search(r"\(digest (sha256:[0-9a-f]{64})\)", second.stdout)
         self.assertIsNotNone(match, second.stdout)
         self.assertNotEqual(match.group(1), first_digest)

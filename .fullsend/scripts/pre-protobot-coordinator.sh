@@ -846,14 +846,19 @@ fi
 content_digest() {
   sha256sum <"$1" | cut -d ' ' -f1
 }
-# An elapsed 60-minute backoff on a pending re-dispatch of an
+# Material change: an elapsed 60-minute backoff on a pending re-dispatch of an
 # assignment-active managed issue is a material change for the digest
 # comparison (Architecture.md, "Staged-state digest and early exit";
 # REQ-COORD-00039/00040). No staged input changes when that backoff
 # elapses, so roll an hourly bucket into the digest whenever at least
-# one assignment-active managed issue exists. This yields at most one
-# extra coordinator run per hour while such an issue exists and none
-# while the repository is quiescent.
+# one assignment-active managed issue exists. The bucket fires for any
+# non-pull-request open issue labelled assignment-active -- not only
+# issues with a pending re-dispatch (issues carrying needs-human,
+# queued, or superseded, or with a live run or an open PR, also match).
+# Refining the signal to pending re-dispatches only would require the
+# retry marker comments in the preflight and is a larger change. This
+# yields at most one extra coordinator run per hour while such an issue
+# exists and none while the repository is quiescent.
 assignment_active_count="$(jq '[.[] | select((.pull_request // false) | not) | select((.labels // []) | index("assignment-active"))] | length' "${snapshot_dir}/open-issues.json")"
 staged_digest_input="$(
   printf 'evidence-report.json:%s\n' "$(content_digest "${snapshot_dir}/evidence-report.json")"

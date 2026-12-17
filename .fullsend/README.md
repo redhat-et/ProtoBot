@@ -651,8 +651,13 @@ The preflight writes the credential-free snapshot to
   (`evidence-report.json`, `open-issues.json`, `open-pull-requests.json`,
   `live-runs.json`, `review-comments.json`, `source-exclusions.json`,
   `source-requirements.json`, `source-ask-inventory.json` when staged,
-  `main_sha`, `status_issue`), used for early-exit comparison against the
-  status issue's recorded digest marker.
+  `main_sha`, `status_issue`, plus `hour_bucket:YYYY-MM-DDTHH`, the current
+  UTC hour bucket, whenever `open-issues.json` contains at least one
+  non-pull-request issue labelled `assignment-active`), used for early-exit
+  comparison against the status issue's recorded digest marker. The conditional
+  `hour_bucket` input makes an elapsed 60-minute re-dispatch backoff a material
+  change on runs invoked on the periodic schedule, at most one extra run per
+  hour while an assignment-active issue exists.
 
 ### Source-ask exclusion verification
 
