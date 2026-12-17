@@ -429,9 +429,10 @@ def decide_escalation(
     (REQ-COORD-00041), or the retry marker itself is unreadable --
     absent, malformed, or not authored by a trusted identity
     (REQ-COORD-00046). Escalation is suppressed if the issue already
-    carries `needs-human`. Cap-reached escalation is additionally
-    suppressed if the issue carries `needs-replan`, `queued`, or
-    `superseded` (those labels mean a human or an earlier triage decision
+    carries `needs-human`, or if the run's outcome is an unusable
+    evidence report (REQ-COORD-00038). Cap-reached escalation is
+    additionally suppressed if the issue carries `needs-replan`, `queued`,
+    or `superseded` (those labels mean a human or an earlier triage decision
     already owns the issue's next step); an unreadable marker escalates
     regardless of those labels per REQ-COORD-00046. When cap-reached
     escalation occurs, the comment summarizes the retry count cap and
@@ -445,6 +446,15 @@ def decide_escalation(
         return {
             "escalate": False,
             "reason": f"blocked by label(s) {sorted(blocking)}",
+            "remove_label": None,
+            "apply_label": None,
+            "comment": None,
+        }
+
+    if outcome == OUTCOME_REPORT_UNUSABLE:
+        return {
+            "escalate": False,
+            "reason": f"outcome {outcome!r} does not escalate",
             "remove_label": None,
             "apply_label": None,
             "comment": None,

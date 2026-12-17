@@ -415,7 +415,7 @@ func theRedispatchCommentNamesRequirement(requirement string) error {
 	if comment == "" {
 		return fmt.Errorf("expected a non-empty re-dispatch comment")
 	}
-	if !containsString(comment, requirement) {
+	if !strings.Contains(comment, requirement) {
 		return fmt.Errorf("re-dispatch comment %q does not mention %q", comment, requirement)
 	}
 	return nil
@@ -427,7 +427,7 @@ func theRedispatchCommentMentionsTheReqConvention() error {
 		return err
 	}
 	comment, _ := decision["comment"].(string)
-	if !containsString(comment, "@req:") {
+	if !strings.Contains(comment, "@req:") {
 		return fmt.Errorf("re-dispatch comment %q does not mention the @req: convention", comment)
 	}
 	return nil
@@ -484,7 +484,7 @@ func theEscalationCommentMentions(text string) error {
 		return err
 	}
 	comment, _ := decision["comment"].(string)
-	if !containsString(comment, text) {
+	if !strings.Contains(comment, text) {
 		return fmt.Errorf("escalation comment %q does not mention %q", comment, text)
 	}
 	return nil
@@ -560,8 +560,4 @@ func theRetryMarkerIsResetTo(preflight, noPR int) error {
 		)
 	}
 	return nil
-}
-
-func containsString(haystack, needle string) bool {
-	return strings.Contains(haystack, needle)
 }

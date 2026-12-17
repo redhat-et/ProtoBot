@@ -615,6 +615,30 @@ class DecideEscalationTests(unittest.TestCase):
         )
         self.assertFalse(decision["escalate"])
 
+    def test_unusable_report_never_escalates_even_with_unreadable_marker(self) -> None:
+        for reason in (
+            redispatch.MARKER_ABSENT,
+            redispatch.MARKER_MALFORMED,
+            redispatch.MARKER_UNTRUSTED_AUTHOR,
+        ):
+            with self.subTest(reason=reason):
+                decision = redispatch.decide_escalation(
+                    redispatch.OUTCOME_REPORT_UNUSABLE,
+                    ["assignment-active", "ready-to-code"],
+                    {"ok": False, "reason": reason},
+                )
+                self.assertFalse(decision["escalate"])
+                self.assertIsNone(decision["apply_label"])
+
+    def test_unusable_report_does_not_escalate_when_marker_missing_ok(self) -> None:
+        decision = redispatch.decide_escalation(
+            redispatch.OUTCOME_REPORT_UNUSABLE,
+            ["assignment-active", "ready-to-code"],
+            {},
+        )
+        self.assertFalse(decision["escalate"])
+        self.assertIsNone(decision["apply_label"])
+
 
 class CLITests(unittest.TestCase):
     def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
