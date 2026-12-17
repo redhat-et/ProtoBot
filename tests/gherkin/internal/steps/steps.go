@@ -79,6 +79,9 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 
 	registerSchemaSteps(ctx)
 	registerCoordinatorSteps(ctx)
+	registerCoordinatorPreflightSteps(ctx)
+	registerCoordinatorExclusionSteps(ctx)
+	registerCoordinatorTriggerScreenSteps(ctx)
 	registerValidatorTagSteps(ctx)
 	registerComparisonSteps(ctx)
 }
