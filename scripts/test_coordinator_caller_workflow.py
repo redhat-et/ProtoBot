@@ -608,12 +608,14 @@ class AuthorizeStepTest(unittest.TestCase):
                     body, encoding="utf-8"
                 )
             else:
-                # For malformed actors that production should short-circuit
-                # before the permission lookup, supply a generic fixture
-                # with write permissions. If production regresses and calls
-                # the API anyway, the lookup succeeds and sets
-                # authorized=true, failing the test assertion instead of
-                # masking the regression behind a missing-fixture error.
+                # For malformed actors containing "/" (e.g. "a/b"), a per-actor
+                # fixture file cannot be written at a path-shaped filename.
+                # Instead, supply the generic fallback fixture (permission.json,
+                # served by fake_gh.py:396-400) with write permissions. If
+                # production correctly short-circuits, this file is untouched;
+                # if production regresses and calls the lookup anyway, the API
+                # succeeds and sets authorized=true, failing the test assertion
+                # instead of masking the regression behind a missing-fixture error.
                 body = json.dumps({"role_name": "write", "user": {"permissions": {}}})
                 (fixtures / "permission.json").write_text(body, encoding="utf-8")
             output = Path(env["GITHUB_OUTPUT"])
