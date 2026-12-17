@@ -686,15 +686,32 @@ func aPreflightCheckoutWithPersistedCredentials() error {
 	if err != nil {
 		return err
 	}
-	if _, err := runGit(fixture.target, "config",
-		"http.https://github.com/.extraheader", "AUTHORIZATION: basic deadbeef"); err != nil {
-		return err
+	configs := []struct{ key, val string }{
+		{"http.https://github.com/.extraheader", "AUTHORIZATION: basic deadbeef"},
+		{"credential.helper", "cache --timeout=3600"},
+		{"url.https://token@github.com/.insteadOf", "https://github.com/"},
+		{"url.https://token@github.com/.pushInsteadOf", "https://github.com/"},
+	}
+	for _, c := range configs {
+		if _, err := runGit(fixture.target, "config", c.key, c.val); err != nil {
+			return err
+		}
+	}
+	for _, dir := range []string{
+		filepath.Join(fixture.target, ".gh"),
+		filepath.Join(fixture.target, ".config", "gh"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("steps: creating %s: %w", dir, err)
+		}
 	}
 	if err := writeFiles(map[string]string{
-		filepath.Join(fixture.target, ".git-credentials"):    "https://x:y@github.com\n",
-		filepath.Join(fixture.target, ".netrc"):              "machine github.com password secret\n",
-		filepath.Join(fixture.target, "_netrc"):              "machine github.com password secret\n",
-		filepath.Join(fixture.target, ".git", "credentials"): "https://x:y@github.com\n",
+		filepath.Join(fixture.target, ".git-credentials"):          "https://x:y@github.com\n",
+		filepath.Join(fixture.target, ".netrc"):                    "machine github.com password secret\n",
+		filepath.Join(fixture.target, "_netrc"):                    "machine github.com password secret\n",
+		filepath.Join(fixture.target, ".git", "credentials"):       "https://x:y@github.com\n",
+		filepath.Join(fixture.target, ".gh", "hosts.yml"):           "github.com:\n  oauth_token: secret\n",
+		filepath.Join(fixture.target, ".config", "gh", "hosts.yml"): "github.com:\n  oauth_token: secret\n",
 	}); err != nil {
 		return err
 	}
@@ -877,18 +894,41 @@ func theStagedSnapshotCarriesTheEvidenceReport() error {
 	return nil
 }
 
+// requireGitConfigUnset asserts that no configuration keys match pattern in dir.
+func requireGitConfigUnset(dir, pattern, label string) error {
+	_, stderr, exitCode, runErr := runCommandWithEnv(dir, gitIdentityEnv(), "git", "config",
+		"--name-only", "--get-regexp", pattern)
+	if runErr != nil {
+		return runErr
+	}
+	if exitCode == 0 {
+		return fmt.Errorf("expected %s to be stripped, but it remains: %s", label, stderr)
+	}
+	return nil
+}
+
 func noPersistedGitCredentialRemains() error {
 	fixture, err := requirePreflightFixture()
 	if err != nil {
 		return err
 	}
-	if _, stderr, exitCode, runErr := runCommandWithEnv(fixture.target, gitIdentityEnv(), "git", "config",
-		"--name-only", "--get-regexp", `^http\..*\.extraheader$`); runErr != nil {
-		return runErr
-	} else if exitCode == 0 {
-		return fmt.Errorf("expected the extraheader credential entry to be stripped, but it remains: %s", stderr)
+	for _, check := range []struct{ pattern, label string }{
+		{`^http\..*\.extraheader$`, "the extraheader credential entry"},
+		{`^credential\.helper$`, "the credential.helper entry"},
+		{`^url\..*\.(insteadOf|pushInsteadOf)$`, "url insteadOf rewrites"},
+	} {
+		if err := requireGitConfigUnset(fixture.target, check.pattern, check.label); err != nil {
+			return err
+		}
 	}
-	for _, name := range []string{".git-credentials", ".netrc", "_netrc", filepath.Join(".git", "credentials")} {
+	for _, name := range []string{
+		".git-credentials",
+		".netrc",
+		"_netrc",
+		filepath.Join(".git", "credentials"),
+		".gh",
+		filepath.Join(".config", "gh"),
+	} {
 		if _, statErr := os.Stat(filepath.Join(fixture.target, name)); statErr == nil {
 			return fmt.Errorf("expected %s to be removed before staging, but it still exists", name)
 		}

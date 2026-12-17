@@ -14,8 +14,10 @@ Feature: Trusted preflight stages a credential-free snapshot for sandbox upload
 
   The scenario in this file plants every persisted-credential form the
   real pre-script's documented stripping step covers -- a
-  `http.*.extraheader` entry, embedded credentials in a remote URL, and
-  `.git-credentials`/`.netrc`/`_netrc`/`.git/credentials` files -- in a
+  `http.*.extraheader` entry, a `credential.helper` configuration,
+  `insteadOf` and `pushInsteadOf` URL rewrites, embedded credentials in a
+  remote URL, `.git-credentials`/`.netrc`/`_netrc`/`.git/credentials`
+  files, and `.gh`/`.config/gh` runner CLI config directories -- in a
   fixture checkout, then runs the real
   `.fullsend/scripts/pre-protobot-coordinator.sh` and confirms every one of
   them is gone before the snapshot is staged (fixture non-vacuity: each

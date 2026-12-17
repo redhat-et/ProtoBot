@@ -38,3 +38,8 @@ Feature: Trusted preflight verifies a human-approved source-ask exclusion before
     Given a pull request #12 source-ask exclusion claim for "ASK-3" linked to a review comment whose author type is "User" and permission is "write", with comment body "Approved. LGTM overall."
     When trusted preflight verifies the exclusion claim
     Then the exclusion claim is rejected, citing "does not name the exact ask"
+
+  Scenario: A linked human reviewer's comment naming the ask but stating no exclusion is rejected
+    Given a pull request #12 source-ask exclusion claim for "ASK-3" linked to a review comment whose author type is "User" and permission is "write", with comment body "ASK-3 looks good, approved as written."
+    When trusted preflight verifies the exclusion claim
+    Then the exclusion claim is rejected, citing "does not state the exclusion"
