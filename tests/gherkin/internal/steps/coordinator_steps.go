@@ -1078,6 +1078,10 @@ def run_matrix_step(status_issue, issue):
             "STATUS_ISSUE": status_issue,
             "REPO": REPO,
             "API_URL": API_URL,
+            # The matrix step requires the real event name since the
+            # schedule-trigger change (issue #1274). The fixtures
+            # exercise the workflow_dispatch path.
+            "EVENT_NAME": "workflow_dispatch",
             "GITHUB_OUTPUT": str(output),
             "FAKE_GH_DIR": str(fixtures),
         }
@@ -1228,8 +1232,8 @@ if coord_with.get("matrix") != "${{ needs.prepare.outputs.matrix }}":
     )
 
 permitted_step_env = {
-    "authorize": {"GH_TOKEN", "REPO", "ACTOR"},
-    "matrix": {"GH_TOKEN", "STATUS_ISSUE", "REPO", "API_URL"},
+    "authorize": {"GH_TOKEN", "REPO", "ACTOR", "EVENT_NAME"},
+    "matrix": {"GH_TOKEN", "STATUS_ISSUE", "REPO", "API_URL", "EVENT_NAME"},
 }
 for step in prepare_job.get("steps", []):
     step_id = step.get("id")
@@ -1247,6 +1251,12 @@ for step in prepare_job.get("steps", []):
     if gh_token and gh_token != "${{ github.token }}":
         errors.append(
             "step %s GH_TOKEN is not ${{ github.token }}: got %r" % (step_id, gh_token)
+        )
+    event_name = step.get("env", {}).get("EVENT_NAME")
+    if event_name and event_name != "${{ github.event_name }}":
+        errors.append(
+            "step %s EVENT_NAME is not ${{ github.event_name }}: got %r"
+            % (step_id, event_name)
         )
 
 code, out, _ = run_matrix_step("705", own_issue())
