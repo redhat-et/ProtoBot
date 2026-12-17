@@ -928,22 +928,22 @@ func theCheckConfirmsBashAndEditExcluded() error {
 
 // --- REQ-COORD-00026: fixed, non-cancelling concurrency serialization ------
 
-// fixedConcurrencySerializationCheck parses the real caller and shim
-// workflow files directly (no reimplementation of their parsing logic
-// beyond PyYAML) and confirms the workflow-level concurrency group is the
-// fixed, non-cancelling "protobot-coordinator" literal, that neither job
-// overrides it, that it never names the reusable workflow's own
-// "fullsend-harness" group, and that the evidence/coder shim never
-// references it.
+// fixedConcurrencySerializationCheck parses the real caller and workflow
+// files directly (no reimplementation of their parsing logic beyond PyYAML)
+// and confirms the workflow-level concurrency group is the fixed,
+// non-cancelling "protobot-coordinator" literal (with non-eligible runs
+// isolated via the per-run "protobot-coordinator-ignored-{run_id}" fallback),
+// that no job overrides it, that it never names the reusable workflow's
+// own "fullsend-harness" group, and that no other workflow in
+// .github/workflows/ references the coordinator's group.
 const fixedConcurrencySerializationCheck = `
+from pathlib import Path
 import re
 import sys
 import yaml
 
 with open(".github/workflows/protobot-coordinator.yaml", encoding="utf-8") as f:
     caller = yaml.safe_load(f)
-with open(".github/workflows/fullsend.yaml", encoding="utf-8") as f:
-    shim = yaml.safe_load(f)
 
 
 def squash(text):
@@ -951,22 +951,39 @@ def squash(text):
 
 
 errors = []
-concurrency = caller["concurrency"]
-if concurrency["cancel-in-progress"] is not False:
+concurrency = caller.get("concurrency", {})
+if concurrency.get("cancel-in-progress", False) is not False:
     errors.append("cancel-in-progress is not disabled")
-group = squash(concurrency["group"])
-if "'protobot-coordinator'" not in group:
-    errors.append("concurrency group has no fixed 'protobot-coordinator' literal")
+group = squash(concurrency.get("group", ""))
+condition = squash(caller.get("jobs", {}).get("prepare", {}).get("if", "")).strip("${} ")
+expected_group = (
+    "${{ (%s && 'protobot-coordinator') ||"
+    " format('protobot-coordinator-ignored-{0}', github.run_id) }}" % condition
+)
+if group != expected_group:
+    errors.append(
+        "concurrency group does not match expected fixed serialization expression: got %r"
+        % group
+    )
 if "fullsend-harness" in group:
     errors.append("concurrency group names the reusable workflow's own harness group")
-for job_name in ("prepare", "coordinator"):
-    if "concurrency" in caller["jobs"][job_name]:
+
+for job_name, job_def in caller.get("jobs", {}).items():
+    if isinstance(job_def, dict) and "concurrency" in job_def:
         errors.append(
             "job %s overrides the fixed workflow-level concurrency group" % job_name
         )
-shim_text = yaml.dump(shim)
-if "protobot-coordinator" in shim_text:
-    errors.append("the evidence/coder shim references the coordinator's concurrency group")
+
+workflow_dir = Path(".github/workflows")
+caller_path = workflow_dir / "protobot-coordinator.yaml"
+for wf_file in sorted(workflow_dir.glob("*.y*ml")):
+    if wf_file == caller_path:
+        continue
+    content = wf_file.read_text(encoding="utf-8")
+    if "protobot-coordinator" in content:
+        errors.append(
+            "workflow %s references the coordinator's concurrency group" % wf_file.name
+        )
 
 if errors:
     print("\n".join(errors))
@@ -983,14 +1000,18 @@ func theCallersConcurrencyConfigurationIsChecked() error {
 	return runPythonCheck(fixedConcurrencySerializationCheck)
 }
 
-func theCheckConfirmsFixedConcurrencySerialization() error {
+func confirmPythonCheckPassed(checkName, successMarker string) error {
 	if coordWorld.exitCode != 0 {
-		return fmt.Errorf("concurrency serialization check failed:\n%s%s", coordWorld.stdout, coordWorld.stderr)
+		return fmt.Errorf("%s failed:\n%s%s", checkName, coordWorld.stdout, coordWorld.stderr)
 	}
-	if !strings.Contains(coordWorld.stdout, "fixed non-cancelling concurrency serialization checks passed") {
-		return fmt.Errorf("expected a confirmation of fixed concurrency serialization, got: %s", coordWorld.stdout)
+	if !strings.Contains(coordWorld.stdout, successMarker) {
+		return fmt.Errorf("expected a confirmation of %s, got: %s", checkName, coordWorld.stdout)
 	}
 	return nil
+}
+
+func theCheckConfirmsFixedConcurrencySerialization() error {
+	return confirmPythonCheckPassed("concurrency serialization check", "fixed non-cancelling concurrency serialization checks passed")
 }
 
 // --- REQ-COORD-00030/00035: matrix step harness shared preamble ------------
@@ -1016,7 +1037,11 @@ CALLER_PATH = Path(".github/workflows/protobot-coordinator.yaml")
 with CALLER_PATH.open(encoding="utf-8") as f:
     caller = yaml.safe_load(f)
 
-PREPARE_STEPS = {s["id"]: s for s in caller["jobs"]["prepare"]["steps"]}
+PREPARE_STEPS = {
+    s["id"]: s
+    for s in caller.get("jobs", {}).get("prepare", {}).get("steps", [])
+    if s.get("id")
+}
 MATRIX_SCRIPT = PREPARE_STEPS["matrix"]["run"]
 
 BASH = host_tool.require_host_binary("bash")
@@ -1030,7 +1055,7 @@ API_URL = "https://api.github.com"
 def run_matrix_step(status_issue, issue):
     """Run the real caller workflow's matrix step against a fake gh CLI.
 
-    Returns (exit_code, github_output_text, stdout_text).
+    Returns (exit_code, github_output_text, diagnostics_text).
     """
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
@@ -1063,7 +1088,8 @@ def run_matrix_step(status_issue, issue):
             text=True,
             check=False,
         )
-        return result.returncode, output.read_text(encoding="utf-8"), result.stdout
+        diag = (result.stdout + "\n" + result.stderr).strip()
+        return result.returncode, output.read_text(encoding="utf-8"), diag
 
 
 def own_issue(number="705"):
@@ -1107,12 +1133,18 @@ if out.strip():
 if "does not belong to" not in diag:
     errors.append("expected a diagnostic naming the repository mismatch, got: %r" % diag)
 
+matrix_env = PREPARE_STEPS.get("matrix", {}).get("env", {})
+if matrix_env.get("STATUS_ISSUE") != "${{ vars.FULLSEND_COORDINATOR_STATUS_ISSUE }}":
+    errors.append(
+        "matrix step env STATUS_ISSUE is not wired from"
+        " ${{ vars.FULLSEND_COORDINATOR_STATUS_ISSUE }}: got %r"
+        % matrix_env.get("STATUS_ISSUE")
+    )
+for key, val in matrix_env.items():
+    if "mint" in str(val).lower():
+        errors.append("matrix step env %s references mint settings: %r" % (key, val))
 if "mint" in MATRIX_SCRIPT.lower():
     errors.append("matrix step script references mint settings")
-if "vars.FULLSEND_COORDINATOR_STATUS_ISSUE" not in yaml.dump(caller):
-    errors.append(
-        "caller workflow does not wire the status issue from a repository variable"
-    )
 
 if errors:
     print("\n".join(errors))
@@ -1130,13 +1162,7 @@ func theStepIsRunAgainstCurrentAndForeignRepositoryStatusIssues() error {
 }
 
 func theStepAdmitsCurrentRepositoryAndRejectsForeignRepository() error {
-	if coordWorld.exitCode != 0 {
-		return fmt.Errorf("status issue repository-variable check failed:\n%s%s", coordWorld.stdout, coordWorld.stderr)
-	}
-	if !strings.Contains(coordWorld.stdout, "status issue repository-variable and same-repository validation checks passed") {
-		return fmt.Errorf("expected a confirmation of status issue validation, got: %s", coordWorld.stdout)
-	}
-	return nil
+	return confirmPythonCheckPassed("status issue repository-variable check", "status issue repository-variable and same-repository validation checks passed")
 }
 
 // --- REQ-COORD-00035: exactly one fixed matrix entry, no App token ---------
@@ -1159,9 +1185,69 @@ if dispatch.get("inputs"):
     )
 
 caller_text = CALLER_PATH.read_text(encoding="utf-8")
-for needle in ("mint-token", "create-github-app-token", "app-token", "PUSH_TOKEN"):
-    if needle in caller_text:
+for needle in (
+    "mint-token",
+    "mint_token",
+    "create-github-app-token",
+    "create_github_app_token",
+    "app-token",
+    "app_token",
+    "push_token",
+    "push-token",
+    "secrets.github_token",
+):
+    if needle in caller_text.lower():
         errors.append("caller workflow text contains forbidden token marker: %s" % needle)
+
+if "upload-artifact" in caller_text or "download-artifact" in caller_text:
+    errors.append("caller workflow references artifact upload or download actions")
+
+prepare_job = caller.get("jobs", {}).get("prepare", {})
+prepare_outputs = prepare_job.get("outputs", {})
+if set(prepare_outputs.keys()) != {"matrix"}:
+    errors.append(
+        "prepare job outputs are not exactly {'matrix'}: got %r"
+        % sorted(prepare_outputs.keys())
+    )
+if prepare_outputs.get("matrix") != "${{ steps.matrix.outputs.matrix }}":
+    errors.append(
+        "prepare job matrix output is not '${{ steps.matrix.outputs.matrix }}': got %r"
+        % prepare_outputs.get("matrix")
+    )
+
+coordinator_job = caller.get("jobs", {}).get("coordinator", {})
+if "outputs" in coordinator_job:
+    errors.append(
+        "jobs.coordinator declares outputs: %r" % coordinator_job["outputs"]
+    )
+coord_with = coordinator_job.get("with", {})
+if coord_with.get("matrix") != "${{ needs.prepare.outputs.matrix }}":
+    errors.append(
+        "jobs.coordinator with.matrix is not '${{ needs.prepare.outputs.matrix }}': got %r"
+        % coord_with.get("matrix")
+    )
+
+permitted_step_env = {
+    "authorize": {"GH_TOKEN", "REPO", "ACTOR"},
+    "matrix": {"GH_TOKEN", "STATUS_ISSUE", "REPO", "API_URL"},
+}
+for step in prepare_job.get("steps", []):
+    step_id = step.get("id")
+    if not step_id:
+        continue
+    expected_keys = permitted_step_env.get(step_id)
+    if expected_keys is not None:
+        step_env_keys = set(step.get("env", {}).keys())
+        extra = step_env_keys - expected_keys
+        if extra:
+            errors.append(
+                "step %s has unpermitted env keys: %r" % (step_id, sorted(extra))
+            )
+    gh_token = step.get("env", {}).get("GH_TOKEN")
+    if gh_token and gh_token != "${{ github.token }}":
+        errors.append(
+            "step %s GH_TOKEN is not ${{ github.token }}: got %r" % (step_id, gh_token)
+        )
 
 code, out, _ = run_matrix_step("705", own_issue())
 if code != 0:
@@ -1199,13 +1285,7 @@ func theStepIsRunWithNoManualDispatchInputs() error {
 }
 
 func theCheckConfirmsExactlyOneFixedMatrixEntryWithNoAppToken() error {
-	if coordWorld.exitCode != 0 {
-		return fmt.Errorf("fixed single matrix entry check failed:\n%s%s", coordWorld.stdout, coordWorld.stderr)
-	}
-	if !strings.Contains(coordWorld.stdout, "fixed single matrix entry and no-token checks passed") {
-		return fmt.Errorf("expected a confirmation of the fixed single matrix entry, got: %s", coordWorld.stdout)
-	}
-	return nil
+	return confirmPythonCheckPassed("fixed single matrix entry check", "fixed single matrix entry and no-token checks passed")
 }
 
 func findRelabelOp(number int, label string) map[string]any {

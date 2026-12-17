@@ -17,8 +17,9 @@ Feature: Coordinator caller reads the status issue from a repository variable an
   repository_url belonging to a different repository is rejected with a
   diagnostic naming the mismatch and produces no matrix output. The check
   also confirms the caller wires the issue number from the
-  vars.FULLSEND_COORDINATOR_STATUS_ISSUE repository variable and that the
-  step script never references mint settings.
+  vars.FULLSEND_COORDINATOR_STATUS_ISSUE repository variable in the matrix
+  step's env and that neither the step's env nor its script references
+  mint settings.
 
   Scenario: The status issue validation step accepts the current repository's issue and rejects a foreign repository's issue
     Given the coordinator caller's status issue validation step in this checkout

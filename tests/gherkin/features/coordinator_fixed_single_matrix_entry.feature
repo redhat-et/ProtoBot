@@ -13,10 +13,14 @@ Feature: Coordinator caller constructs exactly one fixed matrix entry with no Ap
   The scenario in this file confirms the real
   .github/workflows/protobot-coordinator.yaml's workflow_dispatch trigger
   declares no inputs (so a manual or recovery run cannot supply matrix
-  entries or roles), that the caller's text never references App-token
-  minting markers, and that running the real "matrix" step script against a
-  valid status issue produces exactly one matrix entry with the fixed
-  agent "protobot-coordinator" and role "retro", with no token in the
+  entries or roles), that the caller contains no artifact upload or
+  download actions, that prepare job outputs are restricted to {matrix} and
+  the coordinator job declares no outputs and consumes only that matrix,
+  that step env keys follow an allowlisted shape with GH_TOKEN restricted to
+  the ephemeral github.token, that the caller's text never references
+  App-token minting markers, and that running the real "matrix" step script
+  against a valid status issue produces exactly one matrix entry with the
+  fixed agent "protobot-coordinator" and role "retro", with no token in the
   output line.
 
   Scenario: The caller's matrix step produces exactly one fixed agent and role entry with no App token and no recovery-supplied inputs
