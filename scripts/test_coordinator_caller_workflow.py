@@ -751,6 +751,18 @@ class AuthorizeStepTest(unittest.TestCase):
                 )
                 self.assertEqual((code, output), (0, "authorized=false"))
 
+    def test_schedule_event_edge_actors(self) -> None:
+        for actor in ("", "a/b", "GitHub-Actions[Bot]", "x y"):
+            with self.subTest(actor=actor):
+                code, output, _ = self.run_step(actor, None, event_name="schedule")
+                self.assertEqual((code, output), (0, "authorized=false"))
+
+    def test_schedule_event_admits_trusted_bots_via_standard_policy(self) -> None:
+        for bot in ("fullsend-ai[bot]", "fullsend-ai-coder[bot]"):
+            with self.subTest(bot=bot):
+                code, output, _ = self.run_step(bot, None, event_name="schedule")
+                self.assertEqual((code, output), (0, "authorized=true"))
+
     def test_matrix_step_runs_only_when_authorized(self) -> None:
         self.assertEqual(
             self.matrix_step["if"], "steps.authorize.outputs.authorized == 'true'"
