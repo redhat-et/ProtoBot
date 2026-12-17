@@ -231,31 +231,160 @@ func extractFeatureStepLines(dir string) ([]string, error) {
 	return lines, nil
 }
 
+// stripStepKeyword returns the step text without its leading Gherkin
+// keyword if trimmed begins with one, or ("", false) otherwise.
+func stripStepKeyword(trimmed string) (string, bool) {
+	for _, kw := range featureStepKeywords {
+		if strings.HasPrefix(trimmed, kw) {
+			return strings.TrimPrefix(trimmed, kw), true
+		}
+	}
+	return "", false
+}
+
+// isScenarioOutlineStart reports whether line begins a Scenario Outline
+// or Scenario Template block.
+func isScenarioOutlineStart(line string) bool {
+	return strings.HasPrefix(line, "Scenario Outline:") ||
+		strings.HasPrefix(line, "Scenario Template:")
+}
+
+// isNonOutlineBlockStart reports whether line begins a non-outline Gherkin
+// section that closes any preceding Scenario Outline.
+func isNonOutlineBlockStart(line string) bool {
+	return strings.HasPrefix(line, "Scenario:") ||
+		strings.HasPrefix(line, "Example:") ||
+		strings.HasPrefix(line, "Background:") ||
+		strings.HasPrefix(line, "Rule:") ||
+		strings.HasPrefix(line, "Feature:")
+}
+
+// isExamplesStart reports whether line begins an Examples or Scenarios table.
+func isExamplesStart(line string) bool {
+	return strings.HasPrefix(line, "Examples:") ||
+		strings.HasPrefix(line, "Scenarios:")
+}
+
+// parseTableRow parses a pipe-delimited Gherkin table row into trimmed cell values.
+func parseTableRow(line string) []string {
+	if !strings.HasPrefix(line, "|") || !strings.HasSuffix(line, "|") {
+		return nil
+	}
+	parts := strings.Split(line, "|")
+	if len(parts) < 2 {
+		return nil
+	}
+	var cells []string
+	for _, p := range parts[1 : len(parts)-1] {
+		cells = append(cells, strings.TrimSpace(p))
+	}
+	return cells
+}
+
+// substituteParams replaces each <header> in step with the corresponding row cell value.
+func substituteParams(step string, headers []string, values []string) string {
+	result := step
+	for i, h := range headers {
+		if i < len(values) {
+			result = strings.ReplaceAll(result, "<"+h+">", values[i])
+		}
+	}
+	return result
+}
+
+type outlineState struct {
+	active            bool
+	inExamples        bool
+	steps             []string
+	headers           []string
+	examplesProcessed int
+}
+
+func (o *outlineState) reset(active bool) {
+	o.active = active
+	o.inExamples = false
+	o.steps = nil
+	o.headers = nil
+	o.examplesProcessed = 0
+}
+
+func (o *outlineState) handleExamplesRow(cells []string) []string {
+	if o.headers == nil {
+		o.headers = cells
+		return nil
+	}
+	o.examplesProcessed++
+	var expanded []string
+	for _, template := range o.steps {
+		expanded = append(expanded, substituteParams(template, o.headers, cells))
+	}
+	return expanded
+}
+
 // parseFeatureStepLines returns the text of every Gherkin scenario step
 // line in content, with its leading Given/When/Then/And/But keyword
 // stripped. Lines inside a """ doc string block are skipped: they are
 // step argument content (for example, a requirement record body), not
 // step text, and would otherwise be matched against step patterns they
-// were never meant to satisfy.
+// were never meant to satisfy. For Scenario Outlines, each step line is
+// expanded by substituting each Examples row into its <param> placeholders.
 func parseFeatureStepLines(content string) []string {
 	var steps []string
+	var outline outlineState
 	inDocString := false
+
+	flushOutline := func() {
+		if outline.active && outline.examplesProcessed == 0 {
+			steps = append(steps, outline.steps...)
+		}
+	}
+
 	for _, rawLine := range strings.Split(content, "\n") {
 		trimmed := strings.TrimSpace(rawLine)
 		if trimmed == `"""` {
 			inDocString = !inDocString
 			continue
 		}
-		if inDocString {
+		if inDocString || trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		for _, kw := range featureStepKeywords {
-			if strings.HasPrefix(trimmed, kw) {
-				steps = append(steps, strings.TrimPrefix(trimmed, kw))
-				break
+
+		if isScenarioOutlineStart(trimmed) {
+			flushOutline()
+			outline.reset(true)
+			continue
+		}
+		if isNonOutlineBlockStart(trimmed) {
+			flushOutline()
+			outline.reset(false)
+			continue
+		}
+		if isExamplesStart(trimmed) {
+			if outline.active {
+				outline.inExamples = true
+				outline.headers = nil
+			}
+			continue
+		}
+
+		if outline.active && outline.inExamples {
+			if cells := parseTableRow(trimmed); cells != nil {
+				steps = append(steps, outline.handleExamplesRow(cells)...)
+				continue
+			}
+			outline.inExamples = false
+		}
+
+		if stepText, ok := stripStepKeyword(trimmed); ok {
+			if outline.active {
+				outline.steps = append(outline.steps, stepText)
+			} else {
+				steps = append(steps, stepText)
 			}
 		}
 	}
+
+	flushOutline()
 	return steps
 }
 
@@ -338,6 +467,58 @@ func TestUnreferencedStepProblemsFlagsOrphanedRegistration(t *testing.T) {
 	}
 	if !strings.Contains(problems[0], `a.go:2: step pattern "^an orphaned step$" matches no feature scenario steps`) {
 		t.Errorf("unexpected problem message: %q", problems[0])
+	}
+}
+
+// TestParseFeatureStepLinesExpandsScenarioOutlines verifies that
+// parseFeatureStepLines expands Scenario Outline step templates across
+// their Examples table rows, substituting <param> placeholders while
+// leaving regular scenario steps and non-parameterized outline steps
+// intact.
+func TestParseFeatureStepLinesExpandsScenarioOutlines(t *testing.T) {
+	content := `
+Feature: Outline demonstration
+
+  Scenario: A regular scenario
+    Given a regular step
+    When something happens:
+      """
+      doc string line
+      """
+    Then the regular check passes
+
+  Scenario Outline: An outline with <count> items
+    Given the inventory has <count> <item>
+    When <action>
+    Then the remaining count is <remaining>
+
+    Examples:
+      | count | item   | action             | remaining |
+      | 5     | apples | a customer buys 2  | 3         |
+      | 10    | pears  | a customer buys 10 | 0         |
+`
+
+	steps := parseFeatureStepLines(content)
+
+	expected := []string{
+		"a regular step",
+		"something happens:",
+		"the regular check passes",
+		"the inventory has 5 apples",
+		"a customer buys 2",
+		"the remaining count is 3",
+		"the inventory has 10 pears",
+		"a customer buys 10",
+		"the remaining count is 0",
+	}
+
+	if len(steps) != len(expected) {
+		t.Fatalf("expected %d step lines, got %d:\n%v", len(expected), len(steps), steps)
+	}
+	for i, exp := range expected {
+		if steps[i] != exp {
+			t.Errorf("step[%d] = %q; want %q", i, steps[i], exp)
+		}
 	}
 }
 
