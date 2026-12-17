@@ -974,7 +974,8 @@ ADR-0006 amendment records that disposition.
    execution contract](#appendix-c-coordinator-execution-contract).
 4. Trusted preflight verifies the caller and scripts SHA, checkout, and latest
    main agree. The caller, not preflight, authorizes the trigger: the matrix
-   carries only the status issue, so preflight cannot see the original event.
+   carries the status issue and the real event name in `event_type`, not the
+   original event, so preflight cannot see the original event.
    Whatever the trigger, preflight identifies the latest completed main
    evidence run and verifies that run's workflow, repository, branch, and
    run SHA. It downloads the report by artifact ID from that verified run,
@@ -1775,8 +1776,9 @@ from the V2 MVP. Issue #346 records them for post-MVP consideration.
    (REQ-COORD-00045, [Re-dispatch and
    escalation](#re-dispatch-and-escalation)); it is not a plain scheduled
    job, because semantic grouping needs inference. The event-driven caller
-   with a manual `workflow_dispatch` fallback is implemented (issue #371);
-   the 15-minute schedule is specified but not yet implemented.
+   with a manual `workflow_dispatch` fallback is implemented (#371);
+   the caller's `schedule` trigger (#1274) is implemented;
+   demonstration flows through the ordinary main evidence report.
 
 ### Appendix A: Path taxonomy
 
@@ -1848,8 +1850,8 @@ entries or roles.
 | `agent` | `protobot-coordinator` |
 | `role` | `retro` |
 | `source_repo` | `redhat-et/ProtoBot` here; the current repository in an instantiated template |
-| `event_type` | `workflow_dispatch` |
-| `event_payload` | Structured JSON object containing `issue.number` and `issue.html_url` for the configured coordinator status issue |
+| `event_type` | Real event name (`workflow_dispatch`, `issues`, `workflow_run`, `schedule`) |
+| `event_payload` | `issue.number` and `issue.html_url` for the configured status issue |
 | `status_repo` | Current repository, matching the coordinator status issue |
 | `status_number` | Configured coordinator status issue number, rendered as a string for the execution reference |
 
@@ -1857,9 +1859,8 @@ Store the status issue number in repository process configuration
 or a repository variable, not mint settings. Validate that the
 issue belongs to the current repository. The harness maps the runner's
 `ISSUE_NUMBER` to `FULLSEND_COORDINATOR_STATUS_ISSUE` under `env.runner`
-for the scripts. Normal Fullsend status
-and run links use this same issue, subject to existing repository
-`status_notifications` settings. It is ordinary coordination context,
+for the scripts. Status and run links use this same issue, per the
+repository `status_notifications` settings. It is ordinary coordination context,
 not delivery work, behavior or evidence authority, or a ledger;
 its exclusions are defined in [Repository-owned coordinator and
 Fullsend integration](#repository-owned-coordinator-and-fullsend-integration).
