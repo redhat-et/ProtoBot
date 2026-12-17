@@ -176,6 +176,7 @@ jobs:
         run: |
           sudo ln -sf "$RUNNER_TEMP/bash32/bin/bash" /usr/local/bin/bash3.2
           bash3.2 --version
+          sha256sum "$RUNNER_TEMP/bash32/bin/bash" # pragma: allowlist secret
 
       - name: Enable cache for pre-commit hooks
         # https://github.com/actions/cache
