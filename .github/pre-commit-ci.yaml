@@ -24,13 +24,13 @@ repos:
             )$
 
   - repo: https://github.com/hadolint/hadolint
-    rev: 2eece55955ced00200be9729e9728cb7dacca505  # frozen: v2.15.1
+    rev: 6666b57a6629540d9f1fde4ff5ffa924c013ce6d  # frozen: v2.16.0
     hooks:
       # Lint Dockerfiles
       - id: hadolint
 
   - repo: https://github.com/renovatebot/pre-commit-hooks
-    rev: 56195a6c356e948087768586f66fe82ca25afd69  # frozen: 45.14.1
+    rev: dcfe6c070b392ca9c9288a595e29539927b2cee6  # frozen: 45.17.1
     hooks:
       - id: renovate-config-validator
 
