@@ -3290,9 +3290,17 @@ class CiWorkflowContractTests(unittest.TestCase):
             _split_job(self.text, self._PRE_COMMIT_JOB)[0]
         )
         key_lines = [
-            line for line in job_text.splitlines() if line.lstrip().startswith("key:")
+            line
+            for line in job_text.splitlines()
+            if line.lstrip().startswith("key:") and "pre-commit|" in line
         ]
-        self.assertEqual(1, len(key_lines), "the job must hold exactly one cache key")
+        # Issue #1280 added a separate actions/cache for the compiled
+        # Bash 3.2 prefix, so the job holds more than one cache key.
+        # The hook cache key remains unique among keys that carry the
+        # pre-commit| prefix.
+        self.assertEqual(
+            1, len(key_lines), "the job must hold exactly one hook cache key"
+        )
         key = key_lines[0]
         self.assertIn("pre-commit|", key)
         self.assertIn("hashFiles(", key)
