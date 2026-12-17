@@ -974,7 +974,8 @@ ADR-0006 amendment records that disposition.
    execution contract](#appendix-c-coordinator-execution-contract).
 4. Trusted preflight verifies the caller and scripts SHA, checkout, and latest
    main agree. The caller, not preflight, authorizes the trigger: the matrix
-   carries only the status issue, so preflight cannot see the original event.
+   carries the status issue and the real event name in `event_type`, not the
+   original event, so preflight cannot see the original event.
    Whatever the trigger, preflight identifies the latest completed main
    evidence run and verifies that run's workflow, repository, branch, and
    run SHA. It downloads the report by artifact ID from that verified run,
