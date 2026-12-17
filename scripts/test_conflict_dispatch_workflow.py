@@ -747,6 +747,120 @@ class PrepareStepTest(unittest.TestCase):
         self._assert_skipped(result)
         self.assertIn("cannot fetch the comments", result.stdout)
 
+    def test_comments_fetch_hits_the_api_exactly_once_at_runtime(self) -> None:
+        # Companion to test_comments_are_fetched_once (static regex over the
+        # workflow YAML text): this asserts against FAKE_GH_LOG instead, so a
+        # duplicate fetch hidden behind a backslash-newline continuation or a
+        # variable-built URL -- both invisible to the static regex -- would
+        # still be caught (issue #1191).
+        self._happy()
+
+        result = self._run_step(self.matrix_script)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = (Path(self._tmp.name) / "gh.log").read_text(encoding="utf-8")
+        comment_fetches = [
+            ln
+            for ln in log.splitlines()
+            if ln.startswith("api ") and "/comments?" in ln
+        ]
+        self.assertEqual(len(comment_fetches), 1, comment_fetches)
+
+    def test_comments_pagination_aggregates_across_pages(self) -> None:
+        # scripts/fake_gh.py's --paginate comments support (issue #1191)
+        # concatenates each page's JSON array back to back, the same raw
+        # stream `gh api --paginate` emits for a real multi-page result.
+        # Both consumers of that stream must read every page, not just the
+        # first.
+        self._write_json("view.json", _pr_view())
+
+        def _rerun() -> subprocess.CompletedProcess[str]:
+            # Each prepare run appends a `matrix=` line to GITHUB_OUTPUT;
+            # truncate between the multiple runs in this test so each
+            # assertion reads only its own run's result.
+            self.output.write_text("", encoding="utf-8")
+            return self._run_step(self.matrix_script)
+
+        # handoff_count: an empty first page followed by a second page that
+        # alone reaches the default cap of 3 -- a single-page fixture could
+        # never exercise this, since the decisive comments live on page 2.
+        self._write_json(
+            "comments_multipage.json",
+            [
+                [],
+                [
+                    {
+                        "body": f"<!-- protobot:fix-handoff --> attempt {n}",
+                        "user": {"login": "github-actions[bot]", "type": "Bot"},
+                    }
+                    for n in (1, 2, 3)
+                ],
+            ],
+        )
+        result = _rerun()
+        self._assert_skipped(result)
+        self.assertIn("handoff cap of 3 is reached", result.stdout)
+
+        # handoff_count: one handoff comment on each of two pages must stay
+        # below the cap when the two pages are summed (`wc -l` over the
+        # whole stream). Counting per page and concatenating the digits
+        # instead (e.g. `[.[] | select(...)] | length` in place of
+        # `wc -l`) would emit "1" then "1"; after the workflow's
+        # `${handoff_count//[[:space:]]/}` whitespace strip that reads as
+        # the two-digit number 11, wrongly reaching the cap of 3. A
+        # single-page fixture cannot exercise this: with one JSON document
+        # `jq` only ever emits one line, so the digit-concatenation failure
+        # mode never arises.
+        self._write_json(
+            "comments_multipage.json",
+            [
+                [
+                    {
+                        "body": "<!-- protobot:fix-handoff --> attempt 1",
+                        "user": {"login": "github-actions[bot]", "type": "Bot"},
+                    }
+                ],
+                [
+                    {
+                        "body": "<!-- protobot:fix-handoff --> attempt 2",
+                        "user": {"login": "github-actions[bot]", "type": "Bot"},
+                    }
+                ],
+            ],
+        )
+        result = _rerun()
+        self._assert_dispatched(result)
+
+        # inflight_count: no handoff comments on either page (so the cap
+        # check above cannot mask this probe), and the sole non-terminal
+        # Bot status comment lives on the second page only.
+        self._write_json(
+            "comments_multipage.json",
+            [
+                [],
+                [
+                    {
+                        "body": "<!-- fullsend:agent-status:123456789 -->\n"
+                        "🤖 Fix · Started 1:00 PM UTC",
+                        "user": {"login": "fullsend-ai[bot]", "type": "Bot"},
+                    }
+                ],
+            ],
+        )
+        result = _rerun()
+        self._assert_skipped(result)
+        self.assertIn("in-flight fullsend run", result.stdout)
+
+        # inflight_count: zero matches on both pages must still dispatch.
+        # Counting per page and concatenating the digits instead, two
+        # zero-match pages emit "0" then "0"; after whitespace stripping
+        # that reads as the string "00", which the workflow's `!= "0"`
+        # string comparison treats as non-zero -- a false in-flight
+        # positive that only a two-document jq stream can trigger.
+        self._write_json("comments_multipage.json", [[], []])
+        result = _rerun()
+        self._assert_dispatched(result)
+
     def test_bot_comment_without_agent_status_marker_does_not_skip(self) -> None:
         self._happy()
         self._write_json(

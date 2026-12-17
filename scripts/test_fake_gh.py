@@ -132,6 +132,76 @@ class ApiGetTests(FakeGhTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), [])
 
+    def test_paginate_comments_multipage_concatenates_pages(self) -> None:
+        # issue #1191: --paginate with a comments_multipage fixture serves
+        # each page's JSON array back to back, with no separator -- the
+        # same raw stream shape `gh api --paginate` emits for a real
+        # multi-page result without --jq.
+        self._write_json(
+            "comments_multipage.json",
+            [[{"id": 1}], [{"id": 2}, {"id": 3}]],
+        )
+        result = self._run(
+            "api", "--paginate", "repos/o/r/issues/42/comments?per_page=100"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '[{"id": 1}][{"id": 2}, {"id": 3}]')
+
+    def test_paginate_comments_multipage_prefers_pr_specific_fixture(self) -> None:
+        self._write_json("comments_multipage_7.json", [[{"id": 1}]])
+        self._write_json("comments_multipage.json", [[{"id": 2}]])
+        result = self._run(
+            "api", "--paginate", "repos/o/r/issues/7/comments?per_page=100"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '[{"id": 1}]')
+
+    def test_comments_multipage_fixture_requires_paginate(self) -> None:
+        # Without --paginate, a real `gh api` call only ever returns the
+        # first page, so the multipage fixture must not be consulted even
+        # when present; the single-page fixture (or the empty-array
+        # default) still applies.
+        self._write_json("comments_multipage.json", [[{"id": 1}], [{"id": 2}]])
+        result = self._run("api", "repos/o/r/issues/42/comments?per_page=100")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [])
+
+    def test_jq_filters_multipage_stream_across_documents(self) -> None:
+        # jq applies the filter once per top-level JSON document in the
+        # concatenated stream, so a selection filter piped through `wc -l`
+        # (as the conflict-dispatch workflow does) naturally aggregates
+        # matches from every page.
+        self._write_json(
+            "comments_multipage.json",
+            [
+                [
+                    {
+                        "id": 1,
+                        "user": {"type": "Bot"},
+                        "body": "<!-- protobot:fix-handoff --> one",
+                    }
+                ],
+                [
+                    {
+                        "id": 2,
+                        "user": {"type": "Bot"},
+                        "body": "<!-- protobot:fix-handoff --> two",
+                    },
+                    {"id": 3, "user": {"type": "User"}, "body": "irrelevant"},
+                ],
+            ],
+        )
+        result = self._run(
+            "api",
+            "--paginate",
+            "repos/o/r/issues/42/comments?per_page=100",
+            "--jq",
+            '.[] | select(.user.type == "Bot") | '
+            'select(.body | startswith("<!-- protobot:fix-handoff -->")) | .id',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "1\n2\n")
+
     def test_jq_filters_the_response_like_gh_api(self) -> None:
         self._write_json(
             "comments.json",
