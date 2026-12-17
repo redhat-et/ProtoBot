@@ -209,7 +209,16 @@ class GuardTest(unittest.TestCase):
         environment unchanged) and (re)writes the corresponding
         scripts/fake_gh.py fixture file. Every fixture is rewritten on
         each call, so a later call in the same test does not inherit an
-        earlier call's state.
+        earlier call's state. This includes hidden state files a
+        fixture's primitive persists alongside it, e.g. the
+        ``.run_transition.index`` sequence position scripts/fake_gh.py's
+        ``sequence_value`` writes next to ``run_transition.json``.
+
+        ``GH_FAIL_ONCE`` is narrower than the legacy stub's
+        command-agnostic failure injection: it maps only to
+        ``issue_labels_fail_once``, failing the guard's initial issue
+        labels lookup once. It does not inject a failure into any other
+        ``gh`` call this suite understands.
         """
         labels = extra.pop("GH_LABELS", "")
         authoritative_labels = extra.pop("GH_AUTHORITATIVE_LABELS", None)
@@ -255,7 +264,8 @@ class GuardTest(unittest.TestCase):
         _write_json("pulls", _parse_pulls(pulls))
         _write_json("runs_queued", _parse_runs(runs_queued))
         _write_json("runs_in_progress", _parse_runs(runs_in_progress))
-        if run_transition is not None:
+        (self.fake_gh_dir / ".run_transition.index").unlink(missing_ok=True)
+        if run_transition:
             run = _parse_run_row(run_transition.splitlines()[0])
             _write_json(
                 "run_transition", [{"workflow_runs": [run]}, {"workflow_runs": [run]}]
@@ -655,6 +665,31 @@ class GuardTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("live", result.stderr)
         self.assertFalse(self.marker.exists())
+
+    def test_seed_gh_fixtures_empty_run_transition_does_not_raise(self) -> None:
+        # A stale index left by an earlier GH_RUN_TRANSITION seed must not
+        # survive re-seeding with an empty value, and the empty value
+        # itself must not reach splitlines()[0] (which would raise
+        # IndexError on an empty list).
+        (self.fake_gh_dir / ".run_transition.index").write_text("1", encoding="utf-8")
+        extra = self._seed_gh_fixtures({"GH_RUN_TRANSITION": ""})
+        self.assertNotIn("GH_RUN_TRANSITION", extra)
+        self.assertFalse((self.fake_gh_dir / "run_transition.json").exists())
+        self.assertFalse((self.fake_gh_dir / ".run_transition.index").exists())
+
+    def test_seed_gh_fixtures_resets_run_transition_sequence_index(self) -> None:
+        # Simulate a prior call to self._run() having consumed the
+        # run_transition sequence and left its position file behind.
+        self._seed_gh_fixtures({"GH_RUN_TRANSITION": "123\tagent/42-x\texample/repo\n"})
+        index_file = self.fake_gh_dir / ".run_transition.index"
+        index_file.write_text("1", encoding="utf-8")
+
+        self._seed_gh_fixtures({"GH_RUN_TRANSITION": "456\tagent/99-x\texample/repo\n"})
+        self.assertFalse(
+            index_file.exists(),
+            "re-seeding run_transition must unlink the stale sequence index "
+            "so the next gh call starts reading from element 0",
+        )
 
     def test_live_run_on_unrelated_branch_passes(self) -> None:
         result = self._run(
