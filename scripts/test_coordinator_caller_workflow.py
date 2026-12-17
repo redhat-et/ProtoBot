@@ -414,6 +414,7 @@ class CallerWorkflowTest(unittest.TestCase):
     def test_gate_schedule_cases(self) -> None:
         self.assertIs(self.gate(schedule_event()), True)
         self.assertIs(self.gate(schedule_event("refs/heads/topic")), False)
+        self.assertIs(self.gate(schedule_event("")), False)
         disabled = {"PROTOBOT_COORDINATOR_ENABLED": "false"}
         self.assertIs(self.gate(schedule_event(), disabled), False)
         self.assertIs(self.gate(schedule_event(), {}), False)
@@ -566,6 +567,17 @@ class PrepareStepTest(unittest.TestCase):
         line = next(ln for ln in output.splitlines() if ln.startswith("matrix="))
         matrix = json.loads(line.removeprefix("matrix="))
         self.assertEqual(matrix["include"][0]["event_type"], "schedule")
+
+    def test_event_type_carries_the_real_event_name(self) -> None:
+        for event_name in ("issues", "workflow_run", "workflow_dispatch"):
+            with self.subTest(event_name=event_name):
+                code, output = self.run_step("705", self.issue(), event_name=event_name)
+                self.assertEqual(code, 0)
+                line = next(
+                    ln for ln in output.splitlines() if ln.startswith("matrix=")
+                )
+                matrix = json.loads(line.removeprefix("matrix="))
+                self.assertEqual(matrix["include"][0]["event_type"], event_name)
 
     def test_malformed_event_name_is_rejected(self) -> None:
         code, output = self.run_step("705", self.issue(), event_name="bad/name")
