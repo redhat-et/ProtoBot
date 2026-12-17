@@ -27,7 +27,7 @@ regression recurring in ``AGENTS.md`` itself: with zero phrases left
 guarding it, a context-budget consolidation in PR #1165 dropped the
 ``GitHub`` closing-keyword qualifier and the worktree sentence's
 grammatical subject and referent undetected, so this check now
-declares six phrases sourced from ``AGENTS.md`` again. This script
+declares invariant phrases sourced from ``AGENTS.md`` again. This script
 adds the missing deterministic layer: a declared tuple of short
 invariant phrases that must stay verbatim (after Markdown rewrap and
 inline-code-backtick normalization) in their declared ``source``
@@ -214,18 +214,20 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
     GovernancePhrase(
         phrase="list the CI configuration skipped in the PR body",
         rationale=(
-            "Gate-only CI reporting destination (AGENTS.md, 'AGENTS'); "
-            "prevents lossy consolidation dropping where the skipped "
-            "CI configuration must be recorded (issue #1190, PR #1211)"
+            "Gate-only CI reporting destination (AGENTS.md, 'gate-reporting "
+            "bullet under # AGENTS'); prevents lossy consolidation dropping "
+            "where the skipped CI configuration must be recorded "
+            "(issue #1241, PR #1211)"
         ),
         source=AGENTS_MD_RELATIVE,
     ),
     GovernancePhrase(
         phrase="Do not claim gate or CI-configuration checks passed",
         rationale=(
-            "Gate reporting fallback referents (AGENTS.md, 'AGENTS'); "
-            "prevents lossy consolidation dropping grammatical referents "
-            "into 'claim neither passed' (PR #1211 finding f_5bf9f47292e76cbd)"
+            "Gate reporting fallback referents (AGENTS.md, 'gate-reporting "
+            "bullet under # AGENTS'); prevents lossy consolidation dropping "
+            "grammatical referents into 'claim neither passed' "
+            "(PR #1211 finding f_5bf9f47292e76cbd)"
         ),
         source=AGENTS_MD_RELATIVE,
     ),
