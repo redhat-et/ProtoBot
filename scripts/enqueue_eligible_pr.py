@@ -448,6 +448,11 @@ def classify_diff(
     return taxonomy_reasons(classification)
 
 
+# Only state-changing reviews count for both approval and blocking;
+# COMMENTED, PENDING, DISMISSED, ... neither grant nor revoke anything.
+STATE_CHANGING_REVIEW_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED"})
+
+
 def _review_login(review: dict[str, object]) -> str:
     login = dig(review, "user", "login")
     return str(login) if login else ""
@@ -455,6 +460,18 @@ def _review_login(review: dict[str, object]) -> str:
 
 def _review_instant(review: dict[str, object]) -> float:
     return epoch_seconds(str(review.get("submitted_at") or ""))
+
+
+def _state_changing_head_reviews(
+    reviews: list[object], head_sha: str
+) -> list[dict[str, object]]:
+    return [
+        r
+        for r in reviews
+        if isinstance(r, dict)
+        and r.get("commit_id") == head_sha
+        and r.get("state") in STATE_CHANGING_REVIEW_STATES
+    ]
 
 
 def _latest_head_reviews(
@@ -477,11 +494,10 @@ def check_reviews(
     head_reviews = [
         r for r in reviews if isinstance(r, dict) and r.get("commit_id") == head_sha
     ]
-    approved = any(
-        _review_login(r) == review_login and r.get("state") == "APPROVED"
-        for r in head_reviews
-    )
-    latest = _latest_head_reviews(head_reviews)
+    state_changing = _state_changing_head_reviews(reviews, head_sha)
+    latest = _latest_head_reviews(state_changing)
+    bot_latest = latest.get(review_login)
+    approved = bot_latest is not None and bot_latest.get("state") == "APPROVED"
     blocking = sorted(
         login
         for login, review in latest.items()
@@ -634,10 +650,14 @@ def check_required_check(
         detail["check"] = {"found": False}
         return [f"no {name!r} check run from app {app!r} on the current head sha"]
 
-    def sort_key(run: dict[str, object]) -> tuple[float, float]:
+    def sort_key(run: dict[str, object]) -> tuple[float, float, float]:
+        # created_at always advances on a re-run (GitHub sets it for every
+        # check run); completed_at is absent on in-progress runs and would
+        # otherwise let an older completed run beat a newer re-run.
         return (
-            epoch_seconds(str(run.get("completed_at") or "")),
+            epoch_seconds(str(run.get("created_at") or "")),
             epoch_seconds(str(run.get("started_at") or "")),
+            epoch_seconds(str(run.get("completed_at") or "")),
         )
 
     best = max(matches, key=sort_key)

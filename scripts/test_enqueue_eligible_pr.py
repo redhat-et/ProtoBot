@@ -517,6 +517,7 @@ class CheckRunTests(EnqueueTestCase):
             "status": "completed",
             "conclusion": conclusion,
             "app": {"slug": "github-actions"},
+            "created_at": "2026-12-11T00:00:00Z",
             "started_at": "2026-12-11T00:00:00Z",
             "completed_at": completed_at,
         }
@@ -539,6 +540,33 @@ class CheckRunTests(EnqueueTestCase):
             ]
         )
         self._assert_no_enqueue(self._run_enqueue(), "failure")
+
+    def test_newer_in_progress_rerun_blocks_older_success(self) -> None:
+        # GitHub marks a re-run as a new check run (created_at always
+        # advances); the older completed+success run must not win over
+        # the newer in-progress one on the same head sha.
+        self._set_check_runs(
+            [
+                {
+                    "name": REQUIRED_CHECK,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "app": {"slug": "github-actions"},
+                    "created_at": "2026-12-11T00:00:00Z",
+                    "started_at": "2026-12-11T00:00:00Z",
+                    "completed_at": "2026-12-11T00:05:00Z",
+                },
+                {
+                    "name": REQUIRED_CHECK,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "app": {"slug": "github-actions"},
+                    "created_at": "2026-12-12T00:00:00Z",
+                    "started_at": "2026-12-12T00:00:00Z",
+                },
+            ]
+        )
+        self._assert_no_enqueue(self._run_enqueue(), "not completed")
 
 
 class ReviewTests(EnqueueTestCase):
@@ -623,6 +651,73 @@ class ReviewTests(EnqueueTestCase):
                     }
                 ],
             ],
+        )
+        result = self._run("--pr", str(PR))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_changes_requested_then_commented_still_blocks(self) -> None:
+        self._set_reviews(
+            [
+                {
+                    "user": {"login": REVIEW_BOT},
+                    "state": "APPROVED",
+                    "commit_id": HEAD_SHA,
+                    "submitted_at": AFTER_HEAD,
+                },
+                {
+                    "user": {"login": "human-reviewer"},
+                    "state": "CHANGES_REQUESTED",
+                    "commit_id": HEAD_SHA,
+                    "submitted_at": "2026-12-11T01:00:00Z",
+                },
+                {
+                    "user": {"login": "human-reviewer"},
+                    "state": "COMMENTED",
+                    "commit_id": HEAD_SHA,
+                    "submitted_at": "2026-12-11T02:00:00Z",
+                },
+            ]
+        )
+        result = self._run_enqueue()
+        self._assert_no_enqueue(result, "CHANGES_REQUESTED")
+        self.assertIn("human-reviewer", self._reasons(result))
+
+    def test_approved_bot_then_bot_commented_still_approves(self) -> None:
+        self._set_reviews(
+            [
+                {
+                    "user": {"login": REVIEW_BOT},
+                    "state": "APPROVED",
+                    "commit_id": HEAD_SHA,
+                    "submitted_at": AFTER_HEAD,
+                },
+                {
+                    "user": {"login": REVIEW_BOT},
+                    "state": "COMMENTED",
+                    "commit_id": HEAD_SHA,
+                    "submitted_at": "2026-12-11T01:00:00Z",
+                },
+            ]
+        )
+        result = self._run("--pr", str(PR))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_dismissed_human_review_keeps_bot_approval(self) -> None:
+        self._set_reviews(
+            [
+                {
+                    "user": {"login": REVIEW_BOT},
+                    "state": "APPROVED",
+                    "commit_id": HEAD_SHA,
+                    "submitted_at": AFTER_HEAD,
+                },
+                {
+                    "user": {"login": "human-reviewer"},
+                    "state": "DISMISSED",
+                    "commit_id": HEAD_SHA,
+                    "submitted_at": "2026-12-11T01:00:00Z",
+                },
+            ]
         )
         result = self._run("--pr", str(PR))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

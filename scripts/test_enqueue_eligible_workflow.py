@@ -1,6 +1,6 @@
 """Tests for the unattended enqueue workflow (issue #1181).
 
-Checks `.github/workflows/enqueue-eligible.yml` against the "Unattended
+Checks `.github/workflows/enqueue-eligible.yaml` against the "Unattended
 merge for eligible Fullsend implementation pull requests" section of
 docs/architecture/ProtoBotV2.md: the trigger set, the empty workflow-level
 permission envelope, the read-only job permissions, the pinned actions,
@@ -24,7 +24,7 @@ else:
     import test_coordinator_caller_workflow as coord
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-WORKFLOW = REPO_ROOT / ".github" / "workflows" / "enqueue-eligible.yml"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "enqueue-eligible.yaml"
 
 CHECKOUT_PIN = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 SETUP_GO_PIN = "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
