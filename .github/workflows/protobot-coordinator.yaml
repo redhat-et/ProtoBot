@@ -21,6 +21,15 @@
 #     disabled covers the whole called workflow (preflight, agent, post).
 #     The reusable workflow's own harness group has a different name.
 #     Evidence and coder workflows stay outside this group.
+#   - A fixed 15-minute `schedule` trigger invokes the coordinator
+#     (REQ-COORD-00045). Scheduled runs are admitted from refs/heads/main
+#     only, stay inert unless PROTOBOT_COORDINATOR_ENABLED is "true", and
+#     do not pile up while a coordinator run is active (cancel-in-progress
+#     stays false). A scheduled tick contends for the same group; GitHub
+#     keeps at most one running and one pending run per group, and a newer
+#     pending run replaces an older one, so a tick can displace a queued
+#     event-driven run — every run rereads current state, so nothing is
+#     lost.
 #   - Rollout switch: nothing runs unless the repository variable
 #     PROTOBOT_COORDINATOR_ENABLED is "true", so enabling the coordinator
 #     is a deliberate step taken for the smoke test.
@@ -35,12 +44,25 @@
 # screens on run metadata only and reads no checkout, artifact, or log from
 # a triggering run.
 #
+# A `schedule` trigger fires every 15 minutes on the default branch
+# (REQ-COORD-00045), best-effort as documented for GitHub scheduled
+# workflows. The run carries its real event name in the matrix `event_type`
+# (REQ-COORD-00044). No component in this repository reads `event_type`,
+# and the pinned upstream workflow does not consume it either (verified at
+# the pin); event authorization is owned by the caller gate and the
+# authorize step below.
+#
 # Trigger authorization is owned here, in the `prepare` job: the triggering
 # actor must hold admin, maintain, or write permission (collaborator
 # permission API, as in fullsend.yaml) or be a trusted bot (Fullsend bots or
-# github-merge-queue[bot]), and the check fails closed. The preflight cannot
-# see the original event (the matrix carries only the status issue), so it
-# does not check the trigger.
+# github-merge-queue[bot]), and the check fails closed. A `schedule`
+# event's actor is github-actions[bot] or the user who changed the default
+# branch or last edited the cron, per GitHub docs; the bot pairing is
+# admitted explicitly, a user actor goes through the standard authorization
+# policy, and unauthorized actors fail closed.
+# The preflight cannot see the original event (the matrix carries the
+# status issue and the real event name in `event_type`), so it does not
+# check the trigger.
 # A pull request author without write access who closes their own pull
 # request therefore starts no coordinator work; the next authorized event or
 # a manual dispatch recovers the assignment. The manual /fs-triage and
@@ -54,6 +76,8 @@ on:  # yamllint disable-line rule:truthy
   issues:
     types: [closed, reopened, labeled, unlabeled]
   workflow_dispatch:
+  schedule:
+    - cron: "*/15 * * * *"
 
 permissions: {}
 
@@ -63,6 +87,7 @@ concurrency:
   group: >-
     ${{ (vars.PROTOBOT_COORDINATOR_ENABLED == 'true' && (
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      || (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
       || (github.event_name == 'workflow_run'
         && github.event.workflow_run.head_repository.id == github.repository_id
         && github.event.workflow_run.conclusion != 'skipped'
@@ -85,6 +110,7 @@ jobs:
     if: >-
       ${{ vars.PROTOBOT_COORDINATOR_ENABLED == 'true' && (
         (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        || (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
         || (github.event_name == 'workflow_run'
           && github.event.workflow_run.head_repository.id == github.repository_id
           && github.event.workflow_run.conclusion != 'skipped'
@@ -112,36 +138,59 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ACTOR: ${{ github.event.workflow_run.triggering_actor.login || github.event.sender.login || github.actor }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           authorized=false
+          # Sanitize the actor for display in log commands: echo the
+          # exact known bot identities or strict-charset logins only.
           case "${ACTOR}" in
-            "fullsend-ai-retro[bot]"|"fullsend-ai-coder[bot]"|"fullsend-ai[bot]"|"github-merge-queue[bot]")
-              authorized=true ;;
-            ""|*[!A-Za-z0-9._-]*)
-              echo "::warning::Triggering actor login is empty or malformed" ;;
+            "fullsend-ai-retro[bot]"|"fullsend-ai-coder[bot]"|"fullsend-ai[bot]"|"github-actions[bot]"|"github-merge-queue[bot]"|"dependabot[bot]")
+              safe_actor="${ACTOR}" ;;
+            *[!A-Za-z0-9._-]*)
+              safe_actor="<malformed>" ;;
             *)
-              # $p is a jq variable; the single quotes are intentional.
-              # shellcheck disable=SC2016
-              if role="$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" \
-                --jq '.user.permissions as $p
-                  | if (.role_name | type) != "string" or .role_name == "" then "none"
-                    elif (.role_name | IN("admin", "maintain", "write", "triage", "read")) then .role_name
-                    elif ($p | type) == "object" then
-                      if $p.admin == true then "admin"
-                      elif $p.maintain == true then "maintain"
-                      elif $p.push == true then "write"
-                      else "none" end
-                    else "none" end')"; then
-                case "${role}" in
-                  admin|maintain|write) authorized=true ;;
-                esac
-              else
-                echo "::warning::Permission lookup failed for ${ACTOR}; failing closed"
-              fi ;;
+              safe_actor="${ACTOR}" ;;
           esac
+          if [[ "${EVENT_NAME:-}" == "schedule" && "${ACTOR}" == "github-actions[bot]" ]]; then
+            # A schedule event's actor is github-actions[bot] or the
+            # user who changed the default branch or last edited the
+            # cron. Admit the bot pairing explicitly; anything else
+            # goes through the standard policy below.
+            authorized=true
+          else
+            case "${ACTOR}" in
+              "fullsend-ai-retro[bot]"|"fullsend-ai-coder[bot]"|"fullsend-ai[bot]"|"github-merge-queue[bot]")
+                authorized=true ;;
+              ""|*[!A-Za-z0-9._-]*)
+                echo "::warning::Triggering actor login is empty or malformed" ;;
+              *)
+                # $p is a jq variable; the single quotes are intentional.
+                # shellcheck disable=SC2016
+                if role="$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" \
+                  --jq '.user.permissions as $p
+                    | if (.role_name | type) != "string" or .role_name == "" then "none"
+                      elif (.role_name | IN("admin", "maintain", "write", "triage", "read")) then .role_name
+                      elif ($p | type) == "object" then
+                        if $p.admin == true then "admin"
+                        elif $p.maintain == true then "maintain"
+                        elif $p.push == true then "write"
+                        else "none" end
+                      else "none" end')"; then
+                  case "${role}" in
+                    admin|maintain|write) authorized=true ;;
+                  esac
+                else
+                  echo "::warning::Permission lookup failed for ${safe_actor}; failing closed"
+                fi ;;
+            esac
+          fi
           if [[ "${authorized}" != "true" ]]; then
-            echo "::notice::Triggering actor ${ACTOR} is not authorized to start the coordinator"
+            if [[ "${EVENT_NAME:-}" == "schedule" ]]; then
+              echo "::error::Scheduled run actor ${safe_actor} is not authorized; re-edit the schedule as an actor with write access to restore the 15-minute anchor"
+            else
+              echo "::notice::Triggering actor ${safe_actor} is not authorized to start the coordinator"
+            fi
           fi
           echo "authorized=${authorized}" >> "${GITHUB_OUTPUT}"
 
@@ -153,8 +202,13 @@ jobs:
           STATUS_ISSUE: ${{ vars.FULLSEND_COORDINATOR_STATUS_ISSUE }}
           REPO: ${{ github.repository }}
           API_URL: ${{ github.api_url }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          if ! [[ "${EVENT_NAME:-}" =~ ^[a-z_]+$ ]]; then
+            echo "::error::github.event_name is missing or malformed"
+            exit 1
+          fi
           if ! [[ "${STATUS_ISSUE}" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::FULLSEND_COORDINATOR_STATUS_ISSUE must be a plain positive integer"
             exit 1
@@ -181,11 +235,12 @@ jobs:
             --arg repo "${REPO}" \
             --arg number "${STATUS_ISSUE}" \
             --arg url "${html_url}" \
+            --arg event_type "${EVENT_NAME}" \
             '{include: [{
               agent: "protobot-coordinator",
               role: "retro",
               source_repo: $repo,
-              event_type: "workflow_dispatch",
+              event_type: $event_type,
               event_payload: {issue: {number: ($number | tonumber), html_url: $url}},
               status_repo: $repo,
               status_number: $number

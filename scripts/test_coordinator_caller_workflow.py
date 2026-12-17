@@ -158,6 +158,15 @@ def issue_event(action: str, number: int = 12, label: str | None = None) -> dict
     }
 
 
+def schedule_event(ref: str = "refs/heads/main") -> dict:
+    return {
+        "event_name": "schedule",
+        "ref": ref,
+        "run_id": 1,
+        "repository_id": REPOSITORY_ID,
+    }
+
+
 class CallerWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -183,9 +192,15 @@ class CallerWorkflowTest(unittest.TestCase):
 
     def test_trigger_set(self) -> None:
         on = triggers(self.caller)
-        self.assertEqual(set(on), {"workflow_run", "issues", "workflow_dispatch"})
+        self.assertEqual(
+            set(on), {"workflow_run", "issues", "workflow_dispatch", "schedule"}
+        )
         for forbidden in ("pull_request", "pull_request_target"):
             self.assertNotIn(forbidden, on)
+
+    def test_schedule_trigger_is_fixed_15_minute_cron(self) -> None:
+        on = triggers(self.caller)
+        self.assertEqual(on["schedule"], [{"cron": "*/15 * * * *"}])
 
     def test_manual_dispatch_has_no_inputs(self) -> None:
         dispatch = triggers(self.caller)["workflow_dispatch"]
@@ -396,6 +411,14 @@ class CallerWorkflowTest(unittest.TestCase):
         self.assertIs(self.gate(issue_event("closed"), disabled), False)
         self.assertIs(self.gate(run_event("fullsend", "issues"), {}), False)
 
+    def test_gate_schedule_cases(self) -> None:
+        self.assertIs(self.gate(schedule_event()), True)
+        self.assertIs(self.gate(schedule_event("refs/heads/topic")), False)
+        self.assertIs(self.gate(schedule_event("")), False)
+        disabled = {"PROTOBOT_COORDINATOR_ENABLED": "false"}
+        self.assertIs(self.gate(schedule_event(), disabled), False)
+        self.assertIs(self.gate(schedule_event(), {}), False)
+
     def test_top_level_permissions_are_empty(self) -> None:
         self.assertEqual(self.caller["permissions"], {})
 
@@ -458,7 +481,12 @@ class PrepareStepTest(unittest.TestCase):
         cls.jq = host_tool.require_host_binary("jq")
         cls.cat = host_tool.require_host_binary("cat")
 
-    def run_step(self, status_issue: str, issue: dict | None) -> tuple[int, str]:
+    def run_step(
+        self,
+        status_issue: str,
+        issue: dict | None,
+        event_name: str = "workflow_dispatch",
+    ) -> tuple[int, str]:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             bin_dir = tmp_path / "bin"
@@ -482,6 +510,7 @@ class PrepareStepTest(unittest.TestCase):
                 "STATUS_ISSUE": status_issue,
                 "REPO": REPO_SLUG,
                 "API_URL": API_URL,
+                "EVENT_NAME": event_name,
                 "GITHUB_OUTPUT": str(output),
                 "FAKE_GH_DIR": str(fixtures),
             }
@@ -532,6 +561,29 @@ class PrepareStepTest(unittest.TestCase):
         )
         self.assertNotIn("token", line.lower())
 
+    def test_schedule_run_carries_schedule_event_type(self) -> None:
+        code, output = self.run_step("705", self.issue(), event_name="schedule")
+        self.assertEqual(code, 0)
+        line = next(ln for ln in output.splitlines() if ln.startswith("matrix="))
+        matrix = json.loads(line.removeprefix("matrix="))
+        self.assertEqual(matrix["include"][0]["event_type"], "schedule")
+
+    def test_event_type_carries_the_real_event_name(self) -> None:
+        for event_name in ("issues", "workflow_run", "workflow_dispatch"):
+            with self.subTest(event_name=event_name):
+                code, output = self.run_step("705", self.issue(), event_name=event_name)
+                self.assertEqual(code, 0)
+                line = next(
+                    ln for ln in output.splitlines() if ln.startswith("matrix=")
+                )
+                matrix = json.loads(line.removeprefix("matrix="))
+                self.assertEqual(matrix["include"][0]["event_type"], event_name)
+
+    def test_malformed_event_name_is_rejected(self) -> None:
+        code, output = self.run_step("705", self.issue(), event_name="bad/name")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(output, "")
+
     def test_rejects_missing_or_wrong_html_url(self) -> None:
         for url in (None, "", f"https://github.com/{REPO_SLUG}/issues/7"):
             with self.subTest(url=url):
@@ -578,7 +630,9 @@ class AuthorizeStepTest(unittest.TestCase):
         cls.jq = host_tool.require_host_binary("jq")
         cls.cat = host_tool.require_host_binary("cat")
 
-    def run_step(self, actor: str, role: str | None) -> tuple[int, str, str]:
+    def run_step(
+        self, actor: str, role: str | None, event_name: str = "workflow_dispatch"
+    ) -> tuple[int, str, str]:
         """`role` None makes the permission API call fail."""
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -595,6 +649,7 @@ class AuthorizeStepTest(unittest.TestCase):
                 "GH_TOKEN": "unused",
                 "REPO": REPO_SLUG,
                 "ACTOR": actor,
+                "EVENT_NAME": event_name,
                 "GITHUB_OUTPUT": str(tmp_path / "github_output"),
                 "FAKE_GH_DIR": str(fixtures),
             }
@@ -664,6 +719,62 @@ class AuthorizeStepTest(unittest.TestCase):
             with self.subTest(actor=actor):
                 code, output, _ = self.run_step(actor, "write")
                 self.assertEqual((code, output), (0, "authorized=false"))
+
+    def test_schedule_event_admits_github_actions_bot(self) -> None:
+        # role=None forces every gh call to fail, proving no permission
+        # lookup happens for the schedule admission path.
+        code, output, _ = self.run_step(
+            "github-actions[bot]", None, event_name="schedule"
+        )
+        self.assertEqual((code, output), (0, "authorized=true"))
+
+    def test_schedule_event_user_actor_uses_standard_policy(self) -> None:
+        # The user who changed the default branch or last edited the cron
+        # becomes the schedule run's actor (GitHub docs); that actor goes
+        # through the standard collaborator-permission policy.
+        for role in ("admin", "maintain", "write"):
+            with self.subTest(role=role):
+                code, output, _ = self.run_step("alice", role, event_name="schedule")
+                self.assertEqual((code, output), (0, "authorized=true"))
+
+    def test_schedule_event_fails_closed_for_unauthorized_actors(self) -> None:
+        for role in ("triage", "read", "none", None):
+            with self.subTest(role=role):
+                code, output, _ = self.run_step("mallory", role, event_name="schedule")
+                self.assertEqual((code, output), (0, "authorized=false"))
+
+    def test_github_actions_bot_is_not_admitted_for_other_events(self) -> None:
+        for event_name in ("workflow_dispatch", "workflow_run", "issues"):
+            with self.subTest(event_name=event_name):
+                code, output, _ = self.run_step(
+                    "github-actions[bot]", None, event_name=event_name
+                )
+                self.assertEqual((code, output), (0, "authorized=false"))
+
+    def test_schedule_event_unauthorized_actor_logs_error(self) -> None:
+        code, output, log = self.run_step("mallory", "read", event_name="schedule")
+        self.assertEqual((code, output), (0, "authorized=false"))
+        self.assertIn("::error::Scheduled run actor mallory is not authorized", log)
+
+    def test_malformed_actor_cannot_inject_workflow_commands(self) -> None:
+        for actor in ("evil::error::x", "a b", "x\n::error::pwned", "evil]::"):
+            with self.subTest(actor=actor):
+                code, output, log = self.run_step(actor, None, event_name="schedule")
+                self.assertEqual((code, output), (0, "authorized=false"))
+                self.assertNotIn("::error::x", log)
+                self.assertNotIn("::error::pwned", log)
+
+    def test_schedule_event_edge_actors(self) -> None:
+        for actor in ("", "a/b", "GitHub-Actions[Bot]", "x y"):
+            with self.subTest(actor=actor):
+                code, output, _ = self.run_step(actor, None, event_name="schedule")
+                self.assertEqual((code, output), (0, "authorized=false"))
+
+    def test_schedule_event_admits_trusted_bots_via_standard_policy(self) -> None:
+        for bot in ("fullsend-ai[bot]", "fullsend-ai-coder[bot]"):
+            with self.subTest(bot=bot):
+                code, output, _ = self.run_step(bot, None, event_name="schedule")
+                self.assertEqual((code, output), (0, "authorized=true"))
 
     def test_matrix_step_runs_only_when_authorized(self) -> None:
         self.assertEqual(

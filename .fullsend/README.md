@@ -590,9 +590,9 @@ leaves an implementation detail open, are documented here rather than in
   `.fullsend/config.yaml` after a deliberate harness file change;
   explicit arguments still override these defaults for any other target.
 - **Triggering-event authorization** is not done by this script: the fixed
-  `workflow_dispatch` matrix entry carries only the status issue, not the
-  original GitHub event. The native caller's `prepare` job authorizes the
-  triggering actor and fails closed (#371).
+  matrix entry carries the status issue and the real event name in
+  `event_type`, not the original GitHub event. The native caller's
+  `prepare` job authorizes the triggering actor and fails closed (#371).
 - **Staged-state digest and early exit.** The script computes a digest over
   the material parts of the staged snapshot (not the snapshot's own
   generation timestamp) and looks for a marker comment,
@@ -1134,12 +1134,13 @@ of `CI Workflow` on main and of the `fullsend` shim (which covers coder runs
 and unmerged pull request closes, same-repository directly and fork pull
 requests through the `fullsend-fork-pr` hand-off), on closed or reopened
 issues, on `assignment-active`, `ready-to-code`, and `needs-replan` label
-changes, and on manual `workflow_dispatch` on main. It has no pull request
-trigger. The
+changes, on manual `workflow_dispatch` on main, and on a fixed
+15-minute `schedule` (#1274). It has no pull request trigger. The
 `prepare` job authorizes the triggering actor (write permission or higher
-through the collaborator permission API, or a trusted bot (Fullsend bots or
-`github-merge-queue[bot]`)) and fails
-closed; preflight does not check the trigger. Runs are serialized in one
+through the collaborator permission API, a trusted bot (Fullsend bots or
+`github-merge-queue[bot]`), or — on `schedule` events only —
+`github-actions[bot]` and the standard policy for any other actor) and
+fails closed; preflight does not check the trigger. Runs are serialized in one
 non-cancelling group: a burst of events does not cancel the running
 coordinator, and a newer pending event replaces an older pending event.
 
