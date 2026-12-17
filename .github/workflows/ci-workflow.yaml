@@ -381,36 +381,19 @@ jobs:
           PROTOBOT_SPLIT_GATE_BASE: ${{ steps.base.outputs.exact_base || steps.base.outputs.merge_base }}
         run: make -f ci/Makefile non-closing
 
+  # Removal R5 (issue #393) deleted the source-control-manager module.
+  # This stub exists only so the trusted base aggregate (which still
+  # requires a successful `scm` job until this change merges) stays
+  # satisfied on this pull request. Issue #1146 tracks the follow-up
+  # human-executed pull request that deletes this job and its
+  # ci-success needs entry.
   scm:
     name: Source Control Manager checks
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        # https://github.com/actions/checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          submodules: recursive
-
-      - name: Set up Go
-        # The shared module checks moved to the go-module-checks job
-        # (issue #628). This job keeps the pinned toolchain for its
-        # module-specific build. This job builds only, so it opens no
-        # module cache.
-        # https://github.com/actions/setup-go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: source-control-manager/go.mod
-          cache: false
-
-      - name: Build static binary
-        run: CGO_ENABLED=0 go build -trimpath -buildvcs=false -o source-control-manager ./cmd/source-control-manager
-        working-directory: source-control-manager
-
-      - name: Verify install target
-        run: go install ./cmd/source-control-manager
-        working-directory: source-control-manager
+      - name: No-op placeholder for the removed module
+        run: 'echo "source-control-manager was removed in issue #393"'
 
   wms:
     name: WMS validation and in-memory adapter checks

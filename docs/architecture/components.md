@@ -2088,8 +2088,9 @@ not a Job Site prerequisite unless a Fullsend OpenCode runtime is added.
 
 The versioned, backend-neutral contract is the
 [Job Site Sandbox Contract](jobsite-sandbox.md) (`jobsite-sandbox/v1`).
-The local test adapter and sandbox conformance suite live in
-`source-control-manager/internal/jobsite`. Prompts are not a security
+The local test adapter and sandbox conformance suite lived in
+`source-control-manager/internal/jobsite`; removal PR R5 (issue #393)
+deleted them with the module. Prompts are not a security
 boundary. The sandbox is the primary enforcement mechanism for
 safeguards.
 

@@ -5,6 +5,11 @@
 > Defines the Source Control Manager (SCM): the one deterministic
 > component that turns the user's decision about a governed object into
 > Git and Git host state, for every caller and in every deployment mode.
+>
+> **Status:** Preserved as design history. Removal PR R5 (issue #393)
+> deleted the `source-control-manager/` module and its golden fixture;
+> retiring superseded V1 architecture specification files is tracked
+> separately as removal PR R6 (issue #394).
 
 **Contents:**
 
@@ -1784,15 +1789,19 @@ host adapter.
 
 ## Repository fixture against the SCM
 
-The [repository fixture][git-fixture] of #34 runs against the SCM, with
-every negative check, and with no shell in the caller. It exercises the
-combined Git and CLI workflow: `ears-manager change-set create` records
-the initialization branch in step 1 and cuts `cs/00002-<slug>` in step 2.
-[`fixtures/source-control-manager-golden.jsonl`](fixtures/source-control-manager-golden.jsonl)
-is its harness-neutral transcript. It records the steps, #34's negative
-checks, and the second table of [Negative checks](#negative-checks). The
-third table's checks have no record there: the Go driver in
-`source-control-manager/internal/golden` asserts them.
+Removed in removal R5 of [ADR-0004](../decisions/0004-adopt-protobot-v2.md)
+([issue #393](https://github.com/redhat-et/ProtoBot/issues/393)): the
+`fixtures/source-control-manager-golden.jsonl` transcript and the
+`source-control-manager/` module no longer exist in this repository. Git
+history still holds both. This section describes the fixture as it was.
+The [repository fixture][git-fixture] of #34 ran against the SCM, with
+every negative check, and with no shell in the caller. The transcript
+recorded the steps, the negative checks of #34, and the second table of
+[Negative checks](#negative-checks). The third table's checks had no record
+there: the Go driver in `source-control-manager/internal/golden` asserted
+them. It exercised the combined Git and CLI workflow: `ears-manager
+change-set create` recorded the initialization branch in step 1 and cut
+`cs/00002-<slug>` in step 2.
 
 ### Setup
 
