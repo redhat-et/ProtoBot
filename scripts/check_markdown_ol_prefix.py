@@ -420,13 +420,14 @@ def _resolve_list_action(
             action = "sibling"
         else:
             # Same column, different list kind: the open list ends and
-            # a new one of this kind begins; not a paragraph
-            # interruption.
+            # a new one of this kind begins (subject to the
+            # paragraph-interruption guard below for an ordered list
+            # attempting to replace an open bullet list).
             action = "replace"
 
     if (
         kind == "ol"
-        and action in ("nested-new", "top-new")
+        and action in ("nested-new", "top-new", "replace")
         and prev_is_paragraph_like
         and number != 1
     ):
