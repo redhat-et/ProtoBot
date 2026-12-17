@@ -1134,13 +1134,13 @@ of `CI Workflow` on main and of the `fullsend` shim (which covers coder runs
 and unmerged pull request closes, same-repository directly and fork pull
 requests through the `fullsend-fork-pr` hand-off), on closed or reopened
 issues, on `assignment-active`, `ready-to-code`, and `needs-replan` label
-changes, and on manual `workflow_dispatch` on main, and on a fixed
-15-minute `schedule` (#1274). It has no pull request
-trigger. The
+changes, on manual `workflow_dispatch` on main, and on a fixed
+15-minute `schedule` (#1274). It has no pull request trigger. The
 `prepare` job authorizes the triggering actor (write permission or higher
-through the collaborator permission API, or a trusted bot (Fullsend bots or
-`github-merge-queue[bot]`)) and fails
-closed; preflight does not check the trigger. Runs are serialized in one
+through the collaborator permission API, a trusted bot (Fullsend bots or
+`github-merge-queue[bot]`), or — on `schedule` events only —
+`github-actions[bot]` and the standard policy for any other actor) and
+fails closed; preflight does not check the trigger. Runs are serialized in one
 non-cancelling group: a burst of events does not cancel the running
 coordinator, and a newer pending event replaces an older pending event.
 
