@@ -117,9 +117,19 @@ class FindViolationsNegativeTests(unittest.TestCase):
         violations = checker.find_violations(text)
         self.assertEqual([(3, "   5. Child two")], violations)
 
+    def test_zero_start_repeated_flags_second_and_third(self) -> None:
+        text = "0. a\n0. b\n0. c\n"
+        self.assertEqual([(2, "0. b"), (3, "0. c")], checker.find_violations(text))
+
+    def test_lone_zero_item_is_flagged(self) -> None:
+        self.assertEqual([(1, "0. a")], checker.find_violations("0. a\n"))
+
 
 class FindViolationsPositiveTests(unittest.TestCase):
     """Lines and documents that must NOT be flagged."""
+
+    def test_zero_start_counting_up_is_clean(self) -> None:
+        self.assertEqual([], checker.find_violations("0. a\n1. b\n2. c\n"))
 
     def test_sequential_ordered_list(self) -> None:
         self.assertEqual([], checker.find_violations("1. a\n2. b\n3. c\n"))

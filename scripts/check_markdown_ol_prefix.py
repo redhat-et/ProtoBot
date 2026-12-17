@@ -17,7 +17,8 @@ equivalent of ``.github/markdownlint-cli2.yaml``'s (unconfigured, so
 default) ``MD029`` rule, whose default style is ``one_or_ordered``.
 
 Under ``one_or_ordered``, the first item of every ordered list must use
-the prefix ``1``. The style for the remainder of that list is then
+the prefix ``1`` (a list of two or more items may instead start at ``0``
+and count up, ``0, 1, 2, ...``; see ``_ideal_expected``). The style for the remainder of that list is then
 inferred from its second item: a second item of ``1`` locks the list to
 the ``one`` style (every item must use ``1``); a second item of ``2``
 locks it to the ``ordered`` style (items must increase by one: ``1, 2,
@@ -300,7 +301,15 @@ def _ideal_expected(items: list[tuple[int, int]]) -> list[int]:
     ``ordered``, anything else falls back to ``ordered``); every later
     item is then compared against its ideal position in that style, not
     against the previous item's actual value.
+
+    A list of two or more items whose first item is ``0`` is the one
+    exception (verified against the live oracle): it counts up from
+    ``0`` (``0, 1, 2, ...``) whatever the second item says, so
+    ``0. 1. 2.`` is clean while ``0. 0. 0.`` flags its second and third
+    items. A lone ``0.`` item is still flagged.
     """
+    if len(items) >= 2 and items[0][1] == 0:
+        return list(range(len(items)))
     expected: list[int] = []
     style: str | None = None
     for index, (_line, actual) in enumerate(items):

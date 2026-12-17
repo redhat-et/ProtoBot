@@ -1975,7 +1975,9 @@ above requiring an explicit clause per helper.
 
 The check emulates `.github/markdownlint-cli2.yaml`'s unconfigured
 (so default) `MD029` rule, whose default style is `one_or_ordered`:
-the first item of every ordered list must use the prefix `1`; the
+the first item of every ordered list must use the prefix `1`, except
+that a list of two or more items may start at `0` and count up
+(`0, 1, 2, ...`); the
 second item's actual value resolves the style for the rest of that
 list (`1` locks `one`, every item must be `1`; `2` locks `ordered`,
 items must increase by one; any other value falls back to
@@ -1997,6 +1999,12 @@ with no blank line (for example,
 `docs/architecture/agent-harness/adapter-contract.md`'s file-mode
 prose, `120000. Changes to ...`), is correctly left as plain text
 rather than treated as a spurious new list.
+
+Two choices differ from the issue text's proposal, both following the
+sibling checkers: violations are reported with a line number and no
+column, and the hook is registered only in `.pre-commit-config.yaml`
+(CI already runs `markdownlint-cli2` for `MD029`; `.github/pre-commit-ci.yaml`
+gains only the parity hook's trigger pattern).
 
 Known, documented limitations (not defects): an ordered-list
 delimiter change (`.` vs `)`) at one indentation column does not
