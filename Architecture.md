@@ -1775,8 +1775,11 @@ from the V2 MVP. Issue #346 records them for post-MVP consideration.
    (REQ-COORD-00045, [Re-dispatch and
    escalation](#re-dispatch-and-escalation)); it is not a plain scheduled
    job, because semantic grouping needs inference. The event-driven caller
-   with a manual `workflow_dispatch` fallback is implemented (issue #371);
-   the 15-minute schedule is specified but not yet implemented.
+   with a manual `workflow_dispatch` fallback is implemented (issue #371),
+   and the caller's 15-minute `schedule` trigger is implemented (issue
+   #1274); the 15-minute schedule is specified in REQ-COORD-00045 and the
+   invocation path exists, while demonstration flows through the ordinary
+   main evidence report.
 
 ### Appendix A: Path taxonomy
 
@@ -1848,7 +1851,7 @@ entries or roles.
 | `agent` | `protobot-coordinator` |
 | `role` | `retro` |
 | `source_repo` | `redhat-et/ProtoBot` here; the current repository in an instantiated template |
-| `event_type` | `workflow_dispatch` |
+| `event_type` | The caller's real event name: `workflow_dispatch`, `issues`, `workflow_run`, or `schedule` |
 | `event_payload` | Structured JSON object containing `issue.number` and `issue.html_url` for the configured coordinator status issue |
 | `status_repo` | Current repository, matching the coordinator status issue |
 | `status_number` | Configured coordinator status issue number, rendered as a string for the execution reference |
