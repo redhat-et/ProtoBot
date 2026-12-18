@@ -3687,6 +3687,67 @@ class CoordinatorRedispatchWiringTests(_CoordinatorPostScriptFixture):
         self.assertIn("the issue now carries needs-replan", log)
         self.assertIn("Mutations applied: 0", log)
 
+    def test_fresh_fs_code_at_apply_time_defers_migrated_issue(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_active_snapshot(snapshot_dir)
+        # Markerless issue: comments carry only the coder status comment.
+        comments_dir = self._write_issue_comments(
+            123,
+            [_coder_status_comment(9017, 90)],
+        )
+        # At apply time a fresh human /fs-code comment appears. The
+        # migration happens in this same run, so the comment must postdate
+        # the zeroed marker's watermark for the deferral to fire; one
+        # minute into the future models a comment posted after the marker
+        # was created this run.
+        after_file = self.fixtures / "comments_after_123.json"
+        after_file.write_text(
+            json.dumps(
+                [
+                    _coder_status_comment(9017, 90),
+                    {
+                        "id": 971,
+                        "body": "/fs-code please re-run this",
+                        "user": {"login": "human-user", "type": "User"},
+                        "created_at": _iso(-1),
+                        "updated_at": _iso(-1),
+                    },
+                ]
+            ),
+            encoding="utf-8",
+        )
+        run_file = self._write_coder_run(9017, "failure", 90)
+        result = self._run(
+            FAKE_GH_ISSUE_COMMENTS_DIR=str(comments_dir),
+            FAKE_GH_CODER_RUN_FILE=str(run_file),
+            FAKE_GH_COMMENTS_AFTER_FILE=str(after_file),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        # The migration marker POST happened for the markerless issue.
+        marker_posts = re.findall(
+            rf"POST repos/{REPO_SLUG}/issues/123/comments[^\n]*\n"
+            r"--- file: \S+ ---\n(.*?)\n--- end file ---",
+            log,
+            re.DOTALL,
+        )
+        self.assertTrue(
+            any("protobot-coordinator:retry-marker" in body for body in marker_posts),
+            "expected the migration's marker POST in the log",
+        )
+        # The deferral fired: no ready-to-code toggle and no marker PATCH
+        # (increment), and the log carries the fresh-human-comment line.
+        self.assertIn("a fresh human intervention comment was posted", result.stdout)
+        self.assertIn("a fresh human intervention comment was posted", log)
+        self.assertNotIn(
+            f"POST repos/{REPO_SLUG}/issues/123/labels -f labels[]=ready-to-code",
+            log,
+        )
+        self.assertNotIn(
+            f"DELETE repos/{REPO_SLUG}/issues/123/labels/ready-to-code", log
+        )
+        self.assertNotIn("PATCH ", log)
+
     def test_fresh_fs_code_at_apply_time_defers_redispatch(self) -> None:
         snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
         self._write_active_snapshot(snapshot_dir)

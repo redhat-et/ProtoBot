@@ -1605,6 +1605,10 @@ PYEOF
           redispatch_deferred=1
           continue
         fi
+        # The zeroed marker starts its watermark clock at creation: any
+        # fresh human /fs-code comment posted afterwards defers the
+        # re-dispatch at apply time, as for a pre-existing marker.
+        marker_updated="${now_iso}"
         merged_file="$(mktemp -p "${work_dir}")"
         set +e
         jq --arg body "$(cat "${zero_body_file}")" --arg now "${now_iso}" \
