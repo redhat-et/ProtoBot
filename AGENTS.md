@@ -146,13 +146,12 @@ diagnostics enforce this
 ([Validator](docs/architecture/ProtoBotV2.md#validator)). An approved
 requirement's parsed `text` is immutable — only a
 whitespace-preserving YAML reformat is allowed. Replace an obligation
-with a new ID carrying `supersedes`, retire the old record, and retag
-tests in the same specification PR
-([Core principles](docs/architecture/ProtoBotV2.md#core-principles)).
-The validator checks structure only; a replacement's semantic
-correctness — retagged or removed tests, no active requirement losing
-coverage unnoticed — is a human and independent Fullsend reviewer
-duty, not a mechanical one.
+with a new ID carrying `supersedes` and retire the old record in the
+same specification PR; retag tests in the implementation PR that
+follows ([Core principles](docs/architecture/ProtoBotV2.md#core-principles)).
+A replacement's semantic correctness — retagged or removed tests, no
+active requirement losing coverage unnoticed — is a human and
+independent Fullsend reviewer duty, not a mechanical one.
 
 ## Non-closing issue references and worktree conventions
 
