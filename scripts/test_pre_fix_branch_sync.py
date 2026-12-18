@@ -203,8 +203,49 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
+def _resolve_bash32() -> str | None:
+    """Resolve the optional bash3.2 binary for the compatibility leg.
+
+    Mirrors ``scripts/test_check_harness_integrity.py`` and
+    ``scripts/test_pre_coordinator_guard.py``: try ``bash3.2`` then
+    ``bash-3.2``, returning ``None`` when neither is on PATH.
+    """
+    return host_tool.resolve_host_binary("bash3.2") or host_tool.resolve_host_binary(
+        "bash-3.2"
+    )
+
+
+_BASH32 = _resolve_bash32()
+
+
+class Bash32RequirementTest(unittest.TestCase):
+    """Fail loudly if CI requires bash3.2 but it is not on PATH.
+
+    ``BranchSyncTestsBash32`` below is only defined when ``_BASH32`` is
+    resolved, so a missing binary would otherwise just silently drop
+    the bash3.2 leg's ~106 regression tests instead of failing. The CI
+    pre-commit job installs bash3.2 and exports
+    ``PROTOBOT_REQUIRE_BASH32=1`` (issue #959); fail loudly here if the
+    install regresses, the same fail-closed gate
+    ``scripts/test_check_harness_integrity.py`` and
+    ``scripts/test_pre_coordinator_guard.py`` apply per test.
+    """
+
+    def test_bash32_available_when_required(self) -> None:
+        if os.environ.get("PROTOBOT_REQUIRE_BASH32") == "1":
+            self.assertIsNotNone(
+                _BASH32,
+                "PROTOBOT_REQUIRE_BASH32=1 but neither bash3.2 nor "
+                "bash-3.2 was found on PATH",
+            )
+
+
 class BranchSyncTests(unittest.TestCase):
     """Run the wrapper against local repositories and a stub upstream."""
+
+    #: Shell used to invoke the wrapper copy in _run(). Overridden by
+    #: BranchSyncTestsBash32 below to re-run every case under bash3.2.
+    SHELL = host_tool.require_host_binary("bash")
 
     def setUp(self) -> None:
         """Build origin, a stale pull request branch, and a moved main."""
@@ -373,9 +414,9 @@ class BranchSyncTests(unittest.TestCase):
         return copy
 
     def _run(self, **extra: str) -> subprocess.CompletedProcess[str]:
-        """Run the wrapper copy."""
+        """Run the wrapper copy under this leg's shell (self.SHELL)."""
         return subprocess.run(
-            [host_tool.require_host_binary("bash"), str(self.wrapper)],
+            [self.SHELL, str(self.wrapper)],
             env={**self.env, **extra},
             capture_output=True,
             text=True,
@@ -1244,7 +1285,7 @@ class BranchSyncTests(unittest.TestCase):
         self.env.pop("REVIEW_PROTECTED_PATHS_FILE")
         self._make_conflict("feature.txt")
         result = subprocess.run(
-            [host_tool.require_host_binary("bash"), default_wrapper.name],
+            [self.SHELL, default_wrapper.name],
             cwd=default_wrapper.parent,
             env=self.env,
             capture_output=True,
@@ -2125,6 +2166,23 @@ class BranchSyncTests(unittest.TestCase):
         script = REPO_ROOT / ".fullsend" / match.group(1)
         self.assertEqual(script, WRAPPER)
         self.assertTrue(os.access(script, os.X_OK))
+
+
+if _BASH32 is not None:
+
+    class BranchSyncTestsBash32(BranchSyncTests):
+        """Re-run every BranchSyncTests case under Bash 3.2.
+
+        macOS ships ``/bin/bash`` as 3.2.57, where older ``nounset``
+        and array semantics can mask bugs a Bash 5.x-only run would
+        never see (e.g., the unguarded empty-array expansion in commit
+        7135e82d, caught only by human review in PR #1158; issue
+        #1302). Subclassing re-executes all ~106 cases through
+        setUp()/_run() with SHELL overridden, instead of duplicating
+        each test body.
+        """
+
+        SHELL = _BASH32
 
 
 if __name__ == "__main__":
