@@ -244,11 +244,11 @@ fi
 gh_issue_api() {
   local method="$1" path="$2"
   shift 2
-  # The `issues/comments/<id>` alternative widens the allowlist only for
-  # the retry-marker in-place update (REQ-COORD-00042): an existing
-  # comment is patched through the issue-comment endpoint, and no
-  # pull_request path becomes writable.
-  if ! [[ "${path}" =~ ^repos/[^/]+/[^/]+/issues(/[0-9]+)?(/(labels|comments)(/[^/]+)?)?$|^repos/[^/]+/[^/]+/issues/comments/[0-9]+$ ]]; then
+  # Exactly one allowlist branch: issue-scoped writes to labels (any label
+  # name) and digit-id issue comments only; nothing else, no pull_request
+  # path. An existing comment is patched through the issue-comment endpoint
+  # (REQ-COORD-00042); no other endpoint is writable.
+  if ! [[ "${path}" =~ ^repos/[^/]+/[^/]+/issues(/[0-9]+)?(/labels(/[^/]+)?|/comments(/[0-9]+)?)?$ ]]; then
     log_error "Refusing restricted GitHub API call outside the issues allowlist: ${method} ${path}"
     exit 1
   fi
@@ -696,8 +696,11 @@ issue_live_ok() {
   local issue="$1"
   local verdict_file="${work_dir}/live-issue-verdict-${issue}"
   if [ -f "${verdict_file}" ]; then
-    [ "$(cat "${verdict_file}")" = "ok" ]
-    return
+    if [ "$(cat "${verdict_file}")" = "ok" ]; then
+      return 0
+    else
+      return 1
+    fi
   fi
   local cache_file="${work_dir}/live-issue-${issue}.json" err_file state active
   err_file="$(mktemp -p "${work_dir}")"
@@ -1409,24 +1412,24 @@ PYEOF
   if [ "${redispatch_fetch_failed}" -eq 0 ]; then
     while IFS= read -r rec; do
       [ -n "${rec}" ] || continue
+      extract_status=0
       set +e
-      issue="$(jq -r '.issue' <<<"${rec}")"
-      reset="$(jq -r '.reset' <<<"${rec}")"
-      migrate="$(jq -r '.migrate' <<<"${rec}")"
-      events_ok="$(jq -r '.events_ok' <<<"${rec}")"
-      marker_ok="$(jq -r '.marker_ok' <<<"${rec}")"
-      marker_id="$(jq -r '.marker_id // empty' <<<"${rec}")"
-      marker_pre="$(jq -r '.marker_preflight_retry_count' <<<"${rec}")"
-      marker_no_pr="$(jq -r '.marker_no_pr_retry_count' <<<"${rec}")"
-      marker_last_run_id="$(jq -r '.marker_last_run_id // empty' <<<"${rec}")"
-      run_id="$(jq -r '.run.id // empty' <<<"${rec}")"
-      reset_reason="$(jq -r '.reset_reason // empty' <<<"${rec}")"
-      eval_input="$(jq -r '.evaluate_input_file // empty' <<<"${rec}")"
-      run_unusable="$(jq -r '.run_unusable // false' <<<"${rec}")"
-      coder_unfinalized="$(jq -r '.coder_comment_unfinalized // false' <<<"${rec}")"
-      marker_updated="$(jq -r '.marker_updated_at // empty' <<<"${rec}")"
-      marker_unusable_note="$(jq -r '.marker_unusable_note // empty' <<<"${rec}")"
-      extract_status=$?
+      issue="$(jq -r '.issue' <<<"${rec}")" || extract_status=1
+      reset="$(jq -r '.reset' <<<"${rec}")" || extract_status=1
+      migrate="$(jq -r '.migrate' <<<"${rec}")" || extract_status=1
+      events_ok="$(jq -r '.events_ok' <<<"${rec}")" || extract_status=1
+      marker_ok="$(jq -r '.marker_ok' <<<"${rec}")" || extract_status=1
+      marker_id="$(jq -r '.marker_id // empty' <<<"${rec}")" || extract_status=1
+      marker_pre="$(jq -r '.marker_preflight_retry_count' <<<"${rec}")" || extract_status=1
+      marker_no_pr="$(jq -r '.marker_no_pr_retry_count' <<<"${rec}")" || extract_status=1
+      marker_last_run_id="$(jq -r '.marker_last_run_id // empty' <<<"${rec}")" || extract_status=1
+      run_id="$(jq -r '.run.id // empty' <<<"${rec}")" || extract_status=1
+      reset_reason="$(jq -r '.reset_reason // empty' <<<"${rec}")" || extract_status=1
+      eval_input="$(jq -r '.evaluate_input_file // empty' <<<"${rec}")" || extract_status=1
+      run_unusable="$(jq -r '.run_unusable // false' <<<"${rec}")" || extract_status=1
+      coder_unfinalized="$(jq -r '.coder_comment_unfinalized // false' <<<"${rec}")" || extract_status=1
+      marker_updated="$(jq -r '.marker_updated_at // empty' <<<"${rec}")" || extract_status=1
+      marker_unusable_note="$(jq -r '.marker_unusable_note // empty' <<<"${rec}")" || extract_status=1
       set -e
       if [ "${extract_status}" -ne 0 ]; then
         log_error "Could not parse a re-dispatch record; skipping it"
@@ -1620,10 +1623,10 @@ PYEOF
         rm -f "${merged_file}"
       fi
 
+      readback_status=0
       set +e
-      run_present="$(jq -r '.run != null' <<<"${rec}")"
-      dedup="$(jq -r '.dedup' <<<"${rec}")"
-      readback_status=$?
+      run_present="$(jq -r '.run != null' <<<"${rec}")" || readback_status=1
+      dedup="$(jq -r '.dedup' <<<"${rec}")" || readback_status=1
       set -e
       if [ "${readback_status}" -ne 0 ]; then
         log_error "Could not read the re-dispatch decision inputs for issue #${issue}; skipping it"
@@ -1651,13 +1654,13 @@ PYEOF
         redispatch_deferred=1
         continue
       fi
+      result_extract_status=0
       set +e
-      eligible="$(jq -r '.redispatch.eligible' "${result_file}")"
+      eligible="$(jq -r '.redispatch.eligible' "${result_file}")" || result_extract_status=1
       if [ "${eligible}" != "true" ]; then
-        log_info "Issue #${issue}: re-dispatch not eligible: $(jq -r '.redispatch.reason // "unknown"' "${result_file}")"
+        log_info "Issue #${issue}: re-dispatch not eligible: $(jq -r '.redispatch.reason // "unknown"' "${result_file}")" || result_extract_status=1
       fi
-      bucket="$(jq -r '.redispatch.bucket // empty' "${result_file}")"
-      result_extract_status=$?
+      bucket="$(jq -r '.redispatch.bucket // empty' "${result_file}")" || result_extract_status=1
       set -e
       if [ "${result_extract_status}" -ne 0 ]; then
         log_error "Could not parse the re-dispatch evaluation for issue #${issue}; skipping it"
@@ -1728,10 +1731,10 @@ PYEOF
           log_error "Deferring the cap escalation of #${issue}: the label events could not be read this run"
           api_errors+=("Issue #${issue}: cap escalation deferred (the label events could not be read this run)")
         else
+          esc_extract_status=0
           set +e
-          remove_label="$(jq -r '.escalation.remove_label // empty' "${result_file}")"
-          esc_comment="$(jq -r '.escalation.comment // empty' "${result_file}")"
-          esc_extract_status=$?
+          remove_label="$(jq -r '.escalation.remove_label // empty' "${result_file}")" || esc_extract_status=1
+          esc_comment="$(jq -r '.escalation.comment // empty' "${result_file}")" || esc_extract_status=1
           set -e
           if [ "${esc_extract_status}" -ne 0 ]; then
             log_error "Could not read the escalation payload for issue #${issue}; skipping it"
@@ -1819,10 +1822,10 @@ PYEOF
       rm -f "${apply_runs_err}"
       while IFS= read -r action; do
           [ -n "${action}" ] || continue
+          action_extract_status=0
           set +e
-          kind="$(jq -r '.kind' <<<"${action}")"
-          issue="$(jq -r '.issue' <<<"${action}")"
-          action_extract_status=$?
+          kind="$(jq -r '.kind' <<<"${action}")" || action_extract_status=1
+          issue="$(jq -r '.issue' <<<"${action}")" || action_extract_status=1
           set -e
           if [ "${action_extract_status}" -ne 0 ]; then
             log_error "Could not parse a collected action; skipping it"
@@ -2159,15 +2162,15 @@ PYEOF
             fi
           fi
           if [ "${kind}" = "redispatch" ]; then
+            extract_status=0
             set +e
-            bucket="$(jq -r '.bucket' <<<"${action}")"
-            run_id="$(jq -r '.run_id' <<<"${action}")"
-            comment="$(jq -r '.comment // empty' <<<"${action}")"
-            marker_id="$(jq -r '.marker_id // empty' <<<"${action}")"
-            new_count="$(jq -r '.new_count' <<<"${action}")"
-            new_pre="$(jq -r '.new_pre' <<<"${action}")"
-            new_no_pr="$(jq -r '.new_no_pr' <<<"${action}")"
-            extract_status=$?
+            bucket="$(jq -r '.bucket' <<<"${action}")" || extract_status=1
+            run_id="$(jq -r '.run_id' <<<"${action}")" || extract_status=1
+            comment="$(jq -r '.comment // empty' <<<"${action}")" || extract_status=1
+            marker_id="$(jq -r '.marker_id // empty' <<<"${action}")" || extract_status=1
+            new_count="$(jq -r '.new_count' <<<"${action}")" || extract_status=1
+            new_pre="$(jq -r '.new_pre' <<<"${action}")" || extract_status=1
+            new_no_pr="$(jq -r '.new_no_pr' <<<"${action}")" || extract_status=1
             set -e
             if [ "${extract_status}" -ne 0 ]; then
               log_error "Could not parse a collected re-dispatch action; skipping it"
@@ -2230,11 +2233,11 @@ PYEOF
             # Marker persisted: the run is consumed only if ready-to-code is
             # fully re-applied. Extract the pre-increment marker values for the
             # revert path before touching the labels.
+            old_extract_status=0
             set +e
-            old_pre="$(jq -r '.old_pre' <<<"${action}")"
-            old_no_pr="$(jq -r '.old_no_pr' <<<"${action}")"
-            old_last_run_id="$(jq -r '.old_last_run_id // empty' <<<"${action}")"
-            old_extract_status=$?
+            old_pre="$(jq -r '.old_pre' <<<"${action}")" || old_extract_status=1
+            old_no_pr="$(jq -r '.old_no_pr' <<<"${action}")" || old_extract_status=1
+            old_last_run_id="$(jq -r '.old_last_run_id // empty' <<<"${action}")" || old_extract_status=1
             set -e
             if [ "${old_extract_status}" -ne 0 ]; then
               # The action cannot be trusted as a whole, so the marker
@@ -2342,10 +2345,10 @@ PYEOF
                 continue
               fi
             fi
+            esc_extract_status=0
             set +e
-            remove_label="$(jq -r '.remove_label // empty' <<<"${action}")"
-            esc_comment="$(jq -r '.comment // empty' <<<"${action}")"
-            esc_extract_status=$?
+            remove_label="$(jq -r '.remove_label // empty' <<<"${action}")" || esc_extract_status=1
+            esc_comment="$(jq -r '.comment // empty' <<<"${action}")" || esc_extract_status=1
             set -e
             if [ "${esc_extract_status}" -ne 0 ]; then
               log_error "Could not parse a collected escalation action; skipping it"

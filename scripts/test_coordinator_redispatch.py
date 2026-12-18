@@ -251,7 +251,7 @@ class RetryMarkerTests(unittest.TestCase):
             {"ok": False, "reason": redispatch.MARKER_MALFORMED},
         )
 
-    def _marker_with_counts(self, preflight, no_pr):
+    def _marker_with_counts(self, preflight: int, no_pr: int) -> dict:
         payload = json.dumps(
             {
                 "preflight_retry_count": preflight,
