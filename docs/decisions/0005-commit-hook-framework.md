@@ -1943,3 +1943,93 @@ and this record. No document under `docs/architecture/`,
 `docs/architecture.md`, or `docs/vision.md` describes the gate
 invariant's hook triggers. Therefore, no architecture document changes
 accompany this amendment beyond the link corrections above.
+
+## Amendment (December 2026, #1237)
+
+**[Amended December 2026, #1237]**
+
+Issue #1237 added `scripts/check_markdown_ol_prefix.py`, an offline
+gate check that flags an invalid ordered list item prefix
+(`MD029/ol-prefix`). PR #1210's Fix Round 2 (commit `c47c774`) split
+the specification rollback protocol in
+`docs/architecture/ProtoBotV2.md` into a specification pull request
+portion (steps 1-3) and a companion implementation pull request
+portion, inserting an intervening paragraph before step 4 without
+restarting its prefix at `1.`; `pre-commit run --files` passed
+cleanly (23 of 23 hooks), and the mistake surfaced only at
+merge-time CI's `markdownlint-cli2`, costing an extra fix/review
+round. This mirrors the `#801`, `#819`, `#856`, and `#1074`
+amendments above: the check imports `scripts/markdown_fence.py`'s
+`fenced_code_mask` and `scripts/markdown_scan.py`'s
+`find_repo_markdown_files` and `relative_posix_path` inside function
+bodies rather than at module scope. The `check-markdown-ol-prefix`
+and `test-markdown-ol-prefix` hooks' `files:` patterns name the new
+script, its test module, and the shared helpers it reaches.
+
+The allowlist `HELPER_CONSUMERS` gains
+`scripts/check_markdown_ol_prefix.py` as a declared consumer of
+`scripts/markdown_fence.py`, `HELPER_CONSUMERS` gains
+`scripts/check_markdown_ol_prefix.py` as a declared consumer of
+`scripts/markdown_scan.py`, and `HELPER_CONSUMERS` gains
+`scripts/check_markdown_ol_prefix.py` as a declared consumer of
+`scripts/frontmatter.py`, per the #856 amendment's correction
+above requiring an explicit clause per helper.
+
+The check emulates `.github/markdownlint-cli2.yaml`'s unconfigured
+(so default) `MD029` rule, whose default style is `one_or_ordered`:
+the first item of every ordered list must use the prefix `1`, except
+that a list of two or more items may start at `0` and count up
+(`0, 1, 2, ...`); the
+second item's actual value resolves the style for the rest of that
+list (`1` locks `one`, every item must be `1`; `2` locks `ordered`,
+items must increase by one; any other value falls back to
+`ordered`), verified against a live markdownlint-cli2 v0.24.2 oracle
+(`scripts/test_markdown_gate_parity.py`'s new `MD029`/`md029` case,
+mirroring issue #884's parity corpus). A "list" is a maximal run of
+ordered-list item lines at one indentation column not separated by
+an interrupting block: a deeper item line starts an
+independently-numbered nested list, and a heading, blockquote
+marker, or thematic break always closes an open list, even with no
+blank line before it. CommonMark lets an ordered-list item interrupt
+an immediately preceding open paragraph (no blank line, and the
+paragraph not already closed by one of those three constructs) only
+when its own prefix is `1`; a bullet item has no such restriction.
+The check models this with ordered and bullet items sharing one
+indentation stack, which is why a bullet item's own wrapped
+continuation text, immediately followed by a number other than `1`
+with no blank line (for example,
+`docs/decisions/0005-commit-hook-framework.md:728-730`'s file-mode
+prose, `120000. Changes to ...`), is correctly left as plain text
+rather than treated as a spurious new list.
+
+Two choices differ from the issue text's proposal, both following the
+sibling checkers: violations are reported with a line number and no
+column, and the hook is registered only in `.pre-commit-config.yaml`
+(CI already runs `markdownlint-cli2` for `MD029`; `.github/pre-commit-ci.yaml`
+gains only the parity hook's trigger pattern).
+
+Known, documented limitations (not defects): an ordered-list
+delimiter change (`.` vs `)`) at one indentation column does not
+start a new list; a four-or-more-space indented code block is not
+specially recognized (this repository uses fenced blocks
+throughout); a blockquote's own internal continuation lines are not
+tracked as a nested container; tab characters in leading
+indentation are not expanded or counted; and markdownlint inline
+configuration directives (`<!-- markdownlint-disable-next-line MD029 -->`)
+are not parsed or honored. `markdownlint-cli2` has no
+narrower equivalent and remains in `.github/pre-commit-ci.yaml`
+under this ADR for its own rules; the check itself does not change
+the rules of this record.
+
+Affected files are `scripts/check_gate_invariant.py`,
+`scripts/check_markdown_ol_prefix.py`,
+`scripts/test_check_markdown_ol_prefix.py`,
+`scripts/test_markdown_gate_parity.py`,
+`tests/fixtures/markdownlint_parity/md029.md`,
+`tests/fixtures/markdownlint_parity/md029.json`,
+`tests/fixtures/markdownlint_parity/README.md`,
+`.pre-commit-config.yaml`, `.github/pre-commit-ci.yaml`, and this
+record. No document under `docs/architecture/`,
+`docs/architecture.md`, or `docs/vision.md` describes the gate
+invariant's hook triggers. Therefore, no architecture document
+changes accompany this amendment.
