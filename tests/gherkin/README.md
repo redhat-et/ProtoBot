@@ -135,11 +135,22 @@ one.
    only basename that would match is the canonical path the fixture just
    vacated), the fixture and its documentation must say so and must still
    eliminate every independently avoidable diagnostic.
+5. **Action Clause Content Completeness.** When a requirement's action clause
+   specifies that an output, comment, notification, or emitted record must
+   include specific entities, identifiers, or data (for example, "summarize
+   the failed or no-PR runs and the remaining untested scoped requirement IDs
+   in the escalation comment" in `REQ-COORD-00041`), the scenario's assertions
+   must explicitly verify that those mandated entities or identifiers appear
+   in the emitted payload. Assertions that check only static boilerplate text,
+   a generic status phrase, or a prefix (such as asserting only that a
+   comment mentions "retry count") while omitting the required dynamic
+   identifiers do not demonstrate the requirement and are vacuous against its
+   obligation.
 
 A feature file or review comment that cites these standards should name the
 standard it applies ("negative assertion", "fixture non-vacuity", "layer
-boundary fidelity", or "single-invariant fixture isolation") so authors and
-reviewers use the same terms.
+boundary fidelity", "single-invariant fixture isolation", or "action clause
+content completeness") so authors and reviewers use the same terms.
 
 ## Runner commands
 
