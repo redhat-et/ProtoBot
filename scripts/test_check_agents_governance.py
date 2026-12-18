@@ -390,43 +390,47 @@ class MissingPhraseErrorsTests(unittest.TestCase):
 
 
 class GovernancePhraseRationaleTests(unittest.TestCase):
+    _LINE_NUMBER_GUARD_PATTERN = re.compile(r"(?::|#L|\bline[s]?\s)\d+")
+
     def test_no_governance_phrase_rationale_cites_line_number(self) -> None:
         """Rationales use symbolic anchors, not fragile line-number
         citations: colon-number (``:59``), GitHub line anchors
         (``#L59``), and prose ``line``/``lines`` references
         (``line 59``, ``lines 57-60``)."""
-        pattern = r"(?::|#L|\bline[s]?\s)\d+"
-
         for phrase in checker.GOVERNANCE_PHRASES:
             with self.subTest(phrase=phrase.phrase):
                 self.assertIsNone(
-                    re.search(pattern, phrase.rationale),
+                    self._LINE_NUMBER_GUARD_PATTERN.search(phrase.rationale),
                     f"Governance phrase {phrase.phrase!r} rationale "
                     f"{phrase.rationale!r} contains a line number",
                 )
 
     def test_rejects_colon_line_number(self) -> None:
-        pattern = r"(?::|#L|\bline[s]?\s)\d+"
         self.assertIsNotNone(
-            re.search(pattern, "scripts/check_skill_frontmatter.py:59")
+            self._LINE_NUMBER_GUARD_PATTERN.search(
+                "scripts/check_skill_frontmatter.py:59"
+            )
         )
 
     def test_rejects_github_line_anchor(self) -> None:
-        pattern = r"(?::|#L|\bline[s]?\s)\d+"
         self.assertIsNotNone(
-            re.search(pattern, "scripts/check_skill_frontmatter.py#L59")
+            self._LINE_NUMBER_GUARD_PATTERN.search(
+                "scripts/check_skill_frontmatter.py#L59"
+            )
         )
 
     def test_rejects_prose_line_citation(self) -> None:
-        pattern = r"(?::|#L|\bline[s]?\s)\d+"
         self.assertIsNotNone(
-            re.search(pattern, "scripts/check_skill_frontmatter.py line 59")
+            self._LINE_NUMBER_GUARD_PATTERN.search(
+                "scripts/check_skill_frontmatter.py line 59"
+            )
         )
 
     def test_rejects_prose_line_range_citation(self) -> None:
-        pattern = r"(?::|#L|\bline[s]?\s)\d+"
         self.assertIsNotNone(
-            re.search(pattern, "scripts/check_skill_frontmatter.py lines 57-60")
+            self._LINE_NUMBER_GUARD_PATTERN.search(
+                "scripts/check_skill_frontmatter.py lines 57-60"
+            )
         )
 
 
