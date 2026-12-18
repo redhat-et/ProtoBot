@@ -14,7 +14,10 @@ description: >
 Removal R1
 ([#406](https://github.com/redhat-et/ProtoBot/issues/406)) deleted
 `ears-manager` and the `.protobot/` store that the governed operations below
-name. The Drafting Table wiring for V2 is
+name. Removal R4
+([#391](https://github.com/redhat-et/ProtoBot/issues/391)) deleted the WMS
+module; the WMS references below were rewritten to the GitHub Issues
+coordination that V2 uses. The Drafting Table wiring for V2 is
 [#428](https://github.com/redhat-et/ProtoBot/issues/428). Do not start a
 Drafting Table session until it lands; the steps below describe the retired V1
 flow.
@@ -36,11 +39,14 @@ operations, never harness tools or configuration.
   impact, and validation; never edit those files directly.
 - The Source Control Manager (SCM) owns Git and Git-host operations. Do not run
   Git or Git-host commands directly.
-- The WMS Adapter owns request and work-item state. Read through its WMS
-  operations and submit only reviewed resolutions. The Drafting Table never
+- GitHub Issues carry assignment and ownership, not specification
+  authority
+  ([`ProtoBotV2.md`](../../../docs/architecture/ProtoBotV2.md)). This
+  session has no supported read path for issue state. Never treat issue
+  state as approval of specification state. The Drafting Table never
   performs a work-item lifecycle transition.
 - The Toolkit owns no persistent store of its own. Keep conversation state,
-  specification/Git state, and WMS state distinct.
+  specification/Git state, and issue coordination state distinct.
 
 ## Project initialization
 
@@ -65,20 +71,20 @@ the session from the governed authorities before any governed write:
    head, change-set association, and pull-request state when available.
 3. Use `ears-manager` to read the proposed change set and current artifact,
    interface, requirement, impact, and validation state.
-4. Query blocked work and relevant request/work-item state through the WMS
-   Adapter. If WMS is unavailable, say so and do not claim blocked-work review
-   is complete.
+4. Report that blocked-work review is unavailable: no supported path
+   reads GitHub Issues coordination state. Do not claim blocked-work
+   review is complete.
 5. Determine the earliest incomplete checkpoint from the authoritative
-   results. Present the project, branch, base revision, current draft, relevant
-   diagnostics, and blocked-work summary. Tell the user once that the harness
-   records the session on this machine.
+   results. Present the project, branch, base revision, current draft,
+   and relevant diagnostics. Tell the user once that the harness records
+   the session on this machine.
 6. Ask the user to confirm the intended next action. If rationale or a decision
    exists only in a prior conversation, ask again rather than inventing it.
 
 Resume these reads after authoritative state changes and before continuing a
-governed write. A stale branch, change-set revision, base commit, request
-revision, work-item `contract_version`, or blocking reason invalidates the prior
-review; refresh and present the changed state.
+governed write. A stale branch, change-set revision, or base commit
+invalidates the prior review; refresh and
+present the changed state.
 
 ## Sketching and Dimensioning
 
@@ -140,27 +146,27 @@ event; registration, where applicable, follows through the documented
 single-player operation.
 
 If the user rejects or requests revision, return to the prior checkpoint and
-preserve the approved baseline. Do not create a durable rejected state in the
-WMS, transition a work item, commit, publish, or infer that the rejection is a
-WMS resolution. Revise the proposal through `ears-manager` when the user wants
-to keep a draft, then rerun validation and any affected impact review.
+preserve the approved baseline. Do not create a durable rejected state in
+GitHub Issues, transition a work item, commit, publish, or infer that the
+rejection resolves blocked work. Revise the proposal through
+`ears-manager` when the user wants to keep a draft, then rerun validation
+and any affected impact review.
 
 ## Blocked work and failures
 
-Present blocked work and the WMS-provided resolution options. Deferring is a
-session-local decision and leaves the item blocked. A reviewed resolution is a
-submission through the WMS Adapter; only its owning WMS boundary and the
-Materializer may perform the later authoritative lifecycle transition.
+Blocked-work review is unavailable in this session: see step 4. Say so
+rather than presenting a blocked-work summary. Resolutions are not available to
+this session. Only the repository-owned coordinator performs coordination
+transitions on managed issues.
 
 A refused or failed governed operation is a result, not a successful action.
 Report the operation, its diagnostic, and whether mutation is known, absent,
 or uncertain. Preserve the current checkpoint, offer only the contract's safe
 retry, refresh, revision, or stop path, and never repeat a refused operation in
-another form to bypass the refusal. A preflight result is advisory, not proof
-that an authoritative WMS mutation succeeded.
+another form to bypass the refusal.
 
 At each checkpoint and in the start summary, name uncommitted specification
 changes. On exit, do not commit, publish, register, or clean up; a hard exit
 without another turn cannot provide a warning. The next session reconstructs
-state from the working tree, Git, `ears-manager`, and WMS rather than
+state from the working tree, Git, and `ears-manager`, not from
 conversation memory.

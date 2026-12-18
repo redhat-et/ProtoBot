@@ -52,9 +52,10 @@ The core principles are:
 
 At the system level, the Drafting Table hosts interactive specification work,
 the V2 specification validator checks `spec/` against the approved baseline,
-and a pluggable WMS Adapter tracks work-item lifecycle. Project content
-remains in Git; workflow state and commit-scoped conformance evidence are
-recorded separately.
+Fullsend coder and reviewer runs do the autonomous Building and Inspecting,
+and GitHub Issues coordinate implementation work. Project content remains in
+Git; GitHub Issues carry assignment and ownership, not specification
+authority.
 
 ## Repository Layout
 
@@ -85,18 +86,11 @@ validator/
   internal/splitgatecli/    # split gate CLI argument handling
   internal/taxonomy/        # shared path taxonomy classifier
   internal/testtags/        # Gherkin @req:<ID> tag reference resolution
-wms/
-  go.mod
-  adapter/                  # backend-neutral wire types and operation surfaces
-  validation/               # backend-neutral lifecycle evaluator
-  memory/                   # in-memory WMS conformance adapter
-  github/                   # GitHub Issues backend translator (#68)
 ```
 
-Additional WMS backends can use their native layout under the same monorepo,
-for example `wms/jira/`; other components can use a native
-layout such as `drafting-table/web/`. The root `go.work` makes local Go
-component development convenient without coupling other languages to Go.
+Other components can use a native layout such as `drafting-table/web/`.
+The root `go.work` makes local Go component development convenient without
+coupling other languages to Go.
 
 The install targets are:
 

@@ -100,17 +100,18 @@ Each comment is a heading, a location, and a
 [Conventional Comment](https://conventionalcomments.org):
 
 ```markdown
-### B5 · Request tools missing
+### B5 · Deleted tools still registered
 
-`docs/architecture/architecture.md:505-519`
+`.opencode/agents/drafting-table.md:21-32`
 
-**issue (non-blocking):** The tool inventory has no request tools.
+**issue (non-blocking):** The Drafting Table binding still registers
+`wms_*` tools. Removal R4
+([#391](https://github.com/redhat-et/ProtoBot/issues/391)) deleted the
+`wms` module that served them.
 
-The Drafting Table agent creates and refines backlog requests
-(`docs/architecture/user-interaction-flow.md:842-866`). The table has only
-"WMS query" and "WMS resolve".
-
-**suggestion:** Add `WMS request create/refine/link`.
+**suggestion:** Remove the `wms_*` tool permissions until
+[#428](https://github.com/redhat-et/ProtoBot/issues/428) reworks the
+Drafting Table wiring.
 ```
 
 - **Heading:** an ID and a title. The ID (group letter + number) is for

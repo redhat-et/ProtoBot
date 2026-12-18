@@ -579,5 +579,3 @@ backend.
   performs the Git and Git host operations.
 - [Evaluation Corpus Schema and Result Contract](evaluation-corpus.md)
   — Versioned fixtures, holdout isolation, and stage-attributed results.
-- [WMS Implementations](../../wms/README.md) — Backend implementation
-  placement, without changing this contract.
