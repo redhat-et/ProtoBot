@@ -708,6 +708,22 @@ func noopFixtureStep() error { return nil }
 	}
 }
 
+// mutateASTLiteral finds the first string BasicLit in file whose Value equals
+// target and replaces its Value with replacement. It reports whether a
+// matching literal was found and mutated.
+func mutateASTLiteral(file *ast.File, target, replacement string) bool {
+	mutated := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		lit, ok := n.(*ast.BasicLit)
+		if ok && lit.Kind == token.STRING && lit.Value == target {
+			lit.Value = replacement
+			mutated = true
+		}
+		return true
+	})
+	return mutated
+}
+
 // TestFindStepRegistrationsFlagsMalformedStringLiterals is a
 // negative-control test for the strconv.Unquote error path in
 // findStepRegistrations. go/parser validates string-literal escape
@@ -745,20 +761,11 @@ func noopFixtureStep() error { return nil }
 		t.Fatalf("ParseFile: %s", err)
 	}
 
-	mutated := false
-	ast.Inspect(file, func(n ast.Node) bool {
-		lit, ok := n.(*ast.BasicLit)
-		if ok && lit.Kind == token.STRING && lit.Value == malformedLiteral {
-			// Overwrite with a value no parser would ever have produced
-			// (\x requires two hex digits) but that is otherwise a
-			// syntactically ordinary BasicLit, simulating what
-			// findStepRegistrations must defend against.
-			lit.Value = `"\x"`
-			mutated = true
-		}
-		return true
-	})
-	if !mutated {
+	// Overwrite with a value no parser would ever have produced
+	// (\x requires two hex digits) but that is otherwise a
+	// syntactically ordinary BasicLit, simulating what
+	// findStepRegistrations must defend against.
+	if !mutateASTLiteral(file, malformedLiteral, `"\x"`) {
 		t.Fatal("test setup: did not find the literal to mutate")
 	}
 
@@ -770,6 +777,7 @@ func noopFixtureStep() error { return nil }
 	wantDiagnosticSubstrings := []string{
 		"fixture_malformed_literal_steps.go:6:",
 		"Given() step pattern literal could not be unquoted:",
+		"invalid syntax",
 	}
 	for _, substr := range wantDiagnosticSubstrings {
 		if !strings.Contains(diagnostics[0], substr) {
@@ -777,7 +785,17 @@ func noopFixtureStep() error { return nil }
 		}
 	}
 
-	if len(registrations) != 1 || registrations[0].pattern != "^a valid literal step$" {
-		t.Errorf("expected only valid literal pattern to be collected, got: %v", registrations)
+	wantRegistration := stepRegistration{
+		pattern: "^a valid literal step$",
+		file:    "fixture_malformed_literal_steps.go",
+		line:    7,
+	}
+	if len(registrations) != 1 {
+		t.Fatalf("expected 1 registration for valid literal, got %d: %v", len(registrations), registrations)
+	}
+	if registrations[0].pattern != wantRegistration.pattern ||
+		registrations[0].file != wantRegistration.file ||
+		registrations[0].line != wantRegistration.line {
+		t.Errorf("expected registration %+v, got: %+v", wantRegistration, registrations[0])
 	}
 }
