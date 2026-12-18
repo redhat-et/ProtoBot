@@ -8,16 +8,20 @@ path for a dispatched coder run on an `assignment-active` managed issue:
 classify the run's outcome, bound automatic re-dispatch by a per-bucket
 retry count persisted in an upserted marker comment, and escalate to
 `needs-human` once a bucket's cap is reached or the marker comment cannot
-be trusted. This module is the pure, network-free wrapper intended for the
-trusted post-script and awaits wiring (tracked in issue #1273), following
+be trusted. This module is the pure, network-free wrapper the trusted
+post-script invokes (wired in issue #1273), following
 the precedent set by `scripts/coordinator_mutations.py` and
 `scripts/coordinator_admission.py`: it never calls the GitHub API itself.
 
 Four concerns, kept distinct:
 
-* ``classify_run_outcome`` buckets the last ended run (REQ-COORD-00037)
-  and fails closed to ``OUTCOME_REPORT_UNUSABLE`` when a no-PR success
-  cannot be classified because the main evidence report is missing,
+* ``classify_run_outcome`` buckets the last ended run (REQ-COORD-00037),
+  treating GitHub's failure-family conclusions (`failure`, `cancelled`,
+  `timed_out`, `startup_failure`) as failed runs; `skipped`, `neutral`,
+  `stale`, and `action_required` raise ``RedispatchError`` so callers fail
+  closed on ambiguous signals instead of re-dispatching on them. It also
+  fails closed to ``OUTCOME_REPORT_UNUSABLE`` when a no-PR success cannot
+  be classified because the main evidence report is missing,
   incomplete, or records a collection error (REQ-COORD-00038).
 * ``read_retry_marker`` parses the issue's upserted marker comment,
   trusting the recorded retry counts only when the comment's author is
@@ -73,7 +77,12 @@ OUTCOME_SUCCESS_NO_PR_UNTESTED = "success_no_pr_untested"
 OUTCOME_SUCCESS_NO_PR_TESTED = "success_no_pr_tested"
 OUTCOME_REPORT_UNUSABLE = "report_unusable_no_action"
 
-_FAILED_CONCLUSIONS = frozenset({"failure", "cancelled"})
+# GitHub's failure-family conclusions. `skipped`, `neutral`, `stale`, and
+# `action_required` deliberately do NOT classify: they raise RedispatchError
+# so callers fail closed on an ambiguous signal instead of re-dispatching.
+_FAILED_CONCLUSIONS = frozenset(
+    {"failure", "cancelled", "timed_out", "startup_failure"}
+)
 
 # Mirrors scripts/generate_evidence_report.py's per-requirement status
 # values (PASSING / FAILING / SKIPPED / UNTESTED / INCOMPLETE); imported as
@@ -135,7 +144,10 @@ def classify_run_outcome(
     """Classify a dispatched coder run's ended outcome (REQ-COORD-00037).
 
     *conclusion* is the ended run's GitHub Actions-style conclusion
-    (``"failure"``, ``"cancelled"``, or ``"success"``).
+    (``"failure"``, ``"cancelled"``, ``"timed_out"``, ``"startup_failure"``,
+    or ``"success"``; ``"skipped"``, ``"neutral"``, ``"stale"``, and
+    ``"action_required"`` raise ``RedispatchError`` so callers fail closed
+    rather than re-dispatch on an ambiguous signal).
     *has_linked_pull_request* is whether a pull request is linked to the
     issue by the dispatch. For a no-PR success, *evidence_report* and
     *scoped_requirement_ids* decide whether any still-active scoped
@@ -261,8 +273,9 @@ def _parse_marker_body(body: str) -> dict[str, Any]:
     if any(key not in payload for key in required):
         return {"ok": False, "reason": MARKER_MALFORMED}
     preflight, no_pr = payload["preflight_retry_count"], payload["no_pr_retry_count"]
-    if not isinstance(preflight, int) or not isinstance(no_pr, int):
-        return {"ok": False, "reason": MARKER_MALFORMED}
+    for count in (preflight, no_pr):
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            return {"ok": False, "reason": MARKER_MALFORMED}
     return {
         "ok": True,
         "preflight_retry_count": preflight,
