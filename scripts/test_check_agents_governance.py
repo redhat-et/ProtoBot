@@ -21,20 +21,27 @@ else:
 # non-closing reference rule, and the worktree convention against
 # lossy consolidation. Issue #1241 added two more AGENTS.md-sourced
 # phrases guarding the gate-reporting bullet's destination clause and
-# its fallback grammatical referents, for a total of eight. The other
-# seven declared phrases source from skill files: five moved to the
-# specification-hierarchy skill (four by issue #840, a fifth,
-# 'Accepted risks require authorization', added there directly by
-# issue #843) and two source from the skill-authoring skill: the
-# Rule 4 grammatical referent, moved there by issue #389, and the
-# Rule 3 declared-term check name, added there directly by issue
-# #1259.
+# its fallback grammatical referents, for a total of eight. Issue
+# #1315 added two more, guarding the requirement replacement
+# retirement and test retagging timing clauses restored by PR #1157
+# against lossy consolidation under the agents-md token ceiling, for
+# a total of ten. The other seven declared phrases source from skill
+# files: five moved to the specification-hierarchy skill (four by
+# issue #840, a fifth, 'Accepted risks require authorization', added
+# there directly by issue #843) and two source from the
+# skill-authoring skill: the Rule 4 grammatical referent, moved there
+# by issue #389, and the Rule 3 declared-term check name, added there
+# directly by issue #1259.
 _VALID_AGENTS_MD = """# AGENTS
 
 See the skill-authoring skill for skill-file rules.
 
 ## EARS and specification integrity
 
+An approved requirement's parsed text is immutable. Replace an
+obligation with a new ID carrying supersedes and
+retire the old record in the same specification PR;
+retag tests in the implementation PR that follows.
 A replacement's semantic correctness — retagged or removed tests,
 no active requirement losing coverage unnoticed — is a human and
 independent Fullsend reviewer duty, not a mechanical one.
@@ -161,7 +168,7 @@ class MissingInAgentsMdTests(unittest.TestCase):
     def test_valid_file_has_no_missing_phrases(self) -> None:
         self.assertEqual([], checker.missing_in_agents_md(_VALID_AGENTS_MD))
 
-    def test_eight_declared_phrases_source_from_agents_md(self) -> None:
+    def test_ten_declared_phrases_source_from_agents_md(self) -> None:
         """Issue #1167 restored six AGENTS.md-sourced phrases after issue #389
         left zero: the PR #1165 consolidation dropped 'GitHub' and the
         worktree sentence's subject and referent undetected, and review
@@ -169,8 +176,40 @@ class MissingInAgentsMdTests(unittest.TestCase):
         clause. Issue #1241 added two more, guarding the gate-reporting
         bullet's destination clause and fallback grammatical referents
         against the PR #1211 lossy-consolidation regression, for a total
-        of eight."""
-        self.assertEqual(8, len(checker.phrases_for_source(checker.AGENTS_MD_RELATIVE)))
+        of eight. Issue #1315 added two more, guarding the requirement
+        replacement retirement and test retagging timing clauses restored
+        by PR #1157 against lossy consolidation, for a total of ten."""
+        self.assertEqual(
+            10, len(checker.phrases_for_source(checker.AGENTS_MD_RELATIVE))
+        )
+
+    def test_dropped_retire_in_specification_pr_is_detected(self) -> None:
+        """Dropping the retirement timing clause is the PR #1114 / issue #411 regression
+        (restored by PR #1157) this check now guards against under agents-md
+        token ceiling pressure."""
+        corrupted = _VALID_AGENTS_MD.replace(
+            "retire the old record in the same specification PR",
+            "retire the old record",
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(
+            ["retire the old record in the same specification PR"],
+            [p.phrase for p in missing],
+        )
+
+    def test_dropped_retag_in_implementation_pr_is_detected(self) -> None:
+        """Dropping the test retagging timing clause is the PR #1114 / issue #411
+        regression (restored by PR #1157) this check now guards against under
+        agents-md token ceiling pressure."""
+        corrupted = _VALID_AGENTS_MD.replace(
+            "retag tests in the implementation PR that follows",
+            "retag tests",
+        )
+        missing = checker.missing_in_agents_md(corrupted)
+        self.assertEqual(
+            ["retag tests in the implementation PR that follows"],
+            [p.phrase for p in missing],
+        )
 
     def test_dropped_gate_reporting_destination_is_detected(self) -> None:
         """Dropping the destination clause is the PR #1211 finding B1 regression."""
@@ -781,7 +820,7 @@ class CheckTests(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 result = checker.check(repo_root=repo_root)
         self.assertEqual(0, result)
-        self.assertIn("Validated 15", stdout.getvalue())
+        self.assertIn("Validated 17", stdout.getvalue())
 
     def test_missing_phrase_fails_with_actionable_diagnostic(self) -> None:
         corrupted = _VALID_SPEC_HIERARCHY_SKILL.replace(
@@ -837,6 +876,16 @@ class CheckTests(unittest.TestCase):
                 "Do not claim gate or CI-configuration checks passed",
                 "Do not claim neither passed",
                 "Do not claim gate or CI-configuration checks passed",
+            ),
+            (
+                "retire the old record in the same specification PR",
+                "retire the old record",
+                "retire the old record in the same specification PR",
+            ),
+            (
+                "retag tests in the implementation PR that follows",
+                "retag tests",
+                "retag tests in the implementation PR that follows",
             ),
         ]
         for original, replacement, phrase in cases:
