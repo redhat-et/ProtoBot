@@ -67,6 +67,9 @@ from the shared ``scripts/git_base.py`` helper, aligning with
 ``scripts/check_adr_amendments.py`` and
 ``scripts/check_spec_validator.py``. A local ``git_ref_exists`` wrapper
 is kept for patch compatibility.
+
+Single-PR repairability: class (b) — base-anchored, single-PR
+repairable (see ``.agents/skills/single-pr-repairability/SKILL.md``).
 """
 
 from __future__ import annotations

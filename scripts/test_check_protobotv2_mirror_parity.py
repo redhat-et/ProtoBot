@@ -284,6 +284,101 @@ class CheckRepoTests(unittest.TestCase):
         self.assertIn("equals HEAD", messages[0])
 
 
+class PushToMainMirrorParityRepairTests(unittest.TestCase):
+    """Rehearse the push-to-main single-PR repair path (issue #972).
+
+    Models a red default branch whose tip contains an unbalanced
+    one-sided edit (e.g. ``Architecture.md`` edited without the
+    ``ProtoBotV2.md`` counterpart). ``PUSH_BEFORE_SHA`` names that tip,
+    matching how GitHub's ``push`` event reports ``before`` for a push
+    landing on top of that broken state. A candidate commit repairs the
+    mirror, producing a balanced diff against ``PUSH_BEFORE_SHA`` and
+    passing with exit code 0. A control verifies that the unbalanced tip
+    alone fails against the prior balanced base.
+    """
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        _init_git_repo(self.root)
+        _commit_file(
+            self.root,
+            checker.PROTOBOTV2_RELATIVE.as_posix(),
+            _PV2_BASE,
+            "add ProtoBotV2.md",
+        )
+        _commit_file(
+            self.root,
+            checker.ARCHITECTURE_RELATIVE.as_posix(),
+            _ARCH_BASE,
+            "add Architecture.md",
+        )
+        self.balanced_tip = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(self.root),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        _commit_file(
+            self.root,
+            checker.ARCHITECTURE_RELATIVE.as_posix(),
+            _ARCH_BASE.replace("Original summary text.", "Unbalanced summary text."),
+            "edit Architecture.md alone (unbalanced base tip)",
+        )
+        self.unbalanced_tip = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(self.root),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    def test_repair_commit_passes_against_unbalanced_push_before_sha(
+        self,
+    ) -> None:
+        """A candidate commit repairing mirror parity passes against PUSH_BEFORE_SHA."""
+        (self.root / checker.PROTOBOTV2_RELATIVE).write_text(
+            _PV2_BASE.replace("Original summary text.", "Repaired summary text."),
+            encoding="utf-8",
+        )
+        (self.root / checker.ARCHITECTURE_RELATIVE).write_text(
+            _ARCH_BASE.replace("Original summary text.", "Repaired summary text."),
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [
+                "git",
+                "add",
+                checker.PROTOBOTV2_RELATIVE.as_posix(),
+                checker.ARCHITECTURE_RELATIVE.as_posix(),
+            ],
+            cwd=str(self.root),
+            check=True,
+        )
+        subprocess.run(
+            ["git", "commit", "-m", "candidate commit repairs the mirror"],
+            cwd=str(self.root),
+            check=True,
+        )
+        with ci.isolated_env(
+            CI="true", GITHUB_EVENT_NAME="push", PUSH_BEFORE_SHA=self.unbalanced_tip
+        ):
+            exit_code, messages = checker.check_repo(self.root)
+        self.assertEqual(0, exit_code, messages)
+
+    def test_unbalanced_tip_alone_fails_against_push_before_sha(
+        self,
+    ) -> None:
+        """Control: the unbalanced tip alone fails against PUSH_BEFORE_SHA."""
+        with ci.isolated_env(
+            CI="true", GITHUB_EVENT_NAME="push", PUSH_BEFORE_SHA=self.balanced_tip
+        ):
+            exit_code, _messages = checker.check_repo(self.root)
+        self.assertEqual(1, exit_code)
+
+
 class MainTests(unittest.TestCase):
     def test_main_returns_check_repo_exit_code(self) -> None:
         """Propagate check_repo's exit code through main()."""
