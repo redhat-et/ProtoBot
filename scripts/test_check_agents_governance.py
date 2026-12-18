@@ -143,18 +143,6 @@ def _write_fixture_repo(
     return tmp_path
 
 
-class GovernancePhraseRationaleTests(unittest.TestCase):
-    def test_no_governance_phrase_rationale_cites_line_number(self) -> None:
-        """Rationales use symbolic anchors rather than fragile line numbers."""
-        for phrase in checker.GOVERNANCE_PHRASES:
-            with self.subTest(phrase=phrase.phrase):
-                self.assertIsNone(
-                    re.search(r":\d+", phrase.rationale),
-                    f"Governance phrase {phrase.phrase!r} rationale "
-                    f"{phrase.rationale!r} contains a line number",
-                )
-
-
 class NormalizeTests(unittest.TestCase):
     def test_strips_backticks(self) -> None:
         self.assertEqual("docs/ document", checker._normalize("`docs/` document"))
@@ -399,6 +387,47 @@ class MissingPhraseErrorsTests(unittest.TestCase):
         self.assertEqual(1, len(errors))
         self.assertIn("cannot read", errors[0])
         self.assertIn("UnicodeDecodeError", errors[0])
+
+
+class GovernancePhraseRationaleTests(unittest.TestCase):
+    def test_no_governance_phrase_rationale_cites_line_number(self) -> None:
+        """Rationales use symbolic anchors, not fragile line-number
+        citations: colon-number (``:59``), GitHub line anchors
+        (``#L59``), and prose ``line``/``lines`` references
+        (``line 59``, ``lines 57-60``)."""
+        pattern = r"(?::|#L|\bline[s]?\s)\d+"
+
+        for phrase in checker.GOVERNANCE_PHRASES:
+            with self.subTest(phrase=phrase.phrase):
+                self.assertIsNone(
+                    re.search(pattern, phrase.rationale),
+                    f"Governance phrase {phrase.phrase!r} rationale "
+                    f"{phrase.rationale!r} contains a line number",
+                )
+
+    def test_rejects_colon_line_number(self) -> None:
+        pattern = r"(?::|#L|\bline[s]?\s)\d+"
+        self.assertIsNotNone(
+            re.search(pattern, "scripts/check_skill_frontmatter.py:59")
+        )
+
+    def test_rejects_github_line_anchor(self) -> None:
+        pattern = r"(?::|#L|\bline[s]?\s)\d+"
+        self.assertIsNotNone(
+            re.search(pattern, "scripts/check_skill_frontmatter.py#L59")
+        )
+
+    def test_rejects_prose_line_citation(self) -> None:
+        pattern = r"(?::|#L|\bline[s]?\s)\d+"
+        self.assertIsNotNone(
+            re.search(pattern, "scripts/check_skill_frontmatter.py line 59")
+        )
+
+    def test_rejects_prose_line_range_citation(self) -> None:
+        pattern = r"(?::|#L|\bline[s]?\s)\d+"
+        self.assertIsNotNone(
+            re.search(pattern, "scripts/check_skill_frontmatter.py lines 57-60")
+        )
 
 
 class PythonStringLiteralsTests(unittest.TestCase):
