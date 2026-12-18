@@ -139,7 +139,7 @@ def _normalize_text(text: str) -> str:
     return "".join(out)
 
 
-def _strip_tags(text: str) -> str:
+def _strip_tags(text: str, *, separate_tags: bool = False) -> str:
     """Return *text* with every closed ``<...>`` span removed, in one pass.
 
     Tags and comments spanning multiple lines are removed whole. A tag
@@ -179,6 +179,23 @@ def _strip_tags(text: str) -> str:
     are also preserved so entity-encoded directives outside attribute
     assignments remain visible even when sibling attributes are present.
     Unmatched ``>`` characters outside of any tag span are emitted as text.
+
+    *separate_tags*, when true, also inserts a single space wherever a
+    cleanly-opened-and-closed tag (one that never triggered the
+    flush-and-reevaluate path above) is removed -- the default,
+    merge-preserving pass never does this, so that a keyword split
+    across a separator tag (for example ``fix<!-- -->es #1``) still
+    reassembles into a single matched word, which is the intended
+    wide-match behavior pinned by
+    ``RenderedTextPassTests.test_tag_splitting_keyword_rejected``. With
+    *separate_tags* true, a plain-text prefix glued directly onto an
+    entity-hidden keyword by a top-level separator tag (for example
+    ``x<b>fixes&#35;123``, reported in #1249) is exposed as its own
+    word instead of silently merging into a non-matching word like
+    ``xfixes``. ``find_violations`` checks both passes, so a true
+    positive caught by either pass still fails closed, and the
+    merge-preserving pass keeps catching the keyword-splitting case
+    unchanged.
     """
     out: list[str] = []
     buffer: list[str] = []
@@ -252,6 +269,8 @@ def _strip_tags(text: str) -> str:
                         tag_preserved.append(tag_str[1:])
                     preserved_attrs.extend(tag_preserved)
                 buffer = []
+                if separate_tags:
+                    out.append(" ")
             else:
                 out.append(char)
         elif in_tag:
@@ -266,7 +285,7 @@ def _strip_tags(text: str) -> str:
     return "".join(out)
 
 
-def _render_text(text: str) -> str:
+def _render_text(text: str, *, separate_tags: bool = False) -> str:
     """Return an approximate rendering of *text* for the second pass.
 
     Markdown inline links become their link text, ``<url>`` autolinks
@@ -274,12 +293,13 @@ def _render_text(text: str) -> str:
     entities are unescaped, and emphasis and code punctuation is
     dropped. Applied to the normalized text; the result is normalized
     again so unescaped Unicode spaces are handled by the same wide
-    match.
+    match. *separate_tags* is forwarded to ``_strip_tags``: see its
+    docstring for the second, boundary-preserving pass this enables.
     """
     rendered = _normalize_text(text)
     rendered = _INLINE_LINK.sub(r"\1", rendered)
     rendered = _AUTOLINK.sub(r"\1", rendered)
-    rendered = _strip_tags(rendered)
+    rendered = _strip_tags(rendered, separate_tags=separate_tags)
     rendered = html.unescape(rendered)
     rendered = rendered.translate(str.maketrans("", "", "*_~`"))
     return _normalize_text(rendered)
@@ -288,14 +308,20 @@ def _render_text(text: str) -> str:
 def find_violations(text: str, field: str) -> list[str]:
     """Return one violation per closing reference in *text*.
 
-    Matches the raw normalized text and the rendered approximation, and
-    returns each distinct violation once. *field* names the field in
-    each violation, for example ``PR title`` or ``commit message 1``.
-    The matched text is reported as found in the normalized text.
+    Matches the raw normalized text, the merge-preserving rendered
+    approximation, and a boundary-preserving rendered approximation
+    (see ``_strip_tags``'s ``separate_tags`` parameter), and returns
+    each distinct violation once. *field* names the field in each
+    violation, for example ``PR title`` or ``commit message 1``. The
+    matched text is reported as found in the normalized text.
     """
     violations: list[str] = []
     seen: set[str] = set()
-    for variant in (_normalize_text(text), _render_text(text)):
+    for variant in (
+        _normalize_text(text),
+        _render_text(text),
+        _render_text(text, separate_tags=True),
+    ):
         for match in _CLOSING_PATTERN.finditer(variant):
             violation = f"{field} contains closing reference {match.group(0)!r}"
             if violation not in seen:
