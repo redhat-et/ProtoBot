@@ -124,7 +124,11 @@ response-sequence
     with ``json.dumps`` instead of printed via ``str()``, so a
     sequence can carry structured responses (e.g. a
     ``{"workflow_runs": [...]}`` page) and not just the string/number
-    scalars the pr-view and graphql primitives above use.
+    scalars the pr-view and graphql primitives above use. A JSON
+    boolean element prints as the lowercase literal ``true`` /
+    ``false``, not Python's capitalized ``str(bool)`` form, so callers
+    that compare the output against a JSON/bash boolean literal see
+    the expected spelling.
 fail-once / fail-always
     ``maybe_fail <name>`` fails the call if ``<FAKE_GH_DIR>/<name>_fail_once``
     exists (consumed after one failure) or ``<FAKE_GH_DIR>/<name>_fail``
@@ -173,10 +177,16 @@ if isinstance(value, list):
 else:
     element = value
 # A structured element (object/array) is re-serialized so a caller can
-# pipe it through jq; a string/number/bool/null scalar prints as before.
-print(element if isinstance(element, str) else
-      (json.dumps(element) if isinstance(element, (dict, list)) else str(element)),
-      end="")
+# pipe it through jq; a bool prints as the lowercase JSON literal
+# (not Python'\''s capitalized str(bool)); other scalars print as before.
+if isinstance(element, str):
+    print(element, end="")
+elif isinstance(element, (dict, list)):
+    print(json.dumps(element), end="")
+elif isinstance(element, bool):
+    print("true" if element else "false", end="")
+else:
+    print(str(element), end="")
 ' "${fixture}" "${next}" "${default}"
 }
 
@@ -249,8 +259,13 @@ case "$cmd" in
       response="$(python3 -c '
 import json, sys
 state, in_queue = sys.argv[1], sys.argv[2]
+# isInMergeQueue is a Boolean! scalar in GitHub'\''s GraphQL schema; cast
+# the sequence-value string ("true"/"false") to a real JSON boolean so
+# consumers doing bash string equality (`[ "$x" = "true" ]`) see the
+# lowercase literal, not a quoted JSON string.
+in_queue_bool = in_queue.lower() in ("true", "1")
 print(json.dumps(
-    {"data": {"repository": {"pullRequest": {"state": state, "isInMergeQueue": in_queue}}}}
+    {"data": {"repository": {"pullRequest": {"state": state, "isInMergeQueue": in_queue_bool}}}}
 ))
 ' "${pr_state}" "${in_queue}")"
       if [ -n "${jq_expr}" ]; then
