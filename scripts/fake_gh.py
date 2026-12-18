@@ -49,7 +49,32 @@ Supported commands:
     ``queued`` and ``in_progress`` status queries read the same
     sequence, modeling a run that is queued on the first poll and
     in progress by the second; gated by ``runs_fail`` /
-    ``runs_fail_once``.
+    ``runs_fail_once``. A bare ``repos/<owner>/<name>`` (no further
+    path) serves ``repo.json``; gated by ``repo`` under the generic
+    fail primitive below.
+    ``repos/<repo>/compare/<base>...<head>`` serves
+    ``compare_<sanitized>.json``, where ``<sanitized>`` is the part
+    after ``/compare/`` with every non-alphanumeric character mapped to
+    ``_``; gated by ``compare``. ``repos/<repo>/pulls/<n>`` (no query)
+    serves ``pull_<n>.json`` and exits 1 when the fixture is missing;
+    gated by ``pull``. ``repos/<repo>/pulls/<n>/reviews`` serves
+    ``reviews_<n>.json`` (default ``[]``); gated by ``reviews``. When
+    the call passes ``--paginate``, ``reviews_multipage_<n>.json`` /
+    ``reviews_multipage.json`` (preferred over the single-page fixture,
+    PR-specific fixture winning) instead serves a multi-page response:
+    a JSON array of pages, each page itself an array of review objects,
+    concatenated back to back with no separators (``[...][...]``) -- the
+    same raw stream shape ``gh api --paginate`` emits for a multi-page
+    result without ``--jq``.
+    ``repos/<repo>/issues/<n>/timeline`` serves ``timeline_<n>.json``
+    (exits 1 when the fixture is missing, like ``compare`` and
+    ``commits``); gated by ``timeline``.
+    ``repos/<repo>/commits/<sha>`` serves ``commit_<sanitized-sha>.json``,
+    sanitized like the compare fixture (exits 1 when missing); gated by
+    ``commit``. ``repos/<repo>/commits/<sha>/check-runs`` serves
+    ``check_runs_<sanitized-sha>.json`` (default ``{"check_runs": []}``),
+    ignoring an optional ``?check_name=...`` query string (the fixture
+    serves the same unfiltered list); gated by ``check_runs``.
 
     ``--jq EXPR`` filters the
     response through the real ``jq`` binary, matching ``gh api``'s own
@@ -66,16 +91,36 @@ Supported commands:
     additionally gates the comment POST under the ``comment_post`` name,
     independent of the body-marker check.
 ``gh api graphql``
-    Serves ``{"data": {"repository": {"pullRequest": {"state": ...,
-    "isInMergeQueue": ...}}}}``, reading ``state`` from the
+    When the ``-f``/``-F`` ``query=`` argument contains
+    ``enqueuePullRequest``, the merge-queue enqueue mutation path runs
+    instead: ``pullRequestId`` and ``expectedHeadOid`` are parsed from
+    the ``-F``/``-f`` arguments (``-f query=`` and ``-F query=`` are
+    both recognized); ``enqueue_fail_once`` consumes one failure,
+    ``enqueue_fail`` fails every call while present, and either prints
+    a GraphQL-style ``{"errors": [...]}`` object to stderr and exits 1.
+    Otherwise one line ``{"pullRequestId": ..., "expectedHeadOid": ...}``
+    is appended to ``enqueued.jsonl`` in ``FAKE_GH_DIR`` and a canned
+    ``{"data": {"enqueuePullRequest": {"mergeQueueEntry": {"id":
+    "MQUE_fake", "state": "AWAITING_CHECKS", "position": 1}}}}`` response
+    is printed (both exit 0). A missing ``pullRequestId`` or
+    ``expectedHeadOid`` exits 1. A ``graphql_raw_enqueue`` fixture, if
+    present, is printed verbatim instead, bypassing the canned response,
+    the ``enqueued.jsonl`` append, and the argument requirement, for
+    simulating an unexpected response shape. The ``isInMergeQueue`` path (query
+    contains ``isInMergeQueue`` but not ``enqueuePullRequest``, or any
+    other query) keeps the previous behavior: it serves
+    ``{"data": {"repository": {"pullRequest": {"state": ...,
+     "isInMergeQueue": ...}}}}``, reading ``state`` from the
     ``pr_state_<n>`` response-sequence primitive (default ``"OPEN"``)
     and ``isInMergeQueue`` from the ``merge_queue_<n>`` primitive
-    (default ``"false"``), where ``<n>`` is the ``pr`` field passed via
-    ``-F pr=<n>``. ``--jq EXPR`` filters the response through the real
+    (default ``"false"``, served as a JSON boolean like GitHub), where
+    ``<n>`` is the ``pr`` field passed via
+    ``-F pr=<n>``. ``--jq EXPR`` filters either response through the real
     ``jq`` binary. A ``graphql_raw_<n>`` fixture, if present, is
     printed verbatim instead, bypassing both the JSON response and
-    ``--jq``, for simulating an unexpected response shape.
-    ``graphql_fail`` / ``graphql_fail_once`` gate the whole call.
+    ``--jq`` on the ``isInMergeQueue`` path, for simulating an unexpected
+    response shape. ``graphql_fail`` / ``graphql_fail_once`` gate the
+    whole call (both paths).
 ``gh pr view <n>``
     ``FAKE_GH_FAIL_VIEW=1`` forces failure regardless of ``--json``.
     With ``--json mergeable,baseRefName`` or ``--json mergeable``,
@@ -214,6 +259,12 @@ sys.stdout.write("".join(json.dumps(page) for page in pages))
 ' "${fixture}"
 }
 
+# Slug for fixture names: every non-alphanumeric character in the
+# argument maps to `_` (compare basehead, commit shas).
+slug() {
+  python3 -c 'import re, sys; print(re.sub(r"[^0-9A-Za-z]", "_", sys.argv[1]), end="")' "$1"
+}
+
 cmd="${1:-}"
 case "$cmd" in
   api)
@@ -221,16 +272,23 @@ case "$cmd" in
     if [ "${1:-}" = "graphql" ]; then
       shift
       pr_number=""
+      query_string=""
+      pull_request_id=""
+      expected_head_oid=""
       jq_expr=""
+      # -f and -F both carry query=/pullRequestId=/expectedHeadOid=;
+      # -F pr=<n> selects the fixture for the isInMergeQueue path.
       while [ $# -gt 0 ]; do
         case "$1" in
-          -F)
+          -F|-f)
             case "$2" in
               pr=*) pr_number="${2#pr=}" ;;
+              query=*) query_string="${2#query=}" ;;
+              pullRequestId=*) pull_request_id="${2#pullRequestId=}" ;;
+              expectedHeadOid=*) expected_head_oid="${2#expectedHeadOid=}" ;;
             esac
             shift 2
             ;;
-          -f) shift 2 ;;
           --jq) jq_expr="$2"; shift 2 ;;
           --*) shift ;;
           *) shift ;;
@@ -239,6 +297,49 @@ case "$cmd" in
       if ! maybe_fail graphql; then
         exit 1
       fi
+      case "${query_string}" in
+        *enqueuePullRequest*)
+          # GraphQL-style failure: one errors object on stderr, exit 1.
+          # Mirrors maybe_fail's fixture names with GraphQL formatting.
+          enqueue_fail_msg=""
+          enqueue_failed=0
+          if [ -f "${FAKE_GH_DIR}/enqueue_fail_once" ]; then
+            enqueue_fail_msg="$(cat "${FAKE_GH_DIR}/enqueue_fail_once")"
+            python3 -c 'import os, sys; os.remove(sys.argv[1])' "${FAKE_GH_DIR}/enqueue_fail_once"
+            enqueue_failed=1
+          elif [ -f "${FAKE_GH_DIR}/enqueue_fail" ]; then
+            enqueue_fail_msg="$(cat "${FAKE_GH_DIR}/enqueue_fail")"
+            enqueue_failed=1
+          fi
+          if [ "${enqueue_failed}" = "1" ]; then
+            python3 -c 'import json, sys
+msg = sys.argv[1] or "fake gh: enqueue_fail"
+print(json.dumps({"errors": [{"message": msg}]}), file=sys.stderr)' "${enqueue_fail_msg}"
+            exit 1
+          fi
+          # Verbatim raw response for the mutation: simulates an
+          # unexpected response shape (e.g. null mergeQueueEntry).
+          if [ -f "${FAKE_GH_DIR}/graphql_raw_enqueue" ]; then
+            cat "${FAKE_GH_DIR}/graphql_raw_enqueue"
+            exit 0
+          fi
+          if [ -z "${pull_request_id}" ] || [ -z "${expected_head_oid}" ]; then
+            echo "fake gh: enqueuePullRequest requires pullRequestId and expectedHeadOid" >&2
+            exit 1
+          fi
+          python3 -c 'import json, sys
+line = {"pullRequestId": sys.argv[1], "expectedHeadOid": sys.argv[2]}
+with open(sys.argv[3], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(line) + "\n")' "${pull_request_id}" "${expected_head_oid}" "${FAKE_GH_DIR}/enqueued.jsonl"
+          response='{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"MQUE_fake","state":"AWAITING_CHECKS","position":1}}}}'
+          if [ -n "${jq_expr}" ]; then
+            printf '%s' "${response}" | jq -r "${jq_expr}"
+          else
+            printf '%s\n' "${response}"
+          fi
+          exit 0
+          ;;
+      esac
       raw_fixture="${FAKE_GH_DIR}/graphql_raw_${pr_number}"
       if [ -f "${raw_fixture}" ]; then
         cat "${raw_fixture}"
@@ -249,8 +350,11 @@ case "$cmd" in
       response="$(python3 -c '
 import json, sys
 state, in_queue = sys.argv[1], sys.argv[2]
+# GitHub serves isInMergeQueue as a JSON boolean; normalize the
+# fixture primitive to one (unknown scalars pass through unchanged).
+value = {"true": True, "false": False}.get(in_queue.strip().lower(), in_queue)
 print(json.dumps(
-    {"data": {"repository": {"pullRequest": {"state": state, "isInMergeQueue": in_queue}}}}
+    {"data": {"repository": {"pullRequest": {"state": state, "isInMergeQueue": value}}}}
 ))
 ' "${pr_state}" "${in_queue}")"
       if [ -n "${jq_expr}" ]; then
@@ -329,6 +433,90 @@ with open(sys.argv[2], "a", encoding="utf-8") as fh:
       esac
     fi
     case "$path" in
+      repos/*/compare/*)
+        if ! maybe_fail compare; then
+          exit 1
+        fi
+        part="${path#*/compare/}"
+        slug="$(slug "${part}")"
+        fixture="${FAKE_GH_DIR}/compare_${slug}.json"
+        if [ ! -f "${fixture}" ]; then
+          echo "fake gh: no compare fixture for ${part}" >&2
+          exit 1
+        fi
+        response="$(cat "${fixture}")"
+        ;;
+      repos/*/commits/*/check-runs*)
+        # Tolerate an optional query string (e.g. ?check_name=...); the
+        # fixture still serves the same list, unfiltered.
+        path_only="${path%%\?*}"
+        rest="${path_only#*/commits/}"
+        sha="${rest%/check-runs}"
+        case "${sha}" in
+          */*) echo "fake gh: unhandled api path: ${path}" >&2; exit 1 ;;
+        esac
+        if ! maybe_fail check_runs; then
+          exit 1
+        fi
+        slug="$(slug "${sha}")"
+        fixture="${FAKE_GH_DIR}/check_runs_${slug}.json"
+        if [ -f "${fixture}" ]; then
+          response="$(cat "${fixture}")"
+        else
+          response='{"check_runs": []}'
+        fi
+        ;;
+      repos/*/commits/*)
+        rest="${path#*/commits/}"
+        case "${rest}" in
+          */*) echo "fake gh: unhandled api path: ${path}" >&2; exit 1 ;;
+        esac
+        if ! maybe_fail commit; then
+          exit 1
+        fi
+        slug="$(slug "${rest}")"
+        fixture="${FAKE_GH_DIR}/commit_${slug}.json"
+        if [ ! -f "${fixture}" ]; then
+          echo "fake gh: no commit fixture for ${rest}" >&2
+          exit 1
+        fi
+        response="$(cat "${fixture}")"
+        ;;
+      repos/*/pulls/*/reviews)
+        rest="${path#*/pulls/}"
+        n="${rest%/reviews}"
+        case "${n}" in
+          */*) echo "fake gh: unhandled api path: ${path}" >&2; exit 1 ;;
+        esac
+        if ! maybe_fail reviews; then
+          exit 1
+        fi
+        if [ "${paginate}" = "1" ] && [ -f "${FAKE_GH_DIR}/reviews_multipage_${n}.json" ]; then
+          response="$(concat_pages "${FAKE_GH_DIR}/reviews_multipage_${n}.json")"
+        elif [ "${paginate}" = "1" ] && [ -f "${FAKE_GH_DIR}/reviews_multipage.json" ]; then
+          response="$(concat_pages "${FAKE_GH_DIR}/reviews_multipage.json")"
+        elif [ -f "${FAKE_GH_DIR}/reviews_${n}.json" ]; then
+          response="$(cat "${FAKE_GH_DIR}/reviews_${n}.json")"
+        else
+          response='[]'
+        fi
+        ;;
+      repos/*/issues/*/timeline)
+        rest="${path#*/issues/}"
+        n="${rest%/timeline}"
+        case "${n}" in
+          */*) echo "fake gh: unhandled api path: ${path}" >&2; exit 1 ;;
+        esac
+        if ! maybe_fail timeline; then
+          exit 1
+        fi
+        fixture="${FAKE_GH_DIR}/timeline_${n}.json"
+        if [ ! -f "${fixture}" ]; then
+          echo "fake gh: unhandled api path: ${path}" >&2
+          exit 1
+        fi
+        response="$(cat "${fixture}")"
+        ;;
       repos/*/pulls\?*)
         if ! maybe_fail pulls; then
           exit 1
@@ -433,9 +621,46 @@ with open(sys.argv[2], "a", encoding="utf-8") as fh:
           response="$(cat "${FAKE_GH_DIR}/issue.json")"
         fi
         ;;
+      repos/*/pulls/*)
+        rest="${path#*/pulls/}"
+        case "${rest}" in
+          */*) echo "fake gh: unhandled api path: ${path}" >&2; exit 1 ;;
+        esac
+        if ! maybe_fail pull; then
+          exit 1
+        fi
+        fixture="${FAKE_GH_DIR}/pull_${rest}.json"
+        if [ ! -f "${fixture}" ]; then
+          echo "fake gh: no pull fixture for pr ${rest}" >&2
+          exit 1
+        fi
+        response="$(cat "${fixture}")"
+        ;;
       *)
-        echo "fake gh: unhandled api path: ${path}" >&2
-        exit 1
+        # Bare repository lookup: repos/<owner>/<name> exactly (one
+        # slash after repos/). Anything deeper stays unhandled.
+        rest="${path#repos/}"
+        case "$path" in
+          repos/*)
+            case "$rest" in
+              */*/*) ;;
+              */*)
+                if ! maybe_fail repo; then
+                  exit 1
+                fi
+                if [ ! -f "${FAKE_GH_DIR}/repo.json" ]; then
+                  echo "fake gh: no repo.json fixture for ${rest}" >&2
+                  exit 1
+                fi
+                response="$(cat "${FAKE_GH_DIR}/repo.json")"
+                ;;
+            esac
+            ;;
+        esac
+        if [ -z "${response+x}" ]; then
+          echo "fake gh: unhandled api path: ${path}" >&2
+          exit 1
+        fi
         ;;
     esac
     if [ -n "${jq_expr}" ]; then

@@ -1,0 +1,163 @@
+---
+# yamllint disable rule:line-length
+# Native workflow for the unattended enqueue of eligible Fullsend
+# implementation pull requests.
+#
+# Implements the "Unattended merge for eligible Fullsend implementation
+# pull requests" section of docs/architecture/ProtoBotV2.md (issue #1181).
+#
+# Flow: trigger (review approval, `ready-for-merge` label, or CI Workflow
+# completion) -> resolve the pull request number -> evaluate eligibility
+# against the current head commit (read-only) -> mint an enqueue-only
+# installation token -> enqueue the pull request into the merge queue.
+#
+# Rules this file keeps:
+#   - Inert by default: nothing runs unless a human sets the repository
+#     variable FULLSEND_UNATTENDED_ENQUEUE_ENABLED to "true". Enabling is a
+#     deliberate human-admin step, taken only after a security review of
+#     the GitHub App permission set.
+#   - Checkout reads the trusted default branch only, never the pull
+#     request head or merge commit, and never runs pull request code.
+#   - The job holds read-only permissions. The minted installation token
+#     carries only the merge_queues: write permission (no contents, no
+#     pull-requests), per the contract. The script performs the
+#     head-pinned enqueuePullRequest mutation.
+#   - The eligibility check is fail-closed: any script or parse failure
+#     leaves eligible=false, and the mint and enqueue steps do not run.
+#     No App token is minted for an ineligible pull request.
+#   - Behavior in the merge queue remains to be verified by the rehearsal
+#     in issue #1183.
+#
+# Triggers never use pull_request_target. The pull_request trigger screens
+# on the label event only, and the pull_request_review trigger on the
+# review state only; the workflow reads trusted state from the GitHub API
+# after it starts, never from the triggering event payload alone.
+name: "Enqueue eligible Fullsend implementation pull requests"
+
+on:  # yamllint disable-line rule:truthy
+  pull_request_review:
+    types: [submitted]
+  pull_request:
+    types: [labeled]
+  workflow_run:
+    workflows: ["CI Workflow"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: "enqueue-eligible-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.run_id }}"
+  cancel-in-progress: false
+
+jobs:
+  enqueue:
+    name: Evaluate and enqueue
+    if: >-
+      ${{ vars.FULLSEND_UNATTENDED_ENQUEUE_ENABLED == 'true' && (github.event_name != 'pull_request' || github.event.label.name == 'ready-for-merge') && (github.event_name != 'pull_request_review' || github.event.review.state == 'approved') && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.id == github.repository_id)) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: read
+    env:
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout the trusted default branch
+        # https://github.com/actions/checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Set up Go
+        # https://github.com/actions/setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: validator/go.mod
+
+      - name: Resolve the pull request number
+        id: pr
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_PAYLOAD: ${{ toJSON(github.event) }}
+        run: |
+          set -euo pipefail
+          case "${EVENT_NAME}" in
+            pull_request|pull_request_review)
+              number="$(jq -r '.pull_request.number // empty' <<<"${EVENT_PAYLOAD}")"
+              ;;
+            workflow_run)
+              number="$(jq -r '.workflow_run.pull_requests[0].number // empty' <<<"${EVENT_PAYLOAD}")"
+              ;;
+            *)
+              number=""
+              ;;
+          esac
+          if [[ -z "${number}" ]]; then
+            echo "::notice::No pull request is associated with this event; nothing to do"
+            echo "number=" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if ! [[ "${number}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Pull request number is not a plain positive integer"
+            exit 1
+          fi
+          echo "number=${number}" >> "${GITHUB_OUTPUT}"
+
+      - name: Evaluate eligibility
+        id: evaluate
+        if: steps.pr.outputs.number != ''
+        env:
+          GH_TOKEN_READ: ${{ github.token }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          set -euo pipefail
+          report="${RUNNER_TEMP}/report.json"
+          set +e
+          python3 scripts/enqueue_eligible_pr.py --pr "${PR_NUMBER}" --repo "${REPO}" > "${report}"
+          code=$?
+          set -e
+          eligible=false
+          if [[ "${code}" -eq 0 ]] && jq -e . "${report}" > /dev/null 2>&1; then
+            eligible=true
+          else
+            echo "::notice::Pull request #${PR_NUMBER} is not eligible for unattended enqueue (exit ${code})"
+          fi
+          {
+            echo '## Unattended enqueue eligibility report'
+            echo
+            echo '```json'
+            cat "${report}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+          echo "eligible=${eligible}" >> "${GITHUB_OUTPUT}"
+
+      - name: Mint the enqueue-only installation token
+        id: app-token
+        if: steps.evaluate.outputs.eligible == 'true'
+        # https://github.com/actions/create-github-app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ secrets.FULLSEND_ENQUEUE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FULLSEND_ENQUEUE_APP_PRIVATE_KEY }}
+          permission-merge-queues: write
+
+      - name: Enqueue the pull request
+        id: enqueue
+        if: steps.evaluate.outputs.eligible == 'true'
+        env:
+          GH_TOKEN_READ: ${{ github.token }}
+          GH_TOKEN_ENQUEUE: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          set -euo pipefail
+          report="${RUNNER_TEMP}/report.json"
+          python3 scripts/enqueue_eligible_pr.py --pr "${PR_NUMBER}" --repo "${REPO}" --enqueue > "${report}"
+          {
+            echo '## Unattended enqueue report'
+            echo
+            echo '```json'
+            cat "${report}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
