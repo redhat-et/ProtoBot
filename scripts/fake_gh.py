@@ -140,26 +140,24 @@ from __future__ import annotations
 
 from pathlib import Path
 
-SCRIPT = r"""#!/usr/bin/env bash
-set -euo pipefail
-if [ -n "${FAKE_GH_LOG:-}" ]; then
-  printf '%s\n' "$*" >> "${FAKE_GH_LOG}"
-fi
-if [ -n "${FAKE_GH_FAIL:-}" ]; then
-  echo "fake gh: forced failure" >&2
-  exit 1
-fi
-
-# Generic response-sequence primitive (issue #1225). See the module
-# docstring for the fixture contract.
-sequence_value() {
-  local name="$1" default="$2" fixture idx_file idx next
-  fixture="${FAKE_GH_DIR}/${name}.json"
+# Generic primitives shared with other fake-`gh` implementations (issue
+# #1226). ``sequence_value_file`` is ``sequence_value`` (below) with its
+# fixture and index paths taken as explicit arguments instead of being
+# derived from ``FAKE_GH_DIR``/``<name>``, so a consumer with its own
+# per-endpoint file naming convention (e.g. the file-map mode in
+# ``scripts/fake_gh_file_map.py``) can reuse the same rotation logic.
+# ``maybe_fail`` is unchanged and reused verbatim. Exported as a string
+# so other modules can embed it in their own script without duplicating
+# the bash source.
+GENERIC_PRIMITIVES = r"""
+# Generic response-sequence primitive (issues #1225, #1226). See the
+# fake_gh.py module docstring for the fixture contract.
+sequence_value_file() {
+  local fixture="$1" idx_file="$2" default="$3" idx next
   if [ ! -f "${fixture}" ]; then
     printf '%s' "${default}"
     return 0
   fi
-  idx_file="${FAKE_GH_DIR}/.${name}.index"
   idx=0
   if [ -f "${idx_file}" ]; then idx="$(cat "${idx_file}")"; fi
   case "${idx}" in
@@ -191,7 +189,7 @@ else:
 }
 
 # Generic fail-once / fail-always primitive (issue #1225). See the
-# module docstring for the fixture contract.
+# fake_gh.py module docstring for the fixture contract.
 maybe_fail() {
   local name="$1" once always msg
   once="${FAKE_GH_DIR}/${name}_fail_once"
@@ -208,6 +206,28 @@ maybe_fail() {
     return 1
   fi
   return 0
+}
+"""
+
+SCRIPT = (
+    r"""#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${FAKE_GH_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "${FAKE_GH_LOG}"
+fi
+if [ -n "${FAKE_GH_FAIL:-}" ]; then
+  echo "fake gh: forced failure" >&2
+  exit 1
+fi
+"""
+    + GENERIC_PRIMITIVES
+    + r"""
+# Thin wrapper over sequence_value_file (issue #1226) that derives the
+# fixture/index paths from FAKE_GH_DIR and a fixture name, matching the
+# contract documented in the module docstring.
+sequence_value() {
+  local name="$1" default="$2"
+  sequence_value_file "${FAKE_GH_DIR}/${name}.json" "${FAKE_GH_DIR}/.${name}.index" "${default}"
 }
 
 # Multi-page response primitive (issue #1191). See the module docstring
@@ -669,6 +689,7 @@ print(json.dumps([r for r in runs if r.get("head_branch", branch) == branch]))
     ;;
 esac
 """
+)
 
 
 def write(bin_dir: Path, *, name: str = "gh") -> Path:

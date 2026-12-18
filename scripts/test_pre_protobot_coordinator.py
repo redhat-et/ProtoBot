@@ -4,6 +4,13 @@ Exercises `.fullsend/scripts/pre-protobot-coordinator.sh` against a local
 git checkout and a fake `gh` CLI that serves canned GitHub API responses,
 following the hermetic-fake-tool pattern `test_pre_fix_branch_sync.py`
 already uses for the sibling `fix` harness pre-script.
+
+The fake `gh` is built by `scripts/fake_gh_file_map.py`'s per-endpoint
+file-map mode (issue #1226): each endpoint below still reads the
+fixture file named by its own `FAKE_GH_<NAME>_FILE` environment
+variable, the embedded stub's original scheme, but the dispatch table
+itself -- and the generic sequence/fail-once primitives it builds on --
+now live in the shared helper instead of a copy embedded in this file.
 """
 
 from __future__ import annotations
@@ -21,8 +28,14 @@ import zipfile
 from pathlib import Path
 
 if __package__:
-    from scripts import host_tool, rehearse_gate, verify_harness_digest
+    from scripts import (
+        fake_gh_file_map,
+        host_tool,
+        rehearse_gate,
+        verify_harness_digest,
+    )
 else:
+    import fake_gh_file_map
     import host_tool
     import rehearse_gate
     import verify_harness_digest
@@ -59,58 +72,77 @@ REPO_SLUG = "octo/example"
 STATUS_ISSUE = "705"
 COMMIT_SHA = "c" * 40
 
-# Dispatches on the request path (flags are skipped ahead of time, since
-# this fake renders `--jq` fixtures itself instead of interpreting them):
-# `gh api [flags...] <path> [flags...]` -- the first non-flag argument
-# after `api` is the path; flag values (for -X/-f/-F/--jq/...) are skipped.
-FAKE_GH = r"""#!/usr/bin/env bash
-set -euo pipefail
-search_page=1
-search_query=""
-if [ -n "${FAKE_GH_LOG:-}" ]; then
-  printf '%s\n' "$*" >> "${FAKE_GH_LOG}"
-fi
-if [ "${1:-}" != "api" ]; then
-  echo "fake gh: unsupported subcommand: ${1:-}" >&2
-  exit 1
-fi
-shift
-path=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -X|--method|-F|--raw-field|--jq|-H|--header)
-      shift 2
-      ;;
-    -f|--field)
-      case "${2:-}" in
-        page=*) search_page="${2#page=}" ;;
-        q=*) search_query="${2#q=}" ;;
-      esac
-      shift 2
-      ;;
-    --paginate|--slurp)
-      shift
-      ;;
-    --*)
-      shift
-      ;;
-    *)
-      if [ -z "${path}" ]; then
-        path="$1"
-      fi
-      shift
-      ;;
-  esac
-done
-case "${path}" in
+# Per-endpoint file-map dispatch table (issue #1226): each endpoint
+# still reads the fixture file named by its own env var, the embedded
+# stub's original scheme (see scripts/fake_gh_file_map.py for the row
+# contract and scripts/fake_gh.py for the sequence/fail-once primitives
+# it builds on). Order matters -- the first matching pattern wins, the
+# same way a hand-written `case` statement would.
+FAKE_GH_FILE_MAP_TABLE: tuple[fake_gh_file_map.FileMapEntry, ...] = (
+    fake_gh_file_map.FileMapEntry("repos/*/commits/main", "FAKE_GH_MAIN_SHA_FILE"),
+    fake_gh_file_map.FileMapEntry(
+        r"repos/*/issues/*/comments\?*", "FAKE_GH_STATUS_COMMENTS_FILE"
+    ),
+    fake_gh_file_map.FileMapEntry("repos/*/issues/[0-9]*", "FAKE_GH_STATUS_ISSUE_FILE"),
+    fake_gh_file_map.FileMapEntry(r"repos/*/issues\?*", "FAKE_GH_OPEN_ISSUES_FILE"),
+    fake_gh_file_map.FileMapEntry(
+        r"repos/*/pulls/comments\?*", "FAKE_GH_REVIEW_COMMENTS_FILE"
+    ),
+    fake_gh_file_map.FileMapEntry(
+        "repos/*/pulls/comments/[0-9]*",
+        "FAKE_GH_LINKED_REVIEW_COMMENT_FILE",
+        empty_fails=True,
+    ),
+    fake_gh_file_map.FileMapEntry(
+        "repos/*/issues/comments/[0-9]*",
+        "FAKE_GH_LINKED_ISSUE_COMMENT_FILE",
+        empty_fails=True,
+    ),
+    fake_gh_file_map.FileMapEntry(
+        "repos/*/pulls/[0-9]*/reviews/[0-9]*",
+        "FAKE_GH_LINKED_REVIEW_FILE",
+        empty_fails=True,
+    ),
+    fake_gh_file_map.FileMapEntry(
+        "repos/*/collaborators/*/permission", "FAKE_GH_COLLABORATOR_PERMISSION_FILE"
+    ),
+    fake_gh_file_map.FileMapEntry(r"repos/*/pulls\?*", "FAKE_GH_OPEN_PRS_FILE"),
+    fake_gh_file_map.FileMapEntry(
+        r"repos/*/actions/runs\?*status=in_progress*", "FAKE_GH_LIVE_RUNS_FILE"
+    ),
+    fake_gh_file_map.FileMapEntry(
+        r"repos/*/actions/runs\?*status=queued*", "FAKE_GH_QUEUED_RUNS_FILE"
+    ),
+    fake_gh_file_map.FileMapEntry(r"repos/*/actions/runs\?*", "FAKE_GH_LIVE_RUNS_FILE"),
+    fake_gh_file_map.FileMapEntry(
+        r"repos/*/actions/workflows/*/runs\?*", "FAKE_GH_RUNS_FILE"
+    ),
+    fake_gh_file_map.FileMapEntry(
+        "repos/*/actions/runs/*/artifacts", "FAKE_GH_ARTIFACTS_FILE"
+    ),
+    fake_gh_file_map.FileMapEntry(
+        "repos/*/actions/artifacts/*/zip", "FAKE_GH_ARTIFACT_ZIP_FILE"
+    ),
+)
+
+# `search/issues` computes its response (filtered/paginated by one of
+# three independently gated fixtures) rather than serving one file
+# verbatim, so it is not expressible as a file-map table row; spliced
+# into the fake via `extra_cases` instead, ported verbatim from the
+# former embedded stub. `field_value` (from fake_gh_file_map.py) reads
+# this call's `-f q=...` / `-f page=...` fields.
+FAKE_GH_SEARCH_ISSUES_CASE = r"""
   search/issues)
+    search_page="$(field_value page || true)"
+    search_page="${search_page:-1}"
+    search_query="$(field_value q || true)"
     if [ -n "${FAKE_GH_MERGED_PRS_FAIL:-}" ]; then
       echo "fake gh: simulated merged pull request search failure" >&2
       exit 1
     fi
     if [ -n "${FAKE_GH_MERGED_PRS_DATED_FILE:-}" ]; then
       bound_date="$(printf '%s' "${search_query}" | grep -oE 'merged:>=[0-9]{4}-[0-9]{2}-[0-9]{2}' | cut -d= -f2)" || true
-      jq -c --arg bound "${bound_date:-}" --argjson page "${search_page:-1}" \
+      jq -c --arg bound "${bound_date:-}" --argjson page "${search_page}" \
         '([.[] | select($bound == "" or (.merged_at // "") >= $bound)]) as $filtered
          | ($filtered | length) as $n
          | ($filtered[(($page - 1) * 100):($page * 100)] | map({number, body})) as $slice
@@ -119,7 +151,7 @@ case "${path}" in
       exit 0
     fi
     if [ -n "${FAKE_GH_MERGED_PRS_PAGES_FILE:-}" ]; then
-      jq -c --argjson page "${search_page:-1}" \
+      jq -c --argjson page "${search_page}" \
         '{incomplete_results: false, total_count: ([.pages[$page|tostring] // []] | add // [] | length), items: (.pages[$page|tostring] // [])}' \
         "${FAKE_GH_MERGED_PRS_PAGES_FILE}"
       exit 0
@@ -128,68 +160,6 @@ case "${path}" in
       cat "${FAKE_GH_MERGED_PRS_FILE}"
     fi
     ;;
-  repos/*/commits/main)
-    cat "${FAKE_GH_MAIN_SHA_FILE}"
-    ;;
-  repos/*/issues/*/comments\?*)
-    cat "${FAKE_GH_STATUS_COMMENTS_FILE}"
-    ;;
-  repos/*/issues/[0-9]*)
-    cat "${FAKE_GH_STATUS_ISSUE_FILE}"
-    ;;
-  repos/*/issues\?*)
-    cat "${FAKE_GH_OPEN_ISSUES_FILE}"
-    ;;
-  repos/*/pulls/comments\?*)
-    cat "${FAKE_GH_REVIEW_COMMENTS_FILE}"
-    ;;
-  repos/*/pulls/comments/[0-9]*)
-    if [ ! -s "${FAKE_GH_LINKED_REVIEW_COMMENT_FILE}" ]; then
-      exit 1
-    fi
-    cat "${FAKE_GH_LINKED_REVIEW_COMMENT_FILE}"
-    ;;
-  repos/*/issues/comments/[0-9]*)
-    if [ ! -s "${FAKE_GH_LINKED_ISSUE_COMMENT_FILE}" ]; then
-      exit 1
-    fi
-    cat "${FAKE_GH_LINKED_ISSUE_COMMENT_FILE}"
-    ;;
-  repos/*/pulls/[0-9]*/reviews/[0-9]*)
-    if [ ! -s "${FAKE_GH_LINKED_REVIEW_FILE}" ]; then
-      exit 1
-    fi
-    cat "${FAKE_GH_LINKED_REVIEW_FILE}"
-    ;;
-  repos/*/collaborators/*/permission)
-    cat "${FAKE_GH_COLLABORATOR_PERMISSION_FILE}"
-    ;;
-  repos/*/pulls\?*)
-    cat "${FAKE_GH_OPEN_PRS_FILE}"
-    ;;
-  repos/*/actions/runs\?*status=in_progress*)
-    cat "${FAKE_GH_LIVE_RUNS_FILE}"
-    ;;
-  repos/*/actions/runs\?*status=queued*)
-    cat "${FAKE_GH_QUEUED_RUNS_FILE}"
-    ;;
-  repos/*/actions/runs\?*)
-    cat "${FAKE_GH_LIVE_RUNS_FILE}"
-    ;;
-  repos/*/actions/workflows/*/runs\?*)
-    cat "${FAKE_GH_RUNS_FILE}"
-    ;;
-  repos/*/actions/runs/*/artifacts)
-    cat "${FAKE_GH_ARTIFACTS_FILE}"
-    ;;
-  repos/*/actions/artifacts/*/zip)
-    cat "${FAKE_GH_ARTIFACT_ZIP_FILE}"
-    ;;
-  *)
-    echo "fake gh: unhandled path: ${path}" >&2
-    exit 1
-    ;;
-esac
 """
 
 HOST_TOOLS = (
@@ -339,8 +309,11 @@ class CoordinatorPreflightTests(unittest.TestCase):
         bin_dir.mkdir()
         for tool in HOST_TOOLS:
             (bin_dir / tool).symlink_to(host_tool.require_host_binary(tool))
-        (bin_dir / "gh").write_text(FAKE_GH)
-        (bin_dir / "gh").chmod(0o755)
+        fake_gh_file_map.write(
+            bin_dir,
+            FAKE_GH_FILE_MAP_TABLE,
+            extra_cases=FAKE_GH_SEARCH_ISSUES_CASE,
+        )
 
         self.fixtures = tmp / "fixtures"
         self.fixtures.mkdir()
