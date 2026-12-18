@@ -764,12 +764,43 @@ class GraphqlTests(FakeGhTestCase):
         self.assertEqual(result.stdout.strip(), "OPEN false")
 
     def test_sequence_fixture_advances_across_calls(self) -> None:
-        self._write_json("merge_queue_123.json", ["false", "true"])
+        # Native JSON booleans (not string literals): isInMergeQueue is a
+        # Boolean! scalar in GitHub's GraphQL schema, and a string-seeded
+        # fixture here would mask a str(bool) -> "True"/"False" regression
+        # instead of exercising it.
+        self._write_json("merge_queue_123.json", [False, True])
         jq_expr = "[.data.repository.pullRequest.isInMergeQueue]"
         first = json.loads(self._graphql("--jq", jq_expr).stdout)
         second = json.loads(self._graphql("--jq", jq_expr).stdout)
-        self.assertEqual(first, ["false"])
-        self.assertEqual(second, ["true"])
+        self.assertEqual(first, [False])
+        self.assertEqual(second, [True])
+
+    def test_merge_queue_boolean_schema_fidelity(self) -> None:
+        """isInMergeQueue is a JSON boolean scalar, not a quoted string."""
+        default_resp = json.loads(self._graphql().stdout)
+        default_in_queue = default_resp["data"]["repository"]["pullRequest"][
+            "isInMergeQueue"
+        ]
+        self.assertIsInstance(default_in_queue, bool)
+        self.assertFalse(default_in_queue)
+
+        self._write_json("merge_queue_123.json", [False, True])
+        first = json.loads(self._graphql().stdout)
+        second = json.loads(self._graphql().stdout)
+        first_in_queue = first["data"]["repository"]["pullRequest"]["isInMergeQueue"]
+        second_in_queue = second["data"]["repository"]["pullRequest"]["isInMergeQueue"]
+        self.assertIsInstance(first_in_queue, bool)
+        self.assertFalse(first_in_queue)
+        self.assertIsInstance(second_in_queue, bool)
+        self.assertTrue(second_in_queue)
+
+        # --jq interpolation produces the lowercase string shell consumers
+        # compare against (e.g. `.fullsend/scripts/pre-fix-branch-sync.sh`'s
+        # `[ "${queue_in_merge_queue}" = "true" ]`), not Python's "True".
+        jq_result = self._graphql(
+            "--jq", '"\\(.data.repository.pullRequest.isInMergeQueue)"'
+        )
+        self.assertEqual(jq_result.stdout.strip(), "true")
 
     def test_raw_fixture_bypasses_json_and_jq(self) -> None:
         (self.fixtures / "graphql_raw_123").write_text("OPEN", encoding="utf-8")

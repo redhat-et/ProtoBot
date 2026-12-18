@@ -1724,7 +1724,7 @@ class BranchSyncTests(unittest.TestCase):
         before_head = _git(self.target, "rev-parse", "HEAD")
         before_remote = _git(self.origin, "rev-parse", "feature")
         prescript_output = Path(self._tmp.name) / "prescript_output.txt"
-        self._seed_json_fixture(f"merge_queue_{PR_NUMBER}", ["false", "true"])
+        self._seed_json_fixture(f"merge_queue_{PR_NUMBER}", [False, True])
         result = self._run(
             GITHUB_ACTIONS="true",
             FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
@@ -1802,7 +1802,7 @@ class BranchSyncTests(unittest.TestCase):
         before_remote = _git(self.origin, "rev-parse", "feature")
         before_head = _git(self.target, "rev-parse", "HEAD")
         prescript_output = Path(self._tmp.name) / "prescript_output.txt"
-        self._seed_json_fixture(f"merge_queue_{PR_NUMBER}", "true")
+        self._seed_json_fixture(f"merge_queue_{PR_NUMBER}", True)
         result = self._run(
             FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
         )
@@ -1872,7 +1872,7 @@ class BranchSyncTests(unittest.TestCase):
         """Preflight handles the real GitHub GraphQL JSON response shape with isInMergeQueue."""
         prescript_output = Path(self._tmp.name) / "prescript_output.txt"
         self._seed_json_fixture(f"pr_state_{PR_NUMBER}", "OPEN")
-        self._seed_json_fixture(f"merge_queue_{PR_NUMBER}", "true")
+        self._seed_json_fixture(f"merge_queue_{PR_NUMBER}", True)
         result = self._run(
             FULLSEND_PRESCRIPT_OUTPUT=str(prescript_output),
         )
