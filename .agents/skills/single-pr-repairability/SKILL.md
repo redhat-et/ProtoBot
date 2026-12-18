@@ -82,36 +82,53 @@ rework is opened by this audit.
 
 ## Evidence for the (b) classifications
 
-- **`check_adr_amendments.py`.** Pull request
-  [#951](https://github.com/redhat-et/ProtoBot/issues/951) (closing
-  issue #948) added the token-identical rewrap allowance with
-  blank-line, ATX-heading, list-item, and blockquote block-structure
-  guards, closing the gap issue #954 tracked.
-  `scripts/test_check_adr_amendments.py`'s push-to-main rehearsal
-  (added for issue #972) proves a pure word-for-word MD013 rewrap
-  passes `adr-amendments` against the exact previous tip, and that a
-  disguised semantic edit in the same rewrap still fails. A genuine
-  content correction goes through the authorized
-  accepted-to-superseded transition
-  ([adr-supersession skill](../adr-supersession/SKILL.md)), which
-  appends rather than rewrites, so it was never blocked by this check.
-- **`check_baseline_ratchet.py`.** A ceiling can only be lowered or
-  held, never raised, so no violated state requires an increase to
-  repair. `scripts/test_check_baseline_ratchet.py`'s
-  `test_decrease_against_base_ref_passes`,
-  `test_dropped_ceiling_for_deleted_file_passes`, and
-  `test_removed_suppression_is_not_flagged` already exercise this
-  one-commit-ahead-of-base shape, the push-to-main shape (base =
-  previous tip) for a linear history.
-- **`check_spec_validator.py`.** A genuine wording correction must go
-  through `supersedes`/`status: retired`
-  ([ADR-0002](../../../docs/decisions/0002-ears-specification-record-schema.md)
-  relationships), never an in-place edit.
-  `scripts/test_check_spec_validator.py`'s supersession rehearsal
-  (added for issue #972) proves an in-place wording fix fails
-  `requirement.text_immutable`, while retiring the old requirement and
-  introducing the superseding one in the same commit passes against
-  the previous-tip base (`PROTOBOT_VALIDATOR_BASE`).
+### `check_adr_amendments.py`
+
+Pull request [#951](https://github.com/redhat-et/ProtoBot/issues/951)
+(closing issue #948) added the token-identical rewrap allowance with
+blank-line, ATX-heading, list-item, and blockquote block-structure
+guards, closing the gap issue #954 tracked.
+`scripts/test_check_adr_amendments.py`'s push-to-main rehearsal
+(added for issue #972) proves a pure word-for-word MD013 rewrap
+passes `adr-amendments` against the exact previous tip, and that a
+disguised semantic edit in the same rewrap still fails. A genuine
+content correction goes through the authorized
+accepted-to-superseded transition
+([adr-supersession skill](../adr-supersession/SKILL.md)), which
+appends rather than rewrites, so it was never blocked by this check.
+
+### `check_baseline_ratchet.py`
+
+A ceiling can only be lowered or held, never raised, so no violated
+state requires an increase to repair.
+`scripts/test_check_baseline_ratchet.py`'s
+`test_decrease_against_base_ref_passes`,
+`test_dropped_ceiling_for_deleted_file_passes`, and
+`test_removed_suppression_is_not_flagged` already exercise this
+one-commit-ahead-of-base shape, the push-to-main shape (base =
+previous tip) for a linear history.
+
+### `check_protobotv2_mirror_parity.py`
+
+When an unbalanced edit breaks mirror parity between
+`docs/architecture/ProtoBotV2.md` and `Architecture.md`'s V2
+appendix, updating the companion file in the same pull request restores
+parity against `PUSH_BEFORE_SHA`.
+`scripts/test_check_protobotv2_mirror_parity.py`'s
+`PushToMainMirrorParityRepairTests` push-to-main rehearsal (added for
+issue #1262) proves a same-push unbalanced-edit-then-repair passes
+against `PUSH_BEFORE_SHA`, and that the unrepaired edit alone fails.
+
+### `check_spec_validator.py`
+
+A genuine wording correction must go through `supersedes`/`status: retired`
+([ADR-0002](../../../docs/decisions/0002-ears-specification-record-schema.md)
+relationships), never an in-place edit.
+`scripts/test_check_spec_validator.py`'s supersession rehearsal
+(added for issue #972) proves an in-place wording fix fails
+`requirement.text_immutable`, while retiring the old requirement and
+introducing the superseding one in the same commit passes against
+the previous-tip base (`PROTOBOT_VALIDATOR_BASE`).
 
 ## Declaring a new check's class
 
