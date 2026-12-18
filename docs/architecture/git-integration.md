@@ -931,8 +931,8 @@ applies to enforce it.
   `@redhat-et/sdlc-maintainers` CODEOWNERS approval is required, the
   same as Specification-class and Process-class.
 
-**CODEOWNERS and ruleset design (not yet applied):** the catch-all `*
-@redhat-et/sdlc-maintainers` line in `.github/CODEOWNERS` stays
+**CODEOWNERS and ruleset design (not yet applied):** the catch-all
+`* @redhat-et/sdlc-maintainers` line in `.github/CODEOWNERS` stays
 unchanged. A narrower line, listing path globs for Implementation-class
 paths only (per [Appendix A: Path taxonomy][appendix-a-sec]) and naming
 both `@redhat-et/sdlc-maintainers` and the Fullsend review agent's
@@ -970,9 +970,9 @@ per-author boundary:
      from the Fullsend review agent alone fails the check and blocks
      merge and merge-queue enqueue.
    Additionally, the repository-owned enqueue automation ([Actor and
-   triggering events][unattended-merge-sec], [Implement unattended
-   enqueue (#1181)][issue-1181]) independently verifies the pull request
-   author identity before initiating enqueue.
+   triggering events][actor-and-triggering-events-sec], [Implement
+   unattended enqueue (#1181)][issue-1181]) independently verifies the
+   pull request author identity before initiating enqueue.
 
 Branch protection's required-review setting keeps requiring CODEOWNERS
 approval; verifying that an approval actually originates from the
@@ -1010,8 +1010,8 @@ requests.
 **Verification steps**, run by the administrator once the complement
 lands and before relying on it:
 
-1. Confirm `.github/CODEOWNERS` still has the catch-all `*
-   @redhat-et/sdlc-maintainers` line, followed by the new
+1. Confirm `.github/CODEOWNERS` still has the catch-all
+   `* @redhat-et/sdlc-maintainers` line, followed by the new
    Implementation-class-scoped line naming both
    `@redhat-et/sdlc-maintainers` and the Fullsend review agent's
    GitHub App or bot identity as co-owners, in that order.
@@ -1583,6 +1583,7 @@ resurface.
 - [ADR-0003](../decisions/0003-ears-manager-storage-layout.md) —
   Store paths, schema version keys, and the `stores` block.
 
+[actor-and-triggering-events-sec]: ProtoBotV2.md#actor-and-triggering-events
 [appendix-a-sec]: ProtoBotV2.md#appendix-a-path-taxonomy
 [check-profiles-sec]: ProtoBotV2.md#check-profiles
 [eligibility-sec]: ProtoBotV2.md#eligibility
