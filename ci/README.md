@@ -84,12 +84,14 @@ also accepted, so `fixes#1` is rejected) followed by a reference
 URL on any host). There is no code-span or fenced-block exemption.
 Before matching, every line ending becomes a line feed, every remaining
 Unicode space becomes an ASCII space, and every invisible format
-character (such as a zero-width space) is dropped. Each field is also
-matched a second time on an approximation of its rendered text (Markdown
-inline links reduced to their text, `<url>` autolinks reduced to the bare
-URL, HTML tags and comments removed whole, entities unescaped, emphasis
-and code punctuation removed) to catch references hidden behind markup.
-Non-closing
+character (such as a zero-width space) is dropped. Each field is matched
+across three passes: once on the raw normalized text, once on a
+merge-preserving rendered approximation (Markdown inline links reduced to
+their text, `<url>` autolinks reduced to the bare URL, HTML tags and comments
+removed whole, entities unescaped, emphasis and code punctuation removed),
+and once on a boundary-preserving rendered approximation that inserts
+separators when removing tags. The rendered passes catch references hidden
+behind markup or entities, which the raw pass cannot see. Non-closing
 references, such as `related to #1`, `issue #1`, or `refs #1`, pass
 cleanly, as does a keyword with no following reference.
 

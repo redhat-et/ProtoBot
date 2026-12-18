@@ -839,6 +839,54 @@ class CombinatorialAttributeSeparatorMarkupTests(unittest.TestCase):
         self.assertGreater(count, 1000)
 
 
+class CombinatorialPlainTextSeparatorMarkupTests(unittest.TestCase):
+    """Generated matrix covering the gap recorded in #1249.
+
+    ``CombinatorialAttributeSeparatorMarkupTests`` above wraps every
+    payload in an attribute container (``<img alt=...>``), so the
+    outer ``<img ...`` tag is always still open when the embedded
+    separator tag's ``<`` arrives, which routes every case through
+    ``_strip_tags``'s flush-and-reevaluate path and its unconditional
+    separator. The plain-text form -- the same prefix, separator,
+    keyword, and reference with no wrapping attribute container, for
+    example ``x<b>fixes&#35;123`` -- never opens an outer span, so the
+    separator tag is instead removed by the ordinary clean-close path.
+    Before the ``separate_tags`` rendering pass was added to
+    ``_strip_tags``/``_render_text``, that path dropped the tag with no
+    separator, letting an entity-encoded reference's prefix merge into
+    a non-matching word (e.g. ``xfixes#123``) while the literal-``#``
+    form stayed caught by the raw-text pass, since the un-stripped
+    separator tag's ``<``/``>`` are themselves non-word characters
+    there. This class generates the same prefix/keyword/separator/
+    reference Cartesian product without the attribute wrapper, so a
+    regression that drops the ``separate_tags`` pass or narrows it back
+    to only the nested flush case fails a generated case immediately.
+    """
+
+    _PREFIXES = CombinatorialAttributeSeparatorMarkupTests._PREFIXES
+    _KEYWORDS = CombinatorialAttributeSeparatorMarkupTests._KEYWORDS
+    _SEPARATORS = CombinatorialAttributeSeparatorMarkupTests._SEPARATORS
+    _REFERENCES = CombinatorialAttributeSeparatorMarkupTests._REFERENCES
+
+    def test_combinatorial_plain_text_separator_markup(self) -> None:
+        count = 0
+        for prefix, keyword, sep, ref in itertools.product(
+            self._PREFIXES,
+            self._KEYWORDS,
+            self._SEPARATORS,
+            self._REFERENCES,
+        ):
+            payload = f"{prefix}{sep}{keyword}{ref}"
+            count += 1
+            with self.subTest(payload=payload):
+                self.assertFalse(
+                    _check(body=payload).is_valid,
+                    f"Expected non-closing check to reject adversarial "
+                    f"payload: {payload!r}",
+                )
+        self.assertGreater(count, 300)
+
+
 class WideReferenceGrammarTests(unittest.TestCase):
     def test_pull_request_urls_rejected(self) -> None:
         for text in (
