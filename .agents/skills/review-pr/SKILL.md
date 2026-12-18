@@ -7,12 +7,12 @@ description: >
   finding), run `check_adr_amendments.py` on `docs/decisions/` changes,
   check `.feature` diffs against the requirement evidence adequacy
   standards, check `baseline_mode: "ceiling"` files with
-  `check_baseline_ratchet.py` before prose-adding findings, check
-  sibling-entry terminology on CLI flag descriptions, module READMEs,
-  docstrings, and governed-scope diffs, check skill frontmatter
-  completeness on `.agents/skills/*/SKILL.md` diffs, and write the local
-  review document to `review-<PR number>.md`. Use when asked to "review a
-  PR", "review PR #N", or "give me a review".
+  `check_baseline_ratchet.py`, check sibling-entry terminology on CLI flags,
+  READMEs, docstrings, and governed-scope diffs, check skill frontmatter
+  completeness on `.agents/skills/*/SKILL.md` diffs, check split-gate
+  workflow validity on procedural-workflow diffs, and write the review to
+  `review-<PR number>.md`. Use when asked to "review a PR", "review PR
+  #N", or "give me a review".
 
 ---
 
@@ -80,6 +80,19 @@ review document, not comments on GitHub. Post to GitHub only when asked to.
   (e.g. "the CI configuration (.github/pre-commit-ci.yaml)" vs "CI-only
   configurations"). Report terminology drift as an actionable finding.
 - For a diff adding or modifying `.agents/skills/*/SKILL.md`, verify the [skill-authoring skill](../skill-authoring/SKILL.md) Rule 3 and Rule 5: the frontmatter description enumerates every added or modified skill-body operation, lifecycle transition, and diagnostic or hook rejection trigger; verify that `REQUIRED_DESCRIPTION_TERMS` in `scripts/check_skill_frontmatter.py` and its test `scripts/test_check_skill_frontmatter.py` carry the matching term; report an omission as an actionable blocking finding.
+- For diffs adding or modifying procedural workflows, contributor instructions,
+  or specification lifecycle rules (under `docs/architecture/`, `AGENTS.md`,
+  or `.agents/skills/`), verify split-gate workflow validity: that a multi-step
+  procedure spanning Specification-class (`spec/**`, `Architecture.md`,
+  `Vision.md`) and Implementation-class (e.g. `tests/**`, `src/**`,
+  `validator/`, `scripts/**`) paths explicitly mandates separate PRs (e.g., a
+  Specification-class PR and an Implementation-class PR; Process-class paths
+  may accompany either) rather than instructing single-PR execution that
+  violates the split gate (`scripts/lint.py --diff-profile`). When the diff also
+  adds or modifies an accompanying review-agent verification rule, verify it
+  explicitly instructs review agents not to reject the Specification-class PR
+  for omitting the Implementation-class steps. Report a single-PR instruction
+  as an actionable blocking finding, never advisory.
 
 ## Review document
 
