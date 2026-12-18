@@ -239,6 +239,25 @@ GOVERNANCE_PHRASES: tuple[GovernancePhrase, ...] = (
         ),
         source=AGENTS_MD_RELATIVE,
     ),
+    GovernancePhrase(
+        phrase="retire the old record in the same specification PR",
+        rationale=(
+            "Requirement replacement retirement timing (AGENTS.md, 'EARS and "
+            "specification integrity'); prevents lossy consolidation dropping "
+            "the specification PR scope for record retirement"
+        ),
+        source=AGENTS_MD_RELATIVE,
+    ),
+    GovernancePhrase(
+        phrase="retag tests in the implementation PR that follows",
+        rationale=(
+            "Requirement replacement test retagging timing (AGENTS.md, 'EARS and "
+            "specification integrity'); prevents lossy consolidation conflating "
+            "test retags into the specification PR and violating the split gate "
+            "(PR #1157, issue #411)"
+        ),
+        source=AGENTS_MD_RELATIVE,
+    ),
 )
 
 
