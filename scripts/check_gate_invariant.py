@@ -224,6 +224,7 @@ HELPER_CONSUMERS: dict[str, frozenset[str]] = {
         {
             "scripts/check_markdown_line_length.py",
             "scripts/check_markdown_emphasis_style.py",
+            "scripts/check_markdown_ol_prefix.py",
         }
     ),
 }

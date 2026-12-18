@@ -69,6 +69,9 @@ are excluded from this corpus. The checker docstrings document them:
   track nested blockquote containers).
 - Tab characters in leading indentation (MD029 counts literal space
   characters only).
+- Markdownlint inline configuration directives (`<!-- markdownlint-disable ... -->`,
+  `<!-- markdownlint-disable-next-line ... -->`) are not honored by MD029
+  (only MD013 implements directive masking).
 
 Frontmatter is covered because both sides skip it. HTML and math blocks
 are covered because neither side masks them.

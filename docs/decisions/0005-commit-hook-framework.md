@@ -1968,9 +1968,11 @@ script, its test module, and the shared helpers it reaches.
 
 The allowlist `HELPER_CONSUMERS` gains
 `scripts/check_markdown_ol_prefix.py` as a declared consumer of
-`scripts/markdown_fence.py`, and `HELPER_CONSUMERS` gains
+`scripts/markdown_fence.py`, `HELPER_CONSUMERS` gains
 `scripts/check_markdown_ol_prefix.py` as a declared consumer of
-`scripts/markdown_scan.py`, per the #856 amendment's correction
+`scripts/markdown_scan.py`, and `HELPER_CONSUMERS` gains
+`scripts/check_markdown_ol_prefix.py` as a declared consumer of
+`scripts/frontmatter.py`, per the #856 amendment's correction
 above requiring an explicit clause per helper.
 
 The check emulates `.github/markdownlint-cli2.yaml`'s unconfigured
@@ -1996,7 +1998,7 @@ The check models this with ordered and bullet items sharing one
 indentation stack, which is why a bullet item's own wrapped
 continuation text, immediately followed by a number other than `1`
 with no blank line (for example,
-`docs/architecture/agent-harness/adapter-contract.md`'s file-mode
+`docs/decisions/0005-commit-hook-framework.md:728-730`'s file-mode
 prose, `120000. Changes to ...`), is correctly left as plain text
 rather than treated as a spurious new list.
 
@@ -2011,8 +2013,10 @@ delimiter change (`.` vs `)`) at one indentation column does not
 start a new list; a four-or-more-space indented code block is not
 specially recognized (this repository uses fenced blocks
 throughout); a blockquote's own internal continuation lines are not
-tracked as a nested container; and tab characters in leading
-indentation are not expanded or counted. `markdownlint-cli2` has no
+tracked as a nested container; tab characters in leading
+indentation are not expanded or counted; and markdownlint inline
+configuration directives (`<!-- markdownlint-disable-next-line MD029 -->`)
+are not parsed or honored. `markdownlint-cli2` has no
 narrower equivalent and remains in `.github/pre-commit-ci.yaml`
 under this ADR for its own rules; the check itself does not change
 the rules of this record.

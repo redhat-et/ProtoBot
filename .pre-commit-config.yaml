@@ -648,7 +648,7 @@ repos:
         entry: python3 scripts/test_check_markdown_ol_prefix.py
         language: system
         pass_filenames: false
-        files: ^scripts/(check_markdown_ol_prefix|test_check_markdown_ol_prefix|markdown_fence|markdown_scan)\.py$
+        files: ^scripts/(check_markdown_ol_prefix|test_check_markdown_ol_prefix|markdown_fence|frontmatter|markdown_scan)\.py$
       # Offline relative Markdown link check (issue #1074): PR #996
       # (ADR-0004 Removal R2) renamed docs/vision.md and
       # docs/architecture.md and broke relative links in over ten

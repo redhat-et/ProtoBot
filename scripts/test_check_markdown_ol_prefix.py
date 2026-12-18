@@ -185,7 +185,7 @@ class FindViolationsPositiveTests(unittest.TestCase):
         self.assertEqual([], checker.find_violations(text))
 
     def test_bullet_continuation_text_not_interrupted_by_non_one_number(self) -> None:
-        # Mirrors docs/architecture/agent-harness/adapter-contract.md:
+        # Mirrors docs/decisions/0005-commit-hook-framework.md:728-730:
         # a bullet item's wrapped continuation text, immediately followed
         # (no blank line) by a number that is not 1, cannot interrupt
         # the open paragraph -- it is plain prose, not a new list.
@@ -454,6 +454,33 @@ class MainTests(unittest.TestCase):
         ):
             checker.main(["--bogus-flag"])
         self.assertEqual(2, raised.exception.code)
+
+    def test_ordered_item_after_fenced_code_block_without_preceding_blank_line(
+        self,
+    ) -> None:
+        # In CommonMark, an opening fence closes any open paragraph, so an
+        # ordered item following a code fence is not blocked from starting a
+        # list even if there is no blank line between the prose and the fence.
+        text_invalid = "prose paragraph\n```text\ncode\n```\n3. after fence\n"
+        self.assertEqual([(5, "3. after fence")], checker.find_violations(text_invalid))
+        text_valid = "prose paragraph\n```text\ncode\n```\n1. after fence\n"
+        self.assertEqual([], checker.find_violations(text_valid))
+
+    def test_ordered_item_inside_list_with_fenced_code_block(self) -> None:
+        # An indented code block inside a list item preserves the open list frame.
+        text_valid = "1. item one\n   ```text\n   code\n   ```\n2. item two\n"
+        self.assertEqual([], checker.find_violations(text_valid))
+        text_invalid = "1. item one\n   ```text\n   code\n   ```\n3. item three\n"
+        self.assertEqual([(5, "3. item three")], checker.find_violations(text_invalid))
+
+    def test_yaml_frontmatter_is_skipped(self) -> None:
+        # YAML frontmatter is excluded matching markdownlint.
+        text_valid = "---\ntitle: x\n---\n1. first\n2. second\n"
+        self.assertEqual([], checker.find_violations(text_valid))
+        text_invalid = "---\ntitle: x\n---\n2. bad first\n"
+        self.assertEqual([(4, "2. bad first")], checker.find_violations(text_invalid))
+        text_yaml_numbers = "---\n2. in yaml\n3. also yaml\n---\n1. first\n2. second\n"
+        self.assertEqual([], checker.find_violations(text_yaml_numbers))
 
 
 if __name__ == "__main__":

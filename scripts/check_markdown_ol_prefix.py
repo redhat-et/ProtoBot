@@ -64,7 +64,7 @@ differences" section below, not a full CommonMark implementation):
   instead, and the paragraph (and whatever list item it belongs to,
   bullet or ordered) continues unaffected. This matters even when the
   open paragraph belongs to a *bullet* item: in
-  ``docs/architecture/agent-harness/adapter-contract.md``, a bullet
+  ``docs/decisions/0005-commit-hook-framework.md:728-730``, a bullet
   item's wrapped continuation text is immediately followed, with no
   blank line, by ``120000. Changes to ...`` (a file-mode number, not a
   list item); markdownlint-cli2 treats it as plain text, not a new list,
@@ -94,17 +94,27 @@ differences" section below, not a full CommonMark implementation):
   itself treated as the list's continuation content and never closes
   it, whether or not a blank line precedes it.
 
-Fenced code blocks (backtick and tilde, via ``scripts/markdown_fence.py``'s
-``fenced_code_mask``, shared with this repository's other offline
-Markdown checks) and the interior of a multi-line HTML comment are
-skipped entirely: a line inside either is treated as though it were not
-present at all, so an example such as ``3. Not a real list item`` quoted
-inside a fence or a comment is never mistaken for a live ordered-list
-item.
+A leading YAML frontmatter block (via ``scripts/frontmatter.py``'s
+``split_frontmatter``) is excluded entirely, matching markdownlint's
+default frontmatter handling (it is YAML, not Markdown prose).
+
+Fenced code blocks (backtick and tilde, via ``scripts/markdown_fence.py``)
+and the interior of a multi-line HTML comment are skipped: a line inside
+either is treated as though it were not present at all, so an example
+such as ``3. Not a real list item`` quoted inside a fence or a comment
+is never mistaken for a live ordered-list item. An opening fence line or
+an opening HTML comment line acts as a block start -- closing any open
+list it no longer fits inside and closing any open paragraph, matching
+CommonMark.
 
 Known differences from markdownlint (documented limits, not an attempt
 to reproduce the full rule):
 
+- Markdownlint inline configuration comments (directives such as
+  ``<!-- markdownlint-disable-next-line MD029 -->`` or
+  ``<!-- markdownlint-disable MD029 -->``) are not parsed or honored;
+  the offline check evaluates list item sequencing without directive
+  masking.
 - Changing the ordered-list marker delimiter (``.`` vs ``)``) between
   two same-indentation items is not treated as starting a new list; both
   delimiters feed one shared numbering sequence. CommonMark actually
@@ -135,11 +145,12 @@ The fixture corpus in ``tests/fixtures/markdownlint_parity/`` and
 where this check and markdownlint agree, checked against a live
 markdownlint-cli2 in CI.
 
-Under ADR-0005, the ``markdown_fence`` and ``markdown_scan`` imports are
-deferred to function bodies rather than module scope, mirroring
-``scripts/check_markdown_atx_headings.py``'s ``find_violations`` and
-``check``; ``scripts/check_gate_invariant.py``'s ``HELPER_CONSUMERS``
-declares this module a consumer of both shared helpers.
+Under ADR-0005, the ``markdown_fence``, ``frontmatter``, and
+``markdown_scan`` imports are deferred to function bodies rather than
+module scope, mirroring ``scripts/check_markdown_line_length.py``'s
+``find_violations`` and ``check``;
+``scripts/check_gate_invariant.py``'s ``HELPER_CONSUMERS`` declares this
+module a consumer of these shared helpers.
 """
 
 from __future__ import annotations
@@ -330,8 +341,8 @@ class _ListStack:
     "items"}``. ``items`` (populated only for ``'ol'`` frames) is a list
     of ``(line_number, actual_prefix)`` in document order. Both list
     kinds share one stack: a bullet item's own content is an open
-    paragraph too (see the adapter-contract.md case in the module
-    docstring), so a shallower ordered-list candidate nested inside an
+    paragraph too (see the docs/decisions/0005-commit-hook-framework.md:728-730
+    case in the module docstring), so a shallower ordered-list candidate nested inside an
     open bullet item must still be checked against the
     paragraph-interruption rule, which needs the bullet's own content
     column. Splitting this out of ``find_violations`` keeps that
@@ -538,11 +549,47 @@ def _process_marker_line(
     )
 
 
+def _fence_masks(lines: list[str]) -> tuple[list[bool], list[bool]]:
+    """Return ``(fenced, opens)`` masks describing each line's fenced-code role.
+
+    ``fenced[i]`` is True for lines inside a fenced code block, including
+    the opening and closing delimiter lines themselves.
+
+    ``opens[i]`` is True for a line that opens a fenced code block while
+    not already inside one.
+    """
+    try:
+        from markdown_fence import closes_fence, fence_opener
+    except ImportError:  # imported as ``scripts.<module>``
+        from scripts.markdown_fence import closes_fence, fence_opener
+
+    fenced: list[bool] = []
+    opens: list[bool] = []
+    fence: tuple[str, int] | None = None
+    for line in lines:
+        if fence is None:
+            opened = fence_opener(line)
+            if opened is not None:
+                fence = opened
+                opens.append(True)
+                fenced.append(True)
+            else:
+                opens.append(False)
+                fenced.append(False)
+        else:
+            opens.append(False)
+            fenced.append(True)
+            if closes_fence(line, fence[0], fence[1]):
+                fence = None
+    return fenced, opens
+
+
 def _process_line(
     stack: _ListStack,
     raw_line: str,
     index: int,
     masked: bool,
+    fence_opens_here: bool,
     comment_opens_here: bool,
     prev_state: tuple[bool, bool],
 ) -> tuple[bool, bool]:
@@ -550,21 +597,23 @@ def _process_line(
 
     *masked* is True for a line inside a fenced code block or the
     interior of a multi-line HTML comment (treated as wholly absent, no
-    state change). Everything else is delegated to
-    ``_process_marker_line`` (list items) or ``_handle_non_item_line``
-    (an HTML comment opening, a block start, or ordinary prose), keeping
+    state change). An opening fence line or opening HTML comment line
+    acts as a block start -- closing any open list it no longer fits
+    inside and leaving no open paragraph behind. Everything else is
+    delegated to ``_process_marker_line`` (list items) or
+    ``_handle_non_item_line`` (ordinary prose or block starts), keeping
     this dispatcher itself simple.
     """
     prev_blank, prev_is_paragraph_like = prev_state
+    indent = len(raw_line) - len(raw_line.lstrip(" "))
+    if fence_opens_here or comment_opens_here:
+        stack.close_frames_below(indent)
+        return False, False
     if masked:
         return prev_blank, prev_is_paragraph_like
     if raw_line.strip() == "":
         return True, False
 
-    indent = len(raw_line) - len(raw_line.lstrip(" "))
-    if comment_opens_here:
-        stack.close_frames_below(indent)
-        return False, False
     if _process_marker_line(stack, raw_line, index, prev_is_paragraph_like):
         return False, True
     return False, _handle_non_item_line(stack, raw_line[indent:], indent, prev_blank)
@@ -575,15 +624,21 @@ def find_violations(text: str) -> list[tuple[int, str]]:
 
     One entry per violating ordered-list item line. Lines inside a
     fenced code block or an HTML comment are treated as though absent.
+    Leading YAML frontmatter is excluded entirely, matching markdownlint.
     """
     try:
-        from markdown_fence import fenced_code_mask
+        from frontmatter import split_frontmatter
     except ImportError:  # imported as ``scripts.<module>``
-        from scripts.markdown_fence import fenced_code_mask
+        from scripts.frontmatter import split_frontmatter
 
-    lines = text.splitlines()
-    fenced = fenced_code_mask(lines)
-    comment_skip, comment_opens = _html_comment_masks(lines)
+    split = split_frontmatter(text)
+    body = split[1] if split is not None else text
+    line_offset = text.count("\n", 0, len(text) - len(body)) if split is not None else 0
+
+    full_lines = text.splitlines()
+    body_lines = body.splitlines()
+    fenced, fence_opens = _fence_masks(body_lines)
+    comment_skip, comment_opens = _html_comment_masks(body_lines)
 
     stack = _ListStack()
     # (prev_blank, prev_is_paragraph_like). prev_is_paragraph_like is
@@ -592,19 +647,27 @@ def find_violations(text: str) -> list[tuple[int, str]]:
     # marker line (its content is itself a paragraph). CommonMark allows
     # an ordered-list item to interrupt such an open paragraph only when
     # its own prefix is 1 (a bullet item has no such restriction); a
-    # heading, blockquote marker, thematic break, HTML comment, or blank
-    # line leaves no open paragraph to protect, so this is False
+    # heading, blockquote marker, thematic break, HTML comment, code fence,
+    # or blank line leaves no open paragraph to protect, so this is False
     # immediately after any of those.
     state = (True, False)
 
-    for index, raw_line in enumerate(lines):
+    for index, raw_line in enumerate(body_lines):
         masked = fenced[index] or comment_skip[index]
+        is_fence_open = fence_opens[index] and not comment_skip[index]
+        is_comment_open = comment_opens[index] and not fenced[index]
         state = _process_line(
-            stack, raw_line, index, masked, comment_opens[index], state
+            stack,
+            raw_line,
+            line_offset + index,
+            masked,
+            is_fence_open,
+            is_comment_open,
+            state,
         )
 
     stack.close_deeper_than(None)
-    return _collect_violations(stack.finished, lines)
+    return _collect_violations(stack.finished, full_lines)
 
 
 def check(files: list[str] | None) -> int:
