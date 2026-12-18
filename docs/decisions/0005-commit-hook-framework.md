@@ -2023,6 +2023,7 @@ Affected files are `scripts/check_gate_invariant.py`,
 `scripts/test_markdown_gate_parity.py`,
 `tests/fixtures/markdownlint_parity/md029.md`,
 `tests/fixtures/markdownlint_parity/md029.json`,
+`tests/fixtures/markdownlint_parity/README.md`,
 `.pre-commit-config.yaml`, `.github/pre-commit-ci.yaml`, and this
 record. No document under `docs/architecture/`,
 `docs/architecture.md`, or `docs/vision.md` describes the gate

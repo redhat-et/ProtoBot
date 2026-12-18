@@ -124,6 +124,16 @@ class FindViolationsNegativeTests(unittest.TestCase):
     def test_lone_zero_item_is_flagged(self) -> None:
         self.assertEqual([(1, "0. a")], checker.find_violations("0. a\n"))
 
+    def test_zero_start_non_consecutive_second_item_flags_second_item(self) -> None:
+        text = "0. a\n2. b\n"
+        self.assertEqual([(2, "2. b")], checker.find_violations(text))
+
+    def test_delimiter_change_between_dot_and_paren_mis_sequenced_is_flagged(
+        self,
+    ) -> None:
+        text = "1. a\n4) b\n"
+        self.assertEqual([(2, "4) b")], checker.find_violations(text))
+
 
 class FindViolationsPositiveTests(unittest.TestCase):
     """Lines and documents that must NOT be flagged."""
@@ -219,6 +229,42 @@ class FindViolationsPositiveTests(unittest.TestCase):
 
     def test_empty_item_marker_with_no_trailing_content(self) -> None:
         self.assertEqual([], checker.find_violations("1.\n2.\n"))
+
+    def test_delimiter_change_between_dot_and_paren_shares_numbering_sequence(
+        self,
+    ) -> None:
+        text = "1. a\n2) b\n3. c\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_indented_four_space_code_block_at_top_level_is_not_treated_as_list(
+        self,
+    ) -> None:
+        text = "    1. code sample\n    2. another code line\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_blockquote_internal_continuation_lines_do_not_create_list(self) -> None:
+        text = (
+            "1. First item\n"
+            "> blockquote line 1\n"
+            "> blockquote line 2 with 1. numbered text\n"
+            "> blockquote line 3\n"
+            "1. Fresh list after blockquote\n"
+        )
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_tab_indented_marker_is_ignored_as_not_matching_space_indent(
+        self,
+    ) -> None:
+        text = "\t1. item with leading tab\n\t2. second item with tab\n"
+        self.assertEqual([], checker.find_violations(text))
+
+    def test_line_indented_between_marker_and_content_column_is_ambiguous_continuation(
+        self,
+    ) -> None:
+        # Marker at indent 0, content indent at 3 ("1. ").
+        # Indent 1 is strictly between 0 and 3, resolving to "ambiguous".
+        text = "1. Item one\n 5. Ambiguously indented text, not a nested list\n"
+        self.assertEqual([], checker.find_violations(text))
 
 
 class CheckTests(unittest.TestCase):
