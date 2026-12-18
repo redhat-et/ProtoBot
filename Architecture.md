@@ -1432,23 +1432,22 @@ in [Protected paths](#protected-paths) regardless of any label or review state.
 
 ##### Review sufficiency
 
-For a pull request meeting every eligibility
-condition above, the Fullsend review agent's approval satisfies the branch
-protection review requirement by itself; no additional maintainer approval is
-required before enqueue. Branch protection's required-review and CODEOWNERS
-settings on the default branch ([Branch protection
-settings](docs/architecture/git-integration.md#branch-protection-settings)) are
-scoped so the Fullsend review agent's approval counts toward that requirement
-for this eligibility class only, tracked in [Scope required reviews for
-eligible Fullsend implementation pull requests (#1182)][issue-1182]; before that
-implementation merges, the branch-protection and CODEOWNERS scoping must be
-reviewed by a human security reviewer and enforced via required-reviewer
-GitHub App identity binding (not just label or approval state matching). The
-scoping must be restricted strictly to the eligible class with continuous audit
-and monitoring, and must fail closed (reverting to requiring human approval) if
-the eligibility classification is unavailable or ambiguous at review time; it
-must not weaken the human-approval requirement for any Specification-class,
-Process-class, or mixed-class pull request.
+For a pull request meeting every eligibility condition above, the Fullsend
+review agent's approval satisfies the branch protection review requirement by
+itself; no additional maintainer approval is required before enqueue. Branch
+protection's required-review and CODEOWNERS settings on the default branch
+([Required review scoping][required-review-scoping]) are scoped so the Fullsend
+review agent's approval counts toward that requirement for this eligibility
+class only, tracked in [Scope required reviews for eligible Fullsend
+implementation pull requests (#1182)][issue-1182]; before that implementation
+merges, the branch-protection and CODEOWNERS scoping must be reviewed by a human
+security reviewer and enforced via required-reviewer GitHub App identity binding
+(not just label or approval state matching). The scoping must be restricted
+strictly to the eligible class with continuous audit and monitoring, and must
+fail closed (reverting to requiring human approval) if the eligibility
+classification is unavailable or ambiguous at review time; it must not weaken
+the human-approval requirement for any Specification-class, Process-class, or
+mixed-class pull request.
 
 ##### Fail-closed
 
@@ -1473,6 +1472,7 @@ controls there apply to this merge path exactly as they do to any other.
 
 [issue-1181]: https://github.com/redhat-et/ProtoBot/issues/1181
 [issue-1182]: https://github.com/redhat-et/ProtoBot/issues/1182
+[required-review-scoping]: docs/architecture/git-integration.md#required-review-scoping-for-eligible-fullsend-implementation-pull-requests
 
 #### Check profiles
 
