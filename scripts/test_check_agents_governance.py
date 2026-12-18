@@ -196,8 +196,9 @@ class MissingInAgentsMdTests(unittest.TestCase):
         )
 
     def test_dropped_retire_in_specification_pr_is_detected(self) -> None:
-        """Dropping the retirement timing clause is the PR #1157 / issue #411 regression
-        this check now guards against under agents-md token ceiling pressure."""
+        """Dropping the retirement timing clause is the PR #1114 / issue #411 regression
+        (restored by PR #1157) this check now guards against under agents-md
+        token ceiling pressure."""
         corrupted = _VALID_AGENTS_MD.replace(
             "retire the old record in the same specification PR",
             "retire the old record",
@@ -209,9 +210,9 @@ class MissingInAgentsMdTests(unittest.TestCase):
         )
 
     def test_dropped_retag_in_implementation_pr_is_detected(self) -> None:
-        """Dropping the test retagging timing clause is the PR #1157 / issue #411
-        regression this check now guards against under agents-md token ceiling
-        pressure."""
+        """Dropping the test retagging timing clause is the PR #1114 / issue #411
+        regression (restored by PR #1157) this check now guards against under
+        agents-md token ceiling pressure."""
         corrupted = _VALID_AGENTS_MD.replace(
             "retag tests in the implementation PR that follows",
             "retag tests",
@@ -842,6 +843,16 @@ class CheckTests(unittest.TestCase):
                 "Do not claim gate or CI-configuration checks passed",
                 "Do not claim neither passed",
                 "Do not claim gate or CI-configuration checks passed",
+            ),
+            (
+                "retire the old record in the same specification PR",
+                "retire the old record",
+                "retire the old record in the same specification PR",
+            ),
+            (
+                "retag tests in the implementation PR that follows",
+                "retag tests",
+                "retag tests in the implementation PR that follows",
             ),
         ]
         for original, replacement, phrase in cases:
