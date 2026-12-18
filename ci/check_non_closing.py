@@ -32,12 +32,15 @@ optional surrounding whitespace, then a reference: ``#12``, ``GH-12``,
 tolerated). No whitespace between the keyword and the reference is
 required: ``closes#1`` and ``fixes#12`` match.
 
-Each field is matched twice: once on the raw normalized text, and once on
-a rendered approximation (Markdown inline links reduced to their text,
-``<url>`` autolinks reduced to the bare URL, HTML tags and comments
-removed whole, HTML entities unescaped, emphasis and code punctuation
-removed). The second pass catches references hidden behind markup or
-entities, which the plain pass cannot see. This is wider than documented
+Each field is matched across three passes: once on the raw normalized
+text, once on a merge-preserving rendered approximation (Markdown
+inline links reduced to their text, ``<url>`` autolinks reduced to the
+bare URL, HTML tags and comments removed whole, HTML entities unescaped,
+emphasis and code punctuation removed), and once on a boundary-preserving
+rendered approximation (which additionally inserts separators when
+removing tags so plain-text prefixes cannot merge onto entity-encoded
+keywords). The rendered passes catch references hidden behind markup or
+entities, which the raw pass cannot see. This is wider than documented
 GitHub behavior on purpose; every match fails closed.
 
 There is no code-span or fenced-block exemption: a closing
@@ -175,25 +178,24 @@ def _strip_tags(text: str, *, separate_tags: bool = False) -> str:
     When a tag is closed, quoted and unquoted attribute values inside it
     (excluding unquoted values containing ``<``) are preserved so
     entity-encoded closing directives in attribute values remain visible
-    to the rendered pass. Tag spans containing entity references (``&``)
+    to the rendered passes. Tag spans containing entity references (``&``)
     are also preserved so entity-encoded directives outside attribute
     assignments remain visible even when sibling attributes are present.
     Unmatched ``>`` characters outside of any tag span are emitted as text.
 
     *separate_tags*, when true, also inserts a single space wherever a
-    cleanly-opened-and-closed tag (one that never triggered the
-    flush-and-reevaluate path above) is removed -- the default,
-    merge-preserving pass never does this, so that a keyword split
-    across a separator tag (for example ``fix<!-- -->es #1``) still
-    reassembles into a single matched word, which is the intended
-    wide-match behavior pinned by
+    closed tag is removed (as opposed to an unterminated tag span flushed
+    verbatim as text) -- the default, merge-preserving pass never does
+    this, so that a keyword split across a separator tag (for example
+    ``fix<!-- -->es #1``) still reassembles into a single matched word,
+    which is the intended wide-match behavior pinned by
     ``RenderedTextPassTests.test_tag_splitting_keyword_rejected``. With
     *separate_tags* true, a plain-text prefix glued directly onto an
     entity-hidden keyword by a top-level separator tag (for example
     ``x<b>fixes&#35;123``, reported in #1249) is exposed as its own
     word instead of silently merging into a non-matching word like
-    ``xfixes``. ``find_violations`` checks both passes, so a true
-    positive caught by either pass still fails closed, and the
+    ``xfixes``. ``find_violations`` checks all three passes, so a true
+    positive caught by any pass still fails closed, and the
     merge-preserving pass keeps catching the keyword-splitting case
     unchanged.
     """
@@ -286,7 +288,7 @@ def _strip_tags(text: str, *, separate_tags: bool = False) -> str:
 
 
 def _render_text(text: str, *, separate_tags: bool = False) -> str:
-    """Return an approximate rendering of *text* for the second pass.
+    """Return an approximate rendering of *text* for the rendered passes.
 
     Markdown inline links become their link text, ``<url>`` autolinks
     become the bare URL, HTML tags and comments are removed, HTML
@@ -294,7 +296,7 @@ def _render_text(text: str, *, separate_tags: bool = False) -> str:
     dropped. Applied to the normalized text; the result is normalized
     again so unescaped Unicode spaces are handled by the same wide
     match. *separate_tags* is forwarded to ``_strip_tags``: see its
-    docstring for the second, boundary-preserving pass this enables.
+    docstring for the boundary-preserving pass this enables.
     """
     rendered = _normalize_text(text)
     rendered = _INLINE_LINK.sub(r"\1", rendered)
@@ -313,7 +315,7 @@ def find_violations(text: str, field: str) -> list[str]:
     (see ``_strip_tags``'s ``separate_tags`` parameter), and returns
     each distinct violation once. *field* names the field in each
     violation, for example ``PR title`` or ``commit message 1``. The
-    matched text is reported as found in the normalized text.
+    matched text is reported as found in the scanned variant.
     """
     violations: list[str] = []
     seen: set[str] = set()
