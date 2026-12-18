@@ -167,7 +167,7 @@ For `docs/` documents:
    implementation PR.
 
 9. **Keep `docs/architecture/ProtoBotV2.md` and `Architecture.md`'s V2
-   appendix mirror-parity.** Per ADR-0004, `Architecture.md`'s
+   appendix in mirror parity.** Per ADR-0004, `Architecture.md`'s
    "Appendix: ProtoBot V2 Design" mirrors
    `docs/architecture/ProtoBotV2.md` until pending Removal R6 (#394)
    retires the standalone file. When a change touches either file,

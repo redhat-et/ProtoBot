@@ -434,6 +434,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/(git_base|test_git_base|check_adr_amendments|test_check_adr_amendments|check_spec_validator|test_check_spec_validator|check_baseline_ratchet|test_check_baseline_ratchet)\.py$
+      - id: test-single-pr-repairability
+        name: test-single-pr-repairability
+        entry: python3 scripts/test_single_pr_repairability.py
+        language: system
+        pass_filenames: false
+        files: ^(scripts/(check_baseline_ratchet|check_protobotv2_mirror_parity|check_spec_validator|test_single_pr_repairability)\.py|\.agents/skills/single-pr-repairability/SKILL\.md)$
       - id: test-host-tool
         name: test-host-tool
         entry: python3 scripts/test_host_tool.py

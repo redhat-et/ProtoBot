@@ -33,6 +33,9 @@ Limitations: the validator reads the working tree, not the index. A
 staged deletion (``git rm --cached``) whose file stays on disk is not seen
 as a deletion, and an untracked draft under ``spec/`` is validated and can
 fail a commit that does not touch it.
+
+Single-PR repairability: class (b) — base-anchored, single-PR
+repairable (see ``.agents/skills/single-pr-repairability/SKILL.md``).
 """
 
 from __future__ import annotations

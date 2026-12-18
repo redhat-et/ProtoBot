@@ -284,6 +284,87 @@ class CheckRepoTests(unittest.TestCase):
         self.assertIn("equals HEAD", messages[0])
 
 
+class PushToMainMirrorParityRepairTests(unittest.TestCase):
+    """Rehearse the push-to-main single-PR repair path (issue #972).
+
+    Models a push to ``main`` whose commits land in this order: a commit
+    that edits ``docs/architecture/ProtoBotV2.md`` alone (an unbalanced
+    mirror edit -- a broken default-branch state, had it landed by
+    itself) followed by a repair commit that updates
+    ``Architecture.md``'s appendix to match. ``PUSH_BEFORE_SHA`` names
+    the tip before the *whole* push -- the commit before the unbalanced
+    edit, not an intermediate state -- matching how GitHub's ``push``
+    event reports ``before`` for a push that carries more than one
+    commit. The check compares the working tree, after both commits,
+    against that single base, so the net diff shows both sides changed
+    together and passes: a single pull request repairs the unbalanced
+    state even though its first commit would have failed standalone.
+    """
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        _init_git_repo(self.root)
+        _commit_file(
+            self.root,
+            checker.PROTOBOTV2_RELATIVE.as_posix(),
+            _PV2_BASE,
+            "add ProtoBotV2.md",
+        )
+        _commit_file(
+            self.root,
+            checker.ARCHITECTURE_RELATIVE.as_posix(),
+            _ARCH_BASE,
+            "add Architecture.md",
+        )
+        self.previous_tip = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(self.root),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    def test_unbalanced_then_repair_commit_passes_against_push_before_sha(
+        self,
+    ) -> None:
+        """A same-push repair nets a balanced diff against PUSH_BEFORE_SHA."""
+        _commit_file(
+            self.root,
+            checker.PROTOBOTV2_RELATIVE.as_posix(),
+            _PV2_BASE.replace("Original summary text.", "New summary text."),
+            "edit ProtoBotV2.md alone (unbalanced)",
+        )
+        _commit_file(
+            self.root,
+            checker.ARCHITECTURE_RELATIVE.as_posix(),
+            _ARCH_BASE.replace("Original summary text.", "New summary text."),
+            "repair Architecture.md appendix to match",
+        )
+        with ci.isolated_env(
+            CI="true", GITHUB_EVENT_NAME="push", PUSH_BEFORE_SHA=self.previous_tip
+        ):
+            exit_code, messages = checker.check_repo(self.root)
+        self.assertEqual(0, exit_code, messages)
+
+    def test_unbalanced_edit_alone_still_fails_against_push_before_sha(
+        self,
+    ) -> None:
+        """Control: an unrepaired unbalanced commit still fails the same base."""
+        _commit_file(
+            self.root,
+            checker.PROTOBOTV2_RELATIVE.as_posix(),
+            _PV2_BASE.replace("Original summary text.", "New summary text."),
+            "edit ProtoBotV2.md alone (unbalanced)",
+        )
+        with ci.isolated_env(
+            CI="true", GITHUB_EVENT_NAME="push", PUSH_BEFORE_SHA=self.previous_tip
+        ):
+            exit_code, _messages = checker.check_repo(self.root)
+        self.assertEqual(1, exit_code)
+
+
 class MainTests(unittest.TestCase):
     def test_main_returns_check_repo_exit_code(self) -> None:
         """Propagate check_repo's exit code through main()."""

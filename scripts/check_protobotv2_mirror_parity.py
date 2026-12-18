@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Fail if a diff edits one side of the ProtoBotV2.md/Architecture.md mirror alone.
 
-Used as the ``protobotv2-mirror-parity`` CI-only pre-commit hook (and via
-``scripts/lint.py``). Per ADR-0004
+Used as the ``protobotv2-mirror-parity`` CI-only pre-commit hook
+registered in ``.github/pre-commit-ci.yaml`` (a configuration
+``scripts/lint.py`` executes, though ``lint.py`` never names this check
+directly). Per ADR-0004
 (``docs/decisions/0004-adopt-protobot-v2.md``), root ``Architecture.md``
 carries an "Appendix: ProtoBot V2 Design" that mirrors
 ``docs/architecture/ProtoBotV2.md`` until pending Removal R6 (issue #394)
@@ -58,6 +60,9 @@ resolves, CI fails closed naming the missing inputs; a local run exits 0
 with a skip warning so offline development is not blocked. A base that
 resolves to ``HEAD`` in CI also fails closed instead of silently comparing
 the working tree with itself.
+
+Single-PR repairability: class (b) — base-anchored, single-PR
+repairable (see ``.agents/skills/single-pr-repairability/SKILL.md``).
 """
 
 from __future__ import annotations
@@ -109,10 +114,6 @@ _CI_FORWARDED_ENV_VARS = (
     "GITHUB_BASE_SHA",
     *git_base.EVENT_BASE_ENV_VARS.values(),
 )
-
-
-class MirrorParityError(ValueError):
-    """A required git input cannot be read or resolved."""
 
 
 def _unfenced_headings(text: str) -> list[tuple[int, str, int]]:
