@@ -438,6 +438,18 @@ class RepositorySkillFilesTests(unittest.TestCase):
             checker.REQUIRED_DESCRIPTION_TERMS["review-pr"],
         )
 
+    def test_review_pr_requires_split_gate_workflow_validity_term(self) -> None:
+        # Registering "split-gate workflow validity" for the review-pr
+        # skill keeps its frontmatter coverage from silently regressing
+        # now that the skill body's diff-specific checks also verify that
+        # a documented multi-step procedure spanning Specification-class
+        # and Implementation-class paths mandates separate PRs instead
+        # of a single PR violating the split gate (issue #1238).
+        self.assertIn(
+            "split-gate workflow validity",
+            checker.REQUIRED_DESCRIPTION_TERMS["review-pr"],
+        )
+
     def test_every_shipped_skill_has_a_table_entry_and_passes(self) -> None:
         skill_files = sorted(
             (checker.REPO_ROOT / ".agents" / "skills").glob("*/SKILL.md")

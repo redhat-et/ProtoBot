@@ -181,6 +181,7 @@ REQUIRED_DESCRIPTION_TERMS: dict[str, tuple[str, ...]] = {
         "check_baseline_ratchet.py",
         "sibling-entry terminology",
         "skill frontmatter completeness",
+        "split-gate workflow validity",
         "review-<PR number>.md",
     ),
     "single-pr-repairability": (
