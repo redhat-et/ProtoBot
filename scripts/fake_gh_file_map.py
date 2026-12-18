@@ -179,8 +179,9 @@ done
 # Reads the value of the most recent -f/-F/--field/--raw-field NAME=value
 # argument the call passed; prints nothing and returns 1 if absent.
 field_value() {
-  local key="$1" entry
-  for entry in "${fields[@]}"; do
+  local key="$1" entry i
+  for ((i=${#fields[@]}-1; i>=0; i--)); do
+    entry="${fields[i]}"
     case "${entry}" in
       "${key}="*)
         printf '%s' "${entry#*=}"
@@ -202,19 +203,39 @@ if [ "${method}" = "GET" ]; then
         if [ "${fm_empty_fails}" = "1" ] && { [ -z "${fm_file}" ] || [ ! -s "${fm_file}" ]; }; then
           exit 1
         fi
-        if python3 -c '
+        probe="raw"
+        if [ -s "${fm_file}" ]; then
+          probe=$(python3 -c '
 import json, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as fh:
         value = json.load(fh)
 except Exception:
-    sys.exit(1)
-sys.exit(0 if isinstance(value, list) else 1)
-' "${fm_file}" 2>/dev/null; then
-          sequence_value_file "${fm_file}" "${fm_file}.index" ""
-        else
-          cat "${fm_file}"
+    print("raw")
+    sys.exit(0)
+if value is None or value == "" or value == []:
+    print("empty_array" if isinstance(value, list) else "empty_raw")
+elif isinstance(value, list):
+    print("array")
+else:
+    print("raw")
+' "${fm_file}" 2>/dev/null || echo "raw")
         fi
+        if [ "${fm_empty_fails}" = "1" ]; then
+          case "${probe}" in
+            empty_*)
+              exit 1
+              ;;
+          esac
+        fi
+        case "${probe}" in
+          array|empty_array)
+            sequence_value_file "${fm_file}" "${fm_file}.index" ""
+            ;;
+          *)
+            cat "${fm_file}"
+            ;;
+        esac
         exit 0
         ;;
     esac

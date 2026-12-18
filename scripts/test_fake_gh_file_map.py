@@ -280,6 +280,22 @@ class EmptyFailsTests(FakeGhFileMapTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"id": 4567})
 
+    def test_empty_json_array_fixture_fails_when_gated(self) -> None:
+        linked = self._write_json("linked.json", [])
+        gh = self._write_fake(
+            (
+                fake_gh_file_map.FileMapEntry(
+                    "repos/*/pulls/comments/[0-9]*",
+                    "LINKED_FILE",
+                    empty_fails=True,
+                ),
+            )
+        )
+        result = self._run(
+            gh, "api", "repos/o/r/pulls/comments/9", LINKED_FILE=str(linked)
+        )
+        self.assertNotEqual(result.returncode, 0)
+
 
 class ExtraCasesTests(FakeGhFileMapTestCase):
     EXTRA_CASES = r"""
@@ -313,6 +329,22 @@ class ExtraCasesTests(FakeGhFileMapTestCase):
         result = self._run(gh, "api", "-X", "GET", "search/issues")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"q": "", "page": "1"})
+
+    def test_extra_case_field_value_returns_most_recent_occurrence(self) -> None:
+        gh = self._write_fake((), extra_cases=self.EXTRA_CASES)
+        result = self._run(
+            gh,
+            "api",
+            "-X",
+            "GET",
+            "search/issues",
+            "-f",
+            "q=first",
+            "-f",
+            "q=second",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["q"], "second")
 
     def test_table_entry_still_wins_over_extra_case(self) -> None:
         main_sha = self._write("main_sha", "c" * 40)
