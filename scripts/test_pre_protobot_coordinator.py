@@ -955,6 +955,137 @@ class CoordinatorPreflightTests(unittest.TestCase):
         self.assertIn("skipped=true", self.prescript_output.read_text())
         self.assertIn("unchanged", self.prescript_output.read_text())
 
+    def _stub_date_hour(self, bucket: str) -> None:
+        """Replace the hermetic `date` symlink with a wrapper pinning the hour bucket.
+
+        The staged digest rolls an hourly bucket when an assignment-active
+        managed issue exists; pinning `date -u +%Y-%m-%dT%H` makes the bucket
+        deterministic. All other `date` invocations delegate to the real binary.
+        """
+        bin_dir = Path(self.env["PATH"])
+        date_link = bin_dir / "date"
+        if date_link.is_symlink():
+            real_date = os.readlink(date_link)
+        else:
+            real_date = shutil.which("date") or "/bin/date"
+        date_link.unlink()
+        date_link.write_text(
+            "#!/bin/sh\n"
+            'if [ "$*" = "-u +%Y-%m-%dT%H" ]; then\n'
+            f'  echo "{bucket}"\n'
+            "  exit 0\n"
+            "fi\n"
+            f'exec "{real_date}" "$@"\n',
+            encoding="utf-8",
+        )
+        date_link.chmod(0o755)
+
+    def _assignment_active_open_issues(self) -> list[dict]:
+        return [
+            {
+                "number": 42,
+                "title": "managed issue",
+                "state": "open",
+                "labels": [{"name": "assignment-active"}],
+                "body": "",
+            }
+        ]
+
+    def _record_digest_on_status_issue(self, digest: str) -> None:
+        self._write_jq_stream_fixture(
+            "status_comments",
+            [
+                {
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "author_association": "MEMBER",
+                    "body": f"state recorded\n<!-- protobot-coordinator:state-digest:{digest} -->",
+                }
+            ],
+        )
+
+    def test_assignment_active_issue_same_hour_defers(self) -> None:
+        """An unchanged digest in the same hour bucket defers even with an assignment-active issue."""
+        self._write_jq_stream_fixture(
+            "open_issues", self._assignment_active_open_issues()
+        )
+        self._stub_date_hour("2026-01-01T00")
+        first = self._run()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        match = re.search(r"\(digest (sha256:[0-9a-f]{64})\)", first.stdout)
+        self.assertIsNotNone(match, first.stdout)
+        self._record_digest_on_status_issue(match.group(1))
+        self.prescript_output.write_text("")
+        second = self._run()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("skipped=true", self.prescript_output.read_text())
+        self.assertIn("unchanged", self.prescript_output.read_text())
+
+    def test_assignment_active_issue_hour_rollover_does_not_defer(self) -> None:
+        """An elapsed hour bucket is a material digest change for an assignment-active issue."""
+        self._write_jq_stream_fixture(
+            "open_issues", self._assignment_active_open_issues()
+        )
+        self._stub_date_hour("2026-01-01T00")
+        first = self._run()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        match = re.search(r"\(digest (sha256:[0-9a-f]{64})\)", first.stdout)
+        self.assertIsNotNone(match, first.stdout)
+        first_digest = match.group(1)
+        self._record_digest_on_status_issue(first_digest)
+        self.prescript_output.write_text("")
+        self._stub_date_hour("2026-01-01T01")
+        second = self._run()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertNotIn("skipped=true", self.prescript_output.read_text())
+        match = re.search(r"\(digest (sha256:[0-9a-f]{64})\)", second.stdout)
+        self.assertIsNotNone(match, second.stdout)
+        self.assertNotEqual(match.group(1), first_digest)
+
+    def test_quiescent_repository_hour_rollover_still_defers(self) -> None:
+        """Without an assignment-active issue the digest does not roll with the hour."""
+        self._stub_date_hour("2026-01-01T00")
+        first = self._run()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        match = re.search(r"\(digest (sha256:[0-9a-f]{64})\)", first.stdout)
+        self.assertIsNotNone(match, first.stdout)
+        self._record_digest_on_status_issue(match.group(1))
+        self.prescript_output.write_text("")
+        self._stub_date_hour("2026-01-01T01")
+        second = self._run()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("skipped=true", self.prescript_output.read_text())
+        self.assertIn("unchanged", self.prescript_output.read_text())
+
+    def test_assignment_active_pull_request_does_not_roll_digest(self) -> None:
+        """An assignment-active label on a pull request does not roll the digest."""
+        self._write_jq_stream_fixture(
+            "open_issues",
+            [
+                {
+                    "number": 43,
+                    "title": "managed pull request",
+                    "state": "open",
+                    "labels": [{"name": "assignment-active"}],
+                    "pull_request": {
+                        "url": "https://api.github.com/repos/octo/example/pulls/43"
+                    },
+                    "body": "",
+                }
+            ],
+        )
+        self._stub_date_hour("2026-01-01T00")
+        first = self._run()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        match = re.search(r"\(digest (sha256:[0-9a-f]{64})\)", first.stdout)
+        self.assertIsNotNone(match, first.stdout)
+        self._record_digest_on_status_issue(match.group(1))
+        self.prescript_output.write_text("")
+        self._stub_date_hour("2026-01-01T01")
+        second = self._run()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("skipped=true", self.prescript_output.read_text())
+        self.assertIn("unchanged", self.prescript_output.read_text())
+
     def test_snapshot_stages_live_runs_and_review_comments(self) -> None:
         """Live workflow runs and review comments (with author identity) are staged."""
         self._write_jq_stream_fixture(
