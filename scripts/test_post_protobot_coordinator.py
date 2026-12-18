@@ -235,6 +235,16 @@ case "${path}" in
     echo "{}"
     ;;
   repos/*/issues/*/labels)
+    if [ "${method}" = "POST" ] && [ -n "${FAKE_GH_NEEDS_HUMAN_POST_FAIL:-}" ]; then
+      for arg in "$@"; do
+        case "${arg}" in
+          *=needs-human)
+            echo "fake gh: simulated needs-human label post failure" >&2
+            exit 1
+            ;;
+        esac
+      done
+    fi
     if [ "${method}" = "POST" ] && [ -n "${FAKE_GH_READY_TO_CODE_POST_FAIL:-}" ]; then
       for arg in "$@"; do
         case "${arg}" in
@@ -349,6 +359,23 @@ case "${path}" in
     ;;
   repos/*/issues/*)
     issue_number="${path##*/}"
+    if [ "${method}" = "GET" ] && [ -n "${FAKE_GH_ISSUE_FAIL:-}" ] && [ "${issue_number}" != "${FAKE_GH_STATUS_ISSUE_NUMBER:-}" ]; then
+      echo "fake gh: simulated issue read failure" >&2
+      exit 1
+    fi
+    if [ "${method}" = "GET" ] && [ -n "${FAKE_GH_ISSUE_FAIL_AFTER:-}" ] && [ "${issue_number}" != "${FAKE_GH_STATUS_ISSUE_NUMBER:-}" ]; then
+      counter_file="${FAKE_GH_ISSUE_FAIL_COUNT_FILE:?must be set with FAKE_GH_ISSUE_FAIL_AFTER}"
+      count=0
+      if [ -f "${counter_file}" ]; then
+        count="$(cat "${counter_file}")"
+      fi
+      count=$((count + 1))
+      echo "${count}" > "${counter_file}"
+      if [ "${count}" -gt "${FAKE_GH_ISSUE_FAIL_AFTER}" ]; then
+        echo "fake gh: simulated issue read failure" >&2
+        exit 1
+      fi
+    fi
     if [ "${issue_number}" = "${FAKE_GH_STATUS_ISSUE_NUMBER:-}" ] && [ "${method}" = "GET" ]; then
       cat "${FAKE_GH_STATUS_ISSUE_FILE}"
     else
@@ -385,7 +412,7 @@ case "${path}" in
 esac
 """
 
-HOST_TOOLS = ("bash", "cat", "git", "jq", "mktemp", "python3", "rm")
+HOST_TOOLS = ("bash", "cat", "git", "grep", "jq", "mktemp", "python3", "rm")
 
 HERMETIC_GIT = {
     "GIT_CONFIG_GLOBAL": os.devnull,
@@ -3595,7 +3622,7 @@ class CoordinatorRedispatchWiringTests(_CoordinatorPostScriptFixture):
         events_file.write_text("[]", encoding="utf-8")
         # The human /fs-code comment is only present at apply time, not at
         # evaluation time, so the escalation is collected but must be
-        # revalidated away before the comment is posted.
+        # deferred by the apply-time freshness revalidation.
         after_file = self.fixtures / "comments_after_123.json"
         after_file.write_text(
             json.dumps(
@@ -3621,13 +3648,11 @@ class CoordinatorRedispatchWiringTests(_CoordinatorPostScriptFixture):
             FAKE_GH_COMMENTS_AFTER_FILE=str(after_file),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(
-            "a human /fs-code comment postdates the evaluation", result.stdout
-        )
+        self.assertIn("a fresh human intervention comment was posted", result.stdout)
         log = self._gh_log_text()
         self.assertNotIn("labels[]=needs-human", log)
         self.assertNotIn("Automatic re-dispatch is halted", log)
-        self.assertIn("a human /fs-code comment postdates the evaluation", log)
+        self.assertIn("a fresh human intervention comment was posted", log)
         self.assertIn("Mutations applied: 0", log)
 
     def test_cap_escalation_deferred_when_issue_carries_needs_replan_at_apply(
@@ -3661,6 +3686,280 @@ class CoordinatorRedispatchWiringTests(_CoordinatorPostScriptFixture):
         self.assertNotIn("Automatic re-dispatch is halted", log)
         self.assertIn("the issue now carries needs-replan", log)
         self.assertIn("Mutations applied: 0", log)
+
+    def test_fresh_fs_code_at_apply_time_defers_redispatch(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_active_snapshot(snapshot_dir)
+        marker = _marker_comment(
+            "fullsend-ai[bot]", 0, 0, None, _iso(95), _iso(95), marker_id=929
+        )
+        comments_dir = self._write_issue_comments(
+            123,
+            [_coder_status_comment(9017, 90), marker],
+        )
+        # The dispatch is collected at evaluation; at apply time a fresh
+        # human /fs-code comment has appeared: the action must defer.
+        after_file = self.fixtures / "comments_after_123.json"
+        after_file.write_text(
+            json.dumps(
+                [
+                    _coder_status_comment(9017, 90),
+                    marker,
+                    {
+                        "id": 971,
+                        "body": "/fs-code please re-run this",
+                        "user": {"login": "human-user", "type": "User"},
+                        "created_at": _iso(0),
+                        "updated_at": _iso(0),
+                    },
+                ]
+            ),
+            encoding="utf-8",
+        )
+        run_file = self._write_coder_run(9017, "failure", 90)
+        result = self._run(
+            FAKE_GH_ISSUE_COMMENTS_DIR=str(comments_dir),
+            FAKE_GH_CODER_RUN_FILE=str(run_file),
+            FAKE_GH_COMMENTS_AFTER_FILE=str(after_file),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("a fresh human intervention comment was posted", result.stdout)
+        log = self._gh_log_text()
+        self.assertNotIn(
+            f"POST repos/{REPO_SLUG}/issues/123/labels -f labels[]=ready-to-code",
+            log,
+        )
+        self.assertNotIn(
+            f"DELETE repos/{REPO_SLUG}/issues/123/labels/ready-to-code", log
+        )
+        self.assertNotIn("PATCH ", log)
+        self.assertNotIn("labels[]=needs-human", log)
+
+    def test_issue_read_failure_during_toggle_reverts_marker(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_active_snapshot(snapshot_dir)
+        marker = _marker_comment(
+            "fullsend-ai[bot]", 0, 0, "9001", _iso(95), _iso(95), marker_id=930
+        )
+        comments_dir = self._write_issue_comments(
+            123,
+            [_coder_status_comment(9021, 90), marker],
+        )
+        run_file = self._write_coder_run(9021, "failure", 90)
+        # The ready-to-code DELETE fails; the fresh re-read of the issue
+        # also fails, so the toggle is treated as failed: the POST is
+        # skipped and the marker increment is reverted. The counter knob
+        # fails the second #123 GET (the fresh re-read), leaving the
+        # apply loop's liveness re-check alone.
+        fail_counter = self.fixtures / "issue_get_count.txt"
+        result = self._run(
+            FAKE_GH_ISSUE_COMMENTS_DIR=str(comments_dir),
+            FAKE_GH_CODER_RUN_FILE=str(run_file),
+            FAKE_GH_READY_TO_CODE_DELETE_FAIL="1",
+            FAKE_GH_ISSUE_FAIL_AFTER="1",
+            FAKE_GH_ISSUE_FAIL_COUNT_FILE=str(fail_counter),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "could not re-fetch the issue live",
+            result.stderr,
+        )
+        log = self._gh_log_text()
+        self.assertNotIn(
+            f"POST repos/{REPO_SLUG}/issues/123/labels -f labels[]=ready-to-code",
+            log,
+        )
+        bodies = _patch_bodies(log, 930)
+        self.assertEqual(len(bodies), 2)
+        self.assertIn('"preflight_retry_count":1', bodies[0])
+        self.assertIn('"last_run_id":"9021"', bodies[0])
+        self.assertIn('"preflight_retry_count":0', bodies[1])
+        self.assertIn("Mutations applied: 0", log)
+
+    def test_no_pr_comment_failure_aborts_action(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_active_snapshot(
+            snapshot_dir,
+            evidence_report=_complete_evidence_report({"REQ-COORD-00099": "untested"}),
+        )
+        comments_dir = self._write_issue_comments(
+            123,
+            [
+                _coder_status_comment(9022, 90),
+                _marker_comment(
+                    "fullsend-ai[bot]", 0, 0, None, _iso(95), _iso(95), marker_id=931
+                ),
+            ],
+        )
+        run_file = self._write_coder_run(9022, "success", 90)
+        # The no-PR notice comment POST fails: the action aborts before any
+        # marker increment or label toggle; the run stays retryable.
+        result = self._run(
+            FAKE_GH_ISSUE_COMMENTS_DIR=str(comments_dir),
+            FAKE_GH_CODER_RUN_FILE=str(run_file),
+            FAKE_GH_ESCALATION_COMMENT_FAIL="1",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "no-PR re-dispatch comment failed; action aborted (retryable)",
+            result.stderr,
+        )
+        log = self._gh_log_text()
+        self.assertNotIn(f"PATCH repos/{REPO_SLUG}/issues/comments/931", log)
+        self.assertNotIn(
+            f"POST repos/{REPO_SLUG}/issues/123/labels -f labels[]=ready-to-code",
+            log,
+        )
+        self.assertNotIn(
+            f"DELETE repos/{REPO_SLUG}/issues/123/labels/ready-to-code", log
+        )
+        self.assertIn("Mutations applied: 0", log)
+
+    def test_deferral_suppresses_state_digest(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_active_snapshot(snapshot_dir)
+        comments_dir = self._write_issue_comments(
+            123,
+            [
+                _coder_status_comment(9011, 90),
+                _marker_comment(
+                    "fullsend-ai[bot]", 0, 0, None, _iso(95), _iso(95), marker_id=932
+                ),
+            ],
+        )
+        run_file = self._write_coder_run(9011, "failure", 90)
+        # A live run holds the dispatch; the deferral must withhold the
+        # state-digest marker so the next pass re-evaluates the issue.
+        live_runs_file = self.fixtures / "live_runs.json"
+        live_runs_file.write_text(
+            json.dumps(
+                {
+                    "workflow_runs": [
+                        {
+                            "id": 9100,
+                            "name": "fullsend",
+                            "status": "in_progress",
+                            "conclusion": None,
+                            "head_branch": "agent/123-x",
+                            "head_repository": {"full_name": REPO_SLUG},
+                            "created_at": _iso(10),
+                            "updated_at": _iso(10),
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        result = self._run(
+            FAKE_GH_ISSUE_COMMENTS_DIR=str(comments_dir),
+            FAKE_GH_CODER_RUN_FILE=str(run_file),
+            FAKE_GH_LIVE_RUNS_FILE=str(live_runs_file),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._gh_log_text()
+        self.assertNotIn("protobot-coordinator:state-digest:", log)
+        self.assertIn("the state-digest marker is withheld this run", result.stdout)
+
+    def test_escalation_resume_applies_labels_without_duplicate_notice(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_active_snapshot(snapshot_dir)
+        marker = _marker_comment(
+            "fullsend-ai[bot]", 3, 0, None, _iso(95), _iso(95), marker_id=933
+        )
+        comments_dir = self._write_issue_comments(
+            123,
+            [_coder_status_comment(9013, 90), marker],
+        )
+        events_file = self.fixtures / "events_123.json"
+        events_file.write_text("[]", encoding="utf-8")
+        run_file = self._write_coder_run(9013, "failure", 90)
+        # First pass: the notice comment posts, needs-human fails.
+        result1 = self._run(
+            FAKE_GH_ISSUE_COMMENTS_DIR=str(comments_dir),
+            FAKE_GH_ISSUE_EVENTS_FILE=str(events_file),
+            FAKE_GH_CODER_RUN_FILE=str(run_file),
+            FAKE_GH_NEEDS_HUMAN_POST_FAIL="1",
+        )
+        self.assertEqual(result1.returncode, 0, result1.stderr)
+        self.assertIn("could not apply needs-human", result1.stderr)
+        log1 = self._gh_log_text()
+        self.assertIn("Automatic re-dispatch is halted:", log1)
+        self.assertNotIn("Escalated issue #123", result1.stdout)
+        # Rebuild the fixture with the pass-1 notice comment added.
+        notice_bodies = re.findall(
+            r"POST repos/octo/example/issues/123/comments[^\n]*\n"
+            r"--- file: \S+ ---\n(.*?)\n--- end file ---",
+            log1,
+            re.DOTALL,
+        )
+        self.assertEqual(len(notice_bodies), 1)
+        events_dir2 = self.fixtures / "issue-comments2"
+        events_dir2.mkdir(exist_ok=True)
+        comments2 = [
+            _coder_status_comment(9013, 90),
+            marker,
+            {
+                "id": 972,
+                "body": notice_bodies[0],
+                "user": {"login": "fullsend-ai[bot]", "type": "Bot"},
+                "created_at": _iso(10),
+                "updated_at": _iso(10),
+            },
+        ]
+        (events_dir2 / "comments_123.json").write_text(
+            json.dumps(comments2), encoding="utf-8"
+        )
+        # Second pass: the notice already exists, so it is NOT posted
+        # again; the label steps proceed directly.
+        result2 = self._run(
+            FAKE_GH_ISSUE_COMMENTS_DIR=str(events_dir2),
+            FAKE_GH_ISSUE_EVENTS_FILE=str(events_file),
+            FAKE_GH_CODER_RUN_FILE=str(run_file),
+        )
+        self.assertEqual(result2.returncode, 0, result2.stderr)
+        self.assertIn("Escalated issue #123 to needs-human", result2.stdout)
+        log = self._gh_log_text()
+        # Exactly one escalation comment POST body in the whole log
+        # (pass 1 only; pass 2 resumes without re-posting).
+        self.assertEqual(log.count("Automatic re-dispatch is halted:"), 1)
+        self.assertIn(
+            f"POST repos/{REPO_SLUG}/issues/123/labels -f labels[]=needs-human", log
+        )
+
+    def test_unusable_marker_id_below_cap_escalates(self) -> None:
+        snapshot_dir = self.target / ".fullsend-coordinator-snapshot"
+        self._write_active_snapshot(snapshot_dir)
+        marker = _marker_comment(
+            "fullsend-ai[bot]", 0, 0, None, _iso(95), _iso(95), marker_id=934
+        )
+        # The trusted marker's comment id survives JSON but breaks int().
+        marker["id"] = "1e10"
+        comments_dir = self._write_issue_comments(
+            123,
+            [_coder_status_comment(9014, 90), marker],
+        )
+        events_file = self.fixtures / "events_123.json"
+        events_file.write_text("[]", encoding="utf-8")
+        run_file = self._write_coder_run(9014, "failure", 90)
+        # Below the retry cap: the unreadable marker still escalates to
+        # needs-human; no toggle, no marker PATCH.
+        result = self._run(
+            FAKE_GH_ISSUE_COMMENTS_DIR=str(comments_dir),
+            FAKE_GH_ISSUE_EVENTS_FILE=str(events_file),
+            FAKE_GH_CODER_RUN_FILE=str(run_file),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Escalated issue #123 to needs-human", result.stdout)
+        log = self._gh_log_text()
+        self.assertIn(
+            f"POST repos/{REPO_SLUG}/issues/123/labels -f labels[]=needs-human", log
+        )
+        self.assertNotIn(
+            f"POST repos/{REPO_SLUG}/issues/123/labels -f labels[]=ready-to-code",
+            log,
+        )
+        self.assertNotIn("PATCH ", log)
+        self.assertIn("unusable", log)
 
     def test_events_failure_defers_cap_escalation(self) -> None:
         snapshot_dir = self.target / ".fullsend-coordinator-snapshot"

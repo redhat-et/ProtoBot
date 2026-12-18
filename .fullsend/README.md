@@ -863,8 +863,9 @@ write-privileged GitHub token and the staged proposal
 status issue live, independent of what the pre-script already staged; validates
 the proposal
 against its strict schema
-(`scripts/validate_coordinator_proposal.py`), applying zero mutations on
-failure; runs
+(`scripts/validate_coordinator_proposal.py`), applying zero
+proposal-driven mutations (admission and the bounded re-dispatch pass
+still run and may write labels and marker comments) on failure; runs
 the proposal-independent admission wrapper
 (`scripts/coordinator_admission.py`, "Coordinator admission and red-main
 repair" below) over the staged snapshot alone, initializing each admitted

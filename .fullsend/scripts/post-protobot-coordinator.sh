@@ -724,6 +724,31 @@ issue_live_ok() {
   return 0
 }
 
+# Re-fetches the issue live and reports whether LABEL is present (0=present,
+# 1=absent). On any read failure the caller's "label present" fallback
+# applies (ready-to-code is re-applied only when the fresh read shows it).
+issue_live_label_present_fresh() {
+  local issue="$1" label="$2"
+  local cache_file err_file
+  cache_file="$(mktemp -p "${work_dir}")"
+  err_file="$(mktemp -p "${work_dir}")"
+  if ! gh api "repos/${repo}/issues/${issue}" >"${cache_file}" 2>"${err_file}"; then
+    log_error "Issue #${issue}: could not re-fetch the issue live; treating ${label} as present"
+    api_errors+=("Issue #${issue}: live issue re-fetch failed; ${label} could not be re-checked")
+    rm -f "${cache_file}" "${err_file}"
+    return 0
+  fi
+  rm -f "${err_file}"
+  if jq -e --arg label "${label}" \
+    '[.labels[]? | (if type == "object" then .name else . end)] | index($label) != null' \
+    "${cache_file}" >/dev/null 2>&1; then
+    rm -f "${cache_file}"
+    return 0
+  fi
+  rm -f "${cache_file}"
+  return 1
+}
+
 # Returns 0 when the live issue read above still carries LABEL, 1 otherwise
 # (including when the label set could not be read: callers treat that as
 # "absent", which matches the issue-label POST being idempotent).
@@ -731,7 +756,7 @@ issue_live_has_label() {
   local issue="$1" label="$2"
   local labels_file="${work_dir}/live-issue-labels-${issue}.txt"
   [ -f "${labels_file}" ] || return 1
-  jq -eR --arg label "${label}" 'select(. == $label)' "${labels_file}" >/dev/null
+  grep -qxF -- "${label}" "${labels_file}"
 }
 
 # Best-effort revert of the marker increment after a successful marker
@@ -788,26 +813,35 @@ else
   closed_prs_status=$?
   set -e
   redispatch_fetch_failed=0
+  # Set to 1 when any re-dispatch/escalation action in this section is
+  # deferred or skipped for any reason; the status-comment step then
+  # withholds the state-digest marker so the next pass re-evaluates the
+  # still-eligible issues.
+  redispatch_deferred=0
   if [ "${open_prs_status}" -ne 0 ]; then
     log_error "Could not list open pull requests; skipping the re-dispatch and escalation pass: $(cat "${open_prs_err}")"
     api_errors+=("re-dispatch: open pull requests query failed")
     redispatch_fetch_failed=1
+    redispatch_deferred=1
   fi
   if [ "${closed_prs_status}" -ne 0 ]; then
     log_error "Could not list closed pull requests; skipping the re-dispatch and escalation pass: $(cat "${closed_prs_err}")"
     api_errors+=("re-dispatch: closed pull requests query failed")
     redispatch_fetch_failed=1
+    redispatch_deferred=1
   fi
   if [ "${redispatch_fetch_failed}" -eq 0 ]; then
     if ! printf '%s\n' "${open_prs_raw}" | jq -s '[.[][] | {number, head: .head.ref, author: (.user.login // ""), author_association: (.author_association // ""), created_at, closed_at: null}]' >"${redispatch_open_prs_file}"; then
       log_error "Failed to parse the open pull requests JSON; skipping the re-dispatch and escalation pass"
       api_errors+=("re-dispatch: open pull requests parse error")
       redispatch_fetch_failed=1
+      redispatch_deferred=1
     fi
     if ! printf '%s\n' "${closed_prs_raw}" | jq -s '[.[][] | {number, head: .head.ref, author: (.user.login // ""), created_at, closed_at}]' >"${redispatch_closed_prs_file}"; then
       log_error "Failed to parse the closed pull requests JSON; skipping the re-dispatch and escalation pass"
       api_errors+=("re-dispatch: closed pull requests parse error")
       redispatch_fetch_failed=1
+      redispatch_deferred=1
     fi
   fi
 
@@ -845,6 +879,7 @@ PYEOF
       log_error "Could not select the managed assignment-active issues; skipping the re-dispatch and escalation pass"
       api_errors+=("re-dispatch: managed issue selection failed")
       redispatch_fetch_failed=1
+      redispatch_deferred=1
     fi
   fi
 
@@ -864,9 +899,11 @@ PYEOF
       log_error "Could not verify current main HEAD before the re-dispatch pass; deferring it: $(cat "${redispatch_head_err}")"
       api_errors+=("re-dispatch: main HEAD verification API error")
       redispatch_fetch_failed=1
+      redispatch_deferred=1
     elif [ "${redispatch_main_sha}" != "${snapshot_main_sha}" ]; then
       log_info "Deferring the re-dispatch and escalation pass: main advanced (evaluated ${snapshot_main_sha}, now ${redispatch_main_sha})"
       redispatch_fetch_failed=1
+      redispatch_deferred=1
     fi
   fi
 
@@ -888,6 +925,7 @@ PYEOF
         # A failed fetch must not leave `[]` behind: the record builder
         # would read the marker as absent and migrate a second one.
         rm -f "${comments_file}"
+        redispatch_deferred=1
         continue
       fi
       events_file="${work_dir}/events-${issue}.json"
@@ -900,6 +938,7 @@ PYEOF
       if [ "${events_status}" -ne 0 ]; then
         log_error "Could not list events for issue #${issue}; reset detection is skipped for it: $(cat "${events_err}")"
         api_errors+=("Issue #${issue}: events query failed; reset detection skipped")
+        redispatch_deferred=1
         # Events are unavailable, not empty: the record builder treats a
         # missing events file as `events_ok=false` and defers cap-based
         # escalations.
@@ -967,6 +1006,7 @@ PYEOF
       log_error "Could not select the coder runs; skipping the re-dispatch and escalation pass"
       api_errors+=("re-dispatch: coder run selection failed")
       redispatch_fetch_failed=1
+      redispatch_deferred=1
     fi
   fi
 
@@ -986,6 +1026,7 @@ PYEOF
         log_error "Issue #${issue}: the coder run selection is unreadable; skipping its re-dispatch handling this run"
         api_errors+=("Issue #${issue}: coder run selection unreadable; its writes are skipped this run")
         : >"${work_dir}/redispatch-run-failed-${issue}"
+        redispatch_deferred=1
         continue
       fi
       run_err="$(mktemp -p "${work_dir}")"
@@ -996,6 +1037,7 @@ PYEOF
       if [ "${run_fetch_status}" -ne 0 ]; then
         log_error "Issue #${issue}: could not fetch coder run ${selected_run_id}; skipping its re-dispatch handling this run: $(cat "${run_err}")"
         api_errors+=("Issue #${issue}: coder run ${selected_run_id} fetch failed; its writes are skipped this run")
+        redispatch_deferred=1
         # Pass 2 emits nothing for the issue at all.
         : >"${work_dir}/redispatch-run-failed-${issue}"
         rm -f "${work_dir}/coder-run-${issue}.json"
@@ -1126,13 +1168,20 @@ for issue in active:
             marker_id = int(last_marker.get("id"))
         except (TypeError, ValueError):
             marker_id = None
-    if last_marker is not None and marker_id is None and marker_ok:
+    marker_id_unusable = last_marker is not None and marker_id is None and marker_ok
+    if marker_id_unusable:
         # A trusted marker whose comment id is unusable names no
         # updatable comment. Read it as unreadable-malformed so nothing is
         # migrated, appended, or re-rendered against it; the module
         # escalates per REQ-COORD-00046 and the marker stays untouched.
         marker_ok = False
         marker = {"ok": False, "reason": "malformed"}
+        marker_unusable_note = (
+            f"Issue {number}: the trusted retry marker comment id is unusable; "
+            "the marker is treated as unreadable"
+        )
+    else:
+        marker_unusable_note = None
     marker_updated_at = last_marker.get("updated_at") if last_marker else None
 
     selection = load_json(f"{work_dir}/redispatch-coder-selection-{number}.json", None)
@@ -1289,6 +1338,16 @@ for issue in active:
         deps_satisfied = all(d not in managed_all_numbers for d in dependencies)
         created = run_created
         minutes = (now - created).total_seconds() / 60 if created else None
+        eval_comments = comments
+        if marker_id_unusable:
+            eval_comments = [
+                c for c in comments
+                if not (
+                    isinstance(c, dict)
+                    and prefix in (c.get("body") or "")
+                    and ((c.get("user") or {}).get("login")) in trusted
+                )
+            ]
         evaluate_input_file = f"{work_dir}/redispatch-input-{number}.json"
         evaluate_input = {
             "conclusion": run.get("conclusion"),
@@ -1296,7 +1355,7 @@ for issue in active:
             "evidence_report": evidence_report,
             "scoped_requirement_ids": scope.get("requirements") or [],
             "labels": labels,
-            "marker_comments": comments,
+            "marker_comments": eval_comments,
             "run_is_live": run_is_live,
             "open_pull_request_linked": open_linked,
             "dependencies_satisfied": deps_satisfied,
@@ -1325,6 +1384,7 @@ for issue in active:
         "run": run_info,
         "run_unusable": run_unusable,
         "coder_comment_unfinalized": coder_comment_unfinalized,
+        "marker_unusable_note": marker_unusable_note,
         "dedup": dedup,
         "events_ok": events_ok,
         "evaluate_input_file": evaluate_input_file,
@@ -1337,6 +1397,7 @@ PYEOF
       log_error "Could not build the re-dispatch evaluation records; skipping the re-dispatch and escalation pass"
       api_errors+=("re-dispatch: evaluation record build failed")
       redispatch_fetch_failed=1
+      redispatch_deferred=1
     fi
   fi
 
@@ -1364,16 +1425,22 @@ PYEOF
       run_unusable="$(jq -r '.run_unusable // false' <<<"${rec}")"
       coder_unfinalized="$(jq -r '.coder_comment_unfinalized // false' <<<"${rec}")"
       marker_updated="$(jq -r '.marker_updated_at // empty' <<<"${rec}")"
+      marker_unusable_note="$(jq -r '.marker_unusable_note // empty' <<<"${rec}")"
       extract_status=$?
       set -e
       if [ "${extract_status}" -ne 0 ]; then
         log_error "Could not parse a re-dispatch record; skipping it"
         api_errors+=("re-dispatch: a record could not be parsed; skipped")
+        redispatch_deferred=1
         continue
       fi
       if [ "${run_unusable}" = "true" ]; then
         log_info "Issue #${issue}: the fetched coder run failed the sanity check; skipping its evaluation this run"
         api_errors+=("Issue #${issue}: fetched coder run failed the sanity check; evaluation skipped")
+      fi
+      if [ -n "${marker_unusable_note}" ]; then
+        log_error "${marker_unusable_note}"
+        api_errors+=("${marker_unusable_note}")
       fi
       if [ "${coder_unfinalized}" = "true" ]; then
         log_error "Issue #${issue}: coder run ${run_id} completed but its agent-status comment was never finalized"
@@ -1385,6 +1452,7 @@ PYEOF
       # closed issue or a missing assignment-active label skips them all.
       if [ "${reset}" = "true" ] || [ "${migrate}" = "true" ]; then
         if ! issue_live_ok "${issue}"; then
+          redispatch_deferred=1
           continue
         fi
       fi
@@ -1402,11 +1470,13 @@ PYEOF
         if [ "${render_status}" -ne 0 ]; then
           log_error "Issue #${issue}: could not render the zeroed retry marker; skipping its re-dispatch handling this run"
           api_errors+=("Issue #${issue}: retry marker reset render failed")
+          redispatch_deferred=1
           continue
         fi
         if ! upsert_retry_marker "${issue}" "${marker_id}" "${body_file}"; then
           log_error "Issue #${issue}: could not update the retry marker for the reset; skipping its re-dispatch handling this run"
           api_errors+=("Issue #${issue}: retry marker reset update failed")
+          redispatch_deferred=1
           continue
         fi
         log_info "Reset the coordinator retry marker for #${issue} (${reset_reason})"
@@ -1499,6 +1569,7 @@ PYEOF
         else
           log_error "Issue #${issue}: could not post the retry marker comment for the pre-marker migration; skipping its re-dispatch handling this run"
           api_errors+=("Issue #${issue}: retry marker migration failed")
+          redispatch_deferred=1
           continue
         fi
       fi
@@ -1518,6 +1589,7 @@ PYEOF
         if [ "${zero_status}" -ne 0 ]; then
           log_error "Issue #${issue}: could not render the zeroed retry marker; skipping its re-dispatch handling this run"
           api_errors+=("Issue #${issue}: re-dispatch evaluation skipped (marker render failed)")
+          redispatch_deferred=1
           continue
         fi
         set +e
@@ -1527,6 +1599,7 @@ PYEOF
         if [ "${now_status}" -ne 0 ]; then
           log_error "Issue #${issue}: could not compute the current time; skipping its re-dispatch evaluation"
           api_errors+=("Issue #${issue}: re-dispatch evaluation skipped (clock read failed)")
+          redispatch_deferred=1
           continue
         fi
         merged_file="$(mktemp -p "${work_dir}")"
@@ -1540,6 +1613,7 @@ PYEOF
           log_error "Issue #${issue}: could not merge the zeroed retry marker into the evaluation input; skipping its re-dispatch handling this run"
           api_errors+=("Issue #${issue}: re-dispatch evaluation skipped (marker merge failed)")
           rm -f "${merged_file}"
+          redispatch_deferred=1
           continue
         fi
         cat "${merged_file}" >"${eval_input}"
@@ -1554,6 +1628,7 @@ PYEOF
       if [ "${readback_status}" -ne 0 ]; then
         log_error "Could not read the re-dispatch decision inputs for issue #${issue}; skipping it"
         api_errors+=("Issue #${issue}: re-dispatch decision inputs could not be parsed; skipped")
+        redispatch_deferred=1
         continue
       fi
       if [ "${run_present}" != "true" ]; then
@@ -1573,6 +1648,7 @@ PYEOF
       if [ "${eval_status}" -ne 0 ]; then
         log_error "Issue #${issue}: re-dispatch evaluation failed: $(cat "${result_err}")"
         api_errors+=("Issue #${issue}: re-dispatch evaluation failed")
+        redispatch_deferred=1
         continue
       fi
       set +e
@@ -1586,6 +1662,7 @@ PYEOF
       if [ "${result_extract_status}" -ne 0 ]; then
         log_error "Could not parse the re-dispatch evaluation for issue #${issue}; skipping it"
         api_errors+=("Issue #${issue}: the re-dispatch evaluation could not be parsed; skipped")
+        redispatch_deferred=1
         continue
       fi
       if [ "${eligible}" = "true" ] && [ "${events_ok}" = "false" ]; then
@@ -1608,6 +1685,7 @@ PYEOF
         if [ "${comment_status}" -ne 0 ]; then
           log_error "Could not read the re-dispatch comment for issue #${issue}; skipping it"
           api_errors+=("Issue #${issue}: the re-dispatch comment could not be read; skipped")
+          redispatch_deferred=1
           continue
         fi
         # old_pre/old_no_pr/old_last_run_id are the marker values the
@@ -1619,11 +1697,13 @@ PYEOF
           --arg mid "${marker_id}" \
           --argjson new_count "${new_count}" --argjson new_pre "${new_pre}" --argjson new_no_pr "${new_no_pr}" \
           --argjson old_pre "${marker_pre}" --argjson old_no_pr "${marker_no_pr}" --arg old_last_run_id "${marker_last_run_id}" \
+          --arg marker_updated_at "${marker_updated}" \
           '{kind:"redispatch", issue:$n, bucket:$bucket, run_id:$run_id,
             comment: (if $comment == "" then null else $comment end),
             marker_id: (if $mid == "" then null else (($mid | tonumber?) // null) end),
             new_count:$new_count, new_pre:$new_pre, new_no_pr:$new_no_pr,
             old_pre:$old_pre, old_no_pr:$old_no_pr,
+            marker_updated_at: (if $marker_updated_at == "" then null else $marker_updated_at end),
             old_last_run_id: (if $old_last_run_id == "" then null else $old_last_run_id end)}' \
           >>"${redispatch_actions}"; then
           log_error "Issue #${issue}: could not collect the re-dispatch action"
@@ -1637,6 +1717,7 @@ PYEOF
       if [ "${escalate_extract_status}" -ne 0 ]; then
         log_error "Could not read the escalation decision for issue #${issue}; skipping it"
         api_errors+=("Issue #${issue}: the escalation decision could not be parsed; skipped")
+        redispatch_deferred=1
         continue
       fi
       if [ "${escalate}" = "true" ]; then
@@ -1655,6 +1736,7 @@ PYEOF
           if [ "${esc_extract_status}" -ne 0 ]; then
             log_error "Could not read the escalation payload for issue #${issue}; skipping it"
             api_errors+=("Issue #${issue}: the escalation payload could not be read; skipped")
+            redispatch_deferred=1
             continue
           fi
           esc_unreadable="false"
@@ -1698,9 +1780,11 @@ PYEOF
     if [ "${apply_head_status}" -ne 0 ]; then
       log_error "Could not verify current main HEAD before applying the re-dispatch and escalation actions; deferring them all: $(cat "${apply_head_err}")"
       api_errors+=("re-dispatch: main HEAD verification API error; the re-dispatch and escalation actions are deferred this run")
+      redispatch_deferred=1
     elif [ "${apply_main_sha}" != "${snapshot_main_sha}" ]; then
       log_info "Deferring the re-dispatch and escalation actions: main advanced (evaluated ${snapshot_main_sha}, now ${apply_main_sha})"
       api_errors+=("re-dispatch: main advanced before the re-dispatch and escalation actions could be applied; they are deferred this run")
+      redispatch_deferred=1
     else
       apply_main_ok=1
     fi
@@ -1743,10 +1827,12 @@ PYEOF
           if [ "${action_extract_status}" -ne 0 ]; then
             log_error "Could not parse a collected action; skipping it"
             api_errors+=("re-dispatch: a collected action could not be parsed; skipped")
+            redispatch_deferred=1
             continue
           fi
           # Live issue recheck before any write; cached per run.
           if ! issue_live_ok "${issue}"; then
+            redispatch_deferred=1
             continue
           fi
           # Fresh-comments revalidation (once per issue, cached): for every
@@ -1758,19 +1844,16 @@ PYEOF
           # comment is non-terminal. An unreadable-marker escalation does
           # not depend on counts and proceeds regardless.
           unreadable="$(jq -r '.unreadable // false' <<<"${action}")"
-          if [ "${kind}" = "escalate" ] && [ "${unreadable}" = "true" ]; then
-            # An unreadable-marker escalation does not need revalidation.
-            :
-          else
-            anchor_run_id="$(jq -r '.run_id // empty' <<<"${action}")"
-            case "${kind}" in
-              redispatch) kind_label="re-dispatch" ;;
-              escalate) kind_label="escalation" ;;
-              *) kind_label="${kind}" ;;
-            esac
-            fresh_cache="${work_dir}/apply-fresh-${issue}.json"
+          case "${kind}" in
+            redispatch) kind_label="re-dispatch" ;;
+            escalate) kind_label="escalation" ;;
+            *) kind_label="${kind}" ;;
+          esac
+          anchor_run_id="$(jq -r '.run_id // empty' <<<"${action}")"
+          fresh_comments_file="${work_dir}/apply-comments-${issue}.json"
+          fresh_cache="${work_dir}/apply-fresh-${issue}.json"
+          if true; then
             if [ ! -f "${fresh_cache}" ]; then
-              fresh_comments_file="${work_dir}/apply-comments-${issue}.json"
               fresh_comments_err="$(mktemp -p "${work_dir}")"
               set +e
               gh api "repos/${repo}/issues/${issue}/comments?per_page=100" --paginate 2>"${fresh_comments_err}" \
@@ -1853,16 +1936,226 @@ PYEOF
             fresh_ok="$(jq -r '.ok // false' "${fresh_cache}")"
             latest_run_id="$(jq -r '.run_id // empty' "${fresh_cache}")"
             latest_terminal="$(jq -r '.terminal' "${fresh_cache}")"
-            if [ "${fresh_ok}" != "true" ]; then
+            marker_updated_at="$(jq -r '.marker_updated_at // empty' <<<"${action}")"
+            if [ "${kind}" = "escalate" ] && [ "${unreadable}" = "true" ]; then
+              : # Unreadable-marker escalation does not depend on the run.
+            elif [ "${fresh_ok}" != "true" ]; then
+              redispatch_deferred=1
               continue
             elif [ "${latest_run_id}" != "${anchor_run_id}" ]; then
               log_info "Issue #${issue}: a newer coder run is recorded; deferring the ${kind_label}"
               api_errors+=("Issue #${issue}: ${kind_label} deferred: a newer coder run is recorded")
+              redispatch_deferred=1
               continue
             elif [ "${latest_terminal}" != "true" ]; then
               log_info "Issue #${issue}: a coder run is live; deferring the ${kind_label}"
               api_errors+=("Issue #${issue}: ${kind_label} deferred: a coder run is live")
+              redispatch_deferred=1
               continue
+            elif [ -n "${marker_updated_at}" ]; then
+              # C-3: a fresh human /fs-code comment posted since the
+              # evaluation, or a fresh non-coordinator label edit on a
+              # coordination/assignment label, defers both anchored kinds.
+              fs_code_after="$(jq -r '.fs_code_after // empty' "${fresh_cache}")"
+              if [ -n "${fs_code_after}" ] && [[ "${fs_code_after}" > "${marker_updated_at}" ]]; then
+                log_info "Issue #${issue}: a fresh human intervention comment was posted; deferring the ${kind_label}"
+                api_errors+=("Issue #${issue}: ${kind_label} deferred: a fresh human intervention comment was posted")
+                redispatch_deferred=1
+                continue
+              fi
+              events_cache="${work_dir}/apply-fresh-events-${issue}.json"
+              if [ ! -f "${events_cache}" ]; then
+                apply_events_file="${work_dir}/apply-events-${issue}.json"
+                events_err="$(mktemp -p "${work_dir}")"
+                set +e
+                gh api "repos/${repo}/issues/${issue}/events?per_page=100" --paginate 2>"${events_err}" \
+                  | jq -s 'add // []' >"${apply_events_file}"
+                events_fresh_status=$?
+                set -e
+                if [ "${events_fresh_status}" -ne 0 ]; then
+                  log_error "Issue #${issue}: could not re-fetch the issue events; deferring its re-dispatch and escalation actions"
+                  api_errors+=("Issue #${issue}: events re-fetch failed; re-dispatch and escalation actions deferred")
+                  printf '{"ok": false, "fresh": "events"}\n' >"${events_cache}"
+                  rm -f "${events_err}"
+                else
+                  rm -f "${events_err}"
+                  set +e
+                  events_decision="$(python3 - "${target_repo}/scripts" "${apply_events_file}" "${marker_updated_at}" <<'PYEOF'
+import json
+import re
+import sys
+from datetime import datetime, timezone
+
+scripts_dir, events_file, marker_updated = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, scripts_dir)
+import coordinator_redispatch
+
+trusted = coordinator_redispatch.DEFAULT_TRUSTED_LOGINS
+reset_label_names = {
+    "queued",
+    "ready-to-code",
+    "needs-replan",
+    "needs-human",
+    "superseded",
+    "assignment-active",
+}
+reset_event_actors = trusted | {"github-actions[bot]", "github-merge-queue[bot]"}
+
+with open(events_file, encoding="utf-8") as handle:
+    events = json.load(handle)
+
+def parse_ts(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+marker_ts = parse_ts(marker_updated)
+hit = None
+for event in events:
+    if not isinstance(event, dict):
+        continue
+    if event.get("event") not in ("labeled", "unlabeled"):
+        continue
+    label = (event.get("label") or {}).get("name")
+    if label not in reset_label_names:
+        continue
+    actor = event.get("actor") or {}
+    login = actor.get("login") or ""
+    actor_type = actor.get("type")
+    if login in reset_event_actors:
+        continue
+    if isinstance(actor_type, str) and actor_type.lower() == "bot":
+        continue
+    created = parse_ts(event.get("created_at"))
+    if created and (marker_ts is None or created > marker_ts):
+        hit = "labeled/unlabeled event by a non-coordinator actor"
+        break
+print(json.dumps({"ok": True, "fresh_event": hit}))
+PYEOF
+)"
+                  events_decision_status=$?
+                  set -e
+                  if [ "${events_decision_status}" -ne 0 ]; then
+                    log_error "Issue #${issue}: could not evaluate the refreshed events; deferring its re-dispatch and escalation actions"
+                    api_errors+=("Issue #${issue}: refreshed events could not be evaluated; re-dispatch and escalation actions deferred")
+                    printf '{"ok": false, "fresh": "events"}\n' >"${events_cache}"
+                  else
+                    printf '%s\n' "${events_decision}" >"${events_cache}"
+                  fi
+                fi
+              fi
+              events_ok_fresh="$(jq -r '.ok // false' "${events_cache}")"
+              fresh_event="$(jq -r '.fresh_event // empty' "${events_cache}")"
+              if [ "${events_ok_fresh}" != "true" ]; then
+                redispatch_deferred=1
+                continue
+              elif [ -n "${fresh_event}" ]; then
+                log_info "Issue #${issue}: a fresh label event postdates the evaluation; deferring the ${kind_label}"
+                api_errors+=("Issue #${issue}: ${kind_label} deferred: a fresh label event postdates the evaluation")
+                redispatch_deferred=1
+                continue
+              fi
+              # (b) A trusted-coder-authored pull request branch-matched to
+              # the issue, opened or closed after the marker was updated,
+              # defers both anchored kinds.
+              prs_cache="${work_dir}/apply-fresh-prs-${issue}.json"
+              if [ ! -f "${prs_cache}" ]; then
+                open_prs_file="${work_dir}/apply-open-prs-${issue}.json"
+                closed_prs_file="${work_dir}/apply-closed-prs-${issue}.json"
+                open_err="$(mktemp -p "${work_dir}")"
+                closed_err="$(mktemp -p "${work_dir}")"
+                set +e
+                gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>"${open_err}" \
+                  | jq -s '[.[][] | {number, head: .head.ref, author: (.user.login // ""), created_at, closed_at: null}]' >"${open_prs_file}"
+                open_prs_status=$?
+                gh api --paginate "repos/${repo}/pulls?state=closed&per_page=100" 2>"${closed_err}" \
+                  | jq -s '[.[][] | {number, head: .head.ref, author: (.user.login // ""), created_at, closed_at}]' >"${closed_prs_file}"
+                closed_prs_status=$?
+                set -e
+                if [ "${open_prs_status}" -ne 0 ] || [ "${closed_prs_status}" -ne 0 ]; then
+                  log_error "Issue #${issue}: could not re-fetch the issue pull requests; deferring its re-dispatch and escalation actions"
+                  api_errors+=("Issue #${issue}: pull requests re-fetch failed; re-dispatch and escalation actions deferred")
+                  printf '{"ok": false, "fresh": "prs"}
+' >"${prs_cache}"
+                  rm -f "${open_err}" "${closed_err}"
+                else
+                  rm -f "${open_err}" "${closed_err}"
+                  branch_re="^(agent|issue)/${issue}-"
+                  set +e
+                  prs_decision="$(python3 - "${target_repo}/scripts" "${open_prs_file}" "${closed_prs_file}" "${marker_updated_at}" "${branch_re}" <<'PYEOF'
+import json
+import re
+import sys
+from datetime import datetime, timezone
+
+scripts_dir, open_file, closed_file, marker_updated, pattern = sys.argv[1:6]
+sys.path.insert(0, scripts_dir)
+import coordinator_redispatch
+
+trusted = coordinator_redispatch.DEFAULT_TRUSTED_LOGINS
+branch_re = re.compile(pattern)
+
+def parse_ts(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+marker_ts = parse_ts(marker_updated)
+hit = None
+for pr in json.load(open(open_file, encoding="utf-8")):
+    author = pr.get("author") or ""
+    if not branch_re.match(pr.get("head") or ""):
+        continue
+    if author not in trusted:
+        continue
+    created = parse_ts(pr.get("created_at"))
+    if created and (marker_ts is None or created > marker_ts):
+        hit = "trusted-coder pull request opened"
+        break
+if hit is None:
+    for pr in json.load(open(closed_file, encoding="utf-8")):
+        author = pr.get("author") or ""
+        if not branch_re.match(pr.get("head") or ""):
+            continue
+        if author not in trusted:
+            continue
+        closed_at = parse_ts(pr.get("closed_at"))
+        if closed_at and (marker_ts is None or closed_at > marker_ts):
+            hit = "trusted-coder pull request closed"
+            break
+print(json.dumps({"ok": True, "fresh_pr": hit}))
+PYEOF
+)"
+                  prs_decision_status=$?
+                  set -e
+                  if [ "${prs_decision_status}" -ne 0 ]; then
+                    log_error "Issue #${issue}: could not evaluate the refreshed pull requests; deferring its re-dispatch and escalation actions"
+                    api_errors+=("Issue #${issue}: refreshed pull requests could not be evaluated; re-dispatch and escalation actions deferred")
+                    printf '{"ok": false, "fresh": "prs"}
+' >"${prs_cache}"
+                  else
+                    printf '%s
+' "${prs_decision}" >"${prs_cache}"
+                  fi
+                fi
+              fi
+              prs_ok_fresh="$(jq -r '.ok // false' "${prs_cache}")"
+              fresh_pr="$(jq -r '.fresh_pr // empty' "${prs_cache}")"
+              if [ "${prs_ok_fresh}" != "true" ]; then
+                redispatch_deferred=1
+                continue
+              elif [ -n "${fresh_pr}" ]; then
+                log_info "Issue #${issue}: a fresh trusted-coder pull request postdates the marker; deferring the ${kind_label}"
+                api_errors+=("Issue #${issue}: ${kind_label} deferred: a fresh trusted-coder pull request postdates the marker")
+                redispatch_deferred=1
+                continue
+              fi
             fi
           fi
           if [ "${kind}" = "redispatch" ]; then
@@ -1879,15 +2172,18 @@ PYEOF
             if [ "${extract_status}" -ne 0 ]; then
               log_error "Could not parse a collected re-dispatch action; skipping it"
               api_errors+=("re-dispatch: a collected re-dispatch action could not be parsed; skipped")
+              redispatch_deferred=1
               continue
             fi
             if [ "${live_runs_failed}" -eq 1 ]; then
               log_info "Deferring re-dispatch of #${issue}: in-flight workflow runs could not be verified this run"
+              redispatch_deferred=1
               continue
             fi
             if jq -e --arg branch_re "^(agent|issue)/${issue}-" '[.[] | select(.name == "fullsend") | select((.head_branch // "") | test($branch_re))] | length > 0' "${apply_live_runs_file}" >/dev/null; then
               log_info "Deferring re-dispatch of #${issue}: a coder run is live"
               api_errors+=("Issue #${issue}: re-dispatch deferred: a coder run is live")
+              redispatch_deferred=1
               continue
             fi
             # Marker first: the incremented marker is persisted before ready-to-code
@@ -1898,7 +2194,21 @@ PYEOF
             if [ -z "${marker_id}" ]; then
               log_error "Issue #${issue}: skipping the re-dispatch: the retry marker's comment id is unknown"
               api_errors+=("Issue #${issue}: re-dispatch skipped (unknown retry marker comment id)")
+              redispatch_deferred=1
               continue
+            fi
+            # No-PR notice comment FIRST, so the action is atomic: if the
+            # notice fails the action is aborted before anything is
+            # incremented or toggled and stays retryable next run.
+            if [ "${bucket}" = "no_pr" ] && [ -n "${comment}" ]; then
+              comment_file="$(mktemp -p "${work_dir}")"
+              printf '%s' "${comment}" >"${comment_file}"
+              if ! gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -F "body=@${comment_file}" >/dev/null; then
+                log_error "Issue #${issue}: no-PR re-dispatch comment failed; action aborted (retryable)"
+                api_errors+=("Issue #${issue}: no-PR re-dispatch comment failed; action aborted (retryable)")
+                redispatch_deferred=1
+                continue
+              fi
             fi
             body_file="$(mktemp -p "${work_dir}")"
             if python3 "${target_repo}/scripts/coordinator_redispatch.py" render-marker \
@@ -1908,11 +2218,13 @@ PYEOF
             else
               log_error "Issue #${issue}: could not render the incremented retry marker"
               api_errors+=("Issue #${issue}: re-dispatch skipped (retry marker render after re-dispatch failed)")
+              redispatch_deferred=1
               continue
             fi
             if ! upsert_retry_marker "${issue}" "${marker_id}" "${body_file}"; then
               log_error "Issue #${issue}: could not update the retry marker after the re-dispatch; leaving ready-to-code unchanged"
               api_errors+=("Issue #${issue}: re-dispatch skipped (retry marker update after re-dispatch failed)")
+              redispatch_deferred=1
               continue
             fi
             # Marker persisted: the run is consumed only if ready-to-code is
@@ -1930,15 +2242,17 @@ PYEOF
               # must not be half-applied. Manual recovery is required.
               log_error "Issue #${issue}: could not parse the collected re-dispatch action's retry marker state; its re-apply is skipped; manual recovery may be required"
               api_errors+=("Issue #${issue}: the re-dispatch action could not be parsed; its toggle is skipped (manual recovery may be required)")
+              redispatch_deferred=1
               continue
             fi
             toggle_ok=1
             if gh_issue_api DELETE "repos/${repo}/issues/${issue}/labels/ready-to-code" >/dev/null 2>&1; then
               :
-            elif issue_live_has_label "${issue}" "ready-to-code"; then
-              # The DELETE failed and the label is still present: re-applying
-              # it would be a no-op that looks like a toggle. Skip the POST;
-              # this is a failed toggle, so the marker is reverted below.
+            elif issue_live_label_present_fresh "${issue}" "ready-to-code"; then
+              # The DELETE failed and the label is still present (fresh
+              # re-read): re-applying it would be a no-op that looks like
+              # a toggle. Skip the POST; this is a failed toggle, so the
+              # marker is reverted below.
               toggle_ok=0
               log_error "Issue #${issue}: could not remove ready-to-code and it is still present; skipping the re-apply"
               api_errors+=("Issue #${issue}: re-dispatch aborted: ready-to-code could not be removed (still present live)")
@@ -1962,16 +2276,6 @@ PYEOF
               # so the run stays unconsumed and re-evaluates next run.
               revert_redispatch_marker "${issue}" "${marker_id}" "${old_pre}" "${old_no_pr}" "${old_last_run_id}" "${run_id}"
             fi
-            if [ "${toggle_ok}" -eq 1 ] && [ "${bucket}" = "no_pr" ] && [ -n "${comment}" ]; then
-              comment_file="$(mktemp -p "${work_dir}")"
-              printf '%s' "${comment}" >"${comment_file}"
-              if gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -F "body=@${comment_file}" >/dev/null; then
-                :
-              else
-                log_error "Issue #${issue}: could not post the no-PR re-dispatch comment"
-                api_errors+=("Issue #${issue}: re-dispatch comment failed")
-              fi
-            fi
             # The applied op is recorded only after the toggle succeeded fully;
             # on toggle failure no applied op is recorded, and the reverted
             # marker keeps the run unconsumed and retryable.
@@ -1984,6 +2288,60 @@ PYEOF
               log_info "Re-dispatched issue #${issue}: ready-to-code re-applied, ${bucket} retry count ${new_count}"
             fi
           elif [ "${kind}" = "escalate" ]; then
+            # C-6: re-read the marker from the fresh comments: if the
+            # marker now reads OK the escalation is skipped entirely; if
+            # the read cannot be verified, the escalation is skipped with
+            # an error; otherwise it proceeds.
+            if [ "${unreadable}" = "true" ]; then
+              set +e
+              marker_read="$(python3 - "${target_repo}/scripts" "${fresh_comments_file}" <<'PYEOF'
+import json
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import coordinator_redispatch
+
+with open(sys.argv[2], encoding="utf-8") as handle:
+    comments = json.load(handle)
+trusted = coordinator_redispatch.DEFAULT_TRUSTED_LOGINS
+prefix = coordinator_redispatch.RETRY_MARKER_PREFIX
+trusted_markers = [
+    c for c in comments
+    if isinstance(c, dict)
+    and prefix in (c.get("body") or "")
+    and ((c.get("user") or {}).get("login")) in trusted
+]
+if not trusted_markers:
+    print("absent")
+    raise SystemExit(0)
+bad_id = False
+for comment in trusted_markers:
+    try:
+        int(comment.get("id"))
+    except (TypeError, ValueError):
+        bad_id = True
+        break
+marker = coordinator_redispatch.read_retry_marker(comments)
+if bad_id or not marker.get("ok"):
+    print("unreadable")
+else:
+    print("ok")
+PYEOF
+)"
+              marker_read_status=$?
+              set -e
+              if [ "${marker_read_status}" -ne 0 ]; then
+                log_error "Issue #${issue}: could not re-read the retry marker for the escalation; skipping it"
+                api_errors+=("Issue #${issue}: the retry marker could not be re-read; the escalation is skipped this run")
+                redispatch_deferred=1
+                continue
+              fi
+              if [ "${marker_read}" = "ok" ]; then
+                log_info "Issue #${issue}: the retry marker now reads OK; skipping the unreadable-marker escalation"
+                redispatch_deferred=1
+                continue
+              fi
+            fi
             set +e
             remove_label="$(jq -r '.remove_label // empty' <<<"${action}")"
             esc_comment="$(jq -r '.comment // empty' <<<"${action}")"
@@ -1992,6 +2350,7 @@ PYEOF
             if [ "${esc_extract_status}" -ne 0 ]; then
               log_error "Could not parse a collected escalation action; skipping it"
               api_errors+=("re-dispatch: a collected escalation action could not be parsed; skipped")
+              redispatch_deferred=1
               continue
             fi
             # R7-4: revalidate a cap-reached escalation against fresh
@@ -2010,6 +2369,7 @@ PYEOF
               if [ -n "${intervention}" ]; then
                 log_info "Issue #${issue}: the issue now carries ${intervention}; deferring the escalation"
                 api_errors+=("Issue #${issue}: the issue now carries ${intervention}; the escalation is deferred")
+                redispatch_deferred=1
                 continue
               fi
               # (b) Fresh comments: a human /fs-code postdates the marker.
@@ -2019,25 +2379,72 @@ PYEOF
                 && [[ "${fs_code_after}" > "${marker_updated_at}" ]]; then
                 log_info "Issue #${issue}: a human /fs-code comment postdates the evaluation; deferring the escalation"
                 api_errors+=("Issue #${issue}: a human /fs-code comment postdates the evaluation; the escalation is deferred")
+                redispatch_deferred=1
                 continue
               fi
+            fi
+            # C-10: if the fresh comments already carry a trusted
+            # escalation notice, skip the comment POST and proceed to the
+            # label steps (the notice was posted by an earlier attempt
+            # whose needs-human POST failed; retry would duplicate it).
+            skip_notice=0
+            set +e
+            resume_notice="$(python3 - "${target_repo}/scripts" "${fresh_comments_file}" <<'PYEOF'
+import json
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import coordinator_redispatch
+
+with open(sys.argv[2], encoding="utf-8") as handle:
+    comments = json.load(handle)
+trusted = coordinator_redispatch.DEFAULT_TRUSTED_LOGINS
+found = False
+for comment in comments:
+    if not isinstance(comment, dict):
+        continue
+    if ((comment.get("user") or {}).get("login")) not in trusted:
+        continue
+    body = comment.get("body") or ""
+    if "Automatic re-dispatch is halted:" in body and "cap" in body:
+        found = True
+        break
+print("found" if found else "missing")
+PYEOF
+)"
+            resume_status=$?
+            set -e
+            if [ "${resume_status}" -ne 0 ]; then
+              log_error "Issue #${issue}: could not re-scan the issue comments for an escalation notice; skipping the escalation this run"
+              api_errors+=("Issue #${issue}: escalation notice re-scan failed; the escalation is skipped this run")
+              redispatch_deferred=1
+              continue
+            fi
+            if [ "${resume_notice}" = "found" ]; then
+              skip_notice=1
+              log_info "Issue #${issue}: the escalation notice is already present; skipping the comment POST"
             fi
             # 1) The escalation comment goes FIRST: needs-human never
             #    appears without its comment. An escalation action with no
             #    comment is aborted entirely (defense in depth; the module
             #    always emits one today), as is one whose comment POST
             #    fails. Stays retryable next run.
-            if [ -z "${esc_comment}" ]; then
+            if [ "${skip_notice}" -eq 1 ]; then
+              : # The notice is already on the issue; go straight to labels.
+            elif [ -z "${esc_comment}" ]; then
               log_error "Issue #${issue}: the escalation action carries no comment; the escalation is aborted this run"
               api_errors+=("Issue #${issue}: escalation action carries no comment; the escalation is aborted this run")
+              redispatch_deferred=1
               continue
-            fi
-            comment_file="$(mktemp -p "${work_dir}")"
-            printf '%s' "${esc_comment}" >"${comment_file}"
-            if ! gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -F "body=@${comment_file}" >/dev/null; then
-              log_error "Issue #${issue}: could not post the escalation comment; the escalation is aborted this run"
-              api_errors+=("Issue #${issue}: escalation comment failed; the escalation is aborted this run")
-              continue
+            else
+              comment_file="$(mktemp -p "${work_dir}")"
+              printf '%s' "${esc_comment}" >"${comment_file}"
+              if ! gh_issue_api POST "repos/${repo}/issues/${issue}/comments" -F "body=@${comment_file}" >/dev/null; then
+                log_error "Issue #${issue}: could not post the escalation comment; the escalation is aborted this run"
+                api_errors+=("Issue #${issue}: escalation comment failed; the escalation is aborted this run")
+                redispatch_deferred=1
+                continue
+              fi
             fi
             # 2) Remove the prior coordination label; a failure is
             #    tolerated (log + api_errors) and the escalation proceeds.
@@ -2138,12 +2545,18 @@ for err in "${api_errors[@]+"${api_errors[@]}"}"; do
   printf '%s\n' "${err}" >>"${api_errors_file}"
 done
 
+digest_arg="${state_digest}"
+if [ "${redispatch_deferred}" -eq 1 ]; then
+  log_info "the re-dispatch section deferred at least one action; the state-digest marker is withheld this run so the next pass re-evaluates the still-eligible issues"
+  digest_arg=""
+fi
+
 status_comment_file="$(mktemp -p "${work_dir}")"
 python3 "${target_repo}/scripts/coordinator_mutations.py" status-comment \
   --proposal "${proposal_path}" \
   --plan "${plan_file}" \
   --applied "${applied_json}" \
-  --state-digest "${state_digest}" \
+  --state-digest "${digest_arg}" \
   --api-errors-file "${api_errors_file}" >"${status_comment_file}"
 gh_issue_api POST "repos/${repo}/issues/${status_issue_raw}/comments" -F "body=@${status_comment_file}" >/dev/null
 log_info "Posted coordinator run summary to status issue #${status_issue_raw}"
