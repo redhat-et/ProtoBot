@@ -56,6 +56,11 @@ COVERS = (
 # ``scripts/ci.py``'s module docstring, which names the function in prose
 # without calling it, and must not be treated as a caller.
 _CALL_RE = re.compile(r"git_base\.resolve_comparison_base\(")
+_BARE_CALL_RE = re.compile(r"(?<!\.)\bresolve_comparison_base\(")
+_IMPORT_RE = re.compile(
+    r"from\s+(?:scripts\.)?git_base\s+import\s+(?:\([^)]*?\bresolve_comparison_base\b[^)]*?\)|[^\n#;]*?\bresolve_comparison_base\b)",
+    re.DOTALL,
+)
 _CLASS_DECLARATION_RE = re.compile(r"Single-PR repairability:\s*class")
 _TABLE_ROW_CHECK_RE = re.compile(r"`([A-Za-z0-9_]+\.py)`")
 
@@ -70,7 +75,10 @@ def find_resolve_comparison_base_callers(scripts_dir: Path) -> list[Path]:
     for path in sorted(scripts_dir.glob("*.py")):
         if path.name.startswith("test_") or path.name == "git_base.py":
             continue
-        if _CALL_RE.search(path.read_text(encoding="utf-8")):
+        content = path.read_text(encoding="utf-8")
+        if _CALL_RE.search(content) or (
+            _IMPORT_RE.search(content) and _BARE_CALL_RE.search(content)
+        ):
             callers.append(path)
     return callers
 
@@ -183,6 +191,19 @@ class ScanHelperTests(unittest.TestCase):
         self._write(
             "check_example.py",
             "base = git_base.resolve_comparison_base(repo_root)\n",
+        )
+        callers = find_resolve_comparison_base_callers(self.scripts_dir)
+        self.assertEqual(["check_example.py"], [path.name for path in callers])
+
+    def test_direct_import_call_site_is_found(self) -> None:
+        """A script with a direct import and bare call is reported as a caller."""
+        self._write(
+            "check_example.py",
+            "from git_base import (\n"
+            "    is_safe_git_ref,\n"
+            "    resolve_comparison_base,\n"
+            ")\n\n"
+            "base = resolve_comparison_base(repo_root)\n",
         )
         callers = find_resolve_comparison_base_callers(self.scripts_dir)
         self.assertEqual(["check_example.py"], [path.name for path in callers])

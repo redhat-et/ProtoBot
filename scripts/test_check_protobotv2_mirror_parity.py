@@ -287,18 +287,14 @@ class CheckRepoTests(unittest.TestCase):
 class PushToMainMirrorParityRepairTests(unittest.TestCase):
     """Rehearse the push-to-main single-PR repair path (issue #972).
 
-    Models a push to ``main`` whose commits land in this order: a commit
-    that edits ``docs/architecture/ProtoBotV2.md`` alone (an unbalanced
-    mirror edit -- a broken default-branch state, had it landed by
-    itself) followed by a repair commit that updates
-    ``Architecture.md``'s appendix to match. ``PUSH_BEFORE_SHA`` names
-    the tip before the *whole* push -- the commit before the unbalanced
-    edit, not an intermediate state -- matching how GitHub's ``push``
-    event reports ``before`` for a push that carries more than one
-    commit. The check compares the working tree, after both commits,
-    against that single base, so the net diff shows both sides changed
-    together and passes: a single pull request repairs the unbalanced
-    state even though its first commit would have failed standalone.
+    Models a red default branch whose tip contains an unbalanced
+    one-sided edit (e.g. ``Architecture.md`` edited without the
+    ``ProtoBotV2.md`` counterpart). ``PUSH_BEFORE_SHA`` names that tip,
+    matching how GitHub's ``push`` event reports ``before`` for a push
+    landing on top of that broken state. A candidate commit repairs the
+    mirror, producing a balanced diff against ``PUSH_BEFORE_SHA`` and
+    passing with exit code 0. A control verifies that the unbalanced tip
+    alone fails against the prior balanced base.
     """
 
     def setUp(self) -> None:
@@ -318,7 +314,20 @@ class PushToMainMirrorParityRepairTests(unittest.TestCase):
             _ARCH_BASE,
             "add Architecture.md",
         )
-        self.previous_tip = subprocess.run(
+        self.balanced_tip = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(self.root),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        _commit_file(
+            self.root,
+            checker.ARCHITECTURE_RELATIVE.as_posix(),
+            _ARCH_BASE.replace("Original summary text.", "Unbalanced summary text."),
+            "edit Architecture.md alone (unbalanced base tip)",
+        )
+        self.unbalanced_tip = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             cwd=str(self.root),
             capture_output=True,
@@ -326,40 +335,45 @@ class PushToMainMirrorParityRepairTests(unittest.TestCase):
             check=True,
         ).stdout.strip()
 
-    def test_unbalanced_then_repair_commit_passes_against_push_before_sha(
+    def test_repair_commit_passes_against_unbalanced_push_before_sha(
         self,
     ) -> None:
-        """A same-push repair nets a balanced diff against PUSH_BEFORE_SHA."""
-        _commit_file(
-            self.root,
-            checker.PROTOBOTV2_RELATIVE.as_posix(),
-            _PV2_BASE.replace("Original summary text.", "New summary text."),
-            "edit ProtoBotV2.md alone (unbalanced)",
+        """A candidate commit repairing mirror parity passes against PUSH_BEFORE_SHA."""
+        (self.root / checker.PROTOBOTV2_RELATIVE).write_text(
+            _PV2_BASE.replace("Original summary text.", "Repaired summary text."),
+            encoding="utf-8",
         )
-        _commit_file(
-            self.root,
-            checker.ARCHITECTURE_RELATIVE.as_posix(),
-            _ARCH_BASE.replace("Original summary text.", "New summary text."),
-            "repair Architecture.md appendix to match",
+        (self.root / checker.ARCHITECTURE_RELATIVE).write_text(
+            _ARCH_BASE.replace("Original summary text.", "Repaired summary text."),
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [
+                "git",
+                "add",
+                checker.PROTOBOTV2_RELATIVE.as_posix(),
+                checker.ARCHITECTURE_RELATIVE.as_posix(),
+            ],
+            cwd=str(self.root),
+            check=True,
+        )
+        subprocess.run(
+            ["git", "commit", "-m", "candidate commit repairs the mirror"],
+            cwd=str(self.root),
+            check=True,
         )
         with ci.isolated_env(
-            CI="true", GITHUB_EVENT_NAME="push", PUSH_BEFORE_SHA=self.previous_tip
+            CI="true", GITHUB_EVENT_NAME="push", PUSH_BEFORE_SHA=self.unbalanced_tip
         ):
             exit_code, messages = checker.check_repo(self.root)
         self.assertEqual(0, exit_code, messages)
 
-    def test_unbalanced_edit_alone_still_fails_against_push_before_sha(
+    def test_unbalanced_tip_alone_fails_against_push_before_sha(
         self,
     ) -> None:
-        """Control: an unrepaired unbalanced commit still fails the same base."""
-        _commit_file(
-            self.root,
-            checker.PROTOBOTV2_RELATIVE.as_posix(),
-            _PV2_BASE.replace("Original summary text.", "New summary text."),
-            "edit ProtoBotV2.md alone (unbalanced)",
-        )
+        """Control: the unbalanced tip alone fails against PUSH_BEFORE_SHA."""
         with ci.isolated_env(
-            CI="true", GITHUB_EVENT_NAME="push", PUSH_BEFORE_SHA=self.previous_tip
+            CI="true", GITHUB_EVENT_NAME="push", PUSH_BEFORE_SHA=self.balanced_tip
         ):
             exit_code, _messages = checker.check_repo(self.root)
         self.assertEqual(1, exit_code)
