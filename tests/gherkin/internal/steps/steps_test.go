@@ -109,6 +109,9 @@ func findStepRegistrations(fset *token.FileSet, file *ast.File, name string) ([]
 		}
 		pattern, err := strconv.Unquote(lit.Value)
 		if err != nil {
+			diagnostics = append(diagnostics, fmt.Sprintf(
+				"%s:%d: %s() step pattern literal could not be unquoted: %s",
+				name, fset.Position(lit.Pos()).Line, sel.Sel.Name, err))
 			return true
 		}
 		pos := fset.Position(lit.Pos())
@@ -693,8 +696,8 @@ func noopFixtureStep() error { return nil }
 		}
 		t.Errorf("expected a diagnostic containing %q, got: %v", substr, diagnostics)
 	}
-	assertDiagnosticContains("Given() step pattern must be a string literal, got *ast.Ident")
-	assertDiagnosticContains("When() step pattern must be a string literal, got *ast.CallExpr")
+	assertDiagnosticContains("fixture_dynamic_steps.go:12: Given() step pattern must be a string literal, got *ast.Ident")
+	assertDiagnosticContains("fixture_dynamic_steps.go:13: When() step pattern must be a string literal, got *ast.CallExpr")
 
 	got := make(map[string]bool, len(registrations))
 	for _, r := range registrations {
@@ -702,5 +705,79 @@ func noopFixtureStep() error { return nil }
 	}
 	if !got["^a fixture literal step$"] {
 		t.Errorf("collectStepPatterns missed valid literal pattern amid non-literal registrations: %v", registrations)
+	}
+}
+
+// TestFindStepRegistrationsFlagsMalformedStringLiterals is a
+// negative-control test for the strconv.Unquote error path in
+// findStepRegistrations. go/parser validates string-literal escape
+// sequences at least as strictly as strconv.Unquote (it rejects, for
+// example, \x not followed by two hex digits, and \u/\U surrogate or
+// out-of-range code points), so a source file containing a malformed
+// escape sequence fails parser.ParseFile before an *ast.BasicLit for
+// it ever exists; collectStepPatterns then reports the parse error,
+// not an unquote diagnostic. The only way to exercise
+// findStepRegistrations' strconv.Unquote(lit.Value) branch is to hand
+// it an *ast.BasicLit whose Value a parser would never have produced,
+// so this test parses a valid fixture, mutates one literal's Value to
+// a string strconv.Unquote rejects, and calls findStepRegistrations
+// directly. It asserts that the malformed literal yields a diagnostic
+// naming the file, line, registration method, and unquoting error
+// instead of silently skipping the registration, while a valid
+// literal registration in the same file is still collected.
+func TestFindStepRegistrationsFlagsMalformedStringLiterals(t *testing.T) {
+	const malformedLiteral = `"^a malformed literal step$"`
+	src := `package steps
+
+import "github.com/cucumber/godog"
+
+func registerMalformedLiteralFixtureSteps(ctx *godog.ScenarioContext) {
+	ctx.Given(` + malformedLiteral + `, noopFixtureStep)
+	ctx.Then(` + "`^a valid literal step$`" + `, noopFixtureStep)
+}
+
+func noopFixtureStep() error { return nil }
+`
+
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "fixture_malformed_literal_steps.go", src, 0)
+	if err != nil {
+		t.Fatalf("ParseFile: %s", err)
+	}
+
+	mutated := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		lit, ok := n.(*ast.BasicLit)
+		if ok && lit.Kind == token.STRING && lit.Value == malformedLiteral {
+			// Overwrite with a value no parser would ever have produced
+			// (\x requires two hex digits) but that is otherwise a
+			// syntactically ordinary BasicLit, simulating what
+			// findStepRegistrations must defend against.
+			lit.Value = `"\x"`
+			mutated = true
+		}
+		return true
+	})
+	if !mutated {
+		t.Fatal("test setup: did not find the literal to mutate")
+	}
+
+	registrations, diagnostics := findStepRegistrations(fset, file, "fixture_malformed_literal_steps.go")
+
+	if len(diagnostics) != 1 {
+		t.Fatalf("expected 1 diagnostic for malformed string literal, got %d: %v", len(diagnostics), diagnostics)
+	}
+	wantDiagnosticSubstrings := []string{
+		"fixture_malformed_literal_steps.go:6:",
+		"Given() step pattern literal could not be unquoted:",
+	}
+	for _, substr := range wantDiagnosticSubstrings {
+		if !strings.Contains(diagnostics[0], substr) {
+			t.Errorf("diagnostic %q missing expected substring %q", diagnostics[0], substr)
+		}
+	}
+
+	if len(registrations) != 1 || registrations[0].pattern != "^a valid literal step$" {
+		t.Errorf("expected only valid literal pattern to be collected, got: %v", registrations)
 	}
 }

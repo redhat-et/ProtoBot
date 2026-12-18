@@ -78,11 +78,11 @@ every non-test `.go` file in `internal/steps/`, extracts the pattern
 registered by each `ctx.Given`/`ctx.When`/`ctx.Then`/`ctx.Step` call, and
 fails `go test ./...` with the offending pattern and file:line
 location(s) if any pattern argument cannot be resolved as a string
-literal, does not compile as a regular expression, is not anchored with
-`^` and `$`, or is registered more than once. It also verifies that
-every registered step pattern matches at least one scenario step in
-`features/*.feature`, extracting scenario step lines and failing if any
-pattern is unreferenced.
+literal, the literal cannot be unquoted, does not compile as a regular
+expression, is not anchored with `^` and `$`, or is registered more
+than once. It also verifies that every registered step pattern matches
+at least one scenario step in `features/*.feature`, extracting scenario
+step lines and failing if any pattern is unreferenced.
 
 ## Requirement Evidence Adequacy Standards
 
