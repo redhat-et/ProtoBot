@@ -30,7 +30,7 @@ repos:
       - id: hadolint
 
   - repo: https://github.com/renovatebot/pre-commit-hooks
-    rev: c5c0f05338d57efe8c0bc6a8d5335d26ee941bc1  # frozen: 45.19.0
+    rev: d94c9d1852a4fce4e2143ff262f6b90d387614f1  # frozen: 45.28.4
     hooks:
       - id: renovate-config-validator
 

@@ -178,7 +178,7 @@ repos:
         description: "Run 'ruff check' for extremely fast Python linting"
         entry: ruff check --force-exclude
         language: python
-        additional_dependencies: ["ruff==0.17.6"]
+        additional_dependencies: ["ruff==0.17.7"]
         types_or: [python, pyi, jupyter]
         require_serial: true
         exclude: ^validator/vendor/
@@ -188,7 +188,7 @@ repos:
         description: "Run 'ruff format' for extremely fast Python formatting"
         entry: ruff format --force-exclude
         language: python
-        additional_dependencies: ["ruff==0.17.6"]
+        additional_dependencies: ["ruff==0.17.7"]
         types_or: [python, pyi, jupyter, markdown]
         require_serial: true
         exclude: ^validator/vendor/
