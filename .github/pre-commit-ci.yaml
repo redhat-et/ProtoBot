@@ -30,7 +30,7 @@ repos:
       - id: hadolint
 
   - repo: https://github.com/renovatebot/pre-commit-hooks
-    rev: e6a8605b9af6872d79f90f176536d8f080cfcb08  # frozen: 45.28.5
+    rev: 04dc41125e5766edcde52fc5785a73bc3d360b59  # frozen: 45.35.2
     hooks:
       - id: renovate-config-validator
 
@@ -135,7 +135,7 @@ repos:
         language: python
         # The checker imports PyYAML to verify the AGENTS.md warn limit.
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         # Pre-commit omits deleted files from the selection. The checker
         # rejects deleting the baseline while tracked ceiling files remain.
@@ -145,7 +145,7 @@ repos:
         entry: python scripts/check_harness_integrity.py --online-if-ci
         language: python
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         files: ^(\.fullsend/(agents/[^/]+\.md|config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/(pre-fix-branch-sync|pre-conflict-fix|pre-coordinator-guard)\.sh)|validator/internal/taxonomy/taxonomy\.go)$
       - id: zizmor

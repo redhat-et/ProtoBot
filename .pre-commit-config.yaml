@@ -242,7 +242,7 @@ repos:
         language: python
         # Parses .fullsend/lock.yaml (issue #646).
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         files: ^(\.fullsend/(agents/[^/]+\.md|config\.yaml|harness/[^/]+\.ya?ml|lock\.yaml|scripts/(pre-fix-branch-sync|pre-conflict-fix|pre-coordinator-guard)\.sh)|validator/internal/taxonomy/taxonomy\.go)$
       - id: test-harness-integrity
@@ -251,7 +251,7 @@ repos:
         language: python
         # The tests exercise the lock.yaml parsing above.
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         files: ^(scripts/(check_harness_integrity|test_check_harness_integrity|ci|test_ci)\.py|\.fullsend/scripts/[^/]+\.sh)$
       - id: test-fullsend-upgrade
@@ -259,7 +259,7 @@ repos:
         entry: python -B tests/skills/test_fullsend_upgrade.py
         language: python
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         files: ^(\.agents/skills/upgrade-fullsend/.+|\.fullsend/.+|tests/skills/.+)$
       # baseline-ratchet is CI-only (see .github/pre-commit-ci.yaml):
@@ -270,7 +270,7 @@ repos:
         language: python
         # The tests import PyYAML through the checker.
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         files: ^scripts/(check_baseline_ratchet|test_check_baseline_ratchet)\.py$
       - id: test-lint-wrapper
@@ -279,7 +279,7 @@ repos:
         language: python
         # The lint contract tests import PyYAML to parse the workflow.
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         files: ^(scripts/[^/]+\.py|\.github/workflows/ci-workflow\.yaml|\.fullsend/harness/[^/]+\.ya?ml)$
       - id: test-rehearse-gate
@@ -288,7 +288,7 @@ repos:
         language: python
         # The preflight imports PyYAML at run time (check_gate_invariant).
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         files: ^scripts/(rehearse_gate|test_rehearse_gate)\.py$
       - id: test-discover-go-modules
@@ -360,7 +360,7 @@ repos:
         language: python
         # Parses SKILL.md YAML frontmatter.
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         files: ^(\.agents/skills/[^/]+/SKILL\.md|scripts/(check_skill_frontmatter|frontmatter)\.py)$
       - id: test-skill-frontmatter
@@ -369,7 +369,7 @@ repos:
         language: python
         # The tests import PyYAML through the checker.
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         files: ^scripts/(check_skill_frontmatter|test_check_skill_frontmatter|frontmatter)\.py$
       - id: skill-variable-isolation
@@ -555,7 +555,7 @@ repos:
         language: python
         # The test parses the workflow files with PyYAML.
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         files: ^(\.github/workflows/(protobot-coordinator|fullsend|ci-workflow)\.yaml|\.fullsend/harness/protobot-coordinator\.yaml|scripts/(host_tool|test_coordinator_caller_workflow|fake_gh)\.py)$
       - id: test-conflict-dispatch-workflow
@@ -564,7 +564,7 @@ repos:
         language: python
         # The test parses the workflow files with PyYAML.
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         files: ^(\.github/workflows/(conflict-dispatch|protobot-coordinator|conflict-router)\.yaml|\.fullsend/(config|lock)\.yaml|\.fullsend/harness/(conflict-fix|fix)\.yaml|scripts/(host_tool|test_conflict_dispatch_workflow|fake_gh)\.py)$
       - id: test-ci
@@ -578,7 +578,7 @@ repos:
         entry: python scripts/test_select_comparison_base.py
         language: python
         additional_dependencies:
-          - pyyaml==6.0.4
+          - pyyaml==6.0.5
         pass_filenames: false
         files: ^(scripts/(select_comparison_base|test_select_comparison_base)\.py|\.github/workflows/ci-workflow\.yaml|\.github/actions/[^/]+/action\.ya?ml)$
       # Offline MD013 (line-length) check (issue #819): markdownlint-cli2
