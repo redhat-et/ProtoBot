@@ -1315,14 +1315,14 @@ coordinator post-script credential bound by the 'not PR writes' restriction in
 repository's existing merge queue (via the GitHub API's merge-queue entry point
 or GitHub's auto-merge toggle, which by documented GitHub behavior adds
 qualifying pull requests to a required merge queue once requirements pass).
-[Implement unattended enqueue for eligible Fullsend implementation pull
-requests (#1181)][issue-1181] builds and validates the exact mechanism; local
-queue behavior and credential scoping remain to be verified. The implementation
-must verify the credential is scoped to the literal minimum GitHub API
-permission for merge-queue entry (no `contents:write`, no branch-push rights)
-and require a security review of the token or GitHub App permission set before
-merging that implementation. This contract fixes the actor, the triggering
-events, and the eligibility conditions it must enforce.
+[Unattended enqueue (#1181)][issue-1181] implements the mechanism in
+`.github/workflows/enqueue-eligible.yaml` and `scripts/enqueue_eligible_pr.py`.
+It is inert until a human sets `FULLSEND_UNATTENDED_ENQUEUE_ENABLED=true`.
+Eligibility is fail-closed; the minted installation token carries only
+`merge_queues: write` (no `contents`, no `pull-requests`). A human must
+security-review the GitHub App permission set before enabling. Merge-queue
+behavior is not yet verified by the #1183 rehearsal. This contract fixes the
+actor, the triggering events, and the eligibility conditions it enforces.
 
 #### Eligibility
 
