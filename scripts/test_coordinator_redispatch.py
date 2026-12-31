@@ -68,6 +68,18 @@ class ClassifyRunOutcomeTests(unittest.TestCase):
             redispatch.OUTCOME_FAILED_OR_CANCELLED,
         )
 
+    def test_timed_out_conclusion_classifies_failed_or_cancelled(self) -> None:
+        self.assertEqual(
+            redispatch.classify_run_outcome("timed_out", False, None, []),
+            redispatch.OUTCOME_FAILED_OR_CANCELLED,
+        )
+
+    def test_startup_failure_conclusion_classifies_failed_or_cancelled(self) -> None:
+        self.assertEqual(
+            redispatch.classify_run_outcome("startup_failure", True, None, []),
+            redispatch.OUTCOME_FAILED_OR_CANCELLED,
+        )
+
     def test_success_with_linked_pull_request_takes_no_action(self) -> None:
         self.assertEqual(
             redispatch.classify_run_outcome("success", True, None, []),
@@ -169,8 +181,12 @@ class ClassifyRunOutcomeTests(unittest.TestCase):
         )
 
     def test_unrecognized_conclusion_raises(self) -> None:
-        with self.assertRaises(redispatch.RedispatchError):
-            redispatch.classify_run_outcome("neutral", False, None, [])
+        for conclusion in ("neutral", "stale", "action_required", "skipped"):
+            with (
+                self.subTest(conclusion=conclusion),
+                self.assertRaises(redispatch.RedispatchError),
+            ):
+                redispatch.classify_run_outcome(conclusion, False, None, [])
 
 
 class RetryMarkerTests(unittest.TestCase):
@@ -233,6 +249,70 @@ class RetryMarkerTests(unittest.TestCase):
         self.assertEqual(
             redispatch.read_retry_marker([comment]),
             {"ok": False, "reason": redispatch.MARKER_MALFORMED},
+        )
+
+    def _marker_with_counts(self, preflight: int, no_pr: int) -> dict:
+        payload = json.dumps(
+            {
+                "preflight_retry_count": preflight,
+                "no_pr_retry_count": no_pr,
+                "last_run_id": "run-1",
+            }
+        )
+        body = redispatch.RETRY_MARKER_PREFIX + payload + redispatch.RETRY_MARKER_SUFFIX
+        return {"user": {"login": TRUSTED_LOGIN}, "body": body}
+
+    def test_marker_with_bool_counts_is_malformed(self) -> None:
+        # `True` is an int subclass in Python and must not pass for a count.
+        for preflight, no_pr in ((True, 0), (0, False), (True, True)):
+            with self.subTest(preflight=preflight, no_pr=no_pr):
+                self.assertEqual(
+                    redispatch.read_retry_marker(
+                        [self._marker_with_counts(preflight, no_pr)]
+                    ),
+                    {"ok": False, "reason": redispatch.MARKER_MALFORMED},
+                )
+
+    def test_marker_with_negative_counts_is_malformed(self) -> None:
+        for preflight, no_pr in ((-1, 0), (0, -1), (-1, -1)):
+            with self.subTest(preflight=preflight, no_pr=no_pr):
+                self.assertEqual(
+                    redispatch.read_retry_marker(
+                        [self._marker_with_counts(preflight, no_pr)]
+                    ),
+                    {"ok": False, "reason": redispatch.MARKER_MALFORMED},
+                )
+
+    def test_marker_with_float_counts_is_malformed(self) -> None:
+        for preflight, no_pr in ((1.5, 0), (0, 2.0), (1.0, 2.0)):
+            with self.subTest(preflight=preflight, no_pr=no_pr):
+                self.assertEqual(
+                    redispatch.read_retry_marker(
+                        [self._marker_with_counts(preflight, no_pr)]
+                    ),
+                    {"ok": False, "reason": redispatch.MARKER_MALFORMED},
+                )
+
+    def test_marker_with_zero_counts_is_valid(self) -> None:
+        self.assertEqual(
+            redispatch.read_retry_marker([self._marker_with_counts(0, 0)]),
+            {
+                "ok": True,
+                "preflight_retry_count": 0,
+                "no_pr_retry_count": 0,
+                "last_run_id": "run-1",
+            },
+        )
+
+    def test_marker_with_large_counts_is_valid(self) -> None:
+        self.assertEqual(
+            redispatch.read_retry_marker([self._marker_with_counts(10**9, 10**9)]),
+            {
+                "ok": True,
+                "preflight_retry_count": 10**9,
+                "no_pr_retry_count": 10**9,
+                "last_run_id": "run-1",
+            },
         )
 
     def test_narrowed_trusted_login_set_is_honored(self) -> None:
