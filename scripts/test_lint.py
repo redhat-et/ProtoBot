@@ -3289,9 +3289,17 @@ class CiWorkflowContractTests(unittest.TestCase):
             _split_job(self.text, self._PRE_COMMIT_JOB)[0]
         )
         key_lines = [
-            line for line in job_text.splitlines() if line.lstrip().startswith("key:")
+            line
+            for line in job_text.splitlines()
+            if line.lstrip().startswith("key:") and "pre-commit|" in line
         ]
-        self.assertEqual(1, len(key_lines), "the job must hold exactly one cache key")
+        # Issue #1280 added a separate actions/cache for the compiled
+        # Bash 3.2 prefix, so the job holds more than one cache key.
+        # The hook cache key remains unique among keys that carry the
+        # pre-commit| prefix.
+        self.assertEqual(
+            1, len(key_lines), "the job must hold exactly one hook cache key"
+        )
         key = key_lines[0]
         self.assertIn("pre-commit|", key)
         self.assertIn("hashFiles(", key)
@@ -3301,6 +3309,139 @@ class CiWorkflowContractTests(unittest.TestCase):
         ):
             with self.subTest(configuration=configuration):
                 self.assertIn(configuration, key)
+
+    def test_pre_commit_job_restores_bash32_cache_with_recipe_version(self) -> None:
+        # Issue #1280: the cache step must run before the install, key
+        # on the runner OS, the build recipe version, and the pinned
+        # tarball checksum, and cache the compiled prefix only.
+        job_text = _without_yaml_comments(
+            _split_job(self.text, self._PRE_COMMIT_JOB)[0]
+        )
+        self.assertIn("id: bash32-cache", job_text)
+        self.assertIn("id: bash32-verify", job_text)
+        self.assertLess(
+            job_text.index("id: bash32-cache"),
+            job_text.index("Install Bash 3.2"),
+        )
+        self.assertLess(
+            job_text.index("id: bash32-verify"),
+            job_text.index("Install Bash 3.2"),
+        )
+        key_lines = [
+            line
+            for line in job_text.splitlines()
+            if line.lstrip().startswith("key:") and "bash-3.2.57" in line
+        ]
+        self.assertEqual(1, len(key_lines), "the job must hold one bash32 cache key")
+        key = key_lines[0]
+        self.assertIn("${{ runner.os }}", key)
+        self.assertIn("BASH_3_2_BUILD_RECIPE", key)
+        # The key embeds the pinned binary hash so a refreshed pin
+        # abandons stale keys (self-healing after toolchain rotation).
+        self.assertIn("BASH_3_2_57_BIN_SHA256", key)
+        self.assertIn("BASH_3_2_57_SHA256", key)
+        # The recipe version must be declared so the cache can be busted
+        # without changing the tarball: a future configure/CFLAGS change
+        # bumps it instead of silently serving stale binaries.
+        self.assertIn("BASH_3_2_BUILD_RECIPE:", job_text)
+        self.assertIn("path: ${{ runner.temp }}/bash32", job_text)
+
+    def test_pre_commit_job_verifies_bash32_cache_before_install(self) -> None:
+        # Issue #1280: a cache hit restores a prebuilt binary that
+        # bypasses the tarball SHA256 check, so the restored binary must
+        # be authenticated against BASH_3_2_57_BIN_SHA256 (pinned in the
+        # job env, never against anything inside the cache) before use;
+        # on mismatch the cache is discarded and Bash 3.2 is rebuilt
+        # from the checksum-verified source.
+        job_text = _without_yaml_comments(
+            _split_job(self.text, self._PRE_COMMIT_JOB)[0]
+        )
+        self.assertIn("BASH_3_2_57_BIN_SHA256:", job_text)
+        # The authenticating comparison pins the env constant, never a
+        # manifest stored in the cache entry itself.
+        pin_check = (
+            'echo "${BASH_3_2_57_BIN_SHA256}  $RUNNER_TEMP/bash32/bin/bash"'
+            " | sha256sum -c -"
+        )
+        self.assertIn(pin_check, job_text)
+        self.assertNotIn(".sha256-manifest", job_text)
+        install_start = job_text.index("Install Bash 3.2")
+        verify_start = job_text.index("Verify Bash 3.2 cache integrity")
+        self.assertLess(verify_start, install_start)
+        install_if = next(
+            line
+            for line in job_text[install_start:].splitlines()
+            if line.lstrip().startswith("if:")
+        )
+        # The exact expression is pinned: the || is load-bearing, because
+        # bash32-verify is skipped on a cache miss and verified is empty,
+        # so the cache-hit clause alone must allow the install to run.
+        self.assertEqual(
+            "if: steps.bash32-cache.outputs.cache-hit != 'true'"
+            " || steps.bash32-verify.outputs.verified == 'false'",
+            install_if.strip(),
+        )
+        # The verify step discards a mismatched cache before rebuilding,
+        # with a visible warning instead of a silent repeated rebuild.
+        self.assertIn('rm -rf "$RUNNER_TEMP/bash32"', job_text)
+        self.assertIn("::warning::", job_text)
+
+    def test_pre_commit_job_bash32_download_falls_back_in_order(self) -> None:
+        # Issue #1280: the download falls back from ftp.gnu.org to the
+        # GNU mirror redirector to the independent static kernel.org
+        # mirror, and every curl invocation carries the hardening flags.
+        job_text = _without_yaml_comments(
+            _split_job(self.text, self._PRE_COMMIT_JOB)[0]
+        )
+        primary = "https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz"
+        redirector = "https://ftpmirror.gnu.org/bash/bash-3.2.57.tar.gz"
+        static = "https://mirrors.kernel.org/gnu/bash/bash-3.2.57.tar.gz"
+        for url in (primary, redirector, static):
+            with self.subTest(url=url):
+                self.assertIn(url, job_text)
+        self.assertLess(job_text.index(primary), job_text.index(redirector))
+        self.assertLess(job_text.index(redirector), job_text.index(static))
+        for flag in (
+            "--connect-timeout 10",
+            "--retry 3",
+            "--retry-delay 2",
+            "--retry-connrefused",
+            "--retry-all-errors",
+            "--proto '=https'",
+            "--proto-redir '=https'",
+            "--max-redirs 3",
+        ):
+            with self.subTest(flag=flag):
+                self.assertIn(flag, job_text)
+        # The archive is checksum-gated regardless of the source used.
+        self.assertIn(
+            'echo "${BASH_3_2_57_SHA256}  $archive" | sha256sum -c -', job_text
+        )
+        # The hardening flags reach every mirror invocation through the
+        # shared CURL_OPTS array: the definition plus exactly three
+        # uses, one per mirror, tied to the mirror URL on the line.
+        self.assertIn("CURL_OPTS=(-sSfL ", job_text)
+        self.assertEqual(job_text.count('"${CURL_OPTS[@]}"'), 3)
+        for url in (primary, redirector, static):
+            with self.subTest(invocation_url=url):
+                invocation = next(line for line in job_text.splitlines() if url in line)
+                self.assertIn('"${CURL_OPTS[@]}"', invocation)
+
+    def test_pre_commit_job_links_bash32_after_install_or_cache_hit(self) -> None:
+        # Issue #1280: the Link Bash 3.2 step runs unconditionally so the
+        # symlink and version check hold on cache hits and fresh builds.
+        job_text = _without_yaml_comments(
+            _split_job(self.text, self._PRE_COMMIT_JOB)[0]
+        )
+        install_start = job_text.index("Install Bash 3.2")
+        link_start = job_text.index("Link Bash 3.2")
+        self.assertLess(install_start, link_start)
+        link_step = job_text[link_start:]
+        self.assertIn(
+            'sudo ln -sf "$RUNNER_TEMP/bash32/bin/bash" /usr/local/bin/bash3.2',
+            link_step,
+        )
+        self.assertIn("bash3.2 --version", link_step)
 
     def test_ci_success_needs_gate_rehearsal_and_split_gate(self) -> None:
         job_text = _split_job(self.text, self._CI_SUCCESS_JOB)[0]
