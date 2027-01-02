@@ -11,7 +11,7 @@
 
 repos:
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: d4df4cec471ce155946474590d7b95920f623ccb  # frozen: v0.24.2
+    rev: f9ea9a3fc0aa417e7aa0eef0d2477acbc75278c3  # frozen: v0.25.0
     hooks:
       - id: markdownlint-cli2
         args: ["--config", ".github/markdownlint-cli2.yaml"]
@@ -24,13 +24,13 @@ repos:
             )$
 
   - repo: https://github.com/hadolint/hadolint
-    rev: 362774a60f0f9bec4aabb7c6c367a7c40630ee00  # frozen: v2.16.1
+    rev: 705243a7125060530cad1a88f8b04c39934a8345  # frozen: v2.17.0
     hooks:
       # Lint Dockerfiles
       - id: hadolint
 
   - repo: https://github.com/renovatebot/pre-commit-hooks
-    rev: 04dc41125e5766edcde52fc5785a73bc3d360b59  # frozen: 45.35.2
+    rev: f3fd5c7266288002e4090e13998d084a206c431f  # frozen: 45.49.6
     hooks:
       - id: renovate-config-validator
 
@@ -212,6 +212,6 @@ repos:
         entry: python3 scripts/test_markdown_gate_parity.py --online-if-ci
         language: node
         additional_dependencies:
-          - markdownlint-cli2@0.24.2
+          - markdownlint-cli2@0.25.0
         pass_filenames: false
         files: ^(scripts/(check_markdown_line_length|check_markdown_atx_headings|check_markdown_emphasis_style|check_markdown_ol_prefix|test_markdown_gate_parity|markdown_fence|markdown_scan|frontmatter)\.py|\.github/markdownlint-cli2\.yaml|tests/fixtures/markdownlint_parity/.+)$
